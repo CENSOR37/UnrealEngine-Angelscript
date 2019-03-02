@@ -212,3 +212,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/
 
 # Annoying windows files
 [Dd]esktop.ini
+
+# Angelscript script files
+!*.as
