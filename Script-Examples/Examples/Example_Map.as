@@ -51,10 +51,10 @@ void ExecuteExampleMap()
  *  This will let you select actors from the level
  *  to associate strings with.
  */
-class AExampleMapActor : AHazeActor
+class AExampleMapActor : AActor
 {
 	UPROPERTY()
-	TMap<AHazeActor, FString> ActorMap;
+	TMap<AActor, FString> ActorMap;
 
 	UFUNCTION()
 	void PrintActorMap()

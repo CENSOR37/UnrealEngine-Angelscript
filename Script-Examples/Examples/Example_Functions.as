@@ -13,7 +13,7 @@
 	blueprint menu.
 */
 UFUNCTION(Category = "Example Functions")
-void ExecuteExampleFunction(AHazeActor InputActor)
+void ExecuteExampleFunction(AActor InputActor)
 {
 	Print("Printed on screen");
 

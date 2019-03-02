@@ -4,7 +4,7 @@
  * for itself using a construction script instead of a DefaultComponent,
  * and calculates a derived property.
  */
-class AExampleConstructionScript : AHazeActor
+class AExampleConstructionScript : AActor
 {
 	UPROPERTY(NotVisible)
 	UBillboardComponent Billboard;
