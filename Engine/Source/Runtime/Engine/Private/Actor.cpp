@@ -274,7 +274,111 @@ void AActor::PostInitProperties()
 	{
 		ResetOwnedComponents();
 	}
+
+// HAZE FIX(LV): Fix attachments not updating on reloads
+#if WITH_EDITOR
+	ResetInheritedComponentAttachment();
+#endif
+// END HAZE FIX
 }
+
+// HAZE FIX(LV): Fix attachments not updating on reloads
+void AActor::ResetInheritedComponentAttachment()
+{
+#if WITH_EDITOR
+	if (!GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !GetClass()->bIsScriptClass)
+		return;
+
+	struct
+	{
+		AActor* Actor;
+		TSet<USceneComponent*> FixedComponents;
+
+		void FixComponentAttachment(USceneComponent* SceneComp)
+		{
+			if (FixedComponents.Contains(SceneComp))
+				return;
+
+			FixedComponents.Add(SceneComp);
+
+			if (!SceneComp->IsDefaultSubobject())
+				return;
+
+			auto* Archetype = Cast<USceneComponent>(SceneComp->GetArchetype());
+			if (Archetype == nullptr)
+				return;
+			if (Archetype->HasAnyFlags(RF_ClassDefaultObject))
+				return;
+			if (Archetype->GetOuter() == Actor)
+				return;
+			if (!Actor->GetClass()->IsChildOf(Archetype->GetOuter()->GetClass()))
+				return;
+
+			auto* ArchetypeAttach = Archetype->GetAttachParent();
+			if (ArchetypeAttach != nullptr)
+			{
+				if (!ensure(ArchetypeAttach->IsTemplate()))
+					return;
+				if (!ensure(ArchetypeAttach->GetOuter() == Archetype->GetOuter()))
+					return;
+				if (!ensure(ArchetypeAttach->IsDefaultSubobject()))
+					return;
+			}
+
+			USceneComponent* InstanceOfArchetypeAttach = nullptr;
+			if (ArchetypeAttach != nullptr)
+			{
+				InstanceOfArchetypeAttach = Cast<USceneComponent>(Actor->GetDefaultSubobjectByName(ArchetypeAttach->GetFName()));
+				check(InstanceOfArchetypeAttach != nullptr);
+			}
+
+			if (InstanceOfArchetypeAttach != SceneComp->GetAttachParent())
+			{
+				// De-attach ourselves
+				if (SceneComp->IsRegistered() || SceneComp->GetAttachParent() != nullptr || InstanceOfArchetypeAttach->GetAttachChildren().Num() != 0)
+				{
+					FAttachmentTransformRules Rules(EAttachmentRule::KeepRelative, false);
+					SceneComp->AttachToComponent(nullptr, Rules, SceneComp->GetAttachSocketName());
+				}
+				else
+				{
+					SceneComp->SetupAttachment(nullptr, SceneComp->GetAttachSocketName());
+				}
+
+				// Fix component attachment recursively upwards
+				USceneComponent* TargetAttach = InstanceOfArchetypeAttach;
+				while (TargetAttach != nullptr)
+				{
+					FixComponentAttachment(TargetAttach);
+					TargetAttach = TargetAttach->GetAttachParent();
+				}
+
+				// Re-attach to the correct one here
+				if (SceneComp->IsRegistered() || SceneComp->GetAttachParent() != nullptr || InstanceOfArchetypeAttach->GetAttachChildren().Num() != 0)
+				{
+					FAttachmentTransformRules Rules(EAttachmentRule::KeepRelative, false);
+					SceneComp->AttachToComponent(InstanceOfArchetypeAttach, Rules, SceneComp->GetAttachSocketName());
+				}
+				else
+				{
+					SceneComp->SetupAttachment(InstanceOfArchetypeAttach, SceneComp->GetAttachSocketName());
+				}
+			}
+		};
+	} AttachmentFixer;
+
+	AttachmentFixer.Actor = this;
+	for (auto* Comp : GetComponents())
+	{
+		auto* SceneComp = Cast<USceneComponent>(Comp);
+		if (SceneComp == nullptr)
+			continue;
+
+		AttachmentFixer.FixComponentAttachment(SceneComp);
+	}
+#endif
+}
+// END HAZE FIX
 
 bool AActor::CanBeInCluster() const
 {

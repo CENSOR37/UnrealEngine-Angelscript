@@ -767,10 +767,12 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 
 	checkSlow(Function);
 
-	if (Function->FunctionFlags & FUNC_Native)
+	// HAZE FIX(LV): Angelscript function calls
+	if (Function->FunctionFlags & (FUNC_Native | FUNC_RuntimeGenerated))
+	// END HAZE FIX
 	{
 		uint8* Buffer = (uint8*)FMemory_Alloca(Function->ParmsSize);
-		int32 FunctionCallspace = GetFunctionCallspace( Function, Buffer, &Stack );
+		int32 FunctionCallspace = GetFunctionCallspace(Function, Buffer, &Stack);
 		uint8* SavedCode = NULL;
 		if (FunctionCallspace & FunctionCallspace::Remote)
 		{
@@ -778,20 +780,20 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 
 			SavedCode = Stack.Code; // Since this is native, we need to rollback the stack if we are calling both remotely and locally
 
-			FMemory::Memzero( Buffer, Function->ParmsSize );
+			FMemory::Memzero(Buffer, Function->ParmsSize);
 
 			// Form the RPC parameters.
-			for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+			for (TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm | CPF_ReturnParm)) == CPF_Parm; ++It)
 			{
 				uint8* CurrentPropAddr = It->ContainerPtrToValuePtr<uint8>(Buffer);
-				if ( Cast<UBoolProperty>(*It) && It->ArrayDim == 1 )
+				if (Cast<UBoolProperty>(*It) && It->ArrayDim == 1)
 				{
 					// we're going to get '1' returned for bools that are set, so we need to manually mask it in to the proper place
 					bool bValue = false;
 					Stack.Step(Stack.Object, &bValue);
 					if (bValue)
 					{
-						((UBoolProperty*)*It)->SetPropertyValue( CurrentPropAddr, true );
+						((UBoolProperty*)*It)->SetPropertyValue(CurrentPropAddr, true);
 					}
 				}
 				else
@@ -799,7 +801,7 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 					Stack.Step(Stack.Object, CurrentPropAddr);
 				}
 			}
-			checkSlow(*Stack.Code==EX_EndFunctionParms);
+			checkSlow(*Stack.Code == EX_EndFunctionParms);
 
 			CallRemoteFunction(Function, Buffer, Stack.OutParms, &Stack);
 		}
@@ -811,9 +813,21 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 				Stack.Code = SavedCode;
 			}
 
-			// Call regular native function.
-			FScopeCycleCounterUObject NativeContextScope(GVerboseScriptStats ? Stack.Object : nullptr);
-			Function->Invoke(this, Stack, RESULT_PARAM);
+			// HAZE FIX(LV): Angelscript function calls
+			if (Function->FunctionFlags & FUNC_Native)
+			{
+				// Call regular native function.
+				FScopeCycleCounterUObject NativeContextScope(GVerboseScriptStats ? Stack.Object : nullptr);
+				Function->Invoke(this, Stack, RESULT_PARAM);
+			}
+			else // Runtime (angelscript)
+			{
+				// Always call RuntimeCallFunction on the class that
+				// the function was generated in, not the class of the current
+				// object, so the appropriate system receives it.
+				CastChecked<UClass>(Function->GetOuter())->RuntimeCallFunction(Function, this, Stack, RESULT_PARAM);
+			}
+			// END HAZE FIX
 		}
 		else
 		{
@@ -1367,7 +1381,9 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 			return;
 		}
 	}
-	else if (Function->Script.Num() == 0)
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	else if (Function->Script.Num() == 0 && (Function->FunctionFlags & (FUNC_RuntimeGenerated | FUNC_Native)) == 0)
+	// END HAZE FIX
 	{
 		return;
 	}
@@ -1475,7 +1491,20 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		// Call native function or UObject::ProcessInternal.
 		const bool bHasReturnParam = Function->ReturnValueOffset != MAX_uint16;
 		uint8* ReturnValueAddress = bHasReturnParam ? ((uint8*)Parms + Function->ReturnValueOffset) : nullptr;
-		Function->Invoke(this, NewStack, ReturnValueAddress);
+
+		// HAZE FIX(LV): Runtime generated classes (angelscript)
+		if (Function->FunctionFlags & FUNC_RuntimeGenerated)
+		{
+			// Always call RuntimeCallFunction on the class that
+			// the function was generated in, not the class of the current
+			// object, so the appropriate system receives it.
+			CastChecked<UClass>(Function->GetOuter())->RuntimeCallEvent(Function, this, NewStack, ReturnValueAddress);
+		}
+		else
+		{
+			Function->Invoke(this, NewStack, ReturnValueAddress);
+		}
+		// END HAZE FIX
 
 		if (!bUsePersistentFrame)
 		{

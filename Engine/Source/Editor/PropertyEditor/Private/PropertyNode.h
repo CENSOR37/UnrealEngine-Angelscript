@@ -59,6 +59,10 @@ namespace EPropertyNodeFlags
 
 	const Type	HasCustomResetToDefault			= 1 << 23;	/** true if this node's visual representation of reset to default has been customized*/
 
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	const Type	NoCacheAddress					= 1 << 24;
+// END HAZE FIX
+
 	const Type 	NoFlags							= 0;
 
 };

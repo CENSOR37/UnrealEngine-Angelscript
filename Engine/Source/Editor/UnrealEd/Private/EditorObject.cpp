@@ -526,10 +526,17 @@ static const TCHAR* ImportProperties(
 				UObject* OldComponent = NULL;
 				if (ComponentTemplate)
 				{
+					// HAZE FIX(LV): 
+					//  Archetype information is not accurate for transient stuff after it's
+					//  created, so this archetype check fails even if it is correct.
+					//  There's no way to actually fix this, so I'm getting rid of the archetype check.
+					//auto* TemplateArchetype = ComponentTemplate->GetArchetype();
 					bool bIsOkToReuse = ComponentTemplate->GetClass() == TemplateClass
 						&& ComponentTemplate->GetOuter() == SubobjectOuter
-						&& ComponentTemplate->GetFName() == TemplateName 
-						&& (ComponentTemplate->GetArchetype() == Archetype || !Archetype);
+						&& ComponentTemplate->GetFName() == TemplateName
+						//&& (TemplateArchetype == Archetype || !Archetype);
+						;
+					// END HAZE FIX
 
 					if (!bIsOkToReuse)
 					{
@@ -575,7 +582,9 @@ static const TCHAR* ImportProperties(
 				TMap<UObject*, UObject*> ReplacementMap;
 				if (Archetype)
 				{
-					checkSlow(ComponentTemplate->GetArchetype() == Archetype);
+					// HAZE FIX(LV): Remove check
+					//checkSlow(ComponentTemplate->GetArchetype() == Archetype);
+					// END HAZE FIX
 					ReplacementMap.Add(Archetype, ComponentTemplate);
 					InstanceGraph.AddNewInstance(ComponentTemplate);
 				}

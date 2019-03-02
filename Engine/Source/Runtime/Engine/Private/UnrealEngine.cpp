@@ -13646,6 +13646,10 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 			pRecord->OldInstance = OldInstance;
 			OldInstanceMap.Add(OldInstance->GetPathName(OldObject), SavedInstances.Num() - 1);
 			const uint32 AdditionalPortFlags = Params.bCopyDeprecatedProperties ? PPF_UseDeprecatedProperties : PPF_None;
+
+			// HAZE FIX(LV): We need to toggle off reinstancing mode while we write components,
+			// otherwise we will be diffing with the wrong archetype.
+			TGuardValue<bool> ToggleReinstancing(GIsReinstancing, false);
 			FObjectWriter SubObjWriter(OldInstance, pRecord->SavedProperties, true, true, Params.bDoDelta, AdditionalPortFlags);
 		}
 	}
@@ -13653,7 +13657,17 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 	// Gather references to old instances or objects that need to be replaced after we serialize in saved data
 	TMap<UObject*, UObject*> ReferenceReplacementMap;
 	ReferenceReplacementMap.Add(OldObject, NewObject);
-	ReferenceReplacementMap.Add(OldObject->GetArchetype(), NewObject->GetArchetype());
+
+	// HAZE FIX(LV): Prevent borked archetype reference replacement
+	{
+		auto* OldObjectArchetype = OldObject->GetArchetype();
+		auto* NewObjectArchetype = NewObject->GetArchetype();
+
+		if(OldObjectArchetype->HasAnyFlags(RF_ClassDefaultObject) == NewObjectArchetype->HasAnyFlags(RF_ClassDefaultObject))
+			ReferenceReplacementMap.Add(OldObject->GetArchetype(), NewObject->GetArchetype());
+	}
+	// END HAZE FIX
+
 	if (Params.bReplaceObjectClassReferences)
 	{
 		ReferenceReplacementMap.Add(OldObject->GetClass(), NewObject->GetClass());
@@ -13771,6 +13785,9 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 		}
 
 		NewActor->ResetOwnedComponents();
+// HAZE FIX(LV): Fix attachments not updating on reloads
+		NewActor->ResetInheritedComponentAttachment();
+// END HAZE FIX
 	}
 
 	bool bDumpProperties = CVarDumpCopyPropertiesForUnrelatedObjects.GetValueOnAnyThread() != 0;

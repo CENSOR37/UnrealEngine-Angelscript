@@ -568,6 +568,26 @@ UBlueprint* FKismetEditorUtilities::CreateBlueprint(UClass* ParentClass, UObject
 
 				DefaultNodesClass = DefaultNodesClass->GetSuperClass();
 			}
+
+// HAZE FIX(LV): Allow function meta tags to be default events
+			const FName NAME_AutoCreateBPNode("AutoCreateBPNode");
+			TArray<UFunction*> DefaultFunctions;
+			for (TFieldIterator<UFunction> FuncIter(NewBP->GeneratedClass); FuncIter; ++FuncIter)
+			{
+				UFunction* Func = *FuncIter;
+				if (Func->HasMetaData(NAME_AutoCreateBPNode))
+				{
+					DefaultFunctions.Add(Func);
+				}
+			}
+
+			for (int32 i = DefaultFunctions.Num() - 1; i >= 0; --i)
+			{
+				UFunction* Func = DefaultFunctions[i];
+				FKismetEditorUtilities::AddDefaultEventNode(NewBP, NewBP->UbergraphPages[0], Func->GetFName(),
+					Cast<UClass>(Func->GetOuter()), NodePositionY);
+			}
+// END HAZE FIX
 		}
 
 		// Give anyone who wants to do more advanced BP modification post-creation a chance to do so.
@@ -1225,7 +1245,9 @@ static UObject* ConformComponentsUtils::FindNativeArchetype(UActorComponent* Com
 	UObject* ArchetypeOwner = Archetype->GetOuter();
 	UClass* OwnerClass = ArchetypeOwner->GetClass();
 
-	const bool bOwnerIsNative = OwnerClass->HasAnyClassFlags(CLASS_Native);
+// HAZE FIX(LV): Angelscript classes
+	const bool bOwnerIsNative = OwnerClass->HasAnyClassFlags(CLASS_Native) || OwnerClass->bIsScriptClass;
+// END HAZE FIX
 	if (bOwnerIsNative)
 	{
 		return Archetype;
@@ -1286,7 +1308,8 @@ bool FKismetEditorUtilities::CanCreateBlueprintOfClass(const UClass* Class)
 	const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
 	const bool bIsValidClass = Class->GetBoolMetaDataHierarchical(FBlueprintMetadata::MD_IsBlueprintBase)
 		|| (Class == UObject::StaticClass())
-		|| (Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint) || Class == USceneComponent::StaticClass() || Class == UActorComponent::StaticClass())
+		// HAZE FIX(LV): Fix NotBlueprintable in script
+		|| ((Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !Class->bIsScriptClass) || Class == USceneComponent::StaticClass() || Class == UActorComponent::StaticClass())
 		|| bIsBPGC;  // BPs are always considered inheritable
 
 	return bCanCreateBlueprint && bIsValidClass;

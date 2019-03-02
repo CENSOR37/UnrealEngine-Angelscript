@@ -458,6 +458,14 @@ namespace
 				}
 				break;
 
+// HAZE FIX(LV): Add ScriptCallable Specifier
+				case EFunctionSpecifier::ScriptCallable:
+				{
+					MetaData.Add(TEXT("ScriptCallable"));
+				}
+				break;
+// END HAZE FIX
+
 				case EFunctionSpecifier::BlueprintGetter:
 				{
 					if (FuncInfo.FunctionFlags & FUNC_Event)
@@ -3348,6 +3356,20 @@ void FHeaderParser::GetVarType(
 				}
 				break;
 
+// HAZE FIX(LV): Script-only access specifiers
+				case EVariableSpecifier::ScriptReadOnly:
+				{
+					MetaDataFromNewStyle.Add(TEXT("ScriptReadOnly"));
+				}
+				break;
+
+				case EVariableSpecifier::ScriptReadWrite:
+				{
+					MetaDataFromNewStyle.Add(TEXT("ScriptReadWrite"));
+				}
+				break;
+// END HAZE FIX
+
 				case EVariableSpecifier::BlueprintGetter:
 				{
 					if (OwnerStruct->IsA<UScriptStruct>())
@@ -3813,6 +3835,11 @@ void FHeaderParser::GetVarType(
 		}
 
 		OriginalVarTypeFlags |= VarProperty.PropertyFlags & (CPF_ContainsInstancedReference | CPF_InstancedReference); // propagate these to the array, we will fix them later
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		OriginalVarTypeFlags |= VarProperty.PropertyFlags & (CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface);
+		if (VarProperty.PropertyClass != nullptr && VarProperty.PropertyClass->HasAnyClassFlags(CLASS_Const))
+			OriginalVarTypeFlags &= ~CPF_ConstParm;
+// END HAZE FIX
 		VarType.PropertyFlags = OriginalVarTypeFlags;
 		VarProperty.ArrayType = EArrayType::Dynamic;
 
@@ -3977,6 +4004,10 @@ void FHeaderParser::GetVarType(
 
 					// We record here that we encountered a const reference, because we need to remove that information from flags for code generation purposes.
 					VarProperty.RefQualifier = ERefQualifier::ConstRef;
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
 				}
 				else
 				{
@@ -3985,6 +4016,10 @@ void FHeaderParser::GetVarType(
 
 					// And we record here that we encountered a non-const reference here too.
 					VarProperty.RefQualifier = ERefQualifier::NonConstRef;
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					Flags |= CPF_ImplementationNonConstRef;
+// END HAZE FIX
 				}
 			}
 		}
@@ -4000,6 +4035,10 @@ void FHeaderParser::GetVarType(
 	else if (VarType.Matches(TEXT("TEnumAsByte")))
 	{
 		RequireSymbol(TEXT("<"), VarType.Identifier);
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		Flags |= CPF_ImplementationEnumAsByte;
+// END HAZE FIX
 
 		// Eat the forward declaration enum text if present
 		MatchIdentifier(TEXT("enum"));
@@ -4179,6 +4218,9 @@ void FHeaderParser::GetVarType(
 			{
 				TempClass = UInterface::StaticClass();
 				Flags |= CPF_UObjectWrapper;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+				Flags |= CPF_ImplementationFScriptInterface;
+// END HAZE FIX
 			}
 			else if (bIsSoftClassPtrTemplate)
 			{
@@ -4318,6 +4360,10 @@ void FHeaderParser::GetVarType(
 				// Imply const if it's a parameter that is a pointer to a const class
 				if (VariableCategory != EVariableCategory::Member && (TempClass != NULL) && (TempClass->HasAnyClassFlags(CLASS_Const)))
 				{
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					// Don't do this for arrays
+					if(VarProperty.ArrayType == EArrayType::None)
+// END HAZE FIX
 					Flags |= CPF_ConstParm;
 				}
 
@@ -4429,10 +4475,16 @@ void FHeaderParser::GetVarType(
 		if (Flags & CPF_ConstParm)
 		{
 			VarProperty.RefQualifier = ERefQualifier::ConstRef;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+			Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
 		}
 		else
 		{
 			VarProperty.RefQualifier = ERefQualifier::NonConstRef;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+			Flags |= CPF_ImplementationNonConstRef;
+// END HAZE FIX
 		}
 	}
 
@@ -4506,7 +4558,9 @@ void FHeaderParser::GetVarType(
 	}
 
 	// Make sure the overrides are allowed here.
-	if( VarProperty.PropertyFlags & Disallow )
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	if( VarProperty.PropertyFlags & Disallow & ~CPF_NeverDisallow )
+// END HAZE FIX
 	{
 		FError::Throwf(TEXT("Specified type modifiers not allowed here") );
 	}
@@ -6097,8 +6151,12 @@ void FHeaderParser::ParseParameterList(FClasses& AllClasses, UFunction* Function
 			}
 
 			// allow exec functions to be added to the metaData, this is so we can have default params for them.
-			const bool bStoreCppDefaultValueInMetaData = Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_Exec);
-				
+			// HAZE FIX(LV): Support for ScriptCallable
+			static const FName NAME_Func_ScriptCallable("ScriptCallable");
+			const bool bStoreCppDefaultValueInMetaData = Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_Exec)
+				|| MetaData->Contains(NAME_Func_ScriptCallable);
+			// END HAZE FIX
+
 			if((EndPos > -1) && bStoreCppDefaultValueInMetaData) 
 			{
 				FString DefaultArgText(EndPos - StartPos, Input + StartPos);
@@ -6742,6 +6800,21 @@ void FHeaderParser::CompileFunctionDeclaration(FClasses& AllClasses)
 
 		TopFunction->NumParms++;
 	}
+
+// HAZE FIX(LV): Flag for worldcontext arguments so we can send them nicely
+	FString* WorldContextArg = MetaData.Find(TEXT("WorldContext"));
+	if (WorldContextArg != nullptr)
+	{
+		for (TFieldIterator<UProperty> It(TopFunction); It; ++It)
+		{
+			UProperty* Param = *It;
+			if (Param->GetName() == *WorldContextArg)
+			{
+				Param->PropertyFlags |= CPF_WorldContext;
+			}
+		}
+	}
+// END HAZE FIX
 
 	// determine if there are any outputs for this function
 	bool bHasAnyOutputs = bHasReturnValue;

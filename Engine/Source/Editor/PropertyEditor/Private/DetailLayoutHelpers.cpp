@@ -155,7 +155,9 @@ namespace DetailLayoutHelpers
 							ensure(PropertyNodeMap.ParentProperty == CurObjectNode);
 						}
 
-						checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
+						// HAZE FIX(LV): This check is invalid, specifically if you have
+						// multiple structs of the same type expanded into different categories
+						//checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
 
 						PropertyNodeMap.Add(Property->GetFName(), ChildNodePtr);
 					}

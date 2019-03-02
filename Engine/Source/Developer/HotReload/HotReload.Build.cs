@@ -10,6 +10,10 @@ public class HotReload : ModuleRules
 				{
 					"Core",
 					"CoreUObject",
+// HAZE FIX(LV): runtime generated classes (angelscript)
+                    "Kismet",
+                    "BlueprintGraph",
+// END HAZE FIX
 				}
 			);
 

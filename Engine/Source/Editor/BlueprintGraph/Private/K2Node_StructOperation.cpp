@@ -125,3 +125,12 @@ bool UK2Node_StructOperation::IsActionFilteredOut(const FBlueprintActionFilter& 
 	}
 	return bIsFiltered;
 }
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+void UK2Node_StructOperation::ReconstructNode()
+{
+	StructType = StructType ? StructType->GetNewestVersion() : nullptr;
+
+	Super::ReconstructNode();
+}
+// END HAZE FIX

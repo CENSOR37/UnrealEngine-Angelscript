@@ -73,7 +73,9 @@ public:
 		return UnderlyingProp;
 	}
 
-private:
+// HAZE FIX(LV): runtime generated classes (angelscript)
+//private:
+// END HAZE FIX
 	virtual uint32 GetValueTypeHashInternal(const void* Src) const override;
 
 	friend struct UE4EnumProperty_Private::FEnumPropertyFriend;

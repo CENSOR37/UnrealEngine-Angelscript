@@ -116,7 +116,7 @@ class HOUDININIAGARA_API UHoudiniCSV : public UObject
 	*/
 	// Returns a Vector3 for a given point in the CSV file
 	UFUNCTION(BlueprintCallable, Category = "Houdini Attributes Data")
-	bool GetVectorValue( const int32& rowIndex, const int32& colIndex, FVector& value, const bool& DoSwap = true, const bool& DoScale = true ) const;
+	bool GetVectorValue( const int32& rowIndex, const int32& colIndex, FVector& value, bool DoSwap = true, bool DoScale = true ) const;
 	
 	// Returns a time value for a given point in the CSV file
 	UFUNCTION(BlueprintCallable, Category = "Houdini Attributes Data")
@@ -164,7 +164,7 @@ class HOUDININIAGARA_API UHoudiniCSV : public UObject
 	bool GetPointValueAtTime(const int32& PointID, const int32& ColumnIndex, const float& desiredTime, float& Value) const;
 	// Returns the Vector Value for a given point at a given time value (linearly interpolated)
 	UFUNCTION(BlueprintCallable, Category = "Houdini Attributes Data")
-	bool GetPointVectorValueAtTime(const int32& PointID, const int32& ColumnIndex, const float& desiredTime, FVector& Vector, const bool& DoSwap, const bool& DoScale) const;
+	bool GetPointVectorValueAtTime(const int32& PointID, const int32& ColumnIndex, const float& desiredTime, FVector& Vector, bool DoSwap, bool DoScale) const;
 	// Returns the Position Value for a given point at a given time value (linearly interpolated)
 	UFUNCTION(BlueprintCallable, Category = "Houdini Attributes Data")
 	bool GetPointPositionAtTime(const int32& PointID, const float& desiredTime, FVector& Vector) const;

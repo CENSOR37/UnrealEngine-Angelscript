@@ -101,6 +101,10 @@ namespace LoadPackageStats
 /** CoreUObject delegates */
 FCoreUObjectDelegates::FRegisterHotReloadAddedClassesDelegate FCoreUObjectDelegates::RegisterHotReloadAddedClassesDelegate;
 FCoreUObjectDelegates::FRegisterClassForHotReloadReinstancingDelegate FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate;
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+FCoreUObjectDelegates::FRegisterStructForHotReloadReinstancingDelegate FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate;
+FCoreUObjectDelegates::FRegisterDelegateForHotReloadReinstancingDelegate FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate;
+// END HAZE FIX
 FCoreUObjectDelegates::FReinstanceHotReloadedClassesDelegate FCoreUObjectDelegates::ReinstanceHotReloadedClassesDelegate;
 FCoreUObjectDelegates::FIsPackageOKToSaveDelegate FCoreUObjectDelegates::IsPackageOKToSaveDelegate;
 FCoreUObjectDelegates::FOnPackageReloaded FCoreUObjectDelegates::OnPackageReloaded;
@@ -2257,7 +2261,9 @@ bool StaticAllocateObjectErrorTests( UClass* InClass, UObject* InOuter, FName In
 	}
 
 	// for abstract classes that are being loaded NOT in the editor we want to error.  If they are in the editor we do not want to have an error
-	if ( InClass->HasAnyClassFlags(CLASS_Abstract) && (InFlags&RF_ClassDefaultObject) == 0 )
+// HAZE FIX(LV): Allow abstract instation on non-defaulted objects
+	if ( InClass->HasAnyClassFlags(CLASS_Abstract) && (InFlags&(RF_ClassDefaultObject | RF_CreateNoDefaults)) == 0 )
+// END HAZE FIX
 	{
 		if ( GIsEditor )
 		{
@@ -2581,6 +2587,18 @@ UObject::UObject(const FObjectInitializer& ObjectInitializer)
 	UE_CLOG(ObjectInitializer.Obj != nullptr && ObjectInitializer.Obj != this, LogUObjectGlobals, Fatal, TEXT("UObject(const FObjectInitializer&) constructor called but it's not the object that's currently being constructed with NewObject. Maybe you are trying to construct it on the stack, which is not supported."));
 	const_cast<FObjectInitializer&>(ObjectInitializer).Obj = this;
 	const_cast<FObjectInitializer&>(ObjectInitializer).FinalizeSubobjectClassInitialization();
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	// TODO: This can probably be done more efficiently somehow
+	auto* Parent = GetClass();
+	while (Parent != nullptr)
+	{
+		if (Parent->bIsScriptClass)
+			Parent->RuntimeConstructObject(this);
+		Parent = Parent->GetSuperClass();
+	}
+// END HAZE FIX
+
 }
 
 
@@ -3008,7 +3026,9 @@ void FObjectInitializer::InitProperties(UObject* Obj, UClass* DefaultsClass, UOb
 	UClass* Class = Obj->GetClass();
 
 	// bool to indicate that we need to initialize any non-native properties (native ones were done when the native constructor was called by the code that created and passed in a FObjectInitializer object)
-	bool bNeedInitialize = !Class->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic);
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	bool bNeedInitialize = !(Class->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || Class->bIsScriptClass);
+// END HAZE FIX
 
 	// bool to indicate that we can use the faster PostConstructLink chain for initialization.
 	bool bCanUsePostConstructLink = !bCopyTransientsFromClassDefaults && DefaultsClass == Class;
@@ -3051,6 +3071,21 @@ void FObjectInitializer::InitProperties(UObject* Obj, UClass* DefaultsClass, UOb
 		// As with native classes, we must iterate through all properties (slow path) if default data is pointing at something other than the CDO.
 		bCanUsePostConstructLink &= (DefaultData == Class->GetDefaultObject(false));
 
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+		bool bIsScriptCDO = Class->bIsScriptClass && Obj->HasAllFlags(RF_ClassDefaultObject);
+		if (bIsScriptCDO)
+			bCanUsePostConstructLink = true;
+
+		// If we're copying from a script class' default object, we don't need to copy every property,
+		// the script class' constructor will set it up to be the same
+		bool bSkipInitCustom = false;
+		if (DefaultData == DefaultsClass->GetDefaultObject(false) && DefaultsClass->bIsScriptClass)
+		{
+			bSkipInitCustom = !bCanUsePostConstructLink;
+			bCanUsePostConstructLink = true;
+		}
+// END HAZE FIX
+
 		UObject* ClassDefaults = bCopyTransientsFromClassDefaults ? DefaultsClass->GetDefaultObject() : NULL;	
 		check(!GEventDrivenLoaderEnabled || !bCopyTransientsFromClassDefaults || !DefaultsClass->GetDefaultObject()->HasAnyFlags(RF_NeedLoad));
 
@@ -3078,7 +3113,9 @@ void FObjectInitializer::InitProperties(UObject* Obj, UClass* DefaultsClass, UOb
 		}
 
 		// This step is only necessary if we're not iterating the full property chain.
-		if (bCanUsePostConstructLink)
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+		if (bCanUsePostConstructLink && !bSkipInitCustom)
+// END HAZE FIX
 		{
 			// Initialize remaining property values from defaults using an explicit custom post-construction property list returned by the class object.
 			Class->InitPropertiesFromCustomList((uint8*)Obj, (uint8*)DefaultData);
@@ -3138,7 +3175,9 @@ UObject* StaticConstructObject_Internal
 
 	// Subobjects are always created in the constructor, no need to re-create them unless their archetype != CDO or they're blueprint generated.
 	// If the existing subobject is to be re-used it can't have BeginDestroy called on it so we need to pass this information to StaticAllocateObject.	
-	const bool bIsNativeClass = InClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic);
+	// HAZE FIX(LV): Script objects can be subobjects
+	const bool bIsNativeClass = InClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || InClass->bIsScriptClass;
+	// END HAZE FIX
 	const bool bIsNativeFromCDO = bIsNativeClass &&
 		(
 			!InTemplate || 
@@ -3744,7 +3783,9 @@ UObject* FObjectInitializer::CreateDefaultSubobject(UObject* Outer, FName Subobj
 			// It is not safe to mark this component as properly transient, that results in it being nulled incorrectly
 
 			OuterArchetypeClass = Outer->GetArchetype()->GetClass();
-			bOwnerArchetypeIsNotNative = !OuterArchetypeClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic);
+// HAZE FIX(LV): Angelscript classes
+			bOwnerArchetypeIsNotNative = !(OuterArchetypeClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || OuterArchetypeClass->bIsScriptClass);
+// END HAZE FIX
 
 			const bool bOwnerTemplateIsNotCDO = ObjectArchetype != nullptr && ObjectArchetype != Outer->GetClass()->GetDefaultObject(false) && !Outer->HasAnyFlags(RF_ClassDefaultObject);
 #if !UE_BUILD_SHIPPING

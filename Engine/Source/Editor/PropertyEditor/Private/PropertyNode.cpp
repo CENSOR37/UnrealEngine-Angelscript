@@ -206,6 +206,10 @@ void FPropertyNode::InitNode( const FPropertyNodeInitParams& InitParams )
 
 	SetNodeFlags( EPropertyNodeFlags::RequiresValidation, bRequiresValidation );
 
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	SetNodeFlags( EPropertyNodeFlags::NoCacheAddress, MyProperty && MyProperty->HasAnyPropertyFlags(CPF_RuntimeGenerated) );
+// END HAZE FIX
+
 	if ( InitParams.bAllowChildren )
 	{
 		RebuildChildren();
@@ -844,7 +848,9 @@ bool FPropertyNode::GetReadAddress(bool InRequiresSingleSelection,
 {
 
 	// @todo PropertyEditor Nodes which require validation cannot be cached
-	if( CachedReadAddresses.Num() && !CachedReadAddresses.bRequiresCache && !HasNodeFlags(EPropertyNodeFlags::RequiresValidation) )
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if( CachedReadAddresses.Num() && !CachedReadAddresses.bRequiresCache && !HasNodeFlags(EPropertyNodeFlags::RequiresValidation | EPropertyNodeFlags::NoCacheAddress) )
+// END HAZE FIX
 	{
 		OutAddresses.ReadAddressListData = &CachedReadAddresses;
 		return CachedReadAddresses.bAllValuesTheSame;
@@ -872,7 +878,9 @@ bool FPropertyNode::GetReadAddress(bool InRequiresSingleSelection,
 bool FPropertyNode::GetReadAddress( FReadAddressList& OutAddresses )
 {
 	// @todo PropertyEditor Nodes which require validation cannot be cached
-	if( CachedReadAddresses.Num() && !HasNodeFlags(EPropertyNodeFlags::RequiresValidation) )
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if( CachedReadAddresses.Num() && !HasNodeFlags(EPropertyNodeFlags::RequiresValidation | EPropertyNodeFlags::NoCacheAddress) )
+// END HAZE FIX
 	{
 		OutAddresses.ReadAddressListData = &CachedReadAddresses;
 		return true;
@@ -1112,6 +1120,10 @@ public:
 	 * @return The address of the owning object's archetype
 	 */
 	FPropertyValueRoot GetPropertyValueRoot() const { return PropertyValueRoot; }
+
+	// Haze fix
+	FPropertyValueRoot GetPropertyDefaultValueRoot() const { return PropertyDefaultValueRoot; }
+	// End Haze fix
 private:
 		/**
 	 * Determines whether the property bound to this struct exists in the owning object's archetype.
@@ -1588,7 +1600,8 @@ bool FPropertyNode::GetDiffersFromDefaultForObject( FPropertyItemValueDataTracke
 				}
 			}
 
-			if ( ValueTracker.GetPropertyValueAddress() == NULL || ValueTracker.GetPropertyDefaultAddress() == NULL )
+			// Haze fix - extra safety checking
+			if (ValueTracker.GetPropertyValueAddress() == NULL || ValueTracker.GetPropertyDefaultAddress() == NULL || !ValueTracker.GetPropertyDefaultValueRoot().OwnerObject->IsValidLowLevel())
 			{
 				// if either are NULL, we had a dynamic array somewhere in our parent chain and the array doesn't
 				// have enough elements in either the default or the object

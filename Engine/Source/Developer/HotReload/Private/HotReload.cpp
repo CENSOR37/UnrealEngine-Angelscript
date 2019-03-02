@@ -36,6 +36,14 @@
 #if WITH_ENGINE
 #include "Engine/Engine.h"
 #include "Kismet2/KismetReinstanceUtilities.h"
+// HAZE FIX(LV): runtime generated classes (angelscript)
+#if WITH_EDITOR
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "BlueprintCompilationManager.h"
+#include "K2Node.h"
+#include "K2Node_Event.h"
+#endif
+// END HAZE FIX
 #include "HotReloadClassReinstancer.h"
 #include "EngineAnalytics.h"
 #endif
@@ -201,6 +209,10 @@ private:
 
 #if WITH_ENGINE
 	void RegisterForReinstancing(UClass* OldClass, UClass* NewClass);
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	void RegisterStructForReinstancing(UScriptStruct* OldStruct, UScriptStruct* NewStruct);
+	void RegisterDelegateForReinstancing(UDelegateFunction* OldStruct, UDelegateFunction* NewStruct);
+// END HAZE FIX
 	void ReinstanceClasses();
 
 	/**
@@ -517,6 +529,10 @@ void FHotReloadModule::StartupModule()
 #if WITH_ENGINE
 	// Register re-instancing delegate (Core)
 	FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterForReinstancing);
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterDelegateForReinstancing);
+	FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterStructForReinstancing);
+// END HAZE FIX
 	FCoreUObjectDelegates::ReinstanceHotReloadedClassesDelegate.AddRaw(this, &FHotReloadModule::ReinstanceClasses);
 #endif
 
@@ -1198,6 +1214,18 @@ namespace {
 		static TArray<TPair<UClass*, UClass*> > Data;
 		return Data;
 	}
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	static TArray<TPair<UScriptStruct*, UScriptStruct*> >& GetStructsToReinstance()
+	{
+		static TArray<TPair<UScriptStruct*, UScriptStruct*> > Data;
+		return Data;
+	}
+	static TArray<TPair<UDelegateFunction*, UDelegateFunction*> >& GetDelegatesToReinstance()
+	{
+		static TArray<TPair<UDelegateFunction*, UDelegateFunction*> > Data;
+		return Data;
+	}
+// END HAZE FIX
 }
 
 void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClass)
@@ -1210,6 +1238,30 @@ void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClas
 	TArray<TPair<UClass*, UClass*> >& ClassesToReinstance = GetClassesToReinstance();
 	ClassesToReinstance.Add(MoveTemp(Pair));
 }
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+void FHotReloadModule::RegisterStructForReinstancing(UScriptStruct* OldStruct, UScriptStruct* NewStruct)
+{
+	TPair<UScriptStruct*, UScriptStruct*> Pair;
+	
+	Pair.Key = OldStruct;
+	Pair.Value = NewStruct;
+
+	TArray<TPair<UScriptStruct*, UScriptStruct*> >& StructsToReinstance = GetStructsToReinstance();
+	StructsToReinstance.Add(MoveTemp(Pair));
+}
+
+void FHotReloadModule::RegisterDelegateForReinstancing(UDelegateFunction* OldDelegate, UDelegateFunction* NewDelegate)
+{
+	TPair<UDelegateFunction*, UDelegateFunction*> Pair;
+	
+	Pair.Key = OldDelegate;
+	Pair.Value = NewDelegate;
+
+	TArray<TPair<UDelegateFunction*, UDelegateFunction*> >& DelegatesToReinstance = GetDelegatesToReinstance();
+	DelegatesToReinstance.Add(MoveTemp(Pair));
+}
+// END HAZE FIX
 
 void FHotReloadModule::ReinstanceClasses()
 {
@@ -1238,6 +1290,147 @@ void FHotReloadModule::ReinstanceClasses()
 		}
 	}
 
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	TArray<TPair<UScriptStruct*, UScriptStruct*> >& StructsToReinstance = GetStructsToReinstance();
+
+	TMap<UScriptStruct*, UScriptStruct*> OldToNewStructsMap;
+	for (const TPair<UScriptStruct*, UScriptStruct*>& Pair : StructsToReinstance)
+	{
+		if (Pair.Value != nullptr)
+		{
+			OldToNewStructsMap.Add(Pair.Key, Pair.Value);
+		}
+	}
+
+	StructsToReinstance.Empty();
+
+	TArray<TPair<UDelegateFunction*, UDelegateFunction*> >& DelegatesToReinstance = GetDelegatesToReinstance();
+
+	TMap<UDelegateFunction*, UDelegateFunction*> OldToNewDelegatesMap;
+	TSet<UDelegateFunction*> NewDelegates;
+	for (const TPair<UDelegateFunction*, UDelegateFunction*>& Pair : DelegatesToReinstance)
+	{
+		if (Pair.Value != nullptr)
+		{
+			OldToNewDelegatesMap.Add(Pair.Key, Pair.Value);
+			NewDelegates.Add(Pair.Value);
+		}
+	}
+
+	DelegatesToReinstance.Empty();
+
+	if (OldToNewStructsMap.Num() != 0 || OldToNewDelegatesMap.Num() != 0)
+	{
+		TSet<UBlueprint*> StructurallyModifiedBPs;
+		TArray<UK2Node*> AllNodes;
+
+		auto ReplacePinType = [&](FEdGraphPinType& PinType) -> bool
+		{
+			if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
+				return false;
+
+			UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
+			if (Struct == nullptr)
+				return false;
+
+			UScriptStruct** NewStruct = OldToNewStructsMap.Find(Struct);
+			if (NewStruct == nullptr)
+				return false;
+
+			PinType.PinSubCategoryObject = *NewStruct;
+			return true;
+		};
+
+		for (TObjectIterator<UBlueprint> BlueprintIt; BlueprintIt; ++BlueprintIt)
+		{
+			UBlueprint* BP = *BlueprintIt;
+
+			AllNodes.Reset();
+			FBlueprintEditorUtils::GetAllNodesOfClass(BP, AllNodes);
+
+			bool bHasDependency = false;
+			for (UK2Node* Node : AllNodes)
+			{
+				TArray<UStruct*> Dependencies;
+				if (Node->HasExternalDependencies(&Dependencies))
+				{
+					for (UStruct* Struct : Dependencies)
+					{
+						if (OldToNewClassesMap.Contains((UClass*)Struct))
+							bHasDependency = true;
+						if (OldToNewStructsMap.Contains((UScriptStruct*)Struct))
+							bHasDependency = true;
+
+						if (bHasDependency)
+							break;
+					}
+				}
+
+				for (auto* Pin : Node->Pins)
+				{
+					bHasDependency |= ReplacePinType(Pin->PinType);
+				}
+
+				if (auto* EditableBase = Cast<UK2Node_EditablePinBase>(Node))
+				{
+					for (auto Desc : EditableBase->UserDefinedPins)
+					{
+						bHasDependency |= ReplacePinType(Desc->PinType);
+					}
+				}
+
+				if (auto* Event = Cast<UK2Node_Event>(Node))
+				{
+					if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
+					{
+						if (NewDelegates.Contains(Function) || OldToNewDelegatesMap.Contains(Function))
+						{
+							bHasDependency = true;
+						}
+					}
+				}
+			}
+
+			for (auto& Variable : BP->NewVariables)
+			{
+				bHasDependency |= ReplacePinType(Variable.VarType);
+			}
+
+			if (bHasDependency)
+				HotReloadBPSetToRecompile.Add(BP);
+		}
+
+		//bool bAddedNew = true;
+		//while (bAddedNew)
+		//{
+		//	bAddedNew = false;
+		//	for (UStructProperty* StructProperty : TObjectRange<UStructProperty>(RF_ClassDefaultObject, /** bIncludeDerivedClasses */ true, /** InternalExcludeFlags */ EInternalObjectFlags::PendingKill))
+		//	{
+		//		UScriptStruct** NewStructPtr = OldToNewStructsMap.Find(StructProperty->Struct);
+		//		if (StructProperty && NewStructPtr != nullptr)
+		//		{
+		//			UScriptStruct* NewStruct = *NewStructPtr;
+		//			if (UBlueprintGeneratedClass* OwnerClass = Cast<UBlueprintGeneratedClass>(StructProperty->GetOwnerClass()))
+		//			{
+		//				if (UBlueprint* FoundBlueprint = Cast<UBlueprint>(OwnerClass->ClassGeneratedBy))
+		//				{
+		//					if (OwnerClass == FoundBlueprint->GeneratedClass
+		//						&& !OwnerClass->HasAnyClassFlags(CLASS_NewerVersionExists))
+		//					{
+		//						HotReloadBPSetToRecompile.Add(FoundBlueprint);
+		//						StructurallyModifiedBPs.Add(FoundBlueprint);
+		//						StructProperty->Struct = NewStruct;
+		//					}
+		//				}
+		//			}
+		//		}
+		//	}
+		//}
+
+		//for (UBlueprint* BP : StructurallyModifiedBPs)
+		//	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+	}
+
 	for (const TPair<UClass*, UClass*>& Pair : ClassesToReinstance)
 	{
 		// Don't allow reinstancing of UEngine classes
@@ -1248,6 +1441,106 @@ void FHotReloadModule::ReinstanceClasses()
 	}
 
 	ClassesToReinstance.Empty();
+// END HAZE FIX
+
+// HAZE FIX(LV): runtime generated classes (angelscript)
+#if WITH_EDITOR
+	TSet<UClass*> NewlyCreatedClasses;
+	for (auto& Elem : OldToNewClassesMap)
+		NewlyCreatedClasses.Add(Elem.Value);
+	TSet<UScriptStruct*> NewlyCreatedStructs;
+	for (auto& Elem : OldToNewStructsMap)
+		NewlyCreatedStructs.Add(Elem.Value);
+
+	auto RefreshRelevantNodesInBP = [&](UBlueprint* BP)
+	{
+		TArray<UK2Node*> AllNodes;
+		FBlueprintEditorUtils::GetAllNodesOfClass(BP, AllNodes);
+
+		auto CheckRefresh = [&](FEdGraphPinType& PinType) -> bool
+		{
+			if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
+				return false;
+
+			UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
+			return NewlyCreatedStructs.Contains(Struct);
+		};
+
+		for (UK2Node* Node : AllNodes)
+		{
+			TArray<UStruct*> Dependencies;
+			bool bShouldRefresh = false;
+
+			if (Node->HasExternalDependencies(&Dependencies))
+			{
+				for (UStruct* Struct : Dependencies)
+				{
+					if (NewlyCreatedClasses.Contains((UClass*)Struct))
+					{
+						bShouldRefresh = true;
+						break;
+					}
+					if (NewlyCreatedStructs.Contains((UScriptStruct*)Struct))
+					{
+						bShouldRefresh = true;
+						break;
+					}
+				}
+			}
+
+			if (NewlyCreatedStructs.Num() != 0 && !bShouldRefresh)
+			{
+				for (auto* Pin : Node->Pins)
+				{
+					bShouldRefresh |= CheckRefresh(Pin->PinType);
+				}
+			}
+
+			if (auto* EditableBase = Cast<UK2Node_EditablePinBase>(Node))
+			{
+				for (auto Desc : EditableBase->UserDefinedPins)
+				{
+					bShouldRefresh |= CheckRefresh(Desc->PinType);
+				}
+			}
+
+			if (auto* Event = Cast<UK2Node_Event>(Node))
+			{
+				if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
+				{
+					if (NewDelegates.Contains(Function) || OldToNewDelegatesMap.Contains(Function))
+					{
+						bShouldRefresh = true;
+					}
+				}
+			}
+
+			if (bShouldRefresh)
+			{
+				const UEdGraphSchema* Schema = Node->GetGraph()->GetSchema();
+				Schema->ReconstructNode(*Node, true);
+			}
+		}
+	};
+
+	// Trigger a compile of all blueprints that we detected dependencies to our class in
+	for (UBlueprint* BP : HotReloadBPSetToRecompile)
+	{
+		RefreshRelevantNodesInBP(BP);
+		FBlueprintCompilationManager::QueueForCompilation(BP);
+	}
+	for (UBlueprint* BP : HotReloadBPSetToRecompileBytecodeOnly)
+	{
+		RefreshRelevantNodesInBP(BP);
+		FBlueprintCompilationManager::QueueForCompilation(BP);
+	}
+
+	HotReloadBPSetToRecompile.Empty();
+	HotReloadBPSetToRecompileBytecodeOnly.Empty();
+
+	FBlueprintCompilationManager::FlushCompilationQueueAndReinstance();
+#endif
+// END HAZE FIX
 }
 
 void FHotReloadModule::ReinstanceClass(UClass* OldClass, UClass* NewClass, const TMap<UClass*, UClass*>& OldToNewClassesMap)

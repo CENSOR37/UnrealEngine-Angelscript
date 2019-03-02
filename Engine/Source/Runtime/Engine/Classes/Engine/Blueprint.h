@@ -674,6 +674,10 @@ public:
 	bool bCachedDependenciesUpToDate;
 	TSet<TWeakObjectPtr<UBlueprint>> CachedDependencies;
 
+// HAZE FIX(LV): runtime generated classes (angelscript)
+	TSet<TWeakObjectPtr<UClass>> CachedRuntimeClassDependencies;
+// END HAZE FIX
+
 	// User Defined Structures, the blueprint depends on
 	TSet<TWeakObjectPtr<UStruct>> CachedUDSDependencies;
 

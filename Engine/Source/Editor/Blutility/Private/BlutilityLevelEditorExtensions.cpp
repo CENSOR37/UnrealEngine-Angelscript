@@ -15,6 +15,12 @@
 #include "BlutilityMenuExtensions.h"
 #include "GameFramework/Actor.h"
 
+#include "UObject/UObjectIterator.h" // HAZE FIX(LV)
+
+// HAZE FIX(LV): Check non-blueprint action utility classes
+#include "Engine/BlueprintGeneratedClass.h"
+// END HAZE FIX
+
 #define LOCTEXT_NAMESPACE "BlutilityLevelEditorExtensions"
 
 FDelegateHandle LevelViewportExtenderHandle;
@@ -59,6 +65,32 @@ public:
 					}
 				}
 			}
+
+			// HAZE FIX(LV): Check non-blueprint action utility classes
+			for (UClass* Class : TObjectRange<UClass>())
+			{
+				if (!Class->IsChildOf(UActorActionUtility::StaticClass()))
+					continue;
+				if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists))
+					continue;
+				auto* DefaultObject = Class->GetDefaultObject<UActorActionUtility>();
+				auto* SupportedClass = DefaultObject->GetSupportedClass();
+
+				auto* BPClass = Cast<UBlueprintGeneratedClass>(Class);
+				if (BPClass != nullptr)
+				{
+					UBlueprint* BP = Cast<UBlueprint>(BPClass->ClassGeneratedBy);
+					if (BP == nullptr || BP->GeneratedClass != Class)
+						continue;
+				}
+
+				for (AActor* Actor : SelectedActors)
+				{
+					if (SupportedClass == nullptr || Actor->GetClass()->IsChildOf(SupportedClass))
+						SupportedUtils.AddUnique(DefaultObject);
+				}
+			}
+			// END HAZE FIX
 		}
 
 		if (SupportedUtils.Num() > 0)

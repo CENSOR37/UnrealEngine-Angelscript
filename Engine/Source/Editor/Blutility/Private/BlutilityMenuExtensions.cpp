@@ -204,8 +204,11 @@ void FBlutilityMenuExtensions::CreateBlutilityActionsMenu(FMenuBuilder& MenuBuil
 		UFunction* Function;
 		UGlobalEditorUtilityBase* Util;
 	};
-	TArray<FFunctionAndUtil> FunctionsToList;
+
+	// HAZE FIX(LV): Scripted action categories
 	TSet<UClass*> ProcessedClasses;
+
+	TMap<FString, TArray<FFunctionAndUtil>> FunctionsByCategory;
 
 	// Find the exposed functions available in each class, making sure to not list shared functions from a parent class more than once
 	for(UGlobalEditorUtilityBase* Util : Utils)
@@ -228,108 +231,116 @@ void FBlutilityMenuExtensions::CreateBlutilityActionsMenu(FMenuBuilder& MenuBuil
 			{
 				if (Func->HasMetaData(NAME_CallInEditor) && Func->GetReturnProperty() == nullptr)
 				{
-					FunctionsToList.AddUnique(FFunctionAndUtil(Func, Util));
+					FString Category = Func->GetMetaData(TEXT("Category"));
+					FunctionsByCategory.FindOrAdd(Category).AddUnique(FFunctionAndUtil(Func, Util));
 				}
 			}
 		}
 	}
 
 	// Sort the functions by name
-	FunctionsToList.Sort([](const FFunctionAndUtil& A, const FFunctionAndUtil& B) { return A.Function->GetName() < B.Function->GetName(); });
-
-	// Add a menu item for each function
-	if (FunctionsToList.Num() > 0)
+	for (auto& FunctionCategory : FunctionsByCategory)
 	{
-		MenuBuilder.AddSubMenu(
-			LOCTEXT("ScriptedActorActions", "Scripted Actions"), 
-			LOCTEXT("ScriptedActorActionsTooltip", "Scripted actions available for the selected actors"),
-			FNewMenuDelegate::CreateLambda([FunctionsToList](FMenuBuilder& InMenuBuilder)
+		auto& FunctionsToList = FunctionCategory.Value;
+		FunctionsToList.Sort([](const FFunctionAndUtil& A, const FFunctionAndUtil& B) { return A.Function->GetName() < B.Function->GetName(); });
+
+		// Add a menu item for each function
+		if (FunctionsToList.Num() > 0)
+		{
+			MenuBuilder.AddSubMenu(
+				FunctionCategory.Key.Len() == 0
+					? LOCTEXT("ScriptedActorActions", "Scripted Actions")
+					: FText::FromString(FunctionCategory.Key)
+				, LOCTEXT("ScriptedActorActionsTooltip", "Scripted actions available for the selected actors"),
+				FNewMenuDelegate::CreateLambda([FunctionsToList](FMenuBuilder& InMenuBuilder)
 			{
 				for (const FFunctionAndUtil& FunctionAndUtil : FunctionsToList)
 				{
 					const FText TooltipText = FText::Format(LOCTEXT("AssetUtilTooltipFormat", "{0}\n(Shift-click to edit script)"), FunctionAndUtil.Function->GetToolTipText());
 
 					InMenuBuilder.AddMenuEntry(
-						FunctionAndUtil.Function->GetDisplayNameText(), 
+						FunctionAndUtil.Function->GetDisplayNameText(),
 						TooltipText,
 						FSlateIcon("EditorStyle", "GraphEditor.Event_16x"),
-						FExecuteAction::CreateLambda([FunctionAndUtil] 
+						FExecuteAction::CreateLambda([FunctionAndUtil]
+					{
+						if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
 						{
-							if(FSlateApplication::Get().GetModifierKeys().IsShiftDown())
+							// Edit the script if we have shift held down
+							if (UBlueprint* Blueprint = Cast<UBlueprint>(FunctionAndUtil.Util->GetClass()->ClassGeneratedBy))
 							{
-								// Edit the script if we have shift held down
-								if(UBlueprint* Blueprint = Cast<UBlueprint>(FunctionAndUtil.Util->GetClass()->ClassGeneratedBy))
+								if (IAssetEditorInstance* AssetEditor = FAssetEditorManager::Get().FindEditorForAsset(Blueprint, true))
 								{
-									if(IAssetEditorInstance* AssetEditor = FAssetEditorManager::Get().FindEditorForAsset(Blueprint, true))
+									check(AssetEditor->GetEditorName() == TEXT("BlueprintEditor"));
+									IBlueprintEditor* BlueprintEditor = static_cast<IBlueprintEditor*>(AssetEditor);
+									BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
+								}
+								else
+								{
+									FBlueprintEditorModule& BlueprintEditorModule = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
+									TSharedRef<IBlueprintEditor> BlueprintEditor = BlueprintEditorModule.CreateBlueprintEditor(EToolkitMode::Standalone, TSharedPtr<IToolkitHost>(), Blueprint, false);
+									BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
+								}
+							}
+						}
+						else
+						{
+							// We dont run this on the CDO, as bad things could occur!
+							UObject* TempObject = NewObject<UObject>(GetTransientPackage(), FunctionAndUtil.Util->GetClass());
+							TempObject->AddToRoot(); // Some Blutility actions might run GC so the TempObject needs to be rooted to avoid getting destroyed
+
+							if (FunctionAndUtil.Function->NumParms > 0)
+							{
+								// Create a parameter struct and fill in defaults
+								TSharedRef<FStructOnScope> FuncParams = MakeShared<FStructOnScope>(FunctionAndUtil.Function);
+								for (TFieldIterator<UProperty> It(FunctionAndUtil.Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+								{
+									FString Defaults;
+									if (UEdGraphSchema_K2::FindFunctionParameterDefaultValue(FunctionAndUtil.Function, *It, Defaults))
 									{
-										check(AssetEditor->GetEditorName() == TEXT("BlueprintEditor"));
-										IBlueprintEditor* BlueprintEditor = static_cast<IBlueprintEditor*>(AssetEditor);
-										BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
+										It->ImportText(*Defaults, It->ContainerPtrToValuePtr<uint8>(FuncParams->GetStructMemory()), PPF_None, nullptr);
 									}
-									else
-									{
-										FBlueprintEditorModule& BlueprintEditorModule = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
-										TSharedRef<IBlueprintEditor> BlueprintEditor = BlueprintEditorModule.CreateBlueprintEditor(EToolkitMode::Standalone, TSharedPtr<IToolkitHost>(), Blueprint, false);
-										BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
-									}
+								}
+
+								// pop up a dialog to input params to the function
+								TSharedRef<SWindow> Window = SNew(SWindow)
+									.Title(FunctionAndUtil.Function->GetDisplayNameText())
+									.ClientSize(FVector2D(400, 200))
+									.SupportsMinimize(false)
+									.SupportsMaximize(false);
+
+								TSharedPtr<SFunctionParamDialog> Dialog;
+								Window->SetContent(
+									SAssignNew(Dialog, SFunctionParamDialog, Window, FuncParams)
+									.OkButtonText(LOCTEXT("OKButton", "OK"))
+									.OkButtonTooltipText(FunctionAndUtil.Function->GetToolTipText()));
+
+								GEditor->EditorAddModalWindow(Window);
+
+								if (Dialog->bOKPressed)
+								{
+									FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action"));
+									FEditorScriptExecutionGuard ScriptGuard;
+									TempObject->ProcessEvent(FunctionAndUtil.Function, FuncParams->GetStructMemory());
 								}
 							}
 							else
 							{
-								// We dont run this on the CDO, as bad things could occur!
-								UObject* TempObject = NewObject<UObject>(GetTransientPackage(), FunctionAndUtil.Util->GetClass());
-								TempObject->AddToRoot(); // Some Blutility actions might run GC so the TempObject needs to be rooted to avoid getting destroyed
-
-								if(FunctionAndUtil.Function->NumParms > 0)
-								{
-									// Create a parameter struct and fill in defaults
-									TSharedRef<FStructOnScope> FuncParams = MakeShared<FStructOnScope>(FunctionAndUtil.Function);
-									for (TFieldIterator<UProperty> It(FunctionAndUtil.Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
-									{
-										FString Defaults;
-										if(UEdGraphSchema_K2::FindFunctionParameterDefaultValue(FunctionAndUtil.Function, *It, Defaults))
-										{
-											It->ImportText(*Defaults, It->ContainerPtrToValuePtr<uint8>(FuncParams->GetStructMemory()), PPF_None, nullptr);
-										}
-									}
-
-									// pop up a dialog to input params to the function
-									TSharedRef<SWindow> Window = SNew(SWindow)
-										.Title(FunctionAndUtil.Function->GetDisplayNameText())
-										.ClientSize(FVector2D(400, 200))
-										.SupportsMinimize(false)
-										.SupportsMaximize(false);
-
-									TSharedPtr<SFunctionParamDialog> Dialog;
-									Window->SetContent(
-										SAssignNew(Dialog, SFunctionParamDialog, Window, FuncParams)
-										.OkButtonText(LOCTEXT("OKButton", "OK"))
-										.OkButtonTooltipText(FunctionAndUtil.Function->GetToolTipText()));
-
-									GEditor->EditorAddModalWindow(Window);
-
-									if(Dialog->bOKPressed)
-									{
-										FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action") );
-										FEditorScriptExecutionGuard ScriptGuard;
-										TempObject->ProcessEvent(FunctionAndUtil.Function, FuncParams->GetStructMemory());
-									}
-								}
-								else
-								{
-									FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action") );
-									FEditorScriptExecutionGuard ScriptGuard;
-									TempObject->ProcessEvent(FunctionAndUtil.Function, nullptr);
-								}
-
-								TempObject->RemoveFromRoot();
+								FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action"));
+								FEditorScriptExecutionGuard ScriptGuard;
+								TempObject->ProcessEvent(FunctionAndUtil.Function, nullptr);
 							}
-						}));
+
+							TempObject->RemoveFromRoot();
+						}
+					}));
 				}
 			}),
-			false,
-			FSlateIcon("EditorStyle", "GraphEditor.Event_16x"));
+				false,
+				FSlateIcon("EditorStyle", "GraphEditor.Event_16x"));
+		}
 	}
+	// END HAZE FIX
 }
 
 #undef LOCTEXT_NAMESPACE 

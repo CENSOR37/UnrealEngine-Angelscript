@@ -388,7 +388,9 @@ void UBlueprint::PreSave(const class ITargetPlatform* TargetPlatform)
 void UBlueprint::GetPreloadDependencies(TArray<UObject*>& OutDeps)
 {
 	Super::GetPreloadDependencies(OutDeps);
-	for (UClass* ClassIt = ParentClass; (ClassIt != NULL) && !(ClassIt->HasAnyClassFlags(CLASS_Native)); ClassIt = ClassIt->GetSuperClass())
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	for (UClass* ClassIt = ParentClass; (ClassIt != NULL) && !(ClassIt->HasAnyClassFlags(CLASS_Native) || ClassIt->bIsScriptClass); ClassIt = ClassIt->GetSuperClass())
+	// END HAZE FIX
 	{
 		if (ClassIt->ClassGeneratedBy)
 		{
@@ -423,7 +425,9 @@ void UBlueprint::Serialize(FArchive& Ar)
 	// Preload our parent blueprints
 	if (Ar.IsLoading())
 	{
-		for (UClass* ClassIt = ParentClass; (ClassIt != NULL) && !(ClassIt->HasAnyClassFlags(CLASS_Native)); ClassIt = ClassIt->GetSuperClass())
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+		for (UClass* ClassIt = ParentClass; (ClassIt != NULL) && !(ClassIt->HasAnyClassFlags(CLASS_Native) || ClassIt->bIsScriptClass); ClassIt = ClassIt->GetSuperClass())
+	// END HAZE FIX
 		{
 			if (!ensure(ClassIt->ClassGeneratedBy != nullptr))
 			{

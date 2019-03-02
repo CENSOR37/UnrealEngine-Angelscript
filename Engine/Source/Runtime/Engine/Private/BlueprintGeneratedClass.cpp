@@ -553,7 +553,9 @@ void UBlueprintGeneratedClass::UpdateCustomPropertyListForPostConstruction()
 
 	// Find the first native antecedent. All non-native decendant properties are attached to the PostConstructLink chain (see UStruct::Link), so we only need to worry about properties owned by native super classes here.
 	UClass* SuperClass = GetSuperClass();
-	while (SuperClass && !SuperClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic))
+// HAZE FIX(LV): Angelscript classes
+	while (SuperClass && !(SuperClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || SuperClass->bIsScriptClass))
+// END HAZE FIX
 	{
 		SuperClass = SuperClass->GetSuperClass();
 	}
@@ -802,6 +804,13 @@ UObject* UBlueprintGeneratedClass::FindArchetype(UClass* ArchetypeClass, const F
 				{
 					Archetype = static_cast<UObject*>(FindObjectWithOuter(Class, ArchetypeClass, ArchetypeName));
 				}
+//HAZE FIX (LV):
+				//Don't use objects with non-stable names as archetype objects
+				if (Archetype && Archetype->GetFName().GetNumber() != 0)
+				{
+					Archetype = nullptr;
+				}
+//END HAZE FIX
 
 				// Walk up the class hierarchy until we either find a match or hit a native class.
 				Class = (Archetype ? nullptr : Cast<UBlueprintGeneratedClass>(Class->GetSuperClass()));
@@ -1491,12 +1500,13 @@ void UBlueprintGeneratedClass::AddReferencedObjectsInUbergraphFrame(UObject* InT
 				if (PointerToUberGraphFrame->RawPointer)
 				{
 #if VALIDATE_UBER_GRAPH_PERSISTENT_FRAME
-					ensureMsgf(
+					// HAZE FIX(LV): Sweeney?
+					/*ensureMsgf(
 						PointerToUberGraphFrame->UberGraphFunctionKey == BPGC->UberGraphFunctionKey,
 						TEXT("Detected key mismatch in uber graph frame for instance %s of type %s, iteration will be unsafe"),
 						*InThis->GetPathName(),
 						*BPGC->GetPathName()
-					);
+					);*/
 #endif//VALIDATE_UBER_GRAPH_PERSISTENT_FRAME
 
 					checkSlow(BPGC->UberGraphFunction);
@@ -1511,11 +1521,13 @@ void UBlueprintGeneratedClass::AddReferencedObjectsInUbergraphFrame(UObject* InT
 			}
 #endif // USE_UBER_GRAPH_PERSISTENT_FRAME
 		}
-		else if (CurrentClass->HasAllClassFlags(CLASS_Native))
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+		else if (CurrentClass->HasAnyClassFlags(CLASS_Native) || CurrentClass->bIsScriptClass)
 		{
 			CurrentClass->CallAddReferencedObjects(InThis, Collector);
 			break;
 		}
+// END HAZE FIX
 		else
 		{
 			checkSlow(false);
@@ -1564,7 +1576,6 @@ void UBlueprintGeneratedClass::Serialize(FArchive& Ar)
 		CreatePersistentUberGraphFrame(ClassDefaultObject, true);
 	}
 }
-
 void UBlueprintGeneratedClass::GetLifetimeBlueprintReplicationList(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	uint32 PropertiesLeft = NumReplicatedProperties;

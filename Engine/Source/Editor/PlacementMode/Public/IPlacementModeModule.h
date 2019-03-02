@@ -124,7 +124,9 @@ struct FPlaceableItem
 	/** Automatically set this item's display name from its class or asset */
 	void AutoSetDisplayName()
 	{
-		UClass* Class = AssetData.GetClass() == UClass::StaticClass() ? Cast<UClass>(AssetData.GetAsset()) : nullptr;
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+		UClass* Class = Cast<UClass>(AssetData.GetAsset());
+// END HAZE FIX
 		const bool bIsVolume = Class && Class->IsChildOf<AVolume>();
 		const bool bIsShape = Class ? false : AssetData.GetClass()->IsChildOf(UStaticMesh::StaticClass());
 		const bool bIsActor = Class ? Class->IsChildOf<AActor>() : false;

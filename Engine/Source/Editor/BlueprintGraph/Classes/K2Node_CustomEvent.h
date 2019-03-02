@@ -41,6 +41,9 @@ class UK2Node_CustomEvent : public UK2Node_Event
 	virtual void AutowireNewNode(UEdGraphPin* FromPin) override;
 	virtual void AddSearchMetaDataInfo(TArray<struct FSearchTagDataPair>& OutTaggedMetaData) const override;
 	virtual FText GetKeywords() const override;
+// HAZE FIX(LV): Delegate hot reload
+	virtual UFunction* GetTiedSignatureFunction() override;
+// END HAZE FIX
 	//~ End UEdGraphNode Interface
 
 	//~ Begin UK2Node Interface

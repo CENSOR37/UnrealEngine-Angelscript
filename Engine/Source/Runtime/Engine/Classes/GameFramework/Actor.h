@@ -1462,7 +1462,8 @@ public:
 	 * @param	Location	The location.
 	 * @param	Rotation	The rotation.
 	 */
-	UFUNCTION(BlueprintImplementableEvent, meta=(BlueprintInternalUseOnly = "true", DisplayName = "Construction Script"))
+	// HAZE FIx(LV): ScriptName
+	UFUNCTION(BlueprintImplementableEvent, meta=(BlueprintInternalUseOnly = "true", DisplayName = "Construction Script", ScriptName = "ConstructionScript"))
 	void UserConstructionScript();
 
 	/**
@@ -2862,6 +2863,10 @@ public:
 	 * In general this should not need to be called directly, but can sometimes be necessary as part of undo/redo code paths.
 	 */
 	void ResetOwnedComponents();
+
+// HAZE FIX(LV): Fix attachments not updating on reloads
+	void ResetInheritedComponentAttachment();
+// END HAZE FIX
 
 	/** Called when the replicated state of a component changes to update the Actor's cached ReplicatedComponents array */
 	void UpdateReplicatedComponent(UActorComponent* Component);

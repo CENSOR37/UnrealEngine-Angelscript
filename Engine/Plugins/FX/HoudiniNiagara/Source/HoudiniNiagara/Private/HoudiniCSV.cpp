@@ -668,7 +668,7 @@ bool UHoudiniCSV::GetCSVStringValue( const int32& rowIndex, const int32& colInde
 */
 
 // Returns a Vector 3 for a given point in the CSV file
-bool UHoudiniCSV::GetVectorValue( const int32& rowIndex, const int32& colIndex, FVector& value, const bool& DoSwap, const bool& DoScale ) const
+bool UHoudiniCSV::GetVectorValue( const int32& rowIndex, const int32& colIndex, FVector& value, bool DoSwap, bool DoScale ) const
 {
     FVector V = FVector::ZeroVector;
     if ( !GetFloatValue( rowIndex, colIndex, V.X ) )
@@ -969,7 +969,7 @@ bool UHoudiniCSV::GetPointPositionAtTime( const int32& PointID, const float& des
 	return true;
 }
 
-bool UHoudiniCSV::GetPointVectorValueAtTime( const int32& PointID, const int32& ColumnIndex, const float& desiredTime, FVector& Vector, const bool& DoSwap, const bool& DoScale ) const
+bool UHoudiniCSV::GetPointVectorValueAtTime( const int32& PointID, const int32& ColumnIndex, const float& desiredTime, FVector& Vector, bool DoSwap, bool DoScale ) const
 {
 	int32 PrevIndex = -1;
 	int32 NextIndex = -1;

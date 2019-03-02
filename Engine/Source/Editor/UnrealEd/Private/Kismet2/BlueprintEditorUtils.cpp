@@ -2294,6 +2294,13 @@ UClass* FBlueprintEditorUtils::GetMostUpToDateClass(UClass* FromClass)
 		return FromClass;
 	}
 
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (FromClass->bIsScriptClass)
+	{
+		return FromClass->GetMostUpToDateClass();
+	}
+	// END HAZE FIX
+
 	if(GBlueprintUseCompilationManager)
 	{
 		// It's really not safe/coherent to try and dig out the 'right' class. Things that need the 'most up to date'
@@ -2966,6 +2973,24 @@ void FBlueprintEditorUtils::GatherDependencies(const UBlueprint* InBlueprint, TS
 			return UBlueprint::GetBlueprintFromClass(BPGC);
 		}
 
+// HAZE FIX(LV): runtime generated classes (angelscript)
+		static void ProcessRuntimeHierarchy(UStruct* Struct, TSet<TWeakObjectPtr<UStruct>>& InDependencies)
+		{
+			while (Struct != nullptr)
+			{
+				UClass* Class = Cast<UClass>(Struct);
+				if (Class != nullptr)
+				{
+					if (Class->bIsScriptClass)
+					{
+						InDependencies.Add(Struct);
+					}
+				}
+				Struct = Struct->GetSuperStruct();
+			}
+		}
+// END HAZE FIX
+
 		static void ProcessHierarchy(const UStruct* Struct, TSet<TWeakObjectPtr<UBlueprint>>& InDependencies)
 		{
 			for (UBlueprint* Blueprint = GetGeneratingBlueprint(Struct);
@@ -2999,6 +3024,10 @@ void FBlueprintEditorUtils::GatherDependencies(const UBlueprint* InBlueprint, TS
 
 	FGatherDependenciesHelper::ProcessHierarchy(InBlueprint->ParentClass, Dependencies);
 
+// HAZE FIX(LV): runtime generated classes (angelscript)
+	FGatherDependenciesHelper::ProcessRuntimeHierarchy(InBlueprint->ParentClass, OutUDSDependencies);
+// END HAZE FIX
+
 	for (const FBPInterfaceDescription& InterfaceDesc : InBlueprint->ImplementedInterfaces)
 	{
 		UBlueprint* InterfaceBP = InterfaceDesc.Interface ? Cast<UBlueprint>(InterfaceDesc.Interface->ClassGeneratedBy) : nullptr;
@@ -3029,6 +3058,9 @@ void FBlueprintEditorUtils::GatherDependencies(const UBlueprint* InBlueprint, TS
 						}
 						else
 						{
+// HAZE FIX(LV): runtime generated classes (angelscript)
+							FGatherDependenciesHelper::ProcessRuntimeHierarchy(Struct, OutUDSDependencies);
+// END HAZE FIX
 							FGatherDependenciesHelper::ProcessHierarchy(Struct, Dependencies);
 						}
 					}
@@ -3045,6 +3077,20 @@ void FBlueprintEditorUtils::EnsureCachedDependenciesUpToDate(UBlueprint* Bluepri
 	if (Blueprint && !Blueprint->bCachedDependenciesUpToDate)
 	{
 		GatherDependencies(Blueprint, Blueprint->CachedDependencies, Blueprint->CachedUDSDependencies);
+
+// HAZE FIX(LV): runtime generated classes (angelscript)
+		// Separate out runtime generated UClasses from the UDS list we passed (hacky)
+		Blueprint->CachedRuntimeClassDependencies.Empty();
+		for (auto& Struct : Blueprint->CachedUDSDependencies)
+		{
+			UClass* Class = Cast<UClass>(Struct.Get());
+			if (Class != nullptr)
+				Blueprint->CachedRuntimeClassDependencies.Add(Class);
+		}
+		for (auto& Class : Blueprint->CachedRuntimeClassDependencies)
+			Blueprint->CachedUDSDependencies.Remove(Class);
+// END HAZE FIX
+
 		Blueprint->bCachedDependenciesUpToDate = true;
 	}
 }
@@ -7749,7 +7795,8 @@ TSharedRef<SWidget> FBlueprintEditorUtils::ConstructBlueprintParentClassPicker( 
 		{
 			// Don't allow conversion outside of the LevelScriptActor hierarchy
 			Filter->AllowedChildrenOfClasses.Add( ALevelScriptActor::StaticClass() );
-			Filter->bShowNativeOnly = true;
+			// HAZE FIX(LV): Allow non-native parent classes
+			//Filter->bShowNativeOnly = true;
 		}
 		else
 		{

@@ -2760,7 +2760,9 @@ UObject* UK2Node_CallFunction::GetJumpTargetForDoubleClick() const
 bool UK2Node_CallFunction::CanJumpToDefinition() const
 {
 	const UFunction* TargetFunction = GetTargetFunction();
-	const bool bNativeFunction = (TargetFunction != nullptr) && (TargetFunction->IsNative());
+// HAZE FIX(LV): Navigation to script functions
+	const bool bNativeFunction = (TargetFunction != nullptr) && (TargetFunction->IsNative() || TargetFunction->HasAnyFunctionFlags(FUNC_RuntimeGenerated));
+// END HAZE FIX
 	return bNativeFunction || (GetJumpTargetForDoubleClick() != nullptr);
 }
 
@@ -2769,7 +2771,9 @@ void UK2Node_CallFunction::JumpToDefinition() const
 	// For native functions, try going to the function definition in C++ if available
 	if (UFunction* TargetFunction = GetTargetFunction())
 	{
-		if (TargetFunction->IsNative())
+// HAZE FIX(LV): Navigation to script functions
+		if (TargetFunction->IsNative() || TargetFunction->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
+// END HAZE FIX
 		{
 			// First try the nice way that will get to the right line number
 			bool bSucceeded = false;

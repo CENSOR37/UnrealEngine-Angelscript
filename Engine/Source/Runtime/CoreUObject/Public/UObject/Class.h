@@ -22,6 +22,10 @@
 #include "Misc/EnumClassFlags.h"
 #include "Misc/ScopeRWLock.h"
 
+// HAZE FIX(LV): Angelscript
+#include <type_traits>
+// END HAZE FIX
+
 struct FCustomPropertyListNode;
 struct FFrame;
 struct FNetDeltaSerializeInfo;
@@ -392,6 +396,13 @@ public:
 	{
 		return SuperStruct;
 	}
+
+// HAZE FIX(LV): runtime generated classes (angelscript)
+	virtual int32 GetContainerSize() const
+	{
+		return PropertiesSize;
+	}
+// END HAZE FIX
 
 	/**
 	 * Sets the super struct pointer and updates hash information as necessary.
@@ -948,6 +959,11 @@ public:
 
 		/** return true if this struct is abstract **/
 		virtual bool IsAbstract() const = 0;
+
+// HAZE FIX(LV): Angelscript
+		virtual void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignment, bool& OutHasCopyConstructor) const = 0;
+// END HAZE FIX
+
 	private:
 		/** sizeof() of the structure **/
 		const int32 Size;
@@ -1137,6 +1153,16 @@ public:
 		{
 			return TIsAbstract<CPPSTRUCT>::Value;
 		}
+
+// HAZE FIX(LV): Angelscript
+		void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignmentOperator, bool& OutHasCopyConstructor) const
+		{
+			OutHasConstructor        = std::is_default_constructible<CPPSTRUCT>::value && !std::is_trivially_default_constructible<CPPSTRUCT>::value;
+			OutHasDestructor         = std::is_destructible<CPPSTRUCT>::value          && !std::is_trivially_destructible<CPPSTRUCT>::value;
+			OutHasAssignmentOperator = std::is_copy_assignable<CPPSTRUCT>::value       && !std::is_trivially_copy_assignable<CPPSTRUCT>::value;
+			OutHasCopyConstructor    = std::is_copy_constructible<CPPSTRUCT>::value    && !std::is_trivially_copy_constructible<CPPSTRUCT>::value;
+		}
+// END HAZE FIX
 	};
 
 	/** Template for noexport classes to autoregister before main starts **/
@@ -1209,6 +1235,18 @@ public:
 		bPrepareCppStructOpsCompleted = false;
 		CppStructOps = nullptr;
 	}
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	COREUOBJECT_API void SetCppStructOps(ICppStructOps* Ops)
+	{
+		CppStructOps = Ops;
+	}
+
+	COREUOBJECT_API virtual UScriptStruct* GetNewestVersion()
+	{
+		return this;
+	}
+// END HAZE FIX
 
 	/** 
 	 * If it is native, it is assumed to have defaults because it has a constructor
@@ -1478,6 +1516,9 @@ public:
 	{
 		//@TODO: UCREMOVAL: CPF_ConstParm added as a hack to get blueprints compiling with a const DamageType parameter.
 		const uint64 IgnoreFlags = CPF_PersistentInstance | CPF_ExportObject | CPF_InstancedReference 
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+			| CPF_SignatureIgnored
+// END HAZE FIX
 			| CPF_ContainsInstancedReference | CPF_ComputedFlags | CPF_ConstParm | CPF_UObjectWrapper
 			| CPF_NativeAccessSpecifiers | CPF_AdvancedDisplay | CPF_BlueprintVisible | CPF_BlueprintReadOnly;
 		return IgnoreFlags;
@@ -2151,6 +2192,12 @@ public:
 	/** This is the blueprint that caused the generation of this class, or null if it is a native compiled-in class */
 	UObject* ClassGeneratedBy;
 
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	TMap<FName, FGenericFuncPtr> GenericFuncPtrMap;
+	void* ScriptTypePtr = nullptr;
+	bool bIsScriptClass = false;
+	// END HAZE FIX
+
 #if USE_UBER_GRAPH_PERSISTENT_FRAME
 	/**
 	 * Property that points to the ubergraph frame, this is a blueprint specific structure that has been hoisted
@@ -2380,6 +2427,18 @@ public:
 	virtual void SetSuperStruct(UStruct* NewSuperStruct) override;
 	virtual void SerializeSuperStruct(FArchive& Ar) override;
 	// End of UStruct interface.
+
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	virtual UClass* GetMostUpToDateClass() { return this; }
+	virtual void RuntimeAddReferencedObjects(UObject* InThis, FReferenceCollector& Collector) {}
+	virtual void RuntimeCallFunction(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
+	virtual void RuntimeCallEvent(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
+	virtual void RuntimeConstructObject(UObject* Object) {}
+	virtual void RuntimeDestroyObject(UObject* Object) {}
+
+	const TMap<FName, UFunction*> GetFunctionMap() { return FuncMap; }
+	const TMap<FName, UFunction*> GetSuperFunctionMap() { return SuperFuncMap; }
+	// END HAZE FIX
 
 #if WITH_EDITOR
 	/** Provides access to C++ type info. */
@@ -3208,6 +3267,17 @@ template<> struct TBaseStructure<FBox2D>
 {
 	COREUOBJECT_API static UScriptStruct* Get();
 };	
+
+//////////////////////////////////////////////////////////////////////////
+// HAZE-FIX (SW) Unreal bound FBox2D but not FBOX :S 
+
+template<> struct TBaseStructure<FBox>
+{
+	COREUOBJECT_API static UScriptStruct* Get();
+};	
+
+// END HAZE-FIX
+//////////////////////////////////////////////////////////////////////////
 
 struct FFallbackStruct;
 template<> struct TBaseStructure<FFallbackStruct>

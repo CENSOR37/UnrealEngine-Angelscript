@@ -525,6 +525,15 @@ void AActor::RerunConstructionScripts()
 			}
 		}
 
+// HAZE FIX(LV): Angelscript classes
+		// If the root component was constructionscript created,
+		// set its transform appropriately now.
+		if (RootComponent && RootComponent->CreationMethod == EComponentCreationMethod::UserConstructionScript)
+		{
+			RootComponent->SetWorldTransform(OldTransform);
+		}
+// END HAZE FIX
+
 		// Restore the undo buffer
 		GUndo = CurrentTransaction;
 

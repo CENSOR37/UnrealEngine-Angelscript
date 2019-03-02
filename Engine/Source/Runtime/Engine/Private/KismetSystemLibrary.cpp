@@ -374,9 +374,10 @@ FTimerHandle UKismetSystemLibrary::K2_InvalidateTimerHandle(FTimerHandle& TimerH
 	return TimerHandle;
 }
 
-FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FString FunctionName, float Time, bool bLooping)
+// HAZE FIX(LV): Input FName instead of FString
+FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FName FunctionName, float Time, bool bLooping)
 {
-	FName const FunctionFName(*FunctionName);
+	FName const FunctionFName = FunctionName;
 
 	if (Object)
 	{
@@ -386,7 +387,7 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FString Function
 			// User passed in a valid function, but one that takes parameters
 			// FTimerDynamicDelegate expects zero parameters and will choke on execution if it tries
 			// to execute a mismatched function
-			UE_LOG(LogBlueprintUserMessages, Warning, TEXT("SetTimer passed a function (%s) that expects parameters."), *FunctionName);
+			UE_LOG(LogBlueprintUserMessages, Warning, TEXT("SetTimer passed a function (%s) that expects parameters."), *FunctionName.ToString());
 			return FTimerHandle();
 		}
 	}
@@ -395,6 +396,7 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FString Function
 	Delegate.BindUFunction(Object, FunctionFName);
 	return K2_SetTimerDelegate(Delegate, Time, bLooping);
 }
+// END HAZE FIX
 
 FTimerHandle UKismetSystemLibrary::K2_SetTimerDelegate(FTimerDynamicDelegate Delegate, float Time, bool bLooping)
 {

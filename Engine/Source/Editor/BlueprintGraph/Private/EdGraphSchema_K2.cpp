@@ -1212,6 +1212,10 @@ bool UEdGraphSchema_K2::IsAllowableBlueprintVariableType(const UScriptStruct* In
 			return false;
 		}
 	}
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (((UScriptStruct*)InStruct)->GetNewestVersion() != InStruct)
+		return false;
+// END HAZE FIX
 	return (InStruct && InStruct->GetBoolMetaDataHierarchical(FBlueprintMetadata::MD_AllowableBlueprintVariableType) && (bForInternalUse || !InStruct->GetBoolMetaData(FBlueprintMetadata::MD_BlueprintInternalUseOnly)));
 }
 
@@ -6619,7 +6623,8 @@ UK2Node* UEdGraphSchema_K2::CreateSplitPinNode(UEdGraphPin* Pin, const FCreateSp
 
 	UEdGraphNode* GraphNode = Pin->GetOwningNode();
 	UEdGraph* Graph = GraphNode->GetGraph();
-	UScriptStruct* StructType = CastChecked<UScriptStruct>(Pin->PinType.PinSubCategoryObject.Get(), ECastCheckedType::NullAllowed);
+	// HAZE FIX(LV): Don't CastChecked here, struct could have been changed to something else
+	UScriptStruct* StructType = Cast<UScriptStruct>(Pin->PinType.PinSubCategoryObject.Get());
 	if (!StructType)
 	{
 		if (Params.CompilerContext)

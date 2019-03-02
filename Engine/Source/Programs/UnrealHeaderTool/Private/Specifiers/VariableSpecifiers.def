@@ -34,6 +34,8 @@ VARIABLE_SPECIFIER(Replicated)
 VARIABLE_SPECIFIER(ReplicatedUsing)
 VARIABLE_SPECIFIER(RepRetry)
 VARIABLE_SPECIFIER(SaveGame)
+VARIABLE_SPECIFIER(ScriptReadOnly) // HAZE FIX(LV): Script-only access specifiers
+VARIABLE_SPECIFIER(ScriptReadWrite) // HAZE FIX(LV): Script-only access specifiers
 VARIABLE_SPECIFIER(SimpleDisplay)
 VARIABLE_SPECIFIER(SkipSerialization)
 VARIABLE_SPECIFIER(TextExportTransient)

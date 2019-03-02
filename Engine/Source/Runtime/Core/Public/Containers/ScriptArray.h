@@ -153,7 +153,7 @@ public:
 		}
 	}
 
-protected:
+//protected: HAZE FIX(LV):
 
 	FScriptArray( int32 InNum, int32 NumBytesPerElement  )
 	:   ArrayNum( 0 )

@@ -1183,6 +1183,14 @@ namespace UnrealBuildTool
 						}
 					}
 
+// HAZE FIX(LV): Add script files into visual studio project
+					DirectoryReference GameScriptDirectory = DirectoryReference.Combine(GameProjectDirectory, "Script");
+					if (DirectoryReference.Exists(GameScriptDirectory))
+					{
+						GameProject.AddFilesToProject(SourceFileSearch.FindFiles(GameScriptDirectory), GameProjectDirectory);
+					}
+// END HAZE FIX
+
 					DirectoryReference GameShaderDirectory = DirectoryReference.Combine(GameProjectDirectory, "Shaders");
 					if (DirectoryReference.Exists(GameShaderDirectory))
 					{

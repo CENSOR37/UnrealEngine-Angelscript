@@ -2578,6 +2578,23 @@ void UObject::DestroyNonNativeProperties()
 			P->DestroyValue_InContainer(this);
 		}
 	}
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	// TODO: This can probably be done more efficiently somehow
+	auto* Parent = GetClass();
+	if (Parent->ScriptTypePtr != nullptr)
+	{
+		while (Parent != nullptr)
+		{
+			if (Parent->bIsScriptClass)
+			{
+				Parent->RuntimeDestroyObject(this);
+				break;
+			}
+			Parent = Parent->GetSuperClass();
+		}
+	}
+// END HAZE FIX
 }
 
 /*******************************************************************************

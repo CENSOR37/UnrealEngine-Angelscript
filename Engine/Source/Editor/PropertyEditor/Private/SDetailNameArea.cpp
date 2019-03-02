@@ -216,21 +216,31 @@ void SDetailNameArea::BuildObjectNameAreaSelectionLabel( TSharedRef< SHorizontal
 			{
 				const FString ModuleName = FPackageName::GetShortName(ObjectClass->GetOutermost()->GetFName());
 
+				// HAZE FIX(LV): allow script classes here
+				bool bShowLink = false;
 				FModuleStatus PackageModuleStatus;
-				if(FModuleManager::Get().QueryModule(*ModuleName, PackageModuleStatus))
+				if (FModuleManager::Get().QueryModule(*ModuleName, PackageModuleStatus))
 				{
-					if( PackageModuleStatus.bIsGameModule ) 
-					{
-						SelectionLabelBox->AddSlot()
-						.AutoWidth()
-						.VAlign(VAlign_Center)
-						.HAlign(HAlign_Left)
-						.Padding(6.0f, 1.0f, 0.0f, 0.0f)
-						[
-							FEditorClassUtils::GetSourceLink(ObjectClass, ObjectWeakPtr)
-						];
-					}
+					if (PackageModuleStatus.bIsGameModule)
+						bShowLink = true;
 				}
+
+				if (ObjectClass->bIsScriptClass)
+					bShowLink = true;
+
+				if(bShowLink)
+				{
+					SelectionLabelBox->AddSlot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.HAlign(HAlign_Left)
+					.Padding(6.0f, 1.0f, 0.0f, 0.0f)
+					[
+						FEditorClassUtils::GetSourceLink(ObjectClass, ObjectWeakPtr)
+					];
+				}
+
+				// END HAZE FIX
 			}
 		
 		}

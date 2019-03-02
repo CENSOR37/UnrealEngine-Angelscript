@@ -342,6 +342,30 @@ void UK2Node_CustomEvent::GetMenuActions(FBlueprintActionDatabaseRegistrar& Acti
 	}
 }
 
+// HAZE FIX(LV): Delegate hot reload
+UFunction* UK2Node_CustomEvent::GetTiedSignatureFunction()
+{
+	const UEdGraphPin* DelegateOutPin = FindPin(DelegateOutputName);
+	const UEdGraphPin* LinkedPin = ( DelegateOutPin && DelegateOutPin->LinkedTo.Num() && DelegateOutPin->LinkedTo[0] ) ? FBlueprintEditorUtils::FindFirstCompilerRelevantLinkedPin(DelegateOutPin->LinkedTo[0]) : nullptr;
+
+	UFunction* DelegateSignature = nullptr;
+
+	if ( LinkedPin )
+	{
+		if ( const UK2Node_BaseMCDelegate* OtherNode = Cast<const UK2Node_BaseMCDelegate>(LinkedPin->GetOwningNode()) )
+		{
+			DelegateSignature = OtherNode->GetDelegateSignature();
+		}
+		else if ( LinkedPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Delegate )
+		{
+			DelegateSignature = FMemberReference::ResolveSimpleMemberReference<UFunction>(LinkedPin->PinType.PinSubCategoryMemberReference);
+		}
+	}
+
+	return DelegateSignature;
+}
+// END HAZE FIX
+
 void UK2Node_CustomEvent::ReconstructNode()
 {
 	CachedNodeTitle.MarkDirty();

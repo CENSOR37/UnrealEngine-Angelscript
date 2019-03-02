@@ -1577,20 +1577,12 @@ static void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*&
 {
 	const EObjectFlags FlagMask = RF_Public | RF_ArchetypeObject | RF_Transactional | RF_Transient | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_Standalone; //TODO: what about RF_RootSet?
 	// If the old object was spawned from an archetype (i.e. not the CDO), we must use the new version of that archetype as the template object when constructing the new instance.
+// HAZE FIX(LV)
 	UObject* NewArchetype = nullptr;
-	if(bArchetypesAreUpToDate)
+	UObject* OldArchetype = OldObject->GetArchetype();
+
+	if(!bArchetypesAreUpToDate)
 	{
-		FName NewName = OldToNewNameMap.FindRef(OldObject);
-		if (NewName == NAME_None)
-		{
-			// Otherwise, just use the old object's current name.
-			NewName = OldObject->GetFName();
-		}
-		NewArchetype = UObject::GetArchetypeFromRequiredInfo(NewClass, OldObject->GetOuter(), NewName, OldObject->GetFlags() & FlagMask);
-	}
-	else
-	{
-		UObject* OldArchetype = OldObject->GetArchetype();
 		NewArchetype = OldToNewInstanceMap.FindRef(OldArchetype);
 
 		bool bArchetypeReinstanced = (OldArchetype == OldClass->GetDefaultObject()) || (NewArchetype != nullptr);
@@ -1623,9 +1615,22 @@ static void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*&
 				break;
 			}
 		}
+
 		// Check that either this was an instance of the class directly, or we found a new archetype for it
-		ensureMsgf(bArchetypeReinstanced, TEXT("Reinstancing non-actor (%s); failed to resolve archetype object - property values may be lost."), *OldObject->GetPathName());
+		//ensureMsgf(bArchetypeReinstanced, TEXT("Reinstancing non-actor (%s); failed to resolve archetype object - property values may be lost."), *OldObject->GetPathName());
 	}
+
+	if (NewArchetype == nullptr || OldArchetype == OldClass->GetDefaultObject())
+	{
+		FName NewName = OldToNewNameMap.FindRef(OldObject);
+		if (NewName == NAME_None)
+		{
+			// Otherwise, just use the old object's current name.
+			NewName = OldObject->GetFName();
+		}
+		NewArchetype = UObject::GetArchetypeFromRequiredInfo(NewClass, OldObject->GetOuter(), NewName, OldObject->GetFlags() & FlagMask);
+	}
+// END HAZE FIX
 
 	EObjectFlags OldFlags = OldObject->GetFlags();
 
@@ -1839,8 +1844,25 @@ static void ReplaceActorHelper(UObject* OldObject, UClass* OldClass, UObject*& N
 	Params.bAggressiveDefaultSubobjectReplacement = true;
 	UEngine::CopyPropertiesForUnrelatedObjects(OldActor, NewActor, Params);
 
+	// HAZE FIX(LV): Make sure our root actor isn't attached to anything in this actor, or we have a problem
+	if (auto* SceneRoot = NewActor->GetRootComponent())
+	{
+		if (auto* AttachedTo = SceneRoot->GetAttachParent())
+		{
+			if (AttachedTo->GetOwner() == NewActor)
+			{
+				FDetachmentTransformRules Rules(EDetachmentRule::KeepRelative, false);
+				SceneRoot->DetachFromComponent(Rules);
+			}
+		}
+	}
+	// END HAZE FIX
+
 	// reset properties/streams
 	NewActor->ResetPropertiesForConstruction();
+// HAZE FIX(LV): Fix attachments not updating on reloads
+	NewActor->ResetInheritedComponentAttachment();
+// END HAZE FIX
 	// register native components
 	NewActor->RegisterAllComponents();
 
@@ -1903,7 +1925,13 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 	{
 		void OnObjectsReplaced(const TMap<UObject*, UObject*>& InReplacedObjects)
 		{
-			ReplacedObjects.Append(InReplacedObjects);
+			// HAZE FIX(LV): Hack to prevent archetype object instantiation from going haywire
+			for (auto& Elem : InReplacedObjects)
+			{
+				if(!ReplacedObjects.Contains(Elem.Key))
+					ReplacedObjects.Add(Elem.Key, Elem.Value);
+			}
+			// END HAZE FIX
 		}
 
 		TMap<UObject*, UObject*> ReplacedObjects;
@@ -2261,7 +2289,12 @@ void FBlueprintCompileReinstancer::CopyPropertiesForUnrelatedObjects(UObject* Ol
 
 	UEngine::FCopyPropertiesForUnrelatedObjectsParams Params;
 	Params.bAggressiveDefaultSubobjectReplacement = false;//true;
-	Params.bDoDelta = !OldObject->HasAnyFlags(RF_ClassDefaultObject);
+
+	// HAZE FIX(LV): Do delta copy for this always
+	Params.bDoDelta = true;
+	//Params.bDoDelta = !OldObject->HasAnyFlags(RF_ClassDefaultObject);
+	// END HAZE FIX
+
 	Params.bCopyDeprecatedProperties = true;
 	Params.bSkipCompilerGeneratedDefaults = true;
 	Params.bClearReferences = bClearExternalReferences;

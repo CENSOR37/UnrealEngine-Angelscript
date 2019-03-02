@@ -12,6 +12,16 @@
 #include "UObject/UObjectGlobals.h"
 #include "HAL/LowLevelMemTracker.h"
 
+// HAZE FIX(LV): Angelscript
+#define WITH_PEROBJECT_DEBUGVALUES (!UE_BUILD_TEST && !UE_BUILD_SHIPPING)
+#if WITH_PEROBJECT_DEBUGVALUES
+struct FDebugValue
+{
+	virtual ~FDebugValue() {}
+};
+#endif
+// END HAZE FIX
+
 DECLARE_DWORD_COUNTER_STAT_EXTERN(TEXT("STAT_UObjectsStatGroupTester"), STAT_UObjectsStatGroupTester, STATGROUP_UObjects, COREUOBJECT_API);
 
 class COREUOBJECT_API UObjectBase
@@ -220,7 +230,7 @@ public:
 		while( FPlatformAtomics::InterlockedCompareExchange( (int32*)&ObjectFlags, NewFlags, OldFlags) != OldFlags );
 	}
 
-private:
+public: // HAZE FIX(LV): YES!
 
 	/** Flags used to track and report various object states. This needs to be 8 byte aligned on 32-bit
 	    platforms to reduce memory waste */
@@ -237,6 +247,14 @@ private:
 
 	/** Object this object resides in. */
 	UObject*						OuterPrivate;
+
+// HAZE FIX(LV): Angelscript
+#if WITH_PEROBJECT_DEBUGVALUES
+	FDebugValue* Debug;
+#endif
+// END HAZE FIX
+
+private: // HAZE FIX(LV): YES!
 
 
 #if STATS || ENABLE_STATNAMEDEVENTS_UOBJECT

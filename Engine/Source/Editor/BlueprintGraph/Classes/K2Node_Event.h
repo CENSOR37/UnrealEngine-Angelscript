@@ -103,6 +103,10 @@ class UK2Node_Event : public UK2Node_EditablePinBase, public IK2Node_EventNodeIn
 	BLUEPRINTGRAPH_API virtual bool IsUsedByAuthorityOnlyDelegate() const { return false; }
 	BLUEPRINTGRAPH_API virtual bool IsCosmeticTickEvent() const;
 
+// HAZE FIX(LV): Delegate hot reload
+	BLUEPRINTGRAPH_API virtual UFunction* GetTiedSignatureFunction() { return FindEventSignatureFunction(); }
+// END HAZE FIX
+
 	/** Returns localized string describing replication settings. 
 	 *		Calling - whether this function is being called ("sending") or showing implementation ("receiving"). Determined whether we output "Replicated To Server" or "Replicated From Client".
 	 */
@@ -118,4 +122,3 @@ private:
 	/** Constructing FText strings can be costly, so we cache the node's tooltip */
 	FNodeTextCache CachedTooltip;
 };
-

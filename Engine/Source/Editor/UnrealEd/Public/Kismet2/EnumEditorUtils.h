@@ -8,6 +8,7 @@
 
 class UNREALED_API FEnumEditorUtils
 {
+public: // HAHAHA HAZE FIX (LV)
 	static void PrepareForChange(UUserDefinedEnum* Enum);
 	static void BroadcastChanges(const UUserDefinedEnum* Enum, const TArray<TPair<FName, int64>>& OldNames, bool bResolveData = true);
 

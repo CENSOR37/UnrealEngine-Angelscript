@@ -608,6 +608,9 @@ static void BlueprintActionDatabaseImpl::AddClassFunctionActions(UClass const* c
 		bool const bIsBpInterfaceFunc = BlueprintActionDatabaseImpl::IsBlueprintInterfaceFunction(Function);
 		if (UEdGraphSchema_K2::FunctionCanBePlacedAsEvent(Function) && !bIsBpInterfaceFunc)
 		{
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+			if(!Function->HasMetaData("HideEventInBP"))
+	// END HAZE FIX
 			if (UBlueprintEventNodeSpawner* NodeSpawner = UBlueprintEventNodeSpawner::Create(Function))
 			{
 				ActionListOut.Add(NodeSpawner);
@@ -809,7 +812,10 @@ static void BlueprintActionDatabaseImpl::GetNodeSpecificActions(TSubclassOf<UEdG
 {
 	using namespace FBlueprintNodeSpawnerFactory; // for MakeCommentNodeSpawner()/MakeDocumentationNodeSpawner()
 
-	if (NodeClass->IsChildOf<UK2Node>() && !NodeClass->HasAnyClassFlags(CLASS_Abstract))
+	// HAZE FIX(LV): BlueprintInternalUseOnly nodes are not shown
+	if (NodeClass->IsChildOf<UK2Node>() && !NodeClass->HasAnyClassFlags(CLASS_Abstract)
+		&& !NodeClass->HasMetaData(FBlueprintMetadata::MD_BlueprintInternalUseOnly))
+	// END HAZE FIX
 	{
 		UK2Node const* const NodeCDO = NodeClass->GetDefaultObject<UK2Node>();
 		check(NodeCDO != nullptr);

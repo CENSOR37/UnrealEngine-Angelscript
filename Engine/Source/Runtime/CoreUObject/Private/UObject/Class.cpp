@@ -1,3 +1,4 @@
+
 // Copyright 1998-2018 Epic Games, Inc. All Rights Reserved.
 
 /*=============================================================================
@@ -121,6 +122,9 @@ void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, const FNam
 	for (; NumFunctions; ++InArray, --NumFunctions)
 	{
 		Class->AddNativeFunction(UTF8_TO_TCHAR(InArray->NameUTF8), InArray->Pointer);
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		Class->GenericFuncPtrMap.Add(UTF8_TO_TCHAR(InArray->NameUTF8), InArray->DirectGenericPtr);
+// END HAZE FIX
 	}
 }
 
@@ -761,7 +765,9 @@ void UStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		}
 
 		const UClass* OwnerClass = Property->GetOwnerClass();
-		bool bOwnedByNativeClass = OwnerClass && OwnerClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic);
+// END HAZE FIX
+		bool bOwnedByNativeClass = OwnerClass && (OwnerClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || OwnerClass->bIsScriptClass);
+// END HAZE FIX
 
 		if (!Property->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor) &&
 			!bOwnedByNativeClass) // these would be covered by the native destructor
@@ -1167,7 +1173,28 @@ void UStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* D
 				{
 					uint8* DataPtr      = Property->ContainerPtrToValuePtr           <uint8>(Data, Idx);
 					uint8* DefaultValue = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Idx);
-					if( CustomPropertyNode || !UnderlyingArchive.DoDelta() || UnderlyingArchive.IsTransacting() || (!Defaults && !dynamic_cast<const UClass*>(this)) || !Property->Identical( DataPtr, DefaultValue, UnderlyingArchive.GetPortFlags()) )
+// HAZE FIX(LV): Hack for saving assets on script CDOs as modified
+					bool bForceDelta = false;
+#if WITH_EDITOR
+					if (UnderlyingArchive.IsCooking() && Property->IsA<UObjectProperty>())
+					{
+						UObject* DataObj = ((UObjectPropertyBase*)Property)->GetObjectPropertyValue(DataPtr);
+						if (DataObj != nullptr && DataObj->GetOutermost() != GetOutermost() && !Property->ContainsInstancedObjectProperty())
+						{
+							UClass* DefaultClass = Cast<UClass>(DefaultsStruct);
+							if (DefaultClass != nullptr && DefaultClass->bIsScriptClass)
+							{
+								UObject* DefaultObject = (UObject*)Defaults;
+								if (DefaultObject->HasAnyFlags(RF_ClassDefaultObject))
+								{
+									bForceDelta = true;
+								}
+							}
+						}
+					}
+#endif
+// END HAZE FIX
+					if( CustomPropertyNode || !UnderlyingArchive.DoDelta() || UnderlyingArchive.IsTransacting() || (!Defaults && !dynamic_cast<const UClass*>(this)) || (!Property->Identical( DataPtr, DefaultValue, UnderlyingArchive.GetPortFlags()) || bForceDelta) )
 					{
 						if (bUseAtomicSerialization)
 						{
@@ -3006,6 +3033,10 @@ UObject* UClass::CreateDefaultObject()
 				{
 					PackageName = GetOutermost()->GetFName().ToString();
 					CDOName = GetDefaultObjectName().ToString();
+// HAZE FIX(LV): Fix angelscript compile during initial load.
+					if (bIsScriptClass)
+						NotifyRegistrationEvent(*PackageName, *CDOName, ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Added);
+// END HAZE FIX
 					NotifyRegistrationEvent(*PackageName, *CDOName, ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Started);
 					bDoNotify = true;
 				}
@@ -3698,6 +3729,10 @@ void UClass::SetSuperStruct(UStruct* NewSuperStruct)
 #endif
 	ClearFunctionMapsCaches();
 	Super::SetSuperStruct(NewSuperStruct);
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (NewSuperStruct != nullptr)
+		ScriptTypePtr = ((UClass*)NewSuperStruct)->ScriptTypePtr;
+// END HAZE FIX
 #if UCLASS_FAST_ISA_IMPL == UCLASS_ISA_INDEXTREE
 	FFastIndexingClassTree::Register(this);
 #elif UCLASS_FAST_ISA_IMPL == UCLASS_ISA_CLASSARRAY
@@ -3716,6 +3751,10 @@ void UClass::SerializeSuperStruct(FArchive& Ar)
 	}
 #endif
 	Super::SerializeSuperStruct(Ar);
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (GetSuperClass() != nullptr && Ar.IsLoading())
+		ScriptTypePtr = GetSuperClass()->ScriptTypePtr;
+// END HAZE FIX
 #if UCLASS_FAST_ISA_IMPL == UCLASS_ISA_INDEXTREE
 	if (bIsLoading)
 	{
@@ -5190,6 +5229,18 @@ UScriptStruct* TBaseStructure<FBox2D>::Get()
 	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("Box2D"));
 	return ScriptStruct;
 }
+
+//////////////////////////////////////////////////////////////////////////
+// HAZE-FIX (SW) Unreal bound FBox2D but not FBOX :S 
+
+UScriptStruct* TBaseStructure<FBox>::Get()
+{
+	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("Box"));
+	return ScriptStruct;
+}
+
+// END HAZE-FIX
+//////////////////////////////////////////////////////////////////////////
 
 UScriptStruct* TBaseStructure<FFallbackStruct>::Get()
 {

@@ -26,10 +26,14 @@ class UK2Node_StructOperation : public UK2Node_Variable
 	//virtual bool DrawNodeAsVariable() const override { return true; }
 	virtual bool ShouldShowNodeProperties() const override { return true; }
 	virtual void ValidateNodeDuringCompilation(class FCompilerResultsLog& MessageLog) const override;
-	virtual bool HasExternalDependencies(TArray<class UStruct*>* OptionalOutput = nullptr) const override;
-	virtual FString GetFindReferenceSearchString() const override;
-	virtual bool IsActionFilteredOut(class FBlueprintActionFilter const& Filter) override;
+	virtual bool BLUEPRINTGRAPH_API HasExternalDependencies(TArray<class UStruct*>* OptionalOutput = nullptr) const override; // HAZE FIX! Added API - JM
+	virtual FString BLUEPRINTGRAPH_API GetFindReferenceSearchString() const override; // HAZE FIX! Added API - JM
+	virtual bool BLUEPRINTGRAPH_API IsActionFilteredOut(class FBlueprintActionFilter const& Filter) override; // HAZE FIX! Added API - JM
 	//~ End UK2Node Interface
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	virtual void ReconstructNode() override;
+// END HAZE FIX
 
 protected:
 	// Updater for subclasses that allow hiding pins
@@ -43,7 +47,7 @@ protected:
 			Record.bShowPin = OwnerStruct ? !OwnerStruct->HasMetaData(TEXT("HiddenByDefault")) : true;
 		}
 
-		virtual void CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName, int32 ArrayIndex, UProperty* Property) const override;
+		virtual void BLUEPRINTGRAPH_API CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName, int32 ArrayIndex, UProperty* Property) const override;
 		// End of FOptionalPinsUpdater interfac
 	};
 

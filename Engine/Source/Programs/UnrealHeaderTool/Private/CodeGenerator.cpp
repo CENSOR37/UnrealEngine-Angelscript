@@ -2376,19 +2376,108 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 			Out.Logf(TEXT("\t\tUClass* Class = %s::StaticClass();\r\n"), ClassCPPName);
 			Out.Log(TEXT("\t\tstatic const FNameNativePtrPair Funcs[] = {\r\n"));
 
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 			for (const TTuple<UFunction*, FString>& Func : NamedFunctionsToExport)
 			{
 				UFunction* Function = Func.Get<0>();
 
 				EditorOnly(Function->HasAnyFunctionFlags(FUNC_EditorOnly));
 
-				Out.Logf(
-					TEXT("\t\t\t{ %s, &%s::exec%s },\r\n"),
-					*Func.Get<1>(),
-					*TypeName,
-					*Function->GetName()
-				);
+				FString GenericPtrStr;
+
+				FString ReturnStr;
+				if (UProperty* Return = Function->GetReturnProperty())
+				{
+					FUHTStringBuilder PropertyText;
+
+					const FString* Dim = GArrayDimensions.Find(Return);
+					Return->ExportCppDeclaration( PropertyText, EExportedDeclaration::Parameter, Dim ? **Dim : NULL, CPPF_NativeDefinition, true);
+					ApplyAlternatePropertyExportText(Return, PropertyText, EExportingState::Normal);
+
+					ReturnStr = PropertyText;
+				}
+				else
+				{
+					ReturnStr = TEXT("void");
+				}
+
+				int32 ParmCount=0;
+				FString ParamStr = TEXT("(");
+				for (UProperty* Property : TFieldRange<UProperty>(Function))
+				{
+					if ((Property->PropertyFlags & (CPF_Parm | CPF_ReturnParm)) != CPF_Parm)
+					{
+						continue;
+					}
+
+					if( ParmCount++ )
+					{
+						ParamStr += TEXT(", ");
+					}
+
+					FUHTStringBuilder PropertyText;
+
+					const FString* Dim = GArrayDimensions.Find(Property);
+					Property->ExportCppDeclaration( PropertyText, EExportedDeclaration::Parameter, Dim ? **Dim : NULL, CPPF_NativeDefinition, true);
+					ApplyAlternatePropertyExportText(Property, PropertyText, EExportingState::Normal);
+
+					ParamStr += PropertyText;
+				}
+
+				ParamStr += TEXT(")");
+				if (Function->HasAllFunctionFlags(FUNC_Const))
+					ParamStr += TEXT("const");
+
+				FFunctionData* CompilerInfo = FFunctionData::FindForFunction(Function);
+				const FFuncInfo& FunctionData = CompilerInfo->GetFunctionData();
+
+				FString FunctionImpl = FunctionData.CppImplName;
+
+				if (Function->HasAnyFunctionFlags(FUNC_Static))
+				{
+					// Static methods should be exposed as function pointers directly
+					GenericPtrStr = FString::Printf(
+						TEXT("ERASE_FUNCTION_PTR(&%s::%s,%s,ERASE_ARGUMENT_PACK(%s))"),
+						*TypeName, *FunctionImpl,
+						*ParamStr, *ReturnStr);
+				}
+				else
+				{
+					// Instance methods should be exposed through method type erasure
+					GenericPtrStr = FString::Printf(
+						TEXT("ERASE_METHOD_PTR(%s,%s,%s,ERASE_ARGUMENT_PACK(%s))"),
+						*TypeName, *FunctionImpl,
+						*ParamStr, *ReturnStr);
+				}
+
+				bool bBindMethodPtr = true;
+
+				// Custom thunks not supported for export
+				if (FunctionData.FunctionExportFlags & FUNCEXPORT_CustomThunk)
+					bBindMethodPtr = false;
+
+				if (bBindMethodPtr)
+				{
+					Out.Logf(
+						TEXT("\t\t\t{ %s, &%s::exec%s, %s },\r\n"),
+						*Func.Get<1>(),
+						*TypeName,
+						*Function->GetName(),
+						*GenericPtrStr
+					);
+				}
+				else
+				{
+					Out.Logf(
+						TEXT("\t\t\t{ %s, &%s::exec%s, ERASE_NO_FUNCTION()},\r\n"),
+						*Func.Get<1>(),
+						*TypeName,
+						*Function->GetName()
+					);
+				}
 			}
+// END HAZE FIX
+
 
 			EditorOnly(bAllEditorOnly);
 

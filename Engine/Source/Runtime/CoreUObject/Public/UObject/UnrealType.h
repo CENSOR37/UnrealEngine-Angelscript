@@ -51,6 +51,9 @@ enum EPropertyExportCPPFlags
 	CPPF_NoStaticArray				=	0x00000040,
 	/** Blueprint compiler generated C++ code */
 	CPPF_BlueprintCppBackend		=	0x00000080,
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	CPPF_NativeDefinition			=	0x00010000,
+// END HAZE FIX
 };
 
 namespace EExportedDeclaration
@@ -447,7 +450,9 @@ public:
 	/** See if the offset of this property is below the supplied container size */
 	FORCEINLINE bool IsInContainer(UStruct* ContainerClass) const
 	{
-		return Offset_Internal + GetSize() <= (ContainerClass ? ContainerClass->GetPropertiesSize() : MAX_int32);
+// HAZE FIX(LV): runtime generated classes (angelscript)
+		return Offset_Internal + GetSize() <= (ContainerClass ? ContainerClass->GetContainerSize() : MAX_int32);
+// END HAZE FIX
 	}
 
 	/**

@@ -779,7 +779,9 @@ void ExportProperties
 				FString	Value;
 				// Export single element.
 
-				uint8* DiffData = (DiffClass && Property->IsInContainer(DiffClass->GetPropertiesSize())) ? Diff : NULL;
+// HAZE FIX(LV): runtime generated classes (angelscript)
+				uint8* DiffData = (DiffClass && Property->IsInContainer(DiffClass->GetContainerSize())) ? Diff : NULL;
+// END HAZE FIX
 				if( Property->ExportText_InContainer( PropertyArrayIndex, Value, Object, DiffData, Parent, ExportFlags, ExportRootScope ) )
 				{
 					if ( ExportObjectProp )

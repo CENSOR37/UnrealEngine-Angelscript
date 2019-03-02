@@ -66,6 +66,24 @@ public:
 			}
 		}
 
+		// HAZE FIX(LV): Check non-blueprint action utility classes
+		for (UClass* Class : TObjectRange<UClass>())
+		{
+			if (!Class->IsChildOf(UAssetActionUtility::StaticClass()))
+				continue;
+			if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists))
+				continue;
+			auto* DefaultObject = Class->GetDefaultObject<UAssetActionUtility>();
+			auto* SupportedClass = DefaultObject->GetSupportedClass();
+
+			for (const FAssetData& Asset : SelectedAssets)
+			{
+				if (SupportedClass == nullptr || Asset.GetClass()->IsChildOf(SupportedClass))
+					SupportedUtils.AddUnique(DefaultObject);
+			}
+		}
+		// END HAZE FIX
+
 		if (SupportedUtils.Num() > 0)
 		{
 			// Add asset actions extender

@@ -128,7 +128,8 @@ struct ENGINE_API FVectorSpringState
 	}
 };
 
-UCLASS(meta=(BlueprintThreadSafe, ScriptName="MathLibrary"))
+// HAZE FIX(LV): Ignore for angelscript binds
+UCLASS(meta=(BlueprintThreadSafe, ScriptName="MathLibrary", NotInAngelscript))
 class ENGINE_API UKismetMathLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_UCLASS_BODY()

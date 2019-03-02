@@ -186,7 +186,7 @@ enum EClassFlags
 	CLASS_Transient			  = 0x00000008u,
 	/** Successfully parsed. */
 	CLASS_Parsed              = 0x00000010u,
-	/** */
+
 	CLASS_MatchedSerializers  = 0x00000020u,
 	/** All the properties on the class are shown in the advanced section (which is hidden by default) unless SimpleDisplay is specified on the property */
 	CLASS_AdvancedDisplay	  = 0x00000040u,
@@ -427,17 +427,33 @@ enum EPropertyFlags : uint64
 	CPF_NativeAccessSpecifierProtected	= 0x0020000000000000,	// Protected native access specifier
 	CPF_NativeAccessSpecifierPrivate	= 0x0040000000000000,	// Private native access specifier
 	CPF_SkipSerialization				= 0x0080000000000000,	// Property shouldn't be serialized, can still be exported to text
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	CPF_ImplementationConstRef			= 0x1000000000000000,
+	CPF_ImplementationNonConstRef		= 0x2000000000000000,
+	CPF_ImplementationEnumAsByte		= 0x4000000000000000,
+	CPF_ImplementationFScriptInterface	= 0x8000000000000000,
+	CPF_RuntimeGenerated				= 0x0000002000000000,
+	CPF_WorldContext					= 0x0000000000001000,
+// END HAZE FIX
 };
 
 /** @name Combinations flags */
 //@{
-#define CPF_NativeAccessSpecifiers	(CPF_NativeAccessSpecifierPublic | CPF_NativeAccessSpecifierProtected | CPF_NativeAccessSpecifierPrivate)
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+#define CPF_NeverDisallow			(CPF_ImplementationConstRef | CPF_ImplementationNonConstRef | CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface)
+#define CPF_SignatureIgnored         CPF_RuntimeGenerated | CPF_NeverDisallow
+#define CPF_AlwaysPropagate			(CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface)
+// END HAZE FIX
 
+#define CPF_NativeAccessSpecifiers	(CPF_NativeAccessSpecifierPublic | CPF_NativeAccessSpecifierProtected | CPF_NativeAccessSpecifierPrivate)
 #define CPF_ParmFlags				(CPF_Parm | CPF_OutParm | CPF_ReturnParm | CPF_ReferenceParm | CPF_ConstParm)
-#define CPF_PropagateToArrayInner	(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper )
-#define CPF_PropagateToMapValue		(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
-#define CPF_PropagateToMapKey		(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
-#define CPF_PropagateToSetElement	(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+#define CPF_PropagateToArrayInner	(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_AlwaysPropagate)
+#define CPF_PropagateToMapValue		(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
+#define CPF_PropagateToMapKey		(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
+#define CPF_PropagateToSetElement	(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
+// END HAZE FIX
 
 /** the flags that should never be set on interface properties */
 #define CPF_InterfaceClearMask		(CPF_ExportObject|CPF_InstancedReference|CPF_ContainsInstancedReference)
@@ -499,10 +515,14 @@ enum EObjectFlags
 	RF_NonPIEDuplicateTransient		= 0x02000000,  ///< Object should not be included for duplication unless it's being duplicated for a PIE session
 	RF_Dynamic = 0x04000000, // Field Only. Dynamic field - doesn't get constructed during static initialization, can be constructed multiple times
 	RF_WillBeLoaded = 0x08000000, // This object was constructed during load and will be loaded shortly
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	RF_SkipRuntimeConstruct = 0x10000000, // NewObject<> should not call RuntimeConstructObject, we're going through the script path
+	RF_CreateNoDefaults = 0x20000000, // NewObject<> should not call any script default statements for this object
+// END HAZE FIX
 };
 
 	// Special all and none masks
-#define RF_AllFlags				(EObjectFlags)0x0fffffff	///< All flags, used mainly for error checking
+#define RF_AllFlags				(EObjectFlags)0x3fffffff	///< All flags, used mainly for error checking
 
 	// Predefined groups of the above
 #define RF_Load						((EObjectFlags)(RF_Public | RF_Standalone | RF_Transactional | RF_ClassDefaultObject | RF_ArchetypeObject | RF_DefaultSubObject | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_DuplicateTransient | RF_NonPIEDuplicateTransient)) // Flags to load from Unrealfiles.

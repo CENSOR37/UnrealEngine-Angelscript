@@ -620,7 +620,11 @@ const UFunction* FKismetCompilerUtilities::FindOverriddenImplementableEvent(cons
 	const uint32 RequiredFlagMask = FUNC_Event | FUNC_BlueprintEvent | FUNC_Native;
 	const uint32 RequiredFlagResult = FUNC_Event | FUNC_BlueprintEvent;
 
-	const UFunction* FoundEvent = Class ? Class->FindFunctionByName(EventName, EIncludeSuperFlag::ExcludeSuper) : NULL;
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	const UFunction* FoundEvent = Class ? Class->FindFunctionByName(EventName, EIncludeSuperFlag::IncludeSuper) : NULL;
+	if (FoundEvent->GetOuter() != Class && !FoundEvent->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
+		return nullptr;
+// END HAZE FIX
 
 	const bool bFlagsMatch = (NULL != FoundEvent) && (RequiredFlagResult == ( FoundEvent->FunctionFlags & RequiredFlagMask ));
 

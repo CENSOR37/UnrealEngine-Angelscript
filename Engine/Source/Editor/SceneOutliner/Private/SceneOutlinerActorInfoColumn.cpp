@@ -224,7 +224,9 @@ TSharedPtr<SWidget> FActorInfoColumn::ConstructClassHyperlink( ITreeItem& TreeIt
 						}
 					}
 
-					if (bIsBlueprintClass || bIsGameClass)
+					// HAZE FIX(LV): allow script classes here
+					if (bIsBlueprintClass || bIsGameClass || ActorClass->bIsScriptClass)
+					// END HAZE FIX
 					{
 						return FEditorClassUtils::GetSourceLink(ActorClass, Actor);
 					}

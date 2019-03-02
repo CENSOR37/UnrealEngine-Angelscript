@@ -49,6 +49,9 @@ enum EGCReferenceType
 	GCRT_AddTSetReferencedObjects,
 	GCRT_EndOfPointer,
 	GCRT_EndOfStream,
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	GCRT_AddReferencedObjects_WithData,
+// END HAZE FIX
 };
 
 /** 
@@ -216,7 +219,8 @@ private:
 /**
  * Reference token stream class. Used for creating and parsing stream of object references.
  */
-struct FGCReferenceTokenStream
+// HAZE FIX(LV): added COREUOBJECT_API
+struct COREUOBJECT_API FGCReferenceTokenStream
 {
 	/** Initialization value to ensure that we have the right skip index index */
 	enum EGCArrayInfoPlaceholder { E_GCSkipIndexPlaceholder = 0xDEADBABE }; 
@@ -418,6 +422,15 @@ struct FGCReferenceTokenStream
 	{
 		return CurrentIndex >= (uint32)Tokens.Num();
 	}
+
+// HAZE FIX(LV): runtime generated classes (angelscript)
+	void PopEOS()
+	{
+		FGCReferenceInfo EndOfStream( GCRT_EndOfStream, 0 );
+		if( Tokens.Last() == EndOfStream )
+			Tokens.RemoveAt( Tokens.Num() - 1 );
+	}
+// END HAZE FIX
 
 private:
 

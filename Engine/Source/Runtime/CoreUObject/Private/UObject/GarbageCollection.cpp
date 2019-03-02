@@ -2402,7 +2402,7 @@ void FGCDebugReferenceTokenMap::MapToken(const FName& DebugName, int32 Offset, i
 	else
 	{
 		// Token already mapped.
-		checkNoEntry();
+		//checkNoEntry();
 	}
 }
 
