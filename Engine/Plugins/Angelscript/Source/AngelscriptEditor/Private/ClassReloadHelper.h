@@ -40,17 +40,22 @@ struct FClassReloadHelper
 			if (ReloadState().bRefreshAllActions)
 				bRefreshedAll = true;
 
-			auto& Database = FBlueprintActionDatabase::Get();
 			if (OldClass != nullptr)
 			{
-				if (!bRefreshedAll)
+				if (!bRefreshedAll && GEngine != nullptr)
+				{
+					auto& Database = FBlueprintActionDatabase::Get();
 					Database.RefreshClassActions(OldClass);
+				}
 			}
 
 			if (NewClass != nullptr)
 			{
-				if (!bRefreshedAll)
+				if (!bRefreshedAll && GEngine != nullptr)
+				{
+					auto& Database = FBlueprintActionDatabase::Get();
 					Database.RefreshClassActions(NewClass);
+				}
 
 				if (NewClass->IsChildOf(UActorComponent::StaticClass()))
 					FComponentTypeRegistry::Get().InvalidateClass(NewClass);
@@ -72,7 +77,7 @@ struct FClassReloadHelper
 		{
 			// Refresh action list in blueprint, this is what
 			// is used to populate the right click menu.
-			if (ReloadState().bRefreshAllActions)
+			if (ReloadState().bRefreshAllActions && GEngine != nullptr)
 			{
 				auto& Database = FBlueprintActionDatabase::Get();
 				Database.RefreshAll();
@@ -92,7 +97,7 @@ struct FClassReloadHelper
 			}
 
 			// If we reloaded any volume classes, trigger a geometry rebuild
-			if (ReloadState().bReloadedVolume)
+			if (ReloadState().bReloadedVolume && GEngine != nullptr)
 			{
 				auto* World = GEditor->GetEditorWorldContext().World();
 				GEngine->Exec( World, TEXT("MAP REBUILD ALLVISIBLE") );

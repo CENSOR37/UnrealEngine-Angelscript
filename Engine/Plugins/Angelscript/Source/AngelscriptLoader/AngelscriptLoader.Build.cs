@@ -15,6 +15,14 @@ namespace UnrealBuildTool.Rules
 				"Engine",
 				"AngelscriptCode",
 			});
+
+			if (Target.bBuildEditor)
+			{
+				PublicDependencyModuleNames.AddRange(new string[] 
+				{
+					"AngelscriptEditor", 
+				});
+			}
 		}
 	}
 }
