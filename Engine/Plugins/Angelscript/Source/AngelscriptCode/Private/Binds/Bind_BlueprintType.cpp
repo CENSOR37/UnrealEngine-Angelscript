@@ -241,7 +241,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			Value.Value = FString::Printf(TEXT("{ %s %s(%s%s) }"),
 				*Object->GetName(),
 				*Suffix,
-				(Class->HasAnyClassFlags(CLASS_Native) || Class->bIsScriptClass) ? Class->GetPrefixCPP() : TEXT(""),
+				(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
 				*ObjClass->GetName());
 
 

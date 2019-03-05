@@ -164,6 +164,12 @@ void FPropertyNode::InitNode( const FPropertyNodeInitParams& InitParams )
 		bIsEditInlineNew = bIsObjectOrInterface && GotReadAddresses && MyProperty->HasMetaData(Name_EditInline);
 		bShowInnerObjectProperties = bIsObjectOrInterface && MyProperty->HasMetaData(Name_ShowInnerProperties);
 
+		// HAZE FIX(LV): Implement EditInlineDefaults
+		static const FName Name_EditInlineDefaults("EditInlineDefaults");
+		bIsEditInlineNew |= InitParams.bCreateDisableEditOnInstanceNodes && bIsObjectOrInterface && GotReadAddresses && MyProperty->HasMetaData(Name_EditInlineDefaults);
+		// END HAZE FIX
+
+
 		if(bIsEditInlineNew)
 		{
 			SetNodeFlags(EPropertyNodeFlags::EditInlineNew, true);
@@ -1268,6 +1274,10 @@ struct FPropertyItemComponentCollector
 		if ( Property != NULL )
 		{
 			bContainsEditInlineNew |= Property->HasMetaData(TEXT("EditInline")) && ((Property->PropertyFlags & CPF_EditConst) == 0);
+
+			// HAZE FIX(LV): Implement EditInlineDefaults
+			bContainsEditInlineNew |= Property->HasMetaData(TEXT("EditInlineDefaults")) && ((Property->PropertyFlags & CPF_EditConst) == 0);
+			// END HAZE FIX
 
 			if ( ProcessObjectProperty(Cast<UObjectPropertyBase>(Property), PropertyValueAddress) )
 			{

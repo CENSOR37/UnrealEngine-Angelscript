@@ -411,8 +411,10 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 	ClassDesc->LineNumber = Chunk.FileLineNumber;
 	ClassDesc->ClassName = ClassName;
 
+#if WITH_EDITOR
 	if (Chunk.Comment.Len() != 0)
 		ClassDesc->Meta.Add(PP_NAME_ToolTip, FormatCommentForToolTip(Chunk.Comment));
+#endif
 
 	if (Chunk.Type == EChunkType::Struct)
 		ClassDesc->bIsStruct = true;
@@ -618,7 +620,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 			bHasStatics = true;
 		}
-		else if (ClassDesc->CodeSuperClass->GetName().StartsWith(TEXT("HazeLocomotionFeature")))
+		else if (ClassDesc->CodeSuperClass != nullptr && ClassDesc->CodeSuperClass->GetName().StartsWith(TEXT("HazeLocomotionFeature")))
 		{
 			//TODO: This is HAZE-specific preprocessing, but harmless otherwise
 
@@ -884,8 +886,10 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 	FunctionDesc->FunctionName = Macro.Name;
 	FunctionDesc->ScriptFunctionName = Macro.Name;
 
+#if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
 		FunctionDesc->Meta.Add(PP_NAME_ToolTip, FormatCommentForToolTip(Macro.Comment));
+#endif
 
 	bool bHadNotCallable = false;
 	bool bHadCallable = false;
@@ -1630,8 +1634,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 	bool bHadShowOnActor = false;
 
+#if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
-		PropDesc->Meta.Add(PP_NAME_ToolTip, Macro.Comment);
+		PropDesc->Meta.Add(PP_NAME_ToolTip, FormatCommentForToolTip(Macro.Comment));
+#endif
 
 	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
 	for (auto& Spec : Specs)
