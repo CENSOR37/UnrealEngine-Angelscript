@@ -23,6 +23,12 @@ FAngelscriptDebugCheckBreakOptions& FAngelscriptCodeModule::GetDebugCheckBreakOp
 	return Delegate;
 }
 
+FAngelscriptGetDebugBreakFilters& FAngelscriptCodeModule::GetDebugBreakFilters()
+{
+	static FAngelscriptGetDebugBreakFilters Delegate;
+	return Delegate;
+}
+
 FAngelscriptDebugObjectSuffix& FAngelscriptCodeModule::GetDebugObjectSuffix()
 {
 	static FAngelscriptDebugObjectSuffix Delegate;

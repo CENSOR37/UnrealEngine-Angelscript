@@ -44,6 +44,10 @@ enum class EDebugMessageType : uint8
 	GoToDefinition,
 
 	BreakOptions,
+	RequestBreakFilters,
+	BreakFilters,
+
+	Disconnect,
 };
 
 struct FDebugMessage
@@ -229,6 +233,30 @@ struct FAngelscriptBreakOptions : FDebugMessage
 
 		for (int32 i = 0; i < FilterCount; ++i)
 			Ar << Msg.Filters[i];
+		return Ar;
+	}
+};
+
+struct FAngelscriptBreakFilters : FDebugMessage
+{
+	TArray<FString> Filters;
+	TArray<FString> FilterTitles;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptBreakFilters& Msg)
+	{
+		int32 FilterCount = Msg.Filters.Num();
+		Ar << FilterCount;
+		if (Ar.IsLoading())
+		{
+			Msg.Filters.SetNum(FilterCount);
+			Msg.FilterTitles.SetNum(FilterCount);
+		}
+
+		for (int32 i = 0; i < FilterCount; ++i)
+		{
+			Ar << Msg.Filters[i];
+			Ar << Msg.FilterTitles[i];
+		}
 		return Ar;
 	}
 };

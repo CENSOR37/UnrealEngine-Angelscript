@@ -473,6 +473,24 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			BreakOptions.Add(FName(*Filter));
 		BreakOptions.Add(FName("break:any"));
 	}
+	else if (MessageType == EDebugMessageType::RequestBreakFilters)
+	{
+		TMap<FName, FString> FilterList;
+		FAngelscriptCodeModule::GetDebugBreakFilters().ExecuteIfBound(FilterList);
+
+		FAngelscriptBreakFilters Filters;
+		for (auto& Elem : FilterList)
+		{
+			Filters.Filters.Add(Elem.Key.ToString());
+			Filters.FilterTitles.Add(Elem.Value);
+		}
+
+		SendMessageToClient(Client, EDebugMessageType::BreakFilters, Filters);
+	}
+	else if (MessageType == EDebugMessageType::Disconnect)
+	{
+		Client->Close();
+	}
 }
 
 void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition GoTo)
