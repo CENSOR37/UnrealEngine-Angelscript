@@ -48,6 +48,8 @@ public:
 	virtual void RuntimeCallFunction(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) override;
 	virtual void RuntimeCallEvent(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) override;
 
+	virtual void GetLifetimeScriptReplicationList(TArray<class FLifetimeProperty>& OutLifetimeProps) const override;
+
 	virtual void RuntimeDestroyObject(UObject* Object) override;
 
 	virtual int32 GetContainerSize() const override { return ContainerSize; }

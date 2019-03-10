@@ -378,6 +378,11 @@ void AActor::GetLifetimeReplicatedProps( TArray< FLifetimeProperty > & OutLifeti
 		BPClass->GetLifetimeBlueprintReplicationList(OutLifetimeProps);
 	}
 
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (GetClass()->ScriptTypePtr != nullptr)
+		GetClass()->GetLifetimeScriptReplicationList(OutLifetimeProps);
+	// END HAZE FIX
+
 	DOREPLIFETIME( AActor, bReplicateMovement );
 	DOREPLIFETIME( AActor, Role );
 	DOREPLIFETIME( AActor, RemoteRole );

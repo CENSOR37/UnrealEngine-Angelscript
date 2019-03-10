@@ -20,16 +20,71 @@ as a call to 'Object.GetProperty()' if appropriate.
 Simalarly, attempting to set a property can automatically call the 'SetProperty()' function
 (provided it only takes a single argument).
 
+## Unreal Network
+Unreal networking features are supported to a similar extent as they are in blueprint.
+
+UFUNCTION()s can be marked as `NetMulticast`, `Client`, `Server` and/or `BlueprintAuthorityOnly`
+in their specifiers, functioning much the same as they do in C++. The function body will
+automatically be used as an RPC, whether calling it from angelscript or blueprint.
+
+Unlike C++, angelscript RPC functions default to being reliable. If you want an unreliable
+RPC message, put the `Unreliable` specifier in the UFUNCTION() declaration.
+
+UPROPERTY()s can be marked as `Replicated`. Optionally, you can set a condition for 
+their replication as well, similar to the dropdown for blueprint properties. This can be
+done with the `ReplicationCondition` specifier.
+
+Similar to C++ and Blueprint networking, in order for RPCs and replicated properties to
+work, the actor and component need to be set to replicate. In angelscript this can
+be done using `default` statements.
+
+Example:
+
+```
+class AReplicatedActor : AActor
+{
+	// Set the actor's replicates property to default to true,
+	// so its declared replicated properties work.
+	default bReplicates = true;
+
+	// Will always be replicated when it changes
+	UPROPERTY(Replicated)
+	bool bReplicatedBool = true;
+
+	// Only replicates to the owner
+	UPROPERTY(Replicated, ReplicationCondition = OwnerOnly)
+	int ReplicatedInt = 0;
+}
+```
+
+Available conditions for `ReplicationCondition` match the ELifetimeCondition enum in C++, and are as follows:
+* None
+* InitialOnly
+* OwnerOnly
+* SkipOwner
+* SimulatedOnly
+* AutonomousOnly
+* SimulatedOrPhysics
+* InitialOrOwner
+* Custom
+* ReplayOrOwner
+* ReplayOnly
+* SimulatedOnlyNoReplay
+* SimulatedOrPhysicsNoReplay
+* SkipReplay
+
+
 ## Binding Functions
 ### UFUNCTIONs and UPROPERTYs
 Any UFUNCTION() that is declared BlueprintCallable/BlueprintPure is automatically bound to
 be callable in angelscript. UFUNCTION()s can be declared with the new specifier 'ScriptCallable'
 to allow them to be called from angelscript without being exposed to blueprint.
 
-Any UPROPERTY() that is declared BlueprintReadOnly/BlueprintReadWrite or has a any Edit flag
-such as EditDefaults/EditAnywhere, is automatically exposed to angelscript. UPRPOERTY()s can be
-declared with the new specifiers 'ScriptReadOnly' and 'ScriptReadWrite' to allow them to be
-accessed from angelscript without being exposed to blueprint.
+Any UPROPERTY() that is declared BlueprintReadOnly/BlueprintReadWrite or has a
+any Edit flag such as EditDefaults/EditAnywhere, is automatically exposed to
+angelscript. UPROPERTY()s in C++ can be declared with the new specifiers
+'ScriptReadOnly' and 'ScriptReadWrite' to allow them to be accessed from
+angelscript without being exposed to blueprint.
 
 The K2_ and BP_ prefixes are automatically stripped from function names when they are bound.
 
@@ -89,4 +144,3 @@ References to UObjects are automatically added to the GC, even if you do not mar
   Change the name of the component property when changing the class to work around this.
 * Super::Function() calls only work for parent functions in angelscript. It is not possible to call the C++ super function when overriding a BlueprintNativeEvent.
 * Unreal Interfaces (IInterface/UInterface) are not supported for use in angelscript at this time.
-* Unreal network functionality (replicated, netmulticast, etc) implementation is incomplete at this time.

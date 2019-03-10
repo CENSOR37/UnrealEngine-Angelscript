@@ -2436,6 +2436,13 @@ public:
 	virtual void RuntimeConstructObject(UObject* Object) {}
 	virtual void RuntimeDestroyObject(UObject* Object) {}
 
+	virtual void GetLifetimeScriptReplicationList(TArray<class FLifetimeProperty>& OutLifetimeProps) const
+	{
+		UClass* SuperClass = GetSuperClass();
+		if (SuperClass != nullptr)
+			SuperClass->GetLifetimeScriptReplicationList(OutLifetimeProps);
+	}
+
 	const TMap<FName, UFunction*> GetFunctionMap() { return FuncMap; }
 	const TMap<FName, UFunction*> GetSuperFunctionMap() { return SuperFuncMap; }
 	// END HAZE FIX

@@ -1816,7 +1816,10 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
 
 			if (PropDesc->bReplicated)
+			{
 				NewProperty->SetPropertyFlags(CPF_Net);
+				NewProperty->SetBlueprintReplicationCondition(PropDesc->ReplicationCondition);
+			}
 
 			// Read property specifiers from descriptor
 			if (PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable)
@@ -2138,8 +2141,11 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			NewFunction->FunctionFlags |= FUNC_NetClient;
 		if (FunctionDesc->bNetServer)
 			NewFunction->FunctionFlags |= FUNC_NetServer;
+		if (FunctionDesc->bBlueprintAuthorityOnly)
+			NewFunction->FunctionFlags |= FUNC_BlueprintAuthorityOnly;
 		if ((NewFunction->FunctionFlags & FUNC_NetFuncFlags) != 0)
 		{
+			NewFunction->FunctionFlags |= FUNC_Net;
 			if (!FunctionDesc->bUnreliable)
 				NewFunction->FunctionFlags |= FUNC_NetReliable;
 		}
@@ -3388,6 +3394,8 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 	if (NewClass == nullptr)
 		return;
 
+	NewClass->SetUpRuntimeReplicationData();
+
 	// Actors and components can have some special stuff added to them
 	if (NewClass->IsChildOf(AActor::StaticClass()))
 		FinalizeActorClass(ModuleData, ClassDesc);
@@ -3557,8 +3565,8 @@ void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscr
 			// break anything.
 			UProperty* TickProperty = ClassDesc->Class->FindPropertyByName(FName("PrimaryComponentTick"));
 			if (TickProperty != nullptr
-				&& ensure(TickProperty->PostConstructLinkNext == nullptr)
-				&& ensure(ClassDesc->Class->PostConstructLink == nullptr))
+				&& /*ensure*/(TickProperty->PostConstructLinkNext == nullptr)
+				&& /*ensure*/(ClassDesc->Class->PostConstructLink == nullptr))
 			{
 				ClassDesc->Class->PostConstructLink = TickProperty;
 			}

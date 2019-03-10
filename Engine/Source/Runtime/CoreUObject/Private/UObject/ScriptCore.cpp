@@ -1368,8 +1368,10 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 	}
 #endif	// WITH_EDITORONLY_DATA
 
-	if ((Function->FunctionFlags & FUNC_Native) != 0)
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if ((Function->FunctionFlags & (FUNC_Native | FUNC_RuntimeGenerated)) != 0)
 	{
+	// END HAZE FIX
 		int32 FunctionCallspace = GetFunctionCallspace(Function, Parms, NULL);
 		if (FunctionCallspace & FunctionCallspace::Remote)
 		{
@@ -1381,9 +1383,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 			return;
 		}
 	}
-	// HAZE FIX(LV): Runtime generated classes (angelscript)
-	else if (Function->Script.Num() == 0 && (Function->FunctionFlags & (FUNC_RuntimeGenerated | FUNC_Native)) == 0)
-	// END HAZE FIX
+	else if (Function->Script.Num() == 0)
 	{
 		return;
 	}

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Tickable.h"
 #include "UObject/WeakObjectPtr.h"
+#include "UObject/CoreNetTypes.h"
 
 #include "AngelscriptType.h"
 
@@ -357,6 +358,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property should be replicated. */
 	bool bReplicated = false;
 
+	/* Specified replication condition. */
+	TEnumAsByte<ELifetimeCondition> ReplicationCondition = COND_None;
+
 	/* Whether this is a config property read from ini files. */
 	bool bConfig = false;
 
@@ -378,6 +382,8 @@ struct FAngelscriptPropertyDesc
 			&& Other.bInstancedReference == bInstancedReference
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
+			&& Other.bReplicated == bReplicated
+			&& Other.ReplicationCondition == ReplicationCondition
 			;
 	}
 };
@@ -453,6 +459,9 @@ struct FAngelscriptFunctionDesc
 	/* Whether to send as unreliable if a netfunction. */
 	bool bUnreliable = false;
 
+	/* Whether to tag the function as blueprint authority only. */
+	bool bBlueprintAuthorityOnly = false;
+
 	/* Whether the blueprint event can be overridden or not. */
 	bool bCanOverrideEvent = true;
 
@@ -484,6 +493,11 @@ struct FAngelscriptFunctionDesc
 			&& Other.bBlueprintPure == bBlueprintPure
 			&& Other.bNetFunction == bNetFunction
 			&& Other.bUnreliable == bUnreliable
+			&& Other.bDevFunction == bDevFunction
+			&& Other.bNetMulticast == bNetMulticast
+			&& Other.bNetClient == bNetClient
+			&& Other.bNetServer == bNetServer
+			&& Other.bBlueprintAuthorityOnly == bBlueprintAuthorityOnly
 			&& Other.bCanOverrideEvent == bCanOverrideEvent
 			&& Other.bIsStatic == bIsStatic
 			&& Other.bDevFunction == bDevFunction

@@ -853,6 +853,7 @@ static FName PP_NAME_Category("Category");
 static FName PP_NAME_DevFunction("DevFunction");
 static FName PP_NAME_CallInEditor("CallInEditor");
 static FName PP_NAME_ForcedAssets("ForcedAssets");
+static FName PP_NAME_BlueprintAuthorityOnly("BlueprintAuthorityOnly");
 
 void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1011,6 +1012,10 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 				// Suffix the script function name so it doesn't collide
 				FunctionDesc->ScriptFunctionName += TEXT("_Implementation");
 			}
+		}
+		else if (Spec.Name == PP_NAME_BlueprintAuthorityOnly)
+		{
+			FunctionDesc->bBlueprintAuthorityOnly = true;
 		}
 #endif
 		else if (Spec.Name == PP_NAME_Unreliable)
@@ -1606,6 +1611,7 @@ static FName PP_NAME_EditDefaultsOnly("EditDefaultsOnly");
 static FName PP_NAME_EditAnywhere("EditAnywhere");
 static FName PP_NAME_Transient("Transient");
 static FName PP_NAME_Replicated("Replicated");
+static FName PP_NAME_ReplicationCondition("ReplicationCondition");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -1697,6 +1703,43 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_Replicated)
 		{
 			PropDesc->bReplicated = true;
+		}
+		else if (Spec.Name == PP_NAME_ReplicationCondition)
+		{
+			if (Spec.Value == TEXT("None"))
+				PropDesc->ReplicationCondition = COND_None;
+			else if (Spec.Value == TEXT("InitialOnly"))
+				PropDesc->ReplicationCondition = COND_InitialOnly;
+			else if (Spec.Value == TEXT("OwnerOnly"))
+				PropDesc->ReplicationCondition = COND_OwnerOnly;
+			else if (Spec.Value == TEXT("SkipOwner"))
+				PropDesc->ReplicationCondition = COND_SkipOwner;
+			else if (Spec.Value == TEXT("SimulatedOnly"))
+				PropDesc->ReplicationCondition = COND_SimulatedOnly;
+			else if (Spec.Value == TEXT("AutonomousOnly"))
+				PropDesc->ReplicationCondition = COND_AutonomousOnly;
+			else if (Spec.Value == TEXT("SimulatedOrPhysics"))
+				PropDesc->ReplicationCondition = COND_SimulatedOrPhysics;
+			else if (Spec.Value == TEXT("InitialOrOwner"))
+				PropDesc->ReplicationCondition = COND_InitialOrOwner;
+			else if (Spec.Value == TEXT("Custom"))
+				PropDesc->ReplicationCondition = COND_Custom;
+			else if (Spec.Value == TEXT("ReplayOrOwner"))
+				PropDesc->ReplicationCondition = COND_ReplayOrOwner;
+			else if (Spec.Value == TEXT("ReplayOnly"))
+				PropDesc->ReplicationCondition = COND_ReplayOnly;
+			else if (Spec.Value == TEXT("SimulatedOnlyNoReplay"))
+				PropDesc->ReplicationCondition = COND_SimulatedOnlyNoReplay;
+			else if (Spec.Value == TEXT("SimulatedOrPhysicsNoReplay"))
+				PropDesc->ReplicationCondition = COND_SimulatedOrPhysicsNoReplay;
+			else if (Spec.Value == TEXT("SkipReplay"))
+				PropDesc->ReplicationCondition = COND_SkipReplay;
+			else
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("Unknown ReplicationCondition %s on property %s::%s."),
+					*Spec.Value, *ClassDesc->ClassName, *PropDesc->PropertyName));
+				bHasError = true;
+			}
 		}
 #endif
 		else if (Spec.Name == PP_NAME_AdvancedDisplay)

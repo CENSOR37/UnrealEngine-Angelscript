@@ -1674,6 +1674,11 @@ void UActorComponent::GetLifetimeReplicatedProps( TArray< FLifetimeProperty > & 
 		BPClass->GetLifetimeBlueprintReplicationList(OutLifetimeProps);
 	}
 
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (GetClass()->ScriptTypePtr != nullptr)
+		GetClass()->GetLifetimeScriptReplicationList(OutLifetimeProps);
+	// END HAZE FIX
+
 	DOREPLIFETIME( UActorComponent, bIsActive );
 	DOREPLIFETIME( UActorComponent, bReplicates );
 }

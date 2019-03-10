@@ -142,6 +142,24 @@ void UASFunction::FinalizeArguments()
 	}
 }
 
+void UASClass::GetLifetimeScriptReplicationList(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	for (TFieldIterator<UProperty> It(this, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+	{
+		UProperty * Prop = *It;
+		if (Prop != NULL && Prop->GetPropertyFlags() & CPF_Net)
+		{
+			OutLifetimeProps.AddUnique(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition()));
+		}
+	}
+
+	UASClass* SuperScriptClass = Cast<UASClass>(GetSuperStruct());
+	if (SuperScriptClass != NULL)
+	{
+		SuperScriptClass->GetLifetimeScriptReplicationList(OutLifetimeProps);
+	}
+}
+
 UClass* UASClass::GetMostUpToDateClass()
 {
 	if (NewerVersion == nullptr)
