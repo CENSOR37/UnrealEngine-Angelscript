@@ -21,6 +21,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "as_config.h"
 #include "as_scriptengine.h"
+#include "as_scriptfunction.h"
 #include "as_objecttype.h"
 #include "as_scriptobject.h"
 #include "EndAngelscriptHeaders.h"
@@ -327,6 +328,66 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			FunctionMap.FindOrAdd(FunctionName).Add({ ScriptFunction, ScriptFunction });
 		}
 	}
+
+#if WITH_EDITOR
+	// Expensive check, so editor only. Check to make sure that 
+	// functions that we expect to be UFUNCTION(BlueprintOverride) are
+	// actually tagged as such.
+	{
+		UClass* CodeSuperClass = ClassData.NewClass->CodeSuperClass;
+
+		for (auto& Elem : FunctionMap)
+		{
+			auto FunctionDesc = ClassData.NewClass->GetMethod(Elem.Key);
+			if (FunctionDesc.IsValid() && FunctionDesc->bBlueprintOverride)
+				continue;
+
+			bool bHaveParentFunction = false;
+			auto* UnrealParentFunction = GetBlueprintEventByScriptName(CodeSuperClass, Elem.Key);
+			if (UnrealParentFunction != nullptr)
+				bHaveParentFunction = true;
+
+			if (bHaveParentFunction && AngelscriptSuperClass.IsValid())
+			{
+				auto ScriptParentFunction = AngelscriptSuperClass->GetMethod(Elem.Key);
+				if (ScriptParentFunction.IsValid())
+				{
+					if (ScriptParentFunction->bBlueprintOverride)
+						bHaveParentFunction = true;
+					else if (ScriptParentFunction->bBlueprintEvent)
+						bHaveParentFunction = true;
+				}
+			}
+
+			if (bHaveParentFunction)
+			{
+				int32 LineNumber = 0;
+				auto* ScriptFunction = (asCScriptFunction*)Elem.Value[0].RealScriptFunction;
+				if (ScriptFunction != nullptr && ScriptFunction->scriptData != nullptr)
+					LineNumber = ScriptFunction->scriptData->declaredAt & 0xFFFFF;
+
+				bool bParentIsEvent = true;
+				if (UnrealParentFunction != nullptr)
+					bParentIsEvent = UnrealParentFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent);
+
+				if (bParentIsEvent)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, LineNumber, FString::Printf(
+						TEXT("Method %s is a BlueprintEvent in the parent class but BlueprintOverride function specifier was not present."),
+						*Elem.Key, *ClassData.NewClass->ClassName));
+				}
+				else
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, LineNumber, FString::Printf(
+						TEXT("Method %s already exists in the parent class, but is not a BlueprintEvent and cannot be overridden."),
+						*Elem.Key, *ClassData.NewClass->ClassName));
+				}
+
+				ClassData.ReloadReq = EReloadRequirement::Error;
+			}
+		}
+	}
+#endif
 
 	// Analyze all the functions we want to bind
 	for (auto FunctionDesc : ClassData.NewClass->Methods)
@@ -795,7 +856,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	// as well, or weird stuff will happen.
 #if WITH_EDITOR
 	if ((ClassData.NewClass->bIsStruct && ClassData.NewClass->Meta.Contains("ComposedStruct"))
-		|| (ClassData.NewClass->CodeSuperClass != nullptr && ClassData.NewClass->CodeSuperClass->GetName() == TEXT("UHazeComposableSettings")))
+		|| ClassData.NewClass->ComposeOntoClass.IsValid())
 	{
 		for (auto Property : ClassData.NewClass->Properties)
 		{
@@ -2310,7 +2371,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	NewClass->AssembleReferenceTokenStream(true);
 
 	NewClass->MinAlignment = MinAlignment;
-	NewClass->ScriptPropertyOffset = SuperClass->GetPropertiesSize();
+	NewClass->ScriptPropertyOffset = ParentCodeClass->GetPropertiesSize();
 	NewClass->ScriptTypePtr = ScriptType;
 	NewClass->CodeSuperClass = ParentCodeClass;
 
