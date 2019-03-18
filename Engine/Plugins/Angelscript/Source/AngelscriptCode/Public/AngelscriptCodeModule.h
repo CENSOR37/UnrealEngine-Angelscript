@@ -7,7 +7,7 @@ typedef TArray<FName> FAngelscriptDebugBreakOptions;
 typedef TMap<FName, FString> FAngelscriptDebugBreakFilters;
 DECLARE_DELEGATE_RetVal(class ULevel*, FAngelscriptGetDynamicSpawnLevel);
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FAngelscriptDebugCheckBreakOptions, const FAngelscriptDebugBreakOptions&, UObject*);
-DECLARE_DELEGATE_OneParam(FAngelscriptGetDebugBreakFilters, const FAngelscriptDebugBreakFilters&);
+DECLARE_DELEGATE_OneParam(FAngelscriptGetDebugBreakFilters, FAngelscriptDebugBreakFilters&);
 DECLARE_DELEGATE_TwoParams(FAngelscriptDebugObjectSuffix, UObject*, FString&);
 DECLARE_DELEGATE_OneParam(FAngelscriptComponentCreated, class UActorComponent*);
 
