@@ -330,7 +330,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			{
 				GeneratedReturn += FString::Printf(TEXT(" %s ReturnValue%s;"),
 					*ReturnType, *GetReturnInit(ReturnType));
-				GeneratedBody += TEXT("__Evt_ReturnInto(ReturnValue";);
+				GeneratedBody += TEXT("__Evt_ReturnInto(ReturnValue);");
 			}
 
 			GeneratedBody += PushArgumentCode;
@@ -1139,14 +1139,6 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 	if (ComposeOntoClass.Len() == 0)
 		return;
 
-	if (bIsDataAsset && ClassDesc->SuperClass != TEXT("UHazeComposableSettings"))
-	{
-		ChunkError(File, Chunk, FString::Printf(TEXT("Error in class %s in module %s: Classes using ComposeSettingsOnto must inherit from UHazeComposableSettings."),
-			*ClassDesc->ClassName, *File.Module->ModuleName));
-		bHasError = true;
-		return;
-	}
-
 	// Find the class desc for our compose onto type
 	TSharedPtr<FAngelscriptClassDesc> ComposeOntoDesc;
 
@@ -1265,6 +1257,10 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 		FuncDesc->bBlueprintOverride = true;
 
 		ClassDesc->Methods.Add(FuncDesc);
+
+		// We should also call the super's compose function, to compose any properties we inherited
+		if (!ClassDesc->bSuperIsCodeClass)
+			ComposeCode += TEXT(" Super::_Internal_ComposeOnto(GenericBase);");
 
 		FString Code = FString::Printf(
 			TEXT("%s; void _Internal_ComposeOnto(UHazeComposableSettings GenericBase) const")
