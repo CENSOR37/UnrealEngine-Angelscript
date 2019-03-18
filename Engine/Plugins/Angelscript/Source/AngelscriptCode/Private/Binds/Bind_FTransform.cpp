@@ -104,6 +104,10 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("void ScaleTranslation(const FVector& InScale3D)", METHODPR(void, FTransform, ScaleTranslation, (const FVector&)));
 	FTransform_.Method("void ScaleTranslation(const float& Scale)", METHODPR(void, FTransform, ScaleTranslation, (const float&)));
 	FTransform_.Method("void RemoveScaling(float Tolerance=SMALL_NUMBER)", &FTransform::RemoveScaling);
+
+	FTransform_.Method("void SetToRelativeTransform(const FTransform& Other)", &FTransform::SetToRelativeTransform);
+	FTransform_.Method("void Accumulate(const FTransform& SourceAtom)", METHODPR(void, FTransform, Accumulate, (const FTransform&)));
+
 	FTransform_.Method("float GetMaximumAxisScale() const", &FTransform::GetMaximumAxisScale);
 	FTransform_.Method("float GetMinimumAxisScale() const", &FTransform::GetMinimumAxisScale);
 
@@ -151,7 +155,10 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 
 	FTransform_.Method("void SetLocation(const FVector& Origin)", &FTransform::SetLocation);
 	FTransform_.Method("void SetTranslation(const FVector& Origin)", &FTransform::SetTranslation);
+
 	FTransform_.Method("void AddToTranslation(const FVector& Origin)", &FTransform::AddToTranslation);
+
+	FTransform_.Method("void ConcatenateRotation(const FQuat& DeltaRotation)", &FTransform::ConcatenateRotation);
 
 	FTransform_.Method("void SetRotation(const FQuat& NewRotation)", &FTransform::SetRotation);
 	FTransform_.Method("void SetRotation(const FRotator& NewRotation)", 

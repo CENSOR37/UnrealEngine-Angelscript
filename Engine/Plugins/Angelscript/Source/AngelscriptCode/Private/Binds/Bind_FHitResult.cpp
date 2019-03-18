@@ -13,6 +13,8 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 		new(Address) FHitResult(InActor, InComponent, HitLoc, HitNorm);
 	});
 
+	FHitResult_.Property("int FaceIndex", &FHitResult::FaceIndex);
+
 	FHitResult_.Property("float PenetrationDepth", &FHitResult::PenetrationDepth);
 	FHitResult_.Property("float Distance", &FHitResult::Distance);
 	FHitResult_.Property("float Time", &FHitResult::Time);

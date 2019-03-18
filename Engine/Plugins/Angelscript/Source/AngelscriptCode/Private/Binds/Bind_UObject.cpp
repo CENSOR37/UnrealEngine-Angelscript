@@ -2,6 +2,7 @@
 
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
+#include "UObject/ObjectRedirector.h"
 
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
@@ -354,6 +355,10 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				return nullptr;
 			}
 		}
+
+		// Resolve a redirector if we loaded one
+		if (auto* Redirector = Cast<UObjectRedirector>(Asset))
+			Asset = Redirector->DestinationObject;
 
 		return Asset;
 #else

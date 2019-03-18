@@ -192,6 +192,12 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 		return FVector::VectorPlaneProject(Vector, Up).SizeSquared();
 	});
 
+	FVector_.Method("FVector PointPlaneProject(const FVector& PlaneBase, const FVector& PlaneNormal) const",
+	[](const FVector& Vector, const FVector& PlaneBase, const FVector& PlaneNormal)
+	{
+		return FVector::PointPlaneProject(Vector, PlaneBase, PlaneNormal);
+	});
+
 	FVector_.Method("bool IsNearlyZero(float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, IsNearlyZero));
 	FVector_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector, IsZero));
 
