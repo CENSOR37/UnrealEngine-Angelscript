@@ -9,7 +9,7 @@ UnrealEngine-Angelscript is a set of engine modifications and a plugin for UE4 t
 full-featured scripting language. It is actively developed and used by [Hazelight](http://hazelight.se),
 creators of [A Way Out](https://www.ea.com/games/a-way-out).
 
-See [Getting Started](getting-started/) for an introduction to the scripting language.
+See [Getting Started](http://angelscript.hazelight.se/getting-started/) for an introduction to the scripting language.
 
 ## Features
 ### Immediate Hot Reload of script files
