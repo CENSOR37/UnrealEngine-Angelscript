@@ -584,14 +584,16 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 		propSize = dt.GetSizeInMemoryBytes();
 
 	// Add extra bytes so that the property will be properly aligned
-	asUINT alignment = dt.GetAlignment();
-	const asUINT propSizeAlignmentDifference = size & (alignment-1);
+	asUINT propAlignment = dt.GetAlignment();
+	const asUINT propSizeAlignmentDifference = size & (propAlignment-1);
 	if( propSizeAlignmentDifference != 0 )
 	{
-		size += (alignment - propSizeAlignmentDifference);
+		size += (propAlignment - propSizeAlignmentDifference);
 	}
 
-	asASSERT((size % alignment) == 0);
+	asASSERT((size % propAlignment) == 0);
+	if (propAlignment > alignment)
+		alignment = propAlignment;
 
 	prop->byteOffset = size;
 	size += propSize;
