@@ -571,8 +571,8 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			GeneratedStatics += FString::Printf(
 				TEXT("\n %s Spawn(const FVector& Location = FVector::ZeroVector,")
 				TEXT(" const FRotator& Rotation = FRotator::ZeroRotator,")
-				TEXT(" const FName& Name = NAME_None) {")
-				TEXT("return Cast<%s>(SpawnActor(%s, Location, Rotation, Name));")
+				TEXT(" const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr) {")
+				TEXT("return Cast<%s>(SpawnActor(%s, Location, Rotation, Name, bDeferredSpawn, Level));")
 				TEXT("}"),
 				*ClassDesc->ClassName,
 				*ClassDesc->ClassName,
