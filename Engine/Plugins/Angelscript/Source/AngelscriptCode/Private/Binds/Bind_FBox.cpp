@@ -48,6 +48,11 @@ FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FBox_ = FAngelscriptBinds::ExistingClass("FBox");
 
+	FBox_.Constructor("void f(const FVector& InMin, const FVector& InMax)", [](FBox* Address, const FVector& InMin, const FVector& InMax)
+	{
+		new(Address) FBox(InMin, InMax);
+	});
+
 	FBox_.Property("FVector Min", &FBox::Min);
 	FBox_.Property("FVector Max", &FBox::Max);
 	FBox_.Method("FBox opAdd(const FVector& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FVector&) const));
@@ -57,7 +62,11 @@ FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 	FBox_.Method("FVector GetExtent() const", &FBox::GetExtent);
 	FBox_.Method("void GetCenterAndExtents(FVector& center, FVector& Extents) const", &FBox::GetCenterAndExtents);
 	FBox_.Method("FBox InverseTransformBy( const FTransform& M ) const", &FBox::InverseTransformBy);
+
 	FBox_.Method("FBox TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBox, FBox, TransformBy, (const FTransform&) const));
+
+	FBox_.Method("bool IsInside( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInside, (const FVector&) const));
+ 	FBox_.Method("bool IsInsideOrOn( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOn, (const FVector&) const));
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBox");

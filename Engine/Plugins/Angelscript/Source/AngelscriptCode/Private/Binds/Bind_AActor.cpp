@@ -18,6 +18,8 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 {
 	auto AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
+	AActor_.Method("ULevel GetLevel() const", &AActor::GetLevel);
+
 	AActor_.Method("bool HasActorBegunPlay() const", &AActor::HasActorBegunPlay);
 
 	AActor_.Method("void SetActorRelativeTransform(FTransform NewTransform)",
@@ -169,11 +171,11 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 			{
 				FString FuncDecl = FString::Printf(
 					TEXT("%s Spawn(const FVector& Location = FVector::ZeroVector, ")
-					TEXT("const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None)"),
+					TEXT("const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, ULevel Level = nullptr)"),
 					*ClassName);
 
 				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
-				[](const FVector& Location, const FRotator& Rotation, const FName& Name) -> AActor*
+				[](const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level) -> AActor*
 				{
 					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 					UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
@@ -193,7 +195,9 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 					FActorSpawnParameters Params;
 					Params.Name = Name;
 
-					if (!World->IsEditorWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
+					if (Level != nullptr)
+						Params.OverrideLevel = Level;
+					else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
 						Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
 					else if (auto* Comp = Cast<UActorComponent>(WorldContext))
 						Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
@@ -213,8 +217,8 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor@ SpawnActor(UClass@ Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false)",
-	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn) -> UObject*
+	  "AActor@ SpawnActor(UClass@ Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
+	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level) -> UObject*
 	{
 		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
 		UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
@@ -234,7 +238,9 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		Params.Name = Name;
 		Params.bDeferConstruction = bDeferredSpawn;
 
-		if (!World->IsEditorWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
+		if (Level != nullptr)
+			Params.OverrideLevel = Level;
+		else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
 			Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
 		else if (auto* Comp = Cast<UActorComponent>(WorldContext))
 			Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
