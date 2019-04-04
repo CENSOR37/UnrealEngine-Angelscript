@@ -1,7 +1,7 @@
-// Copyright 1998-2018 Epic Games, Inc. All Rights Reserved.
+// Copyright 1998-2019 Epic Games, Inc. All Rights Reserved.
 
 /*=============================================================================
-	ObjectBase.h: Unreal object base class.
+	ObjectMacros.h: Helper macros and defines for UObject system
 =============================================================================*/
 
 #pragma once
@@ -32,105 +32,98 @@ typedef	uint64 ScriptPointerType;
 /** Set this to 0 to disable UObject thread safety features */
 #define THREADSAFE_UOBJECTS 1
 
-// Enumeration of different methods of determining class relationships.
-#define UCLASS_ISA_OUTERWALK  1 // walks the class chain                                         - original IsA behavior
-#define UCLASS_ISA_INDEXTREE  2 // uses position in an index-based tree                          - thread-unsafe if one thread does a parental test while the tree is changing, e.g. by async loading a class
-#define UCLASS_ISA_CLASSARRAY 3 // stores an array of parents per class and uses this to compare - faster than 1, slower but comparable with 2, and thread-safe
+// Enumeration of different methods of determining ustruct relationships.
+#define USTRUCT_ISCHILDOF_OUTERWALK  1 // walks the super struct chain                                     - original IsA behavior
+#define USTRUCT_ISCHILDOF_STRUCTARRAY 2 // stores an array of parents per struct and uses this to compare - faster than 1 and thread-safe but can have issues with BP reinstancing and hot reload
 
-// UCLASS_FAST_ISA_IMPL sets which implementation of IsA to use.
-#if UE_EDITOR
+// USTRUCT_FAST_ISCHILDOF_IMPL sets which implementation of IsChildOf to use.
+#if UE_EDITOR || HACK_HEADER_GENERATOR
 	// On editor, we use the outerwalk implementation because BP reinstancing and hot reload
-	// mess up the class array
-	#define UCLASS_FAST_ISA_IMPL UCLASS_ISA_OUTERWALK
+	// mess up the struct array
+	#define USTRUCT_FAST_ISCHILDOF_IMPL USTRUCT_ISCHILDOF_OUTERWALK
 #else
-	#define UCLASS_FAST_ISA_IMPL UCLASS_ISA_CLASSARRAY
+	#define USTRUCT_FAST_ISCHILDOF_IMPL USTRUCT_ISCHILDOF_STRUCTARRAY
 #endif
 
-// UCLASS_FAST_ISA_COMPARE_WITH_OUTERWALK, if set, does a checked comparison of the current implementation against the outer walk - used for testing.
-#define UCLASS_FAST_ISA_COMPARE_WITH_OUTERWALK 0
+// USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK, if set, does a checked comparison of the current implementation against the outer walk - used for testing.
+#define USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK 0
 
 /*-----------------------------------------------------------------------------
 	Core enumerations.
 -----------------------------------------------------------------------------*/
 
-//
-// Flags for loading objects.
-//
+/** Flags for loading objects, used by LoadObject() and related functions and passed as a uint32 */
 enum ELoadFlags
 {
-	LOAD_None						= 0x00000000,	// No flags.
-	LOAD_Async						= 0x00000001,	// Loads the package using async loading path/ reader
-	LOAD_NoWarn						= 0x00000002,	// Don't display warning if load fails.
-	LOAD_EditorOnly					= 0x00000004, // Load for editor-only purposes and by editor-only code
-	LOAD_ResolvingDeferredExports	= 0x00000008,	// Denotes that we should not defer export loading (as we're resolving them)
-	LOAD_Verify						= 0x00000010,	// Only verify existance; don't actually load.
-	LOAD_AllowDll					= 0x00000020,	// Allow plain DLLs.
+	LOAD_None						= 0x00000000,	///< No flags.
+	LOAD_Async						= 0x00000001,	///< Loads the package using async loading path/ reader
+	LOAD_NoWarn						= 0x00000002,	///< Don't display warning if load fails.
+	LOAD_EditorOnly					= 0x00000004,	///< Load for editor-only purposes and by editor-only code
+	LOAD_ResolvingDeferredExports	= 0x00000008,	///< Denotes that we should not defer export loading (as we're resolving them)
+	LOAD_Verify						= 0x00000010,	///< Only verify existance; don't actually load.
+	LOAD_AllowDll					= 0x00000020,	///< Allow plain DLLs.
 //	LOAD_Unused						= 0x00000040
-	LOAD_NoVerify					= 0x00000080,   // Don't verify imports yet.
-	LOAD_IsVerifying				= 0x00000100,		// Is verifying imports
+	LOAD_NoVerify					= 0x00000080,   ///< Don't verify imports yet.
+	LOAD_IsVerifying				= 0x00000100,	///< Is verifying imports
 //	LOAD_Unused						= 0x00000200,
 //	LOAD_Unused						= 0x00000400,
 //	LOAD_Unused						= 0x00000800,
-	LOAD_DisableDependencyPreloading = 0x00001000,	// Bypass dependency preloading system
-	LOAD_Quiet						= 0x00002000,   // No log warnings.
-	LOAD_FindIfFail					= 0x00004000,	// Tries FindObject if a linker cannot be obtained (e.g. package is currently being compiled)
-	LOAD_MemoryReader				= 0x00008000,	// Loads the file into memory and serializes from there.
-	LOAD_NoRedirects				= 0x00010000,	// Never follow redirects when loading objects; redirected loads will fail
-	LOAD_ForDiff					= 0x00020000,	// Loading for diffing.
-	LOAD_PackageForPIE				= 0x00080000,   // This package is being loaded for PIE, it must be flagged as such immediately
-	LOAD_DeferDependencyLoads       = 0x00100000,   // Do not load external (blueprint) dependencies (instead, track them for deferred loading)
-	LOAD_ForFileDiff				= 0x00200000,	// Load the package (not for diffing in the editor), instead verify at the two packages serialized output are the same, if they are not then debug break so that you can get the callstack and object information
-	LOAD_DisableCompileOnLoad		= 0x00400000,	// Prevent this load call from running compile on load for the loaded blueprint (intentionally not recursive, dependencies will still compile on load)
+	LOAD_DisableDependencyPreloading = 0x00001000,	///< Bypass dependency preloading system
+	LOAD_Quiet						= 0x00002000,   ///< No log warnings.
+	LOAD_FindIfFail					= 0x00004000,	///< Tries FindObject if a linker cannot be obtained (e.g. package is currently being compiled)
+	LOAD_MemoryReader				= 0x00008000,	///< Loads the file into memory and serializes from there.
+	LOAD_NoRedirects				= 0x00010000,	///< Never follow redirects when loading objects; redirected loads will fail
+	LOAD_ForDiff					= 0x00020000,	///< Loading for diffing in the editor
+	LOAD_PackageForPIE				= 0x00080000,   ///< This package is being loaded for PIE, it must be flagged as such immediately
+	LOAD_DeferDependencyLoads       = 0x00100000,   ///< Do not load external (blueprint) dependencies (instead, track them for deferred loading)
+	LOAD_ForFileDiff				= 0x00200000,	///< Load the package (not for diffing in the editor), instead verify at the two packages serialized output are the same, if they are not then debug break so that you can get the callstack and object information
+	LOAD_DisableCompileOnLoad		= 0x00400000,	///< Prevent this load call from running compile on load for the loaded blueprint (intentionally not recursive, dependencies will still compile on load)
 };
 
-//
-// Flags for saving packages
-//
+/** Flags for saving objects/packages, passed into UPackage::SavePackage() as a uint32 */
 enum ESaveFlags
 {
-	SAVE_None			= 0x00000000,	// No flags
-	SAVE_NoError		= 0x00000001,	// Don't generate errors on save
-	SAVE_FromAutosave	= 0x00000002,   // Used to indicate this save was initiated automatically
-	SAVE_KeepDirty		= 0x00000004,	// Do not clear the dirty flag when saving
-	SAVE_KeepGUID		= 0x00000008,	// Keep the same guid, used to save cooked packages
-	SAVE_Async			= 0x00000010,	// Save to a memory writer, then actually write to disk async
-	SAVE_Unversioned	= 0x00000020,	// Save all versions as zero. Upon load this is changed to the current version. This is only reasonable to use with full cooked builds for distribution.
-	SAVE_CutdownPackage	= 0x00000040,	// Saving cutdown packages in a temp location WITHOUT renaming the package.
-	SAVE_KeepEditorOnlyCookedPackages = 0x00000080,  // keep packages which are marked as editor only even though we are cooking
-	SAVE_Concurrent		= 0x00000100,	// We are save packages in multiple threads at once and should not call non-threadsafe functions or rely on globals. GIsSavingPackage should be set and PreSave/Postsave functions should be called before/after the entire concurrent save.
-	SAVE_DiffOnly       = 0x00000200, // Serializes the package to a special memory archive that performs a diff with an existing file on disk
-	SAVE_DiffCallstack  = 0x00000400, // Serializes the package to a special memory archive that compares all differences against a file on disk and dumps relevant callstacks
-	SAVE_ComputeHash    = 0x00000800, // Compute the MD5 hash of the cooked data
+	SAVE_None			= 0x00000000,	///< No flags
+	SAVE_NoError		= 0x00000001,	///< Don't generate errors on save
+	SAVE_FromAutosave	= 0x00000002,   ///< Used to indicate this save was initiated automatically
+	SAVE_KeepDirty		= 0x00000004,	///< Do not clear the dirty flag when saving
+	SAVE_KeepGUID		= 0x00000008,	///< Keep the same guid, used to save cooked packages
+	SAVE_Async			= 0x00000010,	///< Save to a memory writer, then actually write to disk async
+	SAVE_Unversioned	= 0x00000020,	///< Save all versions as zero. Upon load this is changed to the current version. This is only reasonable to use with full cooked builds for distribution.
+	SAVE_CutdownPackage	= 0x00000040,	///< Saving cutdown packages in a temp location WITHOUT renaming the package.
+	SAVE_KeepEditorOnlyCookedPackages = 0x00000080,  ///< Keep packages which are marked as editor only even though we are cooking
+	SAVE_Concurrent		= 0x00000100,	///< We are save packages in multiple threads at once and should not call non-threadsafe functions or rely on globals. GIsSavingPackage should be set and PreSave/Postsave functions should be called before/after the entire concurrent save.
+	SAVE_DiffOnly       = 0x00000200,	///< Serializes the package to a special memory archive that performs a diff with an existing file on disk
+	SAVE_DiffCallstack  = 0x00000400,	///< Serializes the package to a special memory archive that compares all differences against a file on disk and dumps relevant callstacks
+	SAVE_ComputeHash    = 0x00000800,	///< Compute the MD5 hash of the cooked data
 };
 
-//
-// Package flags.
-//
+/** Package flags, passed into UPackage::SetPackageFlags and related functions */
 enum EPackageFlags
 {
-	PKG_None						= 0x00000000,	// No flags
-	PKG_NewlyCreated				= 0x00000001,	// Newly created package, not saved yet. In editor only.
-	PKG_ClientOptional				= 0x00000002,	// Purely optional for clients.
-	PKG_ServerSideOnly				= 0x00000004,   // Only needed on the server side.
-	PKG_CompiledIn					= 0x00000010,   // This package is from "compiled in" classes.
-	PKG_ForDiffing					= 0x00000020,	// This package was loaded just for the purposes of diffing
-	PKG_EditorOnly					= 0x00000040, // This is editor-only package (for example: editor module script package)
-	PKG_Developer					= 0x00000080,	// Developer module
+	PKG_None						= 0x00000000,	///< No flags
+	PKG_NewlyCreated				= 0x00000001,	///< Newly created package, not saved yet. In editor only.
+	PKG_ClientOptional				= 0x00000002,	///< Purely optional for clients.
+	PKG_ServerSideOnly				= 0x00000004,   ///< Only needed on the server side.
+	PKG_CompiledIn					= 0x00000010,   ///< This package is from "compiled in" classes.
+	PKG_ForDiffing					= 0x00000020,	///< This package was loaded just for the purposes of diffing
+	PKG_EditorOnly					= 0x00000040,	///< This is editor-only package (for example: editor module script package)
+	PKG_Developer					= 0x00000080,	///< Developer module
 //	PKG_Unused						= 0x00000100,
 //	PKG_Unused						= 0x00000200,
 //	PKG_Unused						= 0x00000400,
 //	PKG_Unused						= 0x00000800,
 //	PKG_Unused						= 0x00001000,
 //	PKG_Unused						= 0x00002000,
-	PKG_ContainsMapData				= 0x00004000,   // Contains map data (UObjects only referenced by a single ULevel) but is stored in a different package
-	PKG_Need						= 0x00008000,	// Client needs to download this package.
-	PKG_Compiling					= 0x00010000,	// package is currently being compiled
-	PKG_ContainsMap					= 0x00020000,	// Set if the package contains a ULevel/ UWorld object
-	PKG_RequiresLocalizationGather		= 0x00040000,	// Set if the package contains any data to be gathered by localization
-	PKG_DisallowLazyLoading			= 0x00080000,	// Set if the archive serializing this package cannot use lazy loading
-	PKG_PlayInEditor				= 0x00100000,	// Set if the package was created for the purpose of PIE
-	PKG_ContainsScript				= 0x00200000,	// Package is allowed to contain UClass objects
-	PKG_DisallowExport				= 0x00400000,	// Editor should not export asset in this package
+	PKG_ContainsMapData				= 0x00004000,   ///< Contains map data (UObjects only referenced by a single ULevel) but is stored in a different package
+	PKG_Need						= 0x00008000,	///< Client needs to download this package.
+	PKG_Compiling					= 0x00010000,	///< package is currently being compiled
+	PKG_ContainsMap					= 0x00020000,	///< Set if the package contains a ULevel/ UWorld object
+	PKG_RequiresLocalizationGather	= 0x00040000,	///< Set if the package contains any data to be gathered by localization
+	PKG_DisallowLazyLoading			= 0x00080000,	///< Set if the archive serializing this package cannot use lazy loading
+	PKG_PlayInEditor				= 0x00100000,	///< Set if the package was created for the purpose of PIE
+	PKG_ContainsScript				= 0x00200000,	///< Package is allowed to contain UClass objects
+	PKG_DisallowExport				= 0x00400000,	///< Editor should not export asset in this package
 //	PKG_Unused						= 0x00800000,
 //	PKG_Unused						= 0x01000000,	
 //	PKG_Unused						= 0x02000000,	
@@ -138,17 +131,17 @@ enum EPackageFlags
 //	PKG_Unused						= 0x08000000,	
 //	PKG_Unused						= 0x10000000,	
 //	PKG_Unused						= 0x20000000,
-	PKG_ReloadingForCooker			= 0x40000000,   // this package is reloading in the cooker, try to avoid getting data we will never need. We won't save this package.
-	PKG_FilterEditorOnly			= 0x80000000,	// Package has editor-only data filtered
+	PKG_ReloadingForCooker			= 0x40000000,   ///< This package is reloading in the cooker, try to avoid getting data we will never need. We won't save this package.
+	PKG_FilterEditorOnly			= 0x80000000,	///< Package has editor-only data filtered out
 };
 
-#define PKG_InMemoryOnly	(EPackageFlags)(PKG_CompiledIn | PKG_NewlyCreated) // Flag mask that indicates if this package is a package that exists in memory only.
+/** Flag mask that indicates if this package is a package that exists in memory only. */
+#define PKG_InMemoryOnly	(EPackageFlags)(PKG_CompiledIn | PKG_NewlyCreated)
 
 ENUM_CLASS_FLAGS(EPackageFlags);
 
-//
 // Internal enums.
-//
+
 enum EStaticConstructor				{EC_StaticConstructor};
 enum EInternal						{EC_InternalUseOnlyConstructor};
 enum ECppProperty					{EC_CppProperty};
@@ -167,14 +160,12 @@ public:
 /** Empty API definition.  Used as a placeholder parameter when no DLL export/import API is needed for a UObject class */
 #define NO_API
 
-
 /**
  * Flags describing a class.
  */
 enum EClassFlags
 {
-	/** @name Base flags */
-	//@{
+	/** No Flags */
 	CLASS_None				  = 0x00000000u,
 	/** Class is abstract and can't be instantiated directly. */
 	CLASS_Abstract            = 0x00000001u,
@@ -248,27 +239,23 @@ enum EClassFlags
 	CLASS_ConfigDoNotCheckDefaults = 0x40000000u,
 	/** Class has been consigned to oblivion as part of a blueprint recompile, and a newer version currently exists. */
 	CLASS_NewerVersionExists  = 0x80000000u,
-
-	//@}
 };
 
 // Declare bitwise operators to allow EClassFlags to be combined but still retain type safety
 ENUM_CLASS_FLAGS(EClassFlags);
 
-/** @name Flags to inherit from base class */
-//@{
+/** Flags to inherit from base class */
 #define CLASS_Inherit ((EClassFlags)(CLASS_Transient | CLASS_DefaultConfig | CLASS_Config | CLASS_PerObjectConfig | CLASS_ConfigDoNotCheckDefaults | CLASS_NotPlaceable \
 						| CLASS_Const | CLASS_HasInstancedReference | CLASS_Deprecated | CLASS_DefaultToInstanced | CLASS_GlobalUserConfig))
 
-/** these flags will be cleared by the compiler when the class is parsed during script compilation */
+/** These flags will be cleared by the compiler when the class is parsed during script compilation */
 #define CLASS_RecompilerClear ((EClassFlags)(CLASS_Inherit | CLASS_Abstract | CLASS_NoExport | CLASS_Native | CLASS_Intrinsic | CLASS_TokenStreamAssembled))
 
-/** these flags will be cleared by the compiler when the class is parsed during script compilation */
+/** These flags will be cleared by the compiler when the class is parsed during script compilation */
 #define CLASS_ShouldNeverBeLoaded ((EClassFlags)(CLASS_Native | CLASS_Intrinsic | CLASS_TokenStreamAssembled))
 
-/** these flags will be inherited from the base class only for non-intrinsic classes */
+/** These flags will be inherited from the base class only for non-intrinsic classes */
 #define CLASS_ScriptInherit ((EClassFlags)(CLASS_Inherit | CLASS_EditInlineNew | CLASS_CollapseCategories))
-//@}
 
 /** This is used as a mask for the flags put into generated code for "compiled in" classes. */
 #define CLASS_SaveInCompiledInClasses ((EClassFlags)(\
@@ -362,11 +349,11 @@ enum EClassCastFlags : uint64
 ENUM_CLASS_FLAGS(EClassCastFlags)
 
 
-//
-// Flags associated with each property in a class, overriding the
-// property's default behavior.
-// NOTE: When adding one here, please update ParsePropertyFlags
-//
+/**
+ * Flags associated with each property in a class, overriding the
+ * property's default behavior.
+ * @warning When adding one here, please update ParsePropertyFlags()
+ */
 enum EPropertyFlags : uint64
 {
 	CPF_None = 0,
@@ -455,20 +442,19 @@ enum EPropertyFlags : uint64
 #define CPF_PropagateToSetElement	(CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
 // END HAZE FIX
 
-/** the flags that should never be set on interface properties */
+/** The flags that should never be set on interface properties */
 #define CPF_InterfaceClearMask		(CPF_ExportObject|CPF_InstancedReference|CPF_ContainsInstancedReference)
 
-/** all the properties that can be stripped for final release console builds */
+/** All the properties that can be stripped for final release console builds */
 #define CPF_DevelopmentAssets		(CPF_EditorOnly)
 
-/** all the properties that should never be loaded or saved */
+/** All the properties that should never be loaded or saved */
 #define CPF_ComputedFlags			(CPF_IsPlainOldData | CPF_NoDestructor | CPF_ZeroConstructor | CPF_HasGetValueTypeHash)
 
+/** Mask of all property flags */
 #define CPF_AllFlags				((EPropertyFlags)0xFFFFFFFFFFFFFFFF)
 
 ENUM_CLASS_FLAGS(EPropertyFlags)
-
-//@}
 
 /** 
  * Flags describing an object instance
@@ -477,20 +463,20 @@ enum EObjectFlags
 {
 	// Do not add new flags unless they truly belong here. There are alternatives.
 	// if you change any the bit of any of the RF_Load flags, then you will need legacy serialization
-	RF_NoFlags						= 0x00000000,	///< No flags, used to avoid a cast
+	RF_NoFlags					= 0x00000000,	///< No flags, used to avoid a cast
 
 	// This first group of flags mostly has to do with what kind of object it is. Other than transient, these are the persistent object flags.
 	// The garbage collector also tends to look at these.
 	RF_Public					=0x00000001,	///< Object is visible outside its package.
 	RF_Standalone				=0x00000002,	///< Keep object around for editing even if unreferenced.
-	RF_MarkAsNative					=0x00000004,	///< Object (UField) will be marked as native on construction (DO NOT USE THIS FLAG in HasAnyFlags() etc)
+	RF_MarkAsNative				=0x00000004,	///< Object (UField) will be marked as native on construction (DO NOT USE THIS FLAG in HasAnyFlags() etc)
 	RF_Transactional			=0x00000008,	///< Object is transactional.
 	RF_ClassDefaultObject		=0x00000010,	///< This object is its class's default object
 	RF_ArchetypeObject			=0x00000020,	///< This object is a template for another object - treat like a class default object
 	RF_Transient				=0x00000040,	///< Don't save object.
 
 	// This group of flags is primarily concerned with garbage collection.
-	RF_MarkAsRootSet					=0x00000080,	///< Object will be marked as root set on construction and not be garbage collected, even if unreferenced (DO NOT USE THIS FLAG in HasAnyFlags() etc)
+	RF_MarkAsRootSet			=0x00000080,	///< Object will be marked as root set on construction and not be garbage collected, even if unreferenced (DO NOT USE THIS FLAG in HasAnyFlags() etc)
 	RF_TagGarbageTemp			=0x00000100,	///< This is a temp user flag for various utilities that need to use the garbage collector. The garbage collector itself does not interpret it.
 
 	// The group of flags tracks the stages of the lifetime of a uobject
@@ -524,19 +510,20 @@ enum EObjectFlags
 	// Special all and none masks
 #define RF_AllFlags				(EObjectFlags)0x3fffffff	///< All flags, used mainly for error checking
 
-	// Predefined groups of the above
-#define RF_Load						((EObjectFlags)(RF_Public | RF_Standalone | RF_Transactional | RF_ClassDefaultObject | RF_ArchetypeObject | RF_DefaultSubObject | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_DuplicateTransient | RF_NonPIEDuplicateTransient)) // Flags to load from Unrealfiles.
-#define RF_PropagateToSubObjects	((EObjectFlags)(RF_Public | RF_ArchetypeObject | RF_Transactional | RF_Transient))		// Sub-objects will inherit these flags from their SuperObject.
+/** Flags to load from unreal asset files */
+#define RF_Load						((EObjectFlags)(RF_Public | RF_Standalone | RF_Transactional | RF_ClassDefaultObject | RF_ArchetypeObject | RF_DefaultSubObject | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_DuplicateTransient | RF_NonPIEDuplicateTransient)) 
+
+/** Sub-objects will inherit these flags from their SuperObject */
+#define RF_PropagateToSubObjects	((EObjectFlags)(RF_Public | RF_ArchetypeObject | RF_Transactional | RF_Transient))
 
 ENUM_CLASS_FLAGS(EObjectFlags);
-
-//@}
 
 /** Objects flags for internal use (GC, low level UObject code) */
 enum class EInternalObjectFlags : int32
 {
 	None = 0,
 	//~ All the other bits are reserved, DO NOT ADD NEW FLAGS HERE!
+
 	ReachableInCluster = 1 << 23, ///< External reference to object in cluster exists
 	ClusterRoot = 1 << 24, ///< Root of a cluster
 	Native = 1 << 25, ///< Native (UClass only). 
@@ -545,11 +532,12 @@ enum class EInternalObjectFlags : int32
 	Unreachable = 1 << 28, ///< Object is not reachable on the object graph.
 	PendingKill = 1 << 29, ///< Objects that are pending destruction (invalid for gameplay but valid objects)
 	RootSet = 1 << 30, ///< Object will not be garbage collected, even if unreferenced.
-	HadReferenceKilled = 1 << 31, ///< Object had a reference null'd out by markpendingkill
+	//~ UnusedFlag = 1 << 31,
 
 	GarbageCollectionKeepFlags = Native | Async | AsyncLoading,
+
 	//~ Make sure this is up to date!
-	AllFlags = ReachableInCluster | ClusterRoot | Native | Async | AsyncLoading | Unreachable | PendingKill | RootSet | HadReferenceKilled
+	AllFlags = ReachableInCluster | ClusterRoot | Native | Async | AsyncLoading | Unreachable | PendingKill | RootSet
 };
 ENUM_CLASS_FLAGS(EInternalObjectFlags);
 
@@ -557,7 +545,6 @@ ENUM_CLASS_FLAGS(EInternalObjectFlags);
 	Core types.
 ----------------------------------------------------------------------------*/
 
-// forward declarations
 class UObject;
 class UProperty;
 class FObjectInitializer; 
@@ -751,7 +738,7 @@ namespace UC
 		/// Marks this class as 'experimental' (a totally unsupported and undocumented prototype)
 		Experimental,
 
-		// Marks this class as an 'early access' preview (while not considered production-ready, it's a step beyond 'experimental' and is being provided as a preview of things to come)
+		/// Marks this class as an 'early access' preview (while not considered production-ready, it's a step beyond 'experimental' and is being provided as a preview of things to come)
 		EarlyAccessPreview,
 	};
 }
@@ -1164,6 +1151,9 @@ namespace UM
 		/// [PropertyMetadata] Used by FFilePath properties. Indicates the path filter to display in the file picker.
 		FilePathFilter,
 
+		/// [PropertyMetadata] Used by FFilePath properties. Indicates that the FilePicker dialog will output a path relative to the game directory when setting the property. An absolute path will be used when outside the game directory.
+		RelativeToGameDir,
+
 		/// [PropertyMetadata] Deprecated.
 		FixedIncrement,
 
@@ -1345,7 +1335,9 @@ namespace UM
 		/// The signature of the function depends on the operator type, and additional parameters may be passed as long as they're defaulted and the basic signature requirements are met.
 		/// - For the bool conversion operator (bool) the signature must be:
 		///		bool FuncName(const FMyStruct&); // FMyStruct may be passed by value rather than const-ref
-		/// - For comparion operators (==, !=, <, <=, >, >=) the signature must be:
+		/// - For the unary conversion operators (neg(-obj)) the signature must be:
+		///		FMyStruct FuncName(const FMyStruct&); // FMyStruct may be passed by value rather than const-ref
+		/// - For comparison operators (==, !=, <, <=, >, >=) the signature must be:
 		///		bool FuncName(const FMyStruct, OtherType); // OtherType can be any type, FMyStruct may be passed by value rather than const-ref
 		///	- For mathematical operators (+, -, *, /, %, &, |, ^, >>, <<) the signature must be:
 		///		ReturnType FuncName(const FMyStruct&, OtherType); // ReturnType and OtherType can be any type, FMyStruct may be passed by value rather than const-ref
@@ -1430,7 +1422,7 @@ namespace UM
 #define DECLARE_FSTRUCTUREDARCHIVE_SERIALIZER( TClass, API ) virtual API void Serialize(FStructuredArchive::FRecord Record) override;
 
 /*-----------------------------------------------------------------------------
-Class declaration macros.
+	Class declaration macros.
 -----------------------------------------------------------------------------*/
 
 #define DECLARE_CLASS( TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, TRequiredAPI  ) \
@@ -1678,22 +1670,25 @@ public: \
 		return PrivateStaticClass; \
 	}
 
-/*-----------------------------------------------------------------------------
-	ERenameFlags.
-
-	Options to the UObject::Rename function, bit flag
------------------------------------------------------------------------------*/
-
+/** Options to the UObject::Rename() function, bit flag */
 typedef uint32 ERenameFlags;
 
-#define REN_None				(0x0000)
-#define REN_ForceNoResetLoaders	(0x0001) // Rename won't call ResetLoaders - most likely you should never specify this option (unless you are renaming a UPackage possibly)
-#define REN_Test				(0x0002) // Just test to make sure that the rename is guaranteed to succeed if an non test rename immediately follows
-#define REN_DoNotDirty			(0x0004) // Indicates that the object (and new outer) should not be dirtied.
-#define REN_DontCreateRedirectors (0x0010) // Don't create an object redirector, even if the class is marked RF_Public
-#define REN_NonTransactional	(0x0020) // Don't call Modify() on the objects, so they won't be stored in the transaction buffer
-#define REN_ForceGlobalUnique	(0x0040) // Force unique names across all packages not just while the scope of the new outer
-#define REN_SkipGeneratedClasses (0x0080) // Prevent renaming of any child generated classes and CDO's in blueprints
+/** Default rename behavior */
+#define REN_None					(0x0000)
+/** Rename won't call ResetLoaders or flush async loading. You should pass this if you are renaming a deep subobject and do not need to reset loading for the outer package */
+#define REN_ForceNoResetLoaders		(0x0001) 
+/** Just test to make sure that the rename is guaranteed to succeed if an non test rename immediately follows */
+#define REN_Test					(0x0002) 
+/** Indicates that the object (and new outer) should not be dirtied */
+#define REN_DoNotDirty				(0x0004) 
+/** Don't create an object redirector, even if the class is marked RF_Public */
+#define REN_DontCreateRedirectors	(0x0010) 
+/** Don't call Modify() on the objects, so they won't be stored in the transaction buffer */
+#define REN_NonTransactional		(0x0020) 
+/** Force unique names across all packages not just within the scope of the new outer */
+#define REN_ForceGlobalUnique		(0x0040) 
+/** Prevent renaming of any child generated classes and CDO's in blueprints */
+#define REN_SkipGeneratedClasses	(0x0080) 
 
 /*-----------------------------------------------------------------------------
 	Misc.
@@ -1713,6 +1708,7 @@ namespace UE4
 	enum ELoadConfigPropagationFlags
 	{
 		LCPF_None					=	0x0,
+
 		/**
 		 * Indicates that the object should read ini values from each section up its class's hierarchy chain;
 		 * Useful when calling LoadConfig on an object after it has already been initialized against its archetype
@@ -1734,7 +1730,9 @@ namespace UE4
 		 */
 		LCPF_ReloadingConfigData	=	0x8,
 
-		// Combination flags
+		/** 
+		 * All flags that should be persisted to propagated recursive calls 
+		 */
 		LCPF_PersistentFlags		=	LCPF_ReloadingConfigData,
 	};
 }
