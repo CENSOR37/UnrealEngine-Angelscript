@@ -1040,6 +1040,15 @@ void ProcessLocalFunction(UObject* Context, UFunction* Fn, FFrame& Stack, RESULT
 		FScopeCycleCounterUObject NativeContextScope(GVerboseScriptStats ? Context : nullptr);
 		Fn->Invoke(Context, Stack, RESULT_PARAM);
 	}
+	// HAZE FIX(LV): Angelscript functions
+	else if (Fn->FunctionFlags & FUNC_RuntimeGenerated)
+	{
+		// Always call RuntimeCallFunction on the class that
+		// the function was generated in, not the class of the current
+		// object, so the appropriate system receives it.
+		CastChecked<UClass>(Fn->GetOuter())->RuntimeCallEvent(Fn, Context, Stack, RESULT_PARAM);
+	}
+	// END HAZE FIX
 	else
 	{
 		ProcessScriptFunction(Context, Fn, Stack, RESULT_PARAM, ProcessLocalScriptFunction);
