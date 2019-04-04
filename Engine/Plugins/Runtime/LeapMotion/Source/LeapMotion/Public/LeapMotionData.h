@@ -35,7 +35,7 @@ enum ELeapTrackingFidelity
 };
 
 UENUM(BlueprintType)
-enum ELeapPolicyFlag
+enum class ELeapPolicyFlag : uint8
 {
 	LEAP_POLICY_BACKGROUND_FRAMES,	//The policy allowing an application to receive frames in the background.
 	LEAP_POLICY_IMAGES,				//The policy specifying whether to automatically stream images from the device.

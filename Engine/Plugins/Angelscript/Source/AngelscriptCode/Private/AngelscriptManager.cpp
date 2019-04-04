@@ -1897,8 +1897,8 @@ void AngelscriptFree(void* Address)
 
 #if AS_PRINT_STATS
 FAngelscriptScopeTimer::FAngelscriptScopeTimer(const TCHAR* InName)
-	: Name(InName)
-	, StartTime(FPlatformTime::Seconds())
+	: StartTime(FPlatformTime::Seconds())
+	, Name(InName)
 {
 }
 

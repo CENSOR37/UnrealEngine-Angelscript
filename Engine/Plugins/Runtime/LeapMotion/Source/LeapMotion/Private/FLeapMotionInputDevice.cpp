@@ -233,7 +233,7 @@ void FLeapMotionInputDevice::OnImageCallback(UTexture2D* LeftCapturedTexture, UT
 
 void FLeapMotionInputDevice::OnPolicy(const uint32_t CurrentPolicies)
 {
-	TArray<TEnumAsByte<ELeapPolicyFlag>> Flags;
+	TArray<ELeapPolicyFlag> Flags;
 	ELeapMode UpdatedMode = Options.Mode;
 	if (CurrentPolicies & eLeapPolicyFlag_BackgroundFrames)
 	{
@@ -710,19 +710,19 @@ void FLeapMotionInputDevice::SetLeapPolicy(ELeapPolicyFlag Flag, bool Enable)
 {
 	switch (Flag)
 	{
-	case LEAP_POLICY_BACKGROUND_FRAMES:
+	case ELeapPolicyFlag::LEAP_POLICY_BACKGROUND_FRAMES:
 		Leap.SetPolicyFlagFromBoolean(eLeapPolicyFlag_BackgroundFrames, Enable);
 		break;
-	case LEAP_POLICY_IMAGES:
+	case ELeapPolicyFlag::LEAP_POLICY_IMAGES:
 		Leap.SetPolicyFlagFromBoolean(eLeapPolicyFlag_Images, Enable);
 		break;
-	case LEAP_POLICY_OPTIMIZE_HMD:
+	case ELeapPolicyFlag::LEAP_POLICY_OPTIMIZE_HMD:
 		Leap.SetPolicyFlagFromBoolean(eLeapPolicyFlag_OptimizeHMD, Enable);
 		break;
-	case LEAP_POLICY_ALLOW_PAUSE_RESUME:
+	case ELeapPolicyFlag::LEAP_POLICY_ALLOW_PAUSE_RESUME:
 		Leap.SetPolicyFlagFromBoolean(eLeapPolicyFlag_AllowPauseResume, Enable);
 		break;
-	case LEAP_POLICY_MAP_POINTS:
+	case ELeapPolicyFlag::LEAP_POLICY_MAP_POINTS:
 		Leap.SetPolicyFlagFromBoolean(eLeapPolicyFlag_MapPoints, Enable);
 	default:
 		break;
@@ -917,7 +917,7 @@ void FLeapMotionInputDevice::SetOptions(const FLeapOptions& InOptions)
 	if (Options.Mode != InOptions.Mode)
 	{
 		bool bOptimizeForHMd = InOptions.Mode == ELeapMode::LEAP_MODE_VR;
-		SetLeapPolicy(LEAP_POLICY_OPTIMIZE_HMD, bOptimizeForHMd);
+		SetLeapPolicy(ELeapPolicyFlag::LEAP_POLICY_OPTIMIZE_HMD, bOptimizeForHMd);
 	}
 
 	//Set main options

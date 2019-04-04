@@ -70,7 +70,7 @@ struct FMapOperations
 
 	FORCEINLINE void* GetKey(FScriptMap& Map, int32 Index)
 	{
-		return (void*)((SIZE_T)Map.GetData(Index, Layout) + (SIZE_T)Layout.KeyOffset);
+		return (void*)((SIZE_T)Map.GetData(Index, Layout));
 	}
 
 	FORCEINLINE void* GetValue(FScriptMap& Map, int32 Index)

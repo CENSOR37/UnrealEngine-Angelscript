@@ -293,7 +293,11 @@ struct SystemCall {
 
 	SystemCall(Processor& CPU, FloatingPointUnit& FPU,
 		std::function<void(JumpType,bool)> ConditionalReturn, asDWORD* const & bytecode, unsigned JitFlags)
-		: cpu(CPU), fpu(FPU), returnHandler(ConditionalReturn), pOp(bytecode), flags(0)
+		: cpu(CPU)
+		, fpu(FPU)
+		, pOp(bytecode)
+		, flags(0)
+		, returnHandler(ConditionalReturn)
 	{
 		if((JitFlags & JIT_SYSCALL_NO_ERRORS) != 0)
 			flags |= SC_Safe;
