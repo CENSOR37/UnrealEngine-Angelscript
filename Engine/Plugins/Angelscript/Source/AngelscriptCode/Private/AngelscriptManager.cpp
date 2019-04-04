@@ -703,7 +703,7 @@ void FAngelscriptManager::ComputeHotReload(ECompileType CompileType)
 			FDateTime CompiledTime = (CompileType == ECompileType::FullReload) ? FileState->LastFullReload : FileState->LastSoftReload;
 			FDateTime FileTime = FileManager.GetTimeStamp(*Filename);
 
-			if (CompiledTime < FileTime)
+			if (CompiledTime != FileTime)
 			{
 				// File on disk is newer, queue reload
 				FileList.Add(RelativePath);
