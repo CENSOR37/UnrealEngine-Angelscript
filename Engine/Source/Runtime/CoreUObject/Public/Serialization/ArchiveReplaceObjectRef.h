@@ -145,9 +145,26 @@ public:
 			T* const* ReplaceWith = (T*const*)((const TMap<UObject*,UObject*>*)&ReplacementMap)->Find(Obj);
 			if ( ReplaceWith != NULL )
 			{
-				Obj = *ReplaceWith;
-				ReplacedReferences.FindOrAdd(Obj).AddUnique(GetSerializedProperty());
+// HAZE FIX(LV): Null out references if we're replacing something with an instance
+// that cannot be placed in this property (base class changed).
+				T* ReplaceObject = *ReplaceWith;
+
+				UProperty* Property = GetSerializedProperty();
+				if (auto* ObjectProperty = Cast<UObjectPropertyBase>(Property))
+				{
+					if (ObjectProperty->PropertyClass != nullptr)
+					{
+						if (ReplaceObject != nullptr && !ReplaceObject->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+						{
+							ReplaceObject = nullptr;
+						}
+					}
+				}
+
+				Obj = ReplaceObject;
+				ReplacedReferences.FindOrAdd(Obj).AddUnique(Property);
 				Count++;
+// END HAZE FIX
 			}
 			// A->IsIn(A) returns false, but we don't want to NULL that reference out, so extra check here.
 			else if ( Obj == SearchObject || Obj->IsIn(SearchObject) )
