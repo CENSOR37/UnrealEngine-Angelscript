@@ -878,6 +878,7 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/MeshDescription.VertexInstanceID"));
 	PassAsInt(TEXT("/Script/MeshDescription.MeshTriangle"));
 	PassAsInt(TEXT("/Script/Paper2D.PaperTileInfo"));
+	PassAsInt(TEXT("/Script/AugmentedReality.ARVideoFormat"));
 
 	PassAsFloat(TEXT("/Script/Slate.Anchors"));
 	PassAsFloat(TEXT("/Script/SlateCore.Margin"));

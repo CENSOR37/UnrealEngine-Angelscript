@@ -63,9 +63,12 @@ struct FSetOperations
 	{
 		if (bNeedDestruct)
 		{
-			int32 Count = Set.Num();
+			int32 Count = Set.GetMaxIndex();
 			for (int32 i = 0; i < Count; ++i)
-				Type.DestructValue(GetElement(Set, i));
+			{
+				if (Set.IsValidIndex(i))
+					Type.DestructValue(GetElement(Set, i));
+			}
 		}
 		Set.Empty(Slack, Layout);
 	}
@@ -107,6 +110,17 @@ struct FSetOperations
 		};
 
 		Set.Add(Value, Layout, GetKeyHash, Compare, Construct, Destruct);
+	}
+
+	FORCEINLINE_DEBUGGABLE int32 FindNextIndex(FScriptSet& Set, int32 Index)
+	{
+		int32 MaxIndex = Set.GetMaxIndex();
+		for (int32 NextIndex = Index + 1; NextIndex < MaxIndex; ++NextIndex)
+		{
+			if (Set.IsValidIndex(NextIndex))
+				return NextIndex;
+		}
+		return -1;
 	}
 };
 
@@ -172,8 +186,11 @@ struct FAngelscriptSetType : public FAngelscriptType
 
 		FSetOperations Ops(Usage.SubTypes[0]);
 		Ops.Empty(Destination, Source.Num());
-		for (int32 i = 0, Num = Source.Num(); i < Num; ++i)
-			Ops.Add(Destination, Ops.GetElement(Source, i));
+		for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
+		{
+			if (Source.IsValidIndex(i))
+				Ops.Add(Destination, Ops.GetElement(Source, i));
+		}
 	}
 
 	bool CanConstruct(const FAngelscriptTypeUsage& Usage) const override
@@ -284,8 +301,11 @@ struct FAngelscriptSetType : public FAngelscriptType
 		FScriptSet& Set = Usage.ResolvePrimitive<FScriptSet>(Address);
 
 		FSetOperations Ops(SubType);
-		for (int32 i = 0, Num = Set.Num(); i < Num; ++i)
+		for (int32 i = 0, Num = Set.GetMaxIndex(); i < Num; ++i)
 		{
+			if (!Set.IsValidIndex(i))
+				continue;
+
 			void* ElemPtr = Ops.GetElement(Set, i);
 
 			FDebuggerValue ElemValue;
@@ -397,9 +417,12 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		auto* Ops = GetSetOperations();
 		if (Ops->bNeedDestruct)
 		{
-			int32 Count = Set.Num();
+			int32 Count = Set.GetMaxIndex();
 			for (int32 i = 0; i < Count; ++i)
-				Ops->Type.DestructValue(Ops->GetElement(Set, i));
+			{
+				if (Set.IsValidIndex(i))
+					Ops->Type.DestructValue(Ops->GetElement(Set, i));
+			}
 		}
 		Set.~FScriptSet();
 	});
@@ -442,8 +465,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		auto* Ops = GetSetOperations();
 		Ops->Empty(DestinationSet, SourceSet.Num());
 
-		for (int32 i = 0, Num = SourceSet.Num(); i < Num; ++i)
-			Ops->Add(DestinationSet, Ops->GetElement(SourceSet, i));
+		for (int32 i = 0, Num = SourceSet.GetMaxIndex(); i < Num; ++i)
+		{
+			if (SourceSet.IsValidIndex(i))
+				Ops->Add(DestinationSet, Ops->GetElement(SourceSet, i));
+		}
 
 		return DestinationSet;
 	});
@@ -463,30 +489,6 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	TSet_.Method("int32 Num() const", [](FScriptSet& Set) -> int32
 	{
 		return Set.Num();
-	});
-
-	TSet_.Method("T& opIndex(int32 Index)", [](FScriptSet& Set, int32 Index) -> void*
-	{
-		if (!Set.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Index out of bounds.");
-			return nullptr;
-		}
-
-		auto* Ops = GetSetOperations();
-		return Ops->GetElement(Set, Index);
-	});
-
-	TSet_.Method("const T& opIndex(int32 Index) const", [](FScriptSet& Set, int32 Index) -> void*
-	{
-		if (!Set.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Index out of bounds.");
-			return nullptr;
-		}
-
-		auto* Ops = GetSetOperations();
-		return Ops->GetElement(Set, Index);
 	});
 
 	auto SetType = MakeShared<FAngelscriptSetType>();
@@ -513,6 +515,7 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		FSetOperations* Ops;
 
 		int32 Index;
+		int32 NextIndex;
 		bool bCanProceed;
 
 		FSetIterator() {}
@@ -545,18 +548,17 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 	TSetIterator_.Method("T& Proceed()", [](FSetIterator& Iterator) -> void*
 	{
-		int32 Num = Iterator.Set->Num();
-		if (Iterator.Index >= Num)
+		if (Iterator.NextIndex == -1)
 		{
 			FAngelscriptManager::Throw("Iterator out of bounds.");
 			return nullptr;
 		}
 
-		int32 RetIndex = Iterator.Index;
-		Iterator.Index += 1;
-		Iterator.bCanProceed = Iterator.Index < Num;
+		Iterator.Index = Iterator.NextIndex;
+		Iterator.NextIndex = Iterator.Ops->FindNextIndex(*Iterator.Set, Iterator.Index);
+		Iterator.bCanProceed = Iterator.NextIndex != -1;
 
-		return Iterator.Ops->GetElement(*Iterator.Set, RetIndex);
+		return Iterator.Ops->GetElement(*Iterator.Set, Iterator.Index);
 	});
 
 	TSet_.Method("TSetIterator<T> Iterator() const", [](FScriptSet& Set) -> FSetIterator
@@ -566,8 +568,9 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		FSetIterator It;
 		It.Set = &Set;
 		It.Ops = Ops;
-		It.Index = 0;
-		It.bCanProceed = Set.Num() > 0;
+		It.Index = -1;
+		It.NextIndex = It.Ops->FindNextIndex(Set, -1);
+		It.bCanProceed = It.NextIndex != -1;
 		return It;
 	});
 });

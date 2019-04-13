@@ -42,6 +42,11 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 		return HitResult->GetActor();
 	});
 
+	FHitResult_.Method("UPhysicalMaterial GetPhysMaterial() const", [](FHitResult* HitResult)->UPhysicalMaterial*
+	{
+		return HitResult->PhysMaterial.Get();
+	});
+
 	FHitResult_.Method("void SetActor(AActor InActor)", [](FHitResult* HitResult, AActor* InActor)
 	{
 		HitResult->Actor = InActor;
