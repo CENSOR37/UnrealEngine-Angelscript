@@ -14,6 +14,19 @@
 
 FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActor* InActor, FName WithName)
 {
+	if (WithName != NAME_None)
+	{
+		// Throw an exception if we've already created a component with this name before, or things will go wrong
+		for (UActorComponent* Comp : InActor->GetComponents())
+		{
+			if (Comp->GetFName() == WithName)
+			{
+				FAngelscriptManager::Throw("Cannot create component: component with this name already exists.");
+				return nullptr;
+			}
+		}
+	}
+
 	UActorComponent* Component = NewObject<UActorComponent>(InActor, ComponentClass, WithName);
 
 	if (!ensure(Component))
