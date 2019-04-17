@@ -1064,12 +1064,29 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 					// class layout is ready, we can clear CLASS_LayoutChanging and CompileFunctions can create the CDO:
 					BPGC->ClassFlags &= ~CLASS_LayoutChanging;
 
+// HAZE FIX(LV): Copy default properties from old CDO earlier
+
+					// Before, unreal would only copy properties from the old CDO during the reinstance step
+					// and not use a delta copy there, causing all properties to be copied.
+
+					// Currently, for angelscript reasons, we need to do a delta copy in the reinstance step,
+					// or property changes in angelscript cdos will not propagate to child classes.
+
+					// Therefore we need to fill our cdo here already, because it may be used as a template by subclasses in
+					// later iterations of this loop, and we need to have the correct values in that template,
+					// or the delta CPFUO later will break.
+
 					FKismetCompilerContext& CompilerContext = *(CompilerData.Compiler);
+					UObject** FoundOldCDO = OldCDOs.Find(BP);
+					if (FoundOldCDO != nullptr)
+						CompilerContext.OldCDO = *FoundOldCDO;
+
 					CompilerContext.CompileFunctions(
 						EInternalCompilerFlags::PostponeLocalsGenerationUntilPhaseTwo
-						|EInternalCompilerFlags::PostponeDefaultObjectAssignmentUntilReinstancing
+						//|EInternalCompilerFlags::PostponeDefaultObjectAssignmentUntilReinstancing
 						|EInternalCompilerFlags::SkipRefreshExternalBlueprintDependencyNodes
-					); 
+					);
+// END HAZE FIX
 				}
 
 				if (CompilerData.ActiveResultsLog->NumErrors == 0)
