@@ -255,6 +255,42 @@ static FString Type_ToString(void* Obj)
 	return Str;
 }
 
+static void Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId)
+{
+	asITypeInfo* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+	if (TypeInfo != nullptr)
+	{
+		asUINT EnumCount = TypeInfo->GetEnumValueCount();
+		for(asUINT i = 0; i < EnumCount; ++i)
+		{
+			int EnumValue;
+			const char* ValueName = TypeInfo->GetEnumValueByIndex(i, &EnumValue);
+			if (EnumValue == *(uint8*)ValuePtr && ValueName != nullptr)
+			{
+				AppendTo += FString::Printf(
+					TEXT("%s::%s (%d)"),
+					ANSI_TO_TCHAR(TypeInfo->GetName()),
+					ANSI_TO_TCHAR(ValueName),
+					EnumValue
+				);
+				return;
+			}
+		}
+
+		if (EnumCount != 0)
+		{
+			AppendTo += FString::Printf(
+				TEXT("Invalid %s (%d)"),
+				ANSI_TO_TCHAR(TypeInfo->GetName()),
+				*(uint8*)ValuePtr
+			);
+			return;
+		}
+	}
+
+	FAngelscriptManager::Throw("Invalid type to append to string.");
+};
+
 FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrder::Late+10, []
 {
 	auto FString_ = FAngelscriptBinds::ExistingClass("FString");
@@ -315,6 +351,21 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 			}, (void*)ToString.ToString);
 		}
 	}
+
+	FString_.Method("FString opAdd(const ?& Value) const",
+	[](const FString& Str, void* ValuePtr, int TypeId) -> FString
+	{
+		FString NewStr = Str;
+		Generic_AppendToString(NewStr, ValuePtr, TypeId);
+		return NewStr;
+	});
+
+	FString_.Method("FString& opAddAssign(const ?& Value) const",
+	[](FString& Str, void* ValuePtr, int TypeId) -> FString&
+	{
+		Generic_AppendToString(Str, ValuePtr, TypeId);
+		return Str;
+	});
 
 	// Array parsing
 	FString_.Method("int ParseIntoArray(TArray<FString>& OutArray, const FString& Delimiter, bool bCullEmpty = true) const",

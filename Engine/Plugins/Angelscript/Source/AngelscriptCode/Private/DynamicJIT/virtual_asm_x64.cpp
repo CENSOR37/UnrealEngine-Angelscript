@@ -648,16 +648,43 @@ void Processor::debug_interrupt() {
 }
 
 MemAddress::MemAddress(Processor& CPU, void* address)
-	: cpu(CPU), code(ESP), absolute_address(address), other(NONE),
-	offset(0), bitMode(cpu.bitMode), Float(false), Signed(false), scaleFactor(0), scaleReg(NONE) {}
+	: cpu(CPU)
+	, absolute_address(address)
+	, offset(0)
+	, bitMode(cpu.bitMode)
+	, code(ESP)
+	, scaleReg(NONE)
+	, other(NONE)
+	, scaleFactor(0)
+	, Float(false)
+	, Signed(false)
+{}
 
 MemAddress::MemAddress(Processor& CPU, RegCode Code)
-	: cpu(CPU), code(Code), absolute_address(0), other(NONE),
-	offset(0), bitMode(cpu.bitMode), Float(false), Signed(false), scaleFactor(0), scaleReg(NONE) {}
+	: cpu(CPU)
+	, absolute_address(0)
+	, offset(0)
+	, bitMode(cpu.bitMode)
+	, code(Code)
+	, scaleReg(NONE)
+	, other(NONE)
+	, scaleFactor(0)
+	, Float(false)
+	, Signed(false)
+{}
 
 MemAddress::MemAddress(Processor& CPU, RegCode Code, int Offset)
-	: cpu(CPU), code(Code), absolute_address(0), other(NONE),
-	offset(Offset), bitMode(cpu.bitMode), Float(false), Signed(false), scaleFactor(0), scaleReg(NONE) {}
+	: cpu(CPU)
+	, absolute_address(0)
+	, offset(Offset)
+	, bitMode(cpu.bitMode)
+	, code(Code)
+	, scaleReg(NONE)
+	, other(NONE)
+	, scaleFactor(0)
+	, Float(false)
+	, Signed(false)
+{}
 
 MemAddress MemAddress::operator+(ScaledIndex scale) {
 	scaleReg = scale.reg;

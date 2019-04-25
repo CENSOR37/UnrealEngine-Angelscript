@@ -70,7 +70,7 @@ struct FMapOperations
 
 	FORCEINLINE void* GetKey(FScriptMap& Map, int32 Index)
 	{
-		return (void*)((SIZE_T)Map.GetData(Index, Layout) + (SIZE_T)Layout.KeyOffset);
+		return (void*)((SIZE_T)Map.GetData(Index, Layout));
 	}
 
 	FORCEINLINE void* GetValue(FScriptMap& Map, int32 Index)
@@ -91,6 +91,25 @@ struct FMapOperations
 		};
 
 		return Map.FindPairIndex(Key, Layout, GetKeyHash, CompareKeys);
+	}
+
+	FORCEINLINE_DEBUGGABLE int32 AddDefaulted(FScriptMap& Map, void* Key)
+	{
+		auto GetKeyHash = [this](const void* Ptr) -> uint32
+		{
+			return KeyType.GetHash(Ptr);
+		};
+
+		int32 Index = Map.AddUninitialized(Layout);
+
+		if (bKeyNeedConstruct)
+			KeyType.ConstructValue(GetKey(Map, Index));
+		if (bValueNeedConstruct)
+			ValueType.ConstructValue(GetValue(Map, Index));
+
+		Map.Rehash(Layout, GetKeyHash);
+
+		return Index;
 	}
 
 	FORCEINLINE_DEBUGGABLE void Add(FScriptMap& Map, void* Key, void* Value)
@@ -161,16 +180,22 @@ struct FMapOperations
 	{
 		if (bKeyNeedDestruct)
 		{
-			int32 Count = Map.Num();
+			int32 Count = Map.GetMaxIndex();
 			for (int32 i = 0; i < Count; ++i)
-				KeyType.DestructValue(GetKey(Map, i));
+			{
+				if (Map.IsValidIndex(i))
+					KeyType.DestructValue(GetKey(Map, i));
+			}
 		}
 
 		if (bValueNeedDestruct)
 		{
-			int32 Count = Map.Num();
+			int32 Count = Map.GetMaxIndex();
 			for (int32 i = 0; i < Count; ++i)
-				ValueType.DestructValue(GetValue(Map, i));
+			{
+				if (Map.IsValidIndex(i))
+					ValueType.DestructValue(GetValue(Map, i));
+			}
 		}
 
 		Map.Empty(Slack, Layout);
@@ -183,6 +208,17 @@ struct FMapOperations
 		if (bValueNeedDestruct)
 			ValueType.DestructValue(GetValue(Map, Index));
 		Map.RemoveAt(Index, Layout);
+	}
+
+	FORCEINLINE_DEBUGGABLE int32 FindNextIndex(FScriptMap& Map, int32 Index)
+	{
+		int32 MaxIndex = Map.GetMaxIndex();
+		for (int32 NextIndex = Index + 1; NextIndex < MaxIndex; ++NextIndex)
+		{
+			if (Map.IsValidIndex(NextIndex))
+				return NextIndex;
+		}
+		return -1;
 	}
 };
 
@@ -271,8 +307,11 @@ struct FAngelscriptMapType : public FAngelscriptType
 
 		FMapOperations Ops(Usage.SubTypes[0], Usage.SubTypes[1]);
 		Ops.Empty(Destination, Source.Num());
-		for (int32 i = 0, Num = Source.Num(); i < Num; ++i)
-			Ops.Add(Destination, Ops.GetKey(Source, i), Ops.GetValue(Source, i));
+		for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
+		{
+			if (Source.IsValidIndex(i))
+				Ops.Add(Destination, Ops.GetKey(Source, i), Ops.GetValue(Source, i));
+		}
 	}
 
 	bool CanConstruct(const FAngelscriptTypeUsage& Usage) const override
@@ -415,8 +454,11 @@ struct FAngelscriptMapType : public FAngelscriptType
 			return true;
 		}
 
-		for (int32 i = 0, Num = Map.Num(); i < Num; ++i)
+		for (int32 i = 0, Num = Map.GetMaxIndex(); i < Num; ++i)
 		{
+			if (!Map.IsValidIndex(i))
+				continue;
+
 			void* ValuePtr = Ops.GetValue(Map, i);
 			void* KeyPtr = Ops.GetKey(Map, i);
 
@@ -666,52 +708,32 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return true;
 	});
 
-	TMap_.Method("void RemoveAt(int32 Index)", [](FScriptMap& Map, int32 Index)
-	{
-		if (!Map.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Index out of bounds.");
-			return;
-		}
-
-		auto* Ops = GetMapOperations();
-		Ops->RemoveAt(Map, Index);
-	});
-
-	TMap_.Method("int32 FindIndex(const K&in if_handle_then_const Key) const", [](FScriptMap& Map, void* Key)
-	{
-		auto* Ops = GetMapOperations();
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		return Index;
-	});
-
 	TMap_.Method("int32 Num() const", [](FScriptMap& Map)
 	{
 		return Map.Num();
 	});
 
-	TMap_.Method("K& GetKeys(int32 Index) const", [](FScriptMap& Map, int32 Index) -> void*
+	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
 	{
-		if (!Map.IsValidIndex(Index))
+		auto* Ops = GetMapOperations();
+
+		int32 Index = Ops->FindPairIndex(Map, Key);
+		if (Index == INDEX_NONE)
 		{
-			FAngelscriptManager::Throw("Index out of bounds.");
-			return nullptr;
+			TArray<uint8, TInlineAllocator<64>> TempValue;
+			TempValue.SetNumZeroed(Ops->ValueSize + 16);
+
+			void* ValuePtr = Align(TempValue.GetData(), Ops->ValueAlignment);
+			if (Ops->bValueNeedConstruct)
+				Ops->ValueType.ConstructValue(ValuePtr);
+
+			Ops->Add(Map, Key, ValuePtr);
+			Index = Ops->FindPairIndex(Map, Key);
+
+			if (Ops->bValueNeedDestruct)
+				Ops->ValueType.DestructValue(ValuePtr);
 		}
 
-		auto* Ops = GetMapOperations();
-		return Ops->GetKey(Map, Index);
-	});
-
-	TMap_.Method("V& GetValues(int32 Index) const", [](FScriptMap& Map, int32 Index) -> void*
-	{
-		if (!Map.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Index out of bounds.");
-			return nullptr;
-		}
-
-		auto* Ops = GetMapOperations();
 		return Ops->GetValue(Map, Index);
 	});
 
@@ -737,8 +759,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		auto* Ops = GetMapOperations();
 		Ops->Empty(Destination, Source.Num());
 
-		for (int32 i = 0, Num = Source.Num(); i < Num; ++i)
-			Ops->Add(Destination, Ops->GetKey(Source, i), Ops->GetValue(Source, i));
+		for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
+		{
+			if (Source.IsValidIndex(i))
+				Ops->Add(Destination, Ops->GetKey(Source, i), Ops->GetValue(Source, i));
+		}
 
 		return Destination;
 	});
@@ -784,6 +809,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		FMapOperations* Ops;
 
 		int32 Index;
+		int32 NextIndex;
 		bool bCanProceed;
 
 		FMapIterator() {}
@@ -816,8 +842,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMapIterator_.Method("K& GetKey()", [](FMapIterator& Iterator) -> void*
 	{
-		int32 Num = Iterator.Map->Num();
-		if (Iterator.Index >= Num)
+		if (!Iterator.Map->IsValidIndex(Iterator.Index))
 		{
 			FAngelscriptManager::Throw("Iterator out of bounds.");
 			return nullptr;
@@ -828,8 +853,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMapIterator_.Method("V& GetValue()", [](FMapIterator& Iterator) -> void*
 	{
-		int32 Num = Iterator.Map->Num();
-		if (Iterator.Index >= Num)
+		if (!Iterator.Map->IsValidIndex(Iterator.Index))
 		{
 			FAngelscriptManager::Throw("Iterator out of bounds.");
 			return nullptr;
@@ -840,15 +864,16 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", [](FMapIterator& Iterator) -> FMapIterator&
 	{
-		int32 Num = Iterator.Map->Num();
-		if (Iterator.Index >= Num)
+		if (Iterator.NextIndex == -1)
 		{
 			FAngelscriptManager::Throw("Iterator out of bounds.");
 			return Iterator;
 		}
 
-		Iterator.Index += 1;
-		Iterator.bCanProceed = (Iterator.Index + 1) < Num;
+		Iterator.Index = Iterator.NextIndex;
+		Iterator.NextIndex = Iterator.Ops->FindNextIndex(*Iterator.Map, Iterator.Index);
+
+		Iterator.bCanProceed = Iterator.NextIndex != -1;
 		return Iterator;
 	});
 
@@ -860,7 +885,9 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		It.Map = &Map;
 		It.Ops = Ops;
 		It.Index = -1;
-		It.bCanProceed = Map.Num() > 0;
+		It.NextIndex = It.Ops->FindNextIndex(Map, -1);
+		It.bCanProceed = It.NextIndex != -1;
+
 		return It;
 	});
 });

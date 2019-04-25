@@ -64,11 +64,5 @@ class AExampleMapActor : AActor
 		{
 			Log("Actor Map: "+Element.Key+" => "+Element.Value);
 		}
-
-		// It is also possible to loop by index, manually indexing Keys and Values.
-		for (int Index = 0, Count = ActorMap.Num(); Index < Count; ++Index)
-		{
-			Log("Actor Map ("+Index+"): "+ActorMap.Keys[Index]+" => "+ActorMap.Values[Index]);
-		}
 	}
 };

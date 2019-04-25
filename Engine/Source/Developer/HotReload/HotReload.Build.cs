@@ -1,41 +1,46 @@
-// Copyright 1998-2018 Epic Games, Inc. All Rights Reserved.
+// Copyright 1998-2019 Epic Games, Inc. All Rights Reserved.
 using UnrealBuildTool;
 
 public class HotReload : ModuleRules
 {
 	public HotReload(ReadOnlyTargetRules Target) : base(Target)
 	{
-			PublicDependencyModuleNames.AddRange(
-				new string[]
-				{
-					"Core",
-					"CoreUObject",
+		PublicDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"Core",
+				"CoreUObject",
 // HAZE FIX(LV): runtime generated classes (angelscript)
                     "Kismet",
                     "BlueprintGraph",
 // END HAZE FIX
-				}
-			);
+			}
+		);
 
-			PrivateDependencyModuleNames.AddRange(
-				new string[]
+		PrivateDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"Analytics",
+				"DirectoryWatcher",
+				"DesktopPlatform",
+				"Projects"
+			}
+		);
+
+        if (Target.bCompileAgainstEngine)
+        {
+            PrivateDependencyModuleNames.AddRange(
+				new string[] 
 				{
-					"Analytics",
-					"DirectoryWatcher",
-					"DesktopPlatform",
-					"Projects"
+					"Engine",
+					"UnrealEd", 
 				}
 			);
+        }
 
-            if (Target.bCompileAgainstEngine)
-            {
-                PrivateDependencyModuleNames.AddRange(
-				    new string[] 
-				    {
-					    "Engine",
-					    "UnrealEd", 
-				    }
-			    );
-            }
+		if(Target.bWithLiveCoding)
+		{
+			PrivateIncludePathModuleNames.Add("LiveCoding");
+		}
 	}
 }

@@ -2393,7 +2393,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	{
 		bReinstancingAny = true;
 		ReplacedClass->NewerVersion = NewClass;
-		FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.Broadcast(ReplacedClass, NewClass);
+		FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.Broadcast(ReplacedClass, NewClass, EHotReloadedClassFlags::Changed);
 	}
 	else
 	{
