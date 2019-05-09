@@ -154,9 +154,12 @@ public:
 				{
 					if (ObjectProperty->PropertyClass != nullptr)
 					{
-						if (ReplaceObject != nullptr && !ReplaceObject->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+						if (ReplaceObject != nullptr && !ReplaceObject->GetClass()->GetMostUpToDateClass()->IsChildOf(ObjectProperty->PropertyClass->GetMostUpToDateClass()))
 						{
-							ReplaceObject = nullptr;
+							if (ObjectProperty->PropertyClass->HasAnyClassFlags(CLASS_Native) || ObjectProperty->PropertyClass->bIsScriptClass)
+							{
+								ReplaceObject = nullptr;
+							}
 						}
 					}
 				}
