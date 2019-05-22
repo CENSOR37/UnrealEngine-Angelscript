@@ -47,7 +47,11 @@ REIFIED_TYPES
 #undef REIFY
 
 
-template<template<typename> typename TTemplateValue, typename TGenericValue>
+#if PLATFORM_LINUX
+    template<template<typename> class TTemplateValue, typename TGenericValue>
+#else
+    template<template<typename> typename TTemplateValue, typename TGenericValue>
+#endif
 FASDebugValue* ReifyDebugValueTemplate(int32 ReifyType, FDebugValuePrototype& Values, int32 Offset, int32 GenericSize)
 {
 	switch ((EReifiedType)ReifyType)
@@ -76,7 +80,11 @@ inline int32 GetReifyType()
 	return 0;
 }
 
-template<template<typename> typename TTemplateValue, typename TGenericValue>
+#if PLATFORM_LINUX
+    template<template<typename> class TTemplateValue, typename TGenericValue>
+#else
+    template<template<typename> typename TTemplateValue, typename TGenericValue>
+#endif
 FASDebugValue* ReifyDebugValueTemplate(int32 ReifyType, FDebugValuePrototype& Values, int32 Offset, int32 GenericSize)
 {
 	return nullptr;

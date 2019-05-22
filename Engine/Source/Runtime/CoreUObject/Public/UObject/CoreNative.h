@@ -71,7 +71,7 @@ struct FGenericFuncPtr
 };
 
 #define ERASE_ARGUMENT_PACK(...) __VA_ARGS__
-#define ERASE_NO_FUNCTION() FGenericFuncPtr{0}
+#define ERASE_NO_FUNCTION() FGenericFuncPtr{}
 #define ERASE_METHOD_PTR(c,m,p,r) FMethodPtrHelper<sizeof(void (c::*)())>::Convert(static_cast<r(c::*)p>(&c::m))
 #define ERASE_FUNCTION_PTR(f,p,r) FGenericFuncPtr::Make(reinterpret_cast<FTypeErasedFuncPtr>(size_t(static_cast<r(*)p>(f))))
 
