@@ -40,6 +40,11 @@ struct asSNameSpace
 {
 	asCString name;
 
+	inline const char* GetName() const
+	{
+		return name.AddressOf();
+	}
+
 	// TODO: namespace: A namespace should have access masks. The application should be
 	//                  able to restrict specific namespaces from access to specific modules
 };

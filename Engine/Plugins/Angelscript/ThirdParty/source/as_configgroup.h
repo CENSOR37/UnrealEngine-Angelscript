@@ -66,10 +66,12 @@ public:
 	void AddReferencesForFunc(asCScriptEngine *engine, asCScriptFunction *func);
 	void AddReferencesForType(asCScriptEngine *engine, asCTypeInfo *type);
 
+	void AddType(asCTypeInfo* type);
+
 	asCString groupName;
 	int refCount;
 
-	asCArray<asCTypeInfo*>       types;
+	asCMapByName<asCTypeInfo*>   typesByName;
 	asCArray<asCScriptFunction*> scriptFunctions;
 	asCArray<asCGlobalProperty*> globalProps;
 	asCArray<asCConfigGroup*>    referencedConfigGroups;
@@ -77,6 +79,9 @@ public:
 	// This array holds the generated template instances that are used 
 	// by the config group as part of function signature or property
 	asCArray<asCObjectType*>     generatedTemplateInstances;
+
+private:
+	asCArray<asCTypeInfo*>       types;
 };
 
 END_AS_NAMESPACE

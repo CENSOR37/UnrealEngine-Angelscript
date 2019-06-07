@@ -115,7 +115,7 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FVector(0.f);
 	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FVector_, "FVector", "0.f");
 
 	FVector_.Constructor("void f(float F)", [](FVector* Address, float F)
 	{

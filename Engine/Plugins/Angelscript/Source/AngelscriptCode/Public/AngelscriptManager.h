@@ -9,12 +9,20 @@
 
 #define AS_CAN_HOTRELOAD true
 #define AS_MAX_POOLED_CONTEXTS 10
-#define AS_PRINT_STATS true
+#define AS_PRINT_STATS (!UE_BUILD_SHIPPING)
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
 #define AS_USE_BIND_DB (!WITH_EDITOR)
 
 #ifndef WITH_ANGELSCRIPT_HAZE
 #define WITH_ANGELSCRIPT_HAZE 0
+#endif
+
+// Set this define if you are making a guarantee that
+// saved precompiled bytecode is identical to the actual script
+// files that are in the Script folder. Useful to avoid hashing costs
+// on platforms where the files can't be edited anyway.
+#ifndef AS_ASSUME_MATCHING_SCRIPT_HASHES
+#define AS_ASSUME_MATCHING_SCRIPT_HASHES 0
 #endif
 
 ANGELSCRIPTCODE_API DECLARE_LOG_CATEGORY_EXTERN(Angelscript, Log, All);
@@ -227,9 +235,11 @@ private:
 	int32 TempNameIndex = 0;
 
 	friend class UAngelscriptTestCommandlet;
-	bool bDidInitialCompileSucceed = true;
 
 public:
+	bool bDidInitialCompileSucceed = true;
+	bool bIsInitialCompileFinished = false;
+
 	struct FAngelscriptDebugFrame
 	{
 		const char* File = nullptr;
@@ -268,6 +278,19 @@ public:
 	void FindAllScriptFilenames(TArray<FString>& OutFilenames);
 
 	FAngelScriptCompileDone OnCompileDone;
+
+	bool bTriggerRecompileAll = false;
+
+	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
+	bool bGeneratePrecompiledData = false;
+	bool bUsePrecompiledData = false;
+
+	// Argument type specializations that were bound by Bind_BlueprintEvent.cpp,
+	// the preprocessor uses this list to look up what push argument function to call
+	TSet<FString> BoundBlueprintEventArgumentSpecializations;
+
+	void StartHotReloadThread();
+	bool bHotReloadThreadStarted = false;
 };
 
 struct FAngelscriptContextPool
@@ -655,9 +678,13 @@ struct FAngelscriptModuleDesc
 		FString RelativeFilename;
 		FString AbsoluteFilename;
 		FString Code;
+		int64 CodeHash;
 	};
 
 	TArray<FCodeSection> Code;
+
+	// Hash of the preprocessed code that was added to this module
+	int64 CodeHash = 0;
 
 	/* List of classes that will be compiled in this module. */
 	TArray<TSharedRef<FAngelscriptClassDesc>> Classes;
@@ -677,6 +704,7 @@ struct FAngelscriptModuleDesc
 	/* Internal angelscript data that get set during compillation. */
 	asIScriptModule* ScriptModule = nullptr;
 	bool bCompileError = false;
+	bool bLoadedPrecompiledCode = false;
 
 	// Find the class descriptor by name in this module
 	TSharedPtr<FAngelscriptClassDesc> GetClass(const FString& ClassName)

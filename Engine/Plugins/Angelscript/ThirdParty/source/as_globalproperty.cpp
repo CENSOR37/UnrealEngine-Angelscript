@@ -44,6 +44,7 @@ asCGlobalProperty::asCGlobalProperty()
 	realAddress     = 0; 
 	initFunc        = 0;
 	accessMask      = 0xFFFFFFFF;
+	module = nullptr;
 
 	refCount.set(1);
 }

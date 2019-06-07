@@ -303,9 +303,13 @@ struct FUStructType : FAngelscriptType
 	int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const
 	{
 		UScriptStruct* UsedStruct = GetStruct(Usage);
-		if (UsedStruct == nullptr)
-			return 8;
-		return UsedStruct->GetMinAlignment();
+		if (UsedStruct != nullptr)
+			return UsedStruct->GetMinAlignment();
+		if (Usage.ScriptClass != nullptr)
+			return Usage.ScriptClass->alignment;
+
+		checkf(false, TEXT("Attempted to request alignment from an angelscript struct type without type information."));
+		return 8;
 	}
 
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
@@ -549,13 +553,13 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *TypeName, *TypeName);
 	if (Ops->IsPlainOldData())
 	{
-		Binds.Constructor(TCHAR_TO_ANSI(*CopyConstructDecl), [](void* Destination, void* Source)
+		Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
 		{
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			FMemory::Memcpy(Destination, Source, Ops->GetSize());
 		}, Ops);
 
-		Binds.Method(TCHAR_TO_ANSI(*AssignDecl), [](void* Destination, void* Source) -> void*
+		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
 		{
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			FMemory::Memcpy(Destination, Source, Ops->GetSize());
@@ -566,7 +570,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 	{
 		if (Ops->HasNoopConstructor())
 		{
-			Binds.Constructor(TCHAR_TO_ANSI(*CopyConstructDecl), [](void* Destination, void* Source)
+			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
 			{
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 				Ops->Copy(Destination, Source, 1);
@@ -574,7 +578,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 		}
 		else if (Ops->HasZeroConstructor())
 		{
-			Binds.Constructor(TCHAR_TO_ANSI(*CopyConstructDecl), [](void* Destination, void* Source)
+			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
 			{
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 				FMemory::Memzero(Destination, Ops->GetSize());
@@ -583,7 +587,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 		}
 		else
 		{
-			Binds.Constructor(TCHAR_TO_ANSI(*CopyConstructDecl), [](void* Destination, void* Source)
+			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
 			{
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 				Ops->Construct(Destination);
@@ -591,7 +595,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			}, Ops);
 		}
 
-		Binds.Method(TCHAR_TO_ANSI(*AssignDecl), [](void* Destination, void* Source) -> void*
+		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
 		{
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			Ops->Copy(Destination, Source, 1);
@@ -602,7 +606,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 
 static void BindStructType(const FString& TypeName, UScriptStruct* Struct, FBindFlags& BindFlags)
 {
-	auto Binds = FAngelscriptBinds::ValueClass(TCHAR_TO_ANSI(*TypeName), Struct, BindFlags);
+	auto Binds = FAngelscriptBinds::ValueClass(TypeName, Struct, BindFlags);
 
 	// Register angelscript type
 	auto Type = MakeShared<FUStructType>(Struct, TypeName);
@@ -670,7 +674,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 		if (!Type.IsValid())
 			continue;
 
-		auto Binds = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*DBBind.TypeName));
+		auto Binds = FAngelscriptBinds::ExistingClass(DBBind.TypeName);
 		BindStructBehaviors(Binds, DBBind.TypeName, Struct);
 
 		for (auto& DBProp : DBBind.Properties)
@@ -681,7 +685,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 			if (DBProp.Declaration.Len() != 0)
 			{
-				Binds.Property(TCHAR_TO_ANSI(*DBProp.Declaration), Property->GetOffset_ForUFunction());
+				Binds.Property(DBProp.Declaration, Property->GetOffset_ForUFunction());
 			}
 			else
 			{
@@ -776,7 +780,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 			continue;
 
 		FString TypeName = Type->GetAngelscriptTypeName();
-		auto Binds = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*TypeName));
+		auto Binds = FAngelscriptBinds::ExistingClass(TypeName);
 		auto* Ops = Struct->GetCppStructOps();
 
 		BindStructBehaviors(Binds, TypeName, Struct);
@@ -824,7 +828,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 				Usage.bIsConst = true;
 
 			FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
-			Binds.Property(TCHAR_TO_ANSI(*Declaration), Property->GetOffset_ForUFunction());
+			Binds.Property(Declaration, Property->GetOffset_ForUFunction());
 
 			// Simple declarations can be stored in the database by declaration
 			FAngelscriptPropertyBind DBProp;

@@ -64,6 +64,10 @@ public:
 	static void StaticObjectConstructor(const FObjectInitializer& Initializer);
 
 	static void StaticDestructor(const FObjectInitializer& Initializer);
+
+	static void EnsureObjectFullyConstructed(UObject* Object);
+
+	static UObject* OverrideConstructingObject;
 };
 
 UCLASS()

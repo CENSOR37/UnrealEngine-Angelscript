@@ -149,7 +149,7 @@ void DeclareDelegate(UDelegateFunction* Function)
 
 	FAngelscriptType::Register(MakeShared<FScriptDelegateType>(Decl, Function));
 
-	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(TCHAR_TO_ANSI(*Decl), FBindFlags());
+	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, FBindFlags());
 	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
 	{
 		new(Delegate) FScriptDelegate();
@@ -161,13 +161,13 @@ void DeclareDelegate(UDelegateFunction* Function)
 	});
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
-	Delegate_.Constructor(TCHAR_TO_ANSI(*CopyDecl), [](FScriptDelegate* Delegate, FScriptDelegate* Other)
+	Delegate_.Constructor(CopyDecl, [](FScriptDelegate* Delegate, FScriptDelegate* Other)
 	{
 		new(Delegate) FScriptDelegate(*Other);
 	});
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
-	Delegate_.Method(TCHAR_TO_ANSI(*AssignDecl), [](FScriptDelegate* Delegate, FScriptDelegate* Other)
+	Delegate_.Method(AssignDecl, [](FScriptDelegate* Delegate, FScriptDelegate* Other)
 	{
 		*Delegate = *Other;
 	});
@@ -208,7 +208,7 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	Decl += Function->GetName();
 	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
 
-	auto Delegate_ = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*Decl));
+	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
 
 	Delegate_.Method("bool IsBound() const", [](FScriptDelegate* Delegate)
 	{
@@ -397,7 +397,7 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 
 	FAngelscriptType::Register(MakeShared<FMulticastScriptDelegateType>(Decl, Function));
 
-	auto Delegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>(TCHAR_TO_ANSI(*Decl), FBindFlags());
+	auto Delegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>(Decl, FBindFlags());
 	Delegate_.Constructor("void f()", [](FMulticastScriptDelegate* Delegate)
 	{
 		new(Delegate) FMulticastScriptDelegate();
@@ -409,13 +409,13 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 	});
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
-	Delegate_.Constructor(TCHAR_TO_ANSI(*CopyDecl), [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
+	Delegate_.Constructor(CopyDecl, [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
 	{
 		new(Delegate) FMulticastScriptDelegate(*Other);
 	});
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
-	Delegate_.Method(TCHAR_TO_ANSI(*AssignDecl), [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
+	Delegate_.Method(AssignDecl, [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
 	{
 		*Delegate = *Other;
 	});
@@ -458,7 +458,7 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	Decl += Function->GetName();
 	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
 
-	auto Delegate_ = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*Decl));
+	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
 
 	Delegate_.Method("bool IsBound() const", [](FMulticastScriptDelegate* Delegate)
 	{

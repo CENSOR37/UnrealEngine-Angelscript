@@ -36,6 +36,12 @@ FAngelscriptBinds::FBind Bind_Logging([]
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, true, Color, Duration);
 	});
 
+	FAngelscriptBinds::BindGlobalFunction("void PrintFromObject(UObject WorldContextObject, const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
+	[](UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
+	{
+		UKismetSystemLibrary::PrintString(WorldContextObject, Text, true, true, Color, Duration);
+	});
+
 	FAngelscriptBinds::BindGlobalFunction("void PrintToScreen(const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
 	[](const FString& Text, float Duration, FLinearColor Color)
 	{

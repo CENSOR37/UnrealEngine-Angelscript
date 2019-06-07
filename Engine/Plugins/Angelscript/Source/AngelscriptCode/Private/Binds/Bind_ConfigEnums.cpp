@@ -18,15 +18,15 @@ FAngelscriptBinds::FBind Bind_ConfigEnums((int32)FAngelscriptBinds::EOrder::Earl
 		if (Profile.bTraceType)
 		{
 			int32 BPValue = (int32)Collision->ConvertToTraceType(Profile.Channel);
-			ETraceTypeQuery_[TCHAR_TO_ANSI(*BPName)] = BPValue;
+			ETraceTypeQuery_[BPName] = BPValue;
 		}
 		else
 		{
 			int32 BPValue = (int32)Collision->ConvertToObjectType(Profile.Channel);
-			EObjectTypeQuery_[TCHAR_TO_ANSI(*BPName)] = BPValue;
+			EObjectTypeQuery_[BPName] = BPValue;
 		}
 
-		ECollisionChannel_[TCHAR_TO_ANSI(*BPName)] = (int32)Profile.Channel;
+		ECollisionChannel_[BPName] = (int32)Profile.Channel;
 	}
 
 	ETraceTypeQuery_["Visibility"] = (int32)Collision->ConvertToTraceType(ECC_Visibility);

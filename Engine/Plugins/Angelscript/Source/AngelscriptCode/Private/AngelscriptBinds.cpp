@@ -33,12 +33,12 @@ void FAngelscriptBinds::CallBinds()
 		Function.Function();
 }
 
-FAngelscriptBinds FAngelscriptBinds::ReferenceClass(const ANSICHAR* Name)
+FAngelscriptBinds FAngelscriptBinds::ReferenceClass(FBindString Name)
 {
 	return FAngelscriptBinds(Name, asOBJ_REF | asOBJ_NOCOUNT | asOBJ_IMPLICIT_HANDLE, 0);
 }
 
-FAngelscriptBinds FAngelscriptBinds::ExistingClass(const ANSICHAR* Name)
+FAngelscriptBinds FAngelscriptBinds::ExistingClass(FBindString Name)
 {
 	return FAngelscriptBinds(Name);
 }
@@ -67,7 +67,7 @@ int FAngelscriptBinds::GetStructFlags(UScriptStruct* StructType)
 	return flags;
 }
 
-FAngelscriptBinds FAngelscriptBinds::ValueClass(const ANSICHAR* Name, FBindFlags Flags, int32 Size)
+FAngelscriptBinds FAngelscriptBinds::ValueClass(FBindString Name, FBindFlags Flags, int32 Size)
 {
 	auto asFlags = asOBJ_VALUE | Flags.ExtraFlags;
 	if (Flags.bPOD)
@@ -76,13 +76,13 @@ FAngelscriptBinds FAngelscriptBinds::ValueClass(const ANSICHAR* Name, FBindFlags
 		asFlags |= asOBJ_TEMPLATE;
 
 	auto Binds = FAngelscriptBinds(Name, asFlags, Size);
-	if (Flags.bTemplate && Flags.TemplateType)
+	if (Flags.bTemplate && !Flags.TemplateType.IsEmpty())
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		int32 TemplatePos = Binds.ClassName.Find(TEXT("<"));
-		Binds.ClassName = Binds.ClassName.Left(TemplatePos);
-		Binds.ScriptType = Manager.Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*Binds.ClassName));
-		Binds.ClassName += ANSI_TO_TCHAR(Flags.TemplateType);
+		int32 TemplatePos = Binds.ClassName.ToFString().Find(TEXT("<"));
+		Binds.ClassName = Binds.ClassName.ToFString().Left(TemplatePos);
+		Binds.ScriptType = Manager.Engine->GetTypeInfoByName(Binds.ClassName.ToCString());
+		Binds.ClassName = Binds.ClassName.ToFString() + Flags.TemplateType.ToFString();
 	}
 
 	if (Flags.Alignment != -1)
@@ -90,30 +90,30 @@ FAngelscriptBinds FAngelscriptBinds::ValueClass(const ANSICHAR* Name, FBindFlags
 	return Binds;
 }
 
-FAngelscriptBinds::FAngelscriptBinds(const ANSICHAR* Name, int32 Flags, int32 Size)
-	: ClassName(ANSI_TO_TCHAR(Name))
+FAngelscriptBinds::FAngelscriptBinds(FBindString Name, int32 Flags, int32 Size)
+	: ClassName(Name)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int TypeId = Manager.Engine->RegisterObjectType(TCHAR_TO_ANSI(*ClassName), Size, Flags);
+	int TypeId = Manager.Engine->RegisterObjectType(ClassName.ToCString(), Size, Flags);
 	ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
 }
 
-FAngelscriptBinds::FAngelscriptBinds(const ANSICHAR* Name)
-	: ClassName(ANSI_TO_TCHAR(Name))
+FAngelscriptBinds::FAngelscriptBinds(FBindString Name)
+	: ClassName(Name)
 {
 }
 
-void FAngelscriptBinds::GenericMethod(const ANSICHAR* Signature, void(CDECL *Fun)(asIScriptGeneric*), void* UserData)
+void FAngelscriptBinds::GenericMethod(FBindString Signature, void(CDECL *Fun)(asIScriptGeneric*), void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectMethod(TCHAR_TO_ANSI(*ClassName), Signature, asFUNCTION(Fun), asCALL_GENERIC);
+	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), asFUNCTION(Fun), asCALL_GENERIC);
 	OnBind(FunctionId, UserData);
 }
 
-void FAngelscriptBinds::BindBehaviour(asEBehaviours Beh, const ANSICHAR* Signature, asSFuncPtr Ptr)
+void FAngelscriptBinds::BindBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectBehaviour(TCHAR_TO_ANSI(*ClassName), Beh, Signature, Ptr, asCALL_THISCALL);
+	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_THISCALL);
 	OnBind(FunctionId, nullptr);
 }
 
@@ -140,89 +140,89 @@ void FAngelscriptBinds::OnBind(int FunctionId, void* UserData)
 	PreviouslyBoundFunction = FunctionId;
 }
 
-void FAngelscriptBinds::BindExternBehaviour(asEBehaviours Beh, const ANSICHAR* Signature, asSFuncPtr Ptr, void* UserData)
+void FAngelscriptBinds::BindExternBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectBehaviour(TCHAR_TO_ANSI(*ClassName), Beh, Signature, Ptr, asCALL_CDECL_OBJFIRST);
+	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST);
 	OnBind(FunctionId, UserData);
 }
 
-void FAngelscriptBinds::BindStaticBehaviour(asEBehaviours Beh, const ANSICHAR* Signature, asSFuncPtr Ptr, void* UserData)
+void FAngelscriptBinds::BindStaticBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectBehaviour(TCHAR_TO_ANSI(*ClassName), Beh, Signature, Ptr, asCALL_CDECL);
+	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_CDECL);
 	OnBind(FunctionId, UserData);
 }
 
-void FAngelscriptBinds::BindMethod(const ANSICHAR* Signature, asSFuncPtr Ptr, void* UserData)
+void FAngelscriptBinds::BindMethod(FBindString Signature, asSFuncPtr Ptr, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectMethod(TCHAR_TO_ANSI(*ClassName), Signature, Ptr, asCALL_THISCALL);
+	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_THISCALL);
 	OnBind(FunctionId, UserData);
 }
 
-int FAngelscriptBinds::BindMethodDirect(const ANSICHAR* ClassName, const ANSICHAR* Signature, asSFuncPtr Function, asECallConvTypes CallConv, void* UserData)
+int FAngelscriptBinds::BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int32 FunctionId = Manager.Engine->RegisterObjectMethod(ClassName, Signature, Function, CallConv);
+	int32 FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Function, CallConv);
 	OnBind(FunctionId, UserData);
 	return FunctionId;
 }
 
-int FAngelscriptBinds::BindExternMethod(const ANSICHAR* Signature, asSFuncPtr Ptr, void* UserData)
+int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterObjectMethod(TCHAR_TO_ANSI(*ClassName), Signature, Ptr, asCALL_CDECL_OBJFIRST);
-	OnBind(FunctionId, UserData);
-
-	return FunctionId;
-}
-
-void FAngelscriptBinds::BindProperty(const ANSICHAR* Signature, size_t Offset)
-{
-	auto& Manager = FAngelscriptManager::Get();
-	Manager.Engine->RegisterObjectProperty(TCHAR_TO_ANSI(*ClassName), Signature, Offset);
-}
-
-int FAngelscriptBinds::BindGlobalFunction(const ANSICHAR* Signature, asSFuncPtr Function, void* UserData)
-{
-	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature, Function, asCALL_CDECL);
+	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST);
 	OnBind(FunctionId, UserData);
 
 	return FunctionId;
 }
 
-int FAngelscriptBinds::BindGlobalFunction(const ANSICHAR* Signature, asSFuncPtr Function, const ANSICHAR* FuncName, bool bTrivial, void* UserData)
+void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset)
 {
-	int Result = BindGlobalFunction(Signature, Function, UserData);
-	SCRIPT_NATIVE_FUNCTION(FuncName, bTrivial);
+	auto& Manager = FAngelscriptManager::Get();
+	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset);
+}
+
+int FAngelscriptBinds::BindGlobalFunction(FBindString Signature, asSFuncPtr Function, void* UserData)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), Function, asCALL_CDECL);
+	OnBind(FunctionId, UserData);
+
+	return FunctionId;
+}
+
+int FAngelscriptBinds::BindGlobalFunction(FBindString Signature, asSFuncPtr Function, FBindString FuncName, bool bTrivial, void* UserData)
+{
+	int Result = BindGlobalFunction(Signature.ToCString(), Function, UserData);
+	SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 	return Result;
 }
 
-int FAngelscriptBinds::BindGlobalFunctionDirect(const ANSICHAR* Signature, asSFuncPtr Function, asECallConvTypes CallConv, void* UserData)
+int FAngelscriptBinds::BindGlobalFunctionDirect(FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature, Function, CallConv);
+	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), Function, CallConv);
 	OnBind(FunctionId, UserData);
 
 	return FunctionId;
 }
 
-void FAngelscriptBinds::BindGlobalVariable(const ANSICHAR* Signature, const void* Address)
+void FAngelscriptBinds::BindGlobalVariable(FBindString Signature, const void* Address)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	Manager.Engine->RegisterGlobalProperty(Signature, (void*)Address);
+	Manager.Engine->RegisterGlobalProperty(Signature.ToCString(), (void*)Address);
 }
 
-FAngelscriptBinds::FEnumBind::FEnumBind(const ANSICHAR* Name)
+FAngelscriptBinds::FEnumBind::FEnumBind(FBindString Name)
 {
-	EnumName = ANSI_TO_TCHAR(Name);
+	EnumName = Name;
 
 	auto& Manager = FAngelscriptManager::Get();
 	auto* PrevNamespace = Manager.Engine->GetDefaultNamespace();
 
-	Manager.Engine->RegisterEnum(Name);
+	Manager.Engine->RegisterEnum(Name.ToCString());
 }
 
 void FAngelscriptBinds::FEnumBind::FEnumElement::operator=(int32 Value)
@@ -230,29 +230,29 @@ void FAngelscriptBinds::FEnumBind::FEnumElement::operator=(int32 Value)
 	auto& Manager = FAngelscriptManager::Get();
 	auto* PrevNamespace = Manager.Engine->GetDefaultNamespace();
 
-	auto AnsiEnumName = TCHAR_TO_ANSI(*Bind->EnumName);
-	Manager.Engine->RegisterEnumValue(AnsiEnumName, Name, Value);
+	auto AnsiEnumName = Bind->EnumName.ToCString();
+	Manager.Engine->RegisterEnumValue(AnsiEnumName, Name.ToCString(), Value);
 }
 
-FAngelscriptBinds::FNamespace::FNamespace(const ANSICHAR* Name)
+FAngelscriptBinds::FNamespace::FNamespace(FBindString Name)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	PrevNamespace = ANSI_TO_TCHAR(Manager.Engine->GetDefaultNamespace());
-	Manager.Engine->SetDefaultNamespace(Name);
+	PrevNamespace.SetDynamic(Manager.Engine->GetDefaultNamespace());
+	Manager.Engine->SetDefaultNamespace(Name.ToCString());
 }
 
 FAngelscriptBinds::FNamespace::~FNamespace()
 {
 	auto& Manager = FAngelscriptManager::Get();
-	Manager.Engine->SetDefaultNamespace(TCHAR_TO_ANSI(*PrevNamespace));
+	Manager.Engine->SetDefaultNamespace(PrevNamespace.ToCString());
 }
 
 asITypeInfo* FAngelscriptBinds::GetTypeInfo()
 {
-	if (ScriptType == nullptr && ClassName.Len() != 0)
+	if (ScriptType == nullptr && !ClassName.IsEmpty())
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		ScriptType = Manager.Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassName));
+		ScriptType = Manager.Engine->GetTypeInfoByName(ClassName.ToCString());
 	}
 	return ScriptType;
 }

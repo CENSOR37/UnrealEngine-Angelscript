@@ -75,73 +75,76 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FVector2D(X, Y);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 
 	FVector2D_.Constructor("void f()", [](FVector2D* Address)
 	{
 		new(Address) FVector2D(0.f, 0.f);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FVector2D_, "FVector2D", "0.f, 0.f");
 
 	FVector2D_.Constructor("void f(const FVector2D& Other)", [](FVector2D* Address, const FVector2D& Other)
 	{
 		new(Address) FVector2D(Other);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 
 	FVector2D_.Property("float X", &FVector2D::X);
 	FVector2D_.Property("float Y", &FVector2D::Y);
 
-	FVector2D_.Method("FVector2D& opAssign(const FVector2D& Other)", METHODPR(FVector2D&, FVector2D, operator=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D& opAssign(const FVector2D& Other)", METHODPR_TRIVIAL(FVector2D&, FVector2D, operator=, (const FVector2D&)));
 
-	FVector2D_.Method("FVector2D opAdd(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator+, (const FVector2D&) const));
-	FVector2D_.Method("FVector2D opSub(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator-, (const FVector2D&) const));
+	FVector2D_.Method("FVector2D opAdd(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator+, (const FVector2D&) const));
+	FVector2D_.Method("FVector2D opSub(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-, (const FVector2D&) const));
 
-	FVector2D_.Method("FVector2D opMul(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator*, (const FVector2D&) const));
-	FVector2D_.Method("FVector2D opDiv(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator/, (const FVector2D&) const));
+	FVector2D_.Method("FVector2D opMul(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*, (const FVector2D&) const));
+	FVector2D_.Method("FVector2D opDiv(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/, (const FVector2D&) const));
 
-	FVector2D_.Method("FVector2D opMul(float Scale) const", METHODPR(FVector2D, FVector2D, operator*, (float) const));
-	FVector2D_.Method("FVector2D opDiv(float Scale) const", METHODPR(FVector2D, FVector2D, operator/, (float) const));
+	FVector2D_.Method("FVector2D opMul(float Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*, (float) const));
+	FVector2D_.Method("FVector2D opDiv(float Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/, (float) const));
 
-	FVector2D_.Method("FVector2D opAdd(float Bias) const", METHODPR(FVector2D, FVector2D, operator+, (float) const));
-	FVector2D_.Method("FVector2D opSub(float Bias) const", METHODPR(FVector2D, FVector2D, operator-, (float) const));
+	FVector2D_.Method("FVector2D opAdd(float Bias) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator+, (float) const));
+	FVector2D_.Method("FVector2D opSub(float Bias) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-, (float) const));
 
-	FVector2D_.Method("FVector2D opNeg() const", METHODPR(FVector2D, FVector2D, operator-, () const));
+	FVector2D_.Method("FVector2D opNeg() const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-, () const));
 
-	FVector2D_.Method("FVector2D opMulAssign(float Scale) const", METHODPR(FVector2D, FVector2D, operator*=, (float)));
-	FVector2D_.Method("FVector2D opDivAssign(float Scale) const", METHODPR(FVector2D, FVector2D, operator/=, (float)));
+	FVector2D_.Method("FVector2D opMulAssign(float Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (float)));
+	FVector2D_.Method("FVector2D opDivAssign(float Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (float)));
 
-	FVector2D_.Method("FVector2D opMulAssign(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator*=, (const FVector2D&)));
-	FVector2D_.Method("FVector2D opDivAssign(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator/=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opMulAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opDivAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (const FVector2D&)));
 
-	FVector2D_.Method("FVector2D opAddAssign(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator+=, (const FVector2D&)));
-	FVector2D_.Method("FVector2D opSubAssign(const FVector2D& Other) const", METHODPR(FVector2D, FVector2D, operator-=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opAddAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator+=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opSubAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-=, (const FVector2D&)));
 
-	FVector2D_.Method("float& opIndex(int32 Index)", METHODPR(float&, FVector2D, operator[], (int32)));
-	FVector2D_.Method("float opIndex(int32 Index) const", METHODPR(float, FVector2D, operator[], (int32) const));
+	FVector2D_.Method("float& opIndex(int32 Index)", METHODPR_TRIVIAL(float&, FVector2D, operator[], (int32)));
+	FVector2D_.Method("float opIndex(int32 Index) const", METHODPR_TRIVIAL(float, FVector2D, operator[], (int32) const));
 
-	FVector2D_.Method("bool opEquals(const FVector2D& Other) const", METHODPR(bool, FVector2D, operator==, (const FVector2D&) const));
-	FVector2D_.Method("bool Equals(const FVector2D& Other, float Tolerance = KINDA_SMALL_NUMBER) const", &FVector2D::Equals);
+	FVector2D_.Method("bool opEquals(const FVector2D& Other) const", METHODPR_TRIVIAL(bool, FVector2D, operator==, (const FVector2D&) const));
+	FVector2D_.Method("bool Equals(const FVector2D& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, Equals));
 
-	FVector2D_.Method("FVector2D CrossProduct(const FVector2D& Other) const", &FVector2D::CrossProduct);
-	FVector2D_.Method("float DotProduct(const FVector2D& Other) const", &FVector2D::DotProduct);
+	FVector2D_.Method("FVector2D CrossProduct(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::CrossProduct));
+	FVector2D_.Method("float DotProduct(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::DotProduct));
 
-	FVector2D_.Method("float GetMax() const", &FVector2D::GetMax);
-	FVector2D_.Method("float GetAbsMax() const", &FVector2D::GetAbsMax);
-	FVector2D_.Method("float GetMin() const", &FVector2D::GetMin);
+	FVector2D_.Method("float GetMax() const", METHOD_TRIVIAL(FVector2D, GetMax));
+	FVector2D_.Method("float GetAbsMax() const", METHOD_TRIVIAL(FVector2D, GetAbsMax));
+	FVector2D_.Method("float GetMin() const", METHOD_TRIVIAL(FVector2D, GetMin));
 
-	FVector2D_.Method("FVector2D GetAbs() const", &FVector2D::GetAbs);
-	FVector2D_.Method("float Size() const", &FVector2D::Size);
-	FVector2D_.Method("float SizeSquared() const", &FVector2D::SizeSquared);
+	FVector2D_.Method("FVector2D GetAbs() const", METHOD_TRIVIAL(FVector2D, GetAbs));
+	FVector2D_.Method("float Size() const", METHOD_TRIVIAL(FVector2D, Size));
+	FVector2D_.Method("float SizeSquared() const", METHOD_TRIVIAL(FVector2D, SizeSquared));
 
-	FVector2D_.Method("bool IsNearlyZero(float Tolerance = KINDA_SMALL_NUMBER) const", &FVector2D::IsNearlyZero);
-	FVector2D_.Method("bool IsZero() const", &FVector2D::IsZero);
+	FVector2D_.Method("bool IsNearlyZero(float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, IsNearlyZero));
+	FVector2D_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector2D, IsZero));
 
-	FVector2D_.Method("bool Normalize(float Tolerance = SMALL_NUMBER)", &FVector2D::Normalize);
-	FVector2D_.Method("FVector2D GetSafeNormal(float Tolerance = SMALL_NUMBER) const", &FVector2D::GetSafeNormal);
+	FVector2D_.Method("bool Normalize(float Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector2D, Normalize));
+	FVector2D_.Method("FVector2D GetSafeNormal(float Tolerance = SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, GetSafeNormal));
 
-	FVector2D_.Method("bool ContainsNaN() const", &FVector2D::ContainsNaN);
-	FVector2D_.Method("FVector2D GetSignVector() const", &FVector2D::GetSignVector);
+	FVector2D_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FVector2D, ContainsNaN));
+	FVector2D_.Method("FVector2D GetSignVector() const", METHOD_TRIVIAL(FVector2D, GetSignVector));
 
-	FVector2D_.Method("float Distance(const FVector2D& Other) const", &FVector2D::Distance);
-	FVector2D_.Method("float DistSquared(const FVector2D& Other) const", &FVector2D::DistSquared);
+	FVector2D_.Method("float Distance(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::Distance));
+	FVector2D_.Method("float DistSquared(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::DistSquared));
 
 	{
 		FAngelscriptBinds::FNamespace ns("FVector2D");
@@ -162,4 +165,5 @@ FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscriptBinds::EOrder::La
 	{
 		new(Address) FVector2D(Other);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 });

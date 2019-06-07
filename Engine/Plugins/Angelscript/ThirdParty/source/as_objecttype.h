@@ -93,6 +93,7 @@ struct asSTypeBehaviour
 
 	asCArray<int> factories;
 	asCArray<int> constructors;
+	asCArray<int> templateRealConstructors;
 };
 
 class asCScriptEngine;
@@ -148,6 +149,7 @@ public:
 	asCObjectType *              derivedFrom;
 	asCArray<asCScriptFunction*> virtualFunctionTable;
 	asITypeInfo* shadowType = nullptr;
+	asCObjectType* templateBaseType = nullptr;
 
 	// Used for funcdefs declared as members of class.
 	// TODO: child funcdef: Should be possible to enumerate these from application

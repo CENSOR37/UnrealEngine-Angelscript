@@ -18,9 +18,8 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 {
 	auto AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
-	AActor_.Method("ULevel GetLevel() const", &AActor::GetLevel);
-
-	AActor_.Method("bool HasActorBegunPlay() const", &AActor::HasActorBegunPlay);
+	AActor_.Method("ULevel GetLevel() const", METHOD_TRIVIAL(AActor, GetLevel));
+	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
 
 	AActor_.Method("void SetActorRelativeTransform(FTransform NewTransform)",
 	[](AActor* Actor, FTransform NewTransform)
@@ -154,12 +153,12 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 		// Static accessors to get or spawn actors
 		{
-			FAngelscriptBinds::FNamespace ns(TCHAR_TO_ANSI(*ClassName));
+			FAngelscriptBinds::FNamespace ns(ClassName);
 
 			// AActor::GetAll(TArray<AActor>& )
 			{
 				FString FuncDecl = FString::Printf(TEXT("void GetAll(TArray<%s>& OutActors)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](TArray<AActor*>& OutActors)
 				{
 					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -174,7 +173,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 					TEXT("const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, ULevel Level = nullptr)"),
 					*ClassName);
 
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level) -> AActor*
 				{
 					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -217,7 +216,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor@ SpawnActor(UClass@ Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
+	  "AActor SpawnActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
 	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level) -> UObject*
 	{
 		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
@@ -251,7 +250,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "void FinishSpawningActor(AActor@ Actor)",
+	  "void FinishSpawningActor(AActor Actor)",
 	[](AActor* Actor)
 	{
 		Actor->FinishSpawning(Actor->GetActorTransform());
@@ -259,7 +258,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 	// SpawnPersistentActor is a special case for player-tied things that should always stick around
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor@ SpawnPersistentActor(UClass@ Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None)",
+	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None)",
 	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name) -> UObject*
 	{
 		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;

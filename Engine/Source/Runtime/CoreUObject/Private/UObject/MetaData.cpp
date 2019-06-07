@@ -417,6 +417,12 @@ void UMetaData::CopyMetadata(UObject* SourceObject, UObject* DestObject)
 	UMetaData* DestMetadata = DestPackage->GetMetaData();
 	check(DestMetadata);
 
+	// HAZE FIX (PG/LV): Mapping for DestObject can be created at the line above if they are in the same package
+	// so we need to get a new pointer to the map
+	DestMetadata->ObjectMetaDataMap.FindOrAdd(DestObject);
+	SourceMap = GetMapForObject(SourceObject);
+	// END HAZE FIX
+
 	// Iterate through source map, setting each key/value pair in the destination
 	for (const auto& It : *SourceMap)
 	{

@@ -214,9 +214,9 @@ asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
 
 	if( isObjectHandle )
 	{
-		str += "@";
+		//str += "@";
 		if( isConstHandle )
-			str += "const";
+			str += " const";
 	}
 
 	if( isReference )

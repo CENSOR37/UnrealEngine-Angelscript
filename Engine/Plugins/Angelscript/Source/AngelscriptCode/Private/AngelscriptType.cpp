@@ -182,8 +182,6 @@ FString FAngelscriptTypeUsage::GetAngelscriptDeclaration() const
 	if (bIsConst)
 		Decl += TEXT("const ");
 	Decl += Type->GetAngelscriptDeclaration(*this);
-	if (bIsHandle)
-		Decl += TEXT("@");
 	if (bIsReference)
 		Decl += TEXT("&");
 	return Decl;

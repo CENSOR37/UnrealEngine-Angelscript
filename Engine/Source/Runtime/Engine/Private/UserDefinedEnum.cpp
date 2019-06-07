@@ -39,7 +39,9 @@ void UUserDefinedEnum::Serialize(FArchive& Ar)
 
 FString UUserDefinedEnum::GenerateFullEnumName(const TCHAR* InEnumName) const
 {
-	check(CppForm == ECppForm::Namespaced);
+// HAZE FIX(LV): Angelscript generates EnumClass user defined enums, so we should allow it here
+	//check(CppForm == ECppForm::Namespaced);
+// END HAZE FIX
 
 	// This code used to compute full path but not use it
 	return Super::GenerateFullEnumName(InEnumName);

@@ -617,7 +617,6 @@ asCScriptEngine::asCScriptEngine()
 	isPrepared = false;
 	isBuilding = false;
 	deferValidationOfTemplateTypes = false;
-	lastModule = 0;
 
 
 	initialContextStackSize = 1024;      // 4 KB (1024 * sizeof(asDWORD)
@@ -679,15 +678,10 @@ void asCScriptEngine::DeleteDiscardedModules()
 	//                 If a thread is already doing the work for the clean-up the other thread should
 	//                 simply return, as the first thread will continue.
 
-	ACQUIRESHARED(engineRWLock);
 	asUINT maxCount = discardedModules.GetLength();
-	RELEASESHARED(engineRWLock);
-
 	for( asUINT n = 0; n < maxCount; n++ )
 	{
-		ACQUIRESHARED(engineRWLock);
 		asCModule *mod = discardedModules[n];
-		RELEASESHARED(engineRWLock);
 
 		if( !mod->HasExternalReferences(shuttingDown) )
 		{
@@ -695,10 +689,8 @@ void asCScriptEngine::DeleteDiscardedModules()
 			n--;
 		}
 
-		ACQUIRESHARED(engineRWLock);
 		// Determine the max count again, since another module may have been discarded during the processing
 		maxCount = discardedModules.GetLength();
-		RELEASESHARED(engineRWLock);
 	}
 
 	// Go over the list of global properties, to see if it is possible to clean
@@ -1054,6 +1046,7 @@ asSNameSpace *asCScriptEngine::AddNameSpace(const char *name)
 	ns->name = name;
 
 	nameSpaces.PushLast(ns);
+	nameSpacesByName.Add(ns);
 
 	return ns;
 }
@@ -1061,12 +1054,7 @@ asSNameSpace *asCScriptEngine::AddNameSpace(const char *name)
 // internal
 asSNameSpace *asCScriptEngine::FindNameSpace(const char *name) const
 {
-	// TODO: optimize: Improve linear search
-	for( asUINT n = 0; n < nameSpaces.GetLength(); n++ )
-		if( nameSpaces[n]->name == name )
-			return nameSpaces[n];
-
-	return 0;
+	return nameSpacesByName.FindFirst(name);
 }
 
 // interface
@@ -1303,9 +1291,7 @@ int asCScriptEngine::DiscardModule(const char *module)
 // interface
 asUINT asCScriptEngine::GetModuleCount() const
 {
-	ACQUIRESHARED(engineRWLock);
 	asUINT length = asUINT(scriptModules.GetLength());
-	RELEASESHARED(engineRWLock);
 	return length;
 }
 
@@ -1313,10 +1299,8 @@ asUINT asCScriptEngine::GetModuleCount() const
 asIScriptModule *asCScriptEngine::GetModuleByIndex(asUINT index) const
 {
 	asIScriptModule *mod = 0;
-	ACQUIRESHARED(engineRWLock);
 	if( index < scriptModules.GetLength() )
 		mod = scriptModules[index];
-	RELEASESHARED(engineRWLock);
 	return mod;
 }
 
@@ -1501,8 +1485,8 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 		type.GetTypeInfo()->AddRefInternal();
 
 		// Add template instances to the config group
-		if( (type.GetTypeInfo()->flags & asOBJ_TEMPLATE) && !currentGroup->types.Exists(type.GetTypeInfo()) )
-			currentGroup->types.PushLast(type.GetTypeInfo());
+		if( (type.GetTypeInfo()->flags & asOBJ_TEMPLATE) && currentGroup->FindType(type.GetTypeInfo()->GetName()) == nullptr)
+			currentGroup->AddType(type.GetTypeInfo());
 	}
 
 	currentGroup->AddReferencesForType(this, type.GetTypeInfo());
@@ -1565,10 +1549,10 @@ int asCScriptEngine::RegisterInterface(const char *name)
 	st->beh.copy = 0;
 
 	allRegisteredTypes.Insert(asSNameSpaceNamePair(st->nameSpace, st->name), st);
-	allRegisteredTypesByName.Insert(st->name, st);
+	allRegisteredTypesByName.Add(st);
 	registeredObjTypes.PushLast(st);
 
-	currentGroup->types.PushLast(st);
+	currentGroup->AddType(st);
 
 	return GetTypeIdByDecl(name);
 }
@@ -1761,8 +1745,8 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 
 		// Store it in the object types
 		allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
-		allRegisteredTypesByName.Insert(type->name, type);
-		currentGroup->types.PushLast(type);
+		allRegisteredTypesByName.Add(type);
+		currentGroup->AddType(type);
 		registeredObjTypes.PushLast(type);
 		registeredTemplateTypes.PushLast(type);
 
@@ -1848,10 +1832,10 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 			type->accessMask = defaultAccessMask;
 
 			allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
-			allRegisteredTypesByName.Insert(type->name, type);
+			allRegisteredTypesByName.Add(type);
 			registeredObjTypes.PushLast(type);
 
-			currentGroup->types.PushLast(type);
+			currentGroup->AddType(type);
 		}
 		else
 		{
@@ -1910,7 +1894,7 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 
 			templateInstanceTypes.PushLast(type);
 
-			currentGroup->types.PushLast(type);
+			currentGroup->AddType(type);
 
 			// Remove the template instance type, which will no longer be used.
 			// It is possible that multiple template instances are generated if
@@ -2868,6 +2852,72 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	return func->id;
 }
 
+asCScriptFunction* asCScriptEngine::RegisterSystemFunctionBind(const sSystemFunctionBind& bind, const asSFuncPtr& funcPointer, asDWORD callConv)
+{
+	asSSystemFunctionInterface* newInterface = asNEW(asSSystemFunctionInterface)();
+	int r = DetectCallingConvention(false, funcPointer, callConv, nullptr, newInterface);
+	if (r < 0)
+	{
+		ConfigError(r, "RegisterGlobalFunction", "", 0);
+		return nullptr;
+	}
+
+	isPrepared = false;
+
+	asCScriptFunction *func = asNEW(asCScriptFunction)(this, 0, asFUNC_SYSTEM);
+	func->sysFuncIntf = newInterface;
+
+	// Set function internal data correctly
+	func->name = bind.name;
+	func->returnType = bind.returnType;
+	func->traits = bind.traits;
+	func->accessMask = defaultAccessMask;
+
+	func->parameterTypes.SetLength(bind.parameterCount);
+	func->parameterNames.SetLength(bind.parameterCount);
+	func->inOutFlags.SetLength(bind.parameterCount);
+	func->defaultArgs.SetLength(bind.parameterCount);
+
+	for (int i = 0; i < bind.parameterCount; ++i)
+	{
+		sSystemFunctionBindArg& arg = bind.parameters[i];
+		func->parameterTypes[i] = arg.type;
+		func->parameterNames[i] = arg.name;
+		func->inOutFlags[i] = arg.flags;
+
+		if (arg.defaultArg != nullptr)
+			func->defaultArgs[i] = asNEW(asCString)(arg.defaultArg);
+		else
+			func->defaultArgs[i] = nullptr;
+	}
+
+	// Add to correct global maps
+	func->id = GetNextScriptFunctionId();
+	AddScriptFunction(func);
+
+	if (bind.objectType == nullptr)
+	{
+		// Set namespace of the global function
+		if (bind.nameSpace == nullptr)
+			func->nameSpace = defaultNamespace;
+		else
+			func->nameSpace = bind.nameSpace;
+
+		currentGroup->scriptFunctions.PushLast(func);
+		registeredGlobalFuncs.Put(func);
+	}
+	else
+	{
+		func->objectType = bind.objectType;
+		func->objectType->AddRefInternal();
+
+		func->objectType->methods.PushLast(func->id);
+		func->objectType->methodTable.Add(func);
+	}
+
+	return func;
+}
+
 // interface
 int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary)
 {
@@ -3231,33 +3281,8 @@ asCModule *asCScriptEngine::GetModule(const char *name, bool create)
 	// Accept null as well as zero-length string
 	if( name == 0 ) name = "";
 
-	asCModule *retModule = 0;
-
-	ACQUIRESHARED(engineRWLock);
-	if( lastModule && lastModule->name == name )
-		retModule = lastModule;
-	else
-	{
-		// TODO: optimize: Improve linear search
-		for( asUINT n = 0; n < scriptModules.GetLength(); ++n )
-			if( scriptModules[n] && scriptModules[n]->name == name )
-			{
-				retModule = scriptModules[n];
-				break;
-			}
-	}
-	RELEASESHARED(engineRWLock);
-
-	if( retModule )
-	{
-		ACQUIREEXCLUSIVE(engineRWLock);
-		lastModule = retModule;
-		RELEASEEXCLUSIVE(engineRWLock);
-
-		return retModule;
-	}
-
-	if( create )
+	asCModule* retModule = scriptModulesByName.FindFirst(name);
+	if( create && retModule == nullptr )
 	{
 		retModule = asNEW(asCModule)(name, this);
 		if( retModule == 0 )
@@ -3266,10 +3291,8 @@ asCModule *asCScriptEngine::GetModule(const char *name, bool create)
 			return 0;
 		}
 
-		ACQUIREEXCLUSIVE(engineRWLock);
 		scriptModules.PushLast(retModule);
-		lastModule = retModule;
-		RELEASEEXCLUSIVE(engineRWLock);
+		scriptModulesByName.Add(retModule);
 	}
 
 	return retModule;
@@ -3287,15 +3310,12 @@ asCModule *asCScriptEngine::GetModuleFromFuncId(int id)
 // internal
 int asCScriptEngine::RequestBuild()
 {
-	ACQUIREEXCLUSIVE(engineRWLock);
 	if( isBuilding )
 	{
-		RELEASEEXCLUSIVE(engineRWLock);
 		return asBUILD_IN_PROGRESS;
 	}
-	isBuilding = true;
-	RELEASEEXCLUSIVE(engineRWLock);
 
+	isBuilding = true;
 	return 0;
 }
 
@@ -3341,8 +3361,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	{
 		asCObjectType *type = templateInstanceTypes[n];
 		if( type &&
-			type->name == templateType->name &&
-			type->nameSpace == templateType->nameSpace &&
+			type->templateBaseType == templateType &&
 			type->templateSubTypes == subTypes )
 		{
 			// If the template instance is generated, then the module should hold a reference
@@ -3393,6 +3412,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	ot->name             = templateType->name;
 	ot->nameSpace        = templateType->nameSpace;
 	ot->alignment = templateType->alignment;
+	ot->templateBaseType = templateType;
 
 	// If the template is being requested from a module, then the module should hold a reference to the type
 	if( requestingModule )
@@ -3530,6 +3550,12 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 			if( ot->beh.constructors[n] == ot->beh.construct )
 				ot->beh.factory = func->id;
 		}
+
+		for (n = 0; n < ot->beh.factories.GetLength(); n++)
+		{
+			asCScriptFunction* Func = scriptFunctions[ot->beh.factories[n]];
+			Func->JITCompile();
+		}
 	}
 	else
 	{
@@ -3544,7 +3570,14 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 			// Release previous constructor
 			scriptFunctions[ot->beh.constructors[n]]->ReleaseInternal();
 
+			ot->beh.templateRealConstructors.PushLast(ot->beh.constructors[n]);
 			ot->beh.constructors[n] = func->id;
+		}
+
+		for (n = 0; n < ot->beh.constructors.GetLength(); n++)
+		{
+			asCScriptFunction* Func = scriptFunctions[ot->beh.constructors[n]];
+			Func->JITCompile();
 		}
 	}
 
@@ -3867,7 +3900,7 @@ asCScriptFunction *asCScriptEngine::GenerateTemplateFactoryStub(asCObjectType *t
 	// Tell the virtual machine not to clean up the object on exception
 	func->dontCleanUpOnException = true;
 
-	func->JITCompile();
+	//func->JITCompile();
 
 	// Need to translate the list pattern too so the VM and compiler will know the correct type of the members
 	if( factory->listPattern )
@@ -4773,7 +4806,6 @@ int asCScriptEngine::GetTypeIdFromDataType(const asCDataType &dtIn) const
 
 	if( typeId == -1 )
 	{
-		ACQUIREEXCLUSIVE(engineRWLock);
 		// Make sure another thread didn't determine the typeId while we were waiting for the lock
 		if( ot->typeId == -1 )
 		{
@@ -4787,7 +4819,6 @@ int asCScriptEngine::GetTypeIdFromDataType(const asCDataType &dtIn) const
 
 			mapTypeIdToTypeInfo.Insert(typeId, ot);
 		}
-		RELEASEEXCLUSIVE(engineRWLock);
 	}
 
 	// Add flags according to the requested type
@@ -4816,11 +4847,9 @@ asCDataType asCScriptEngine::GetDataTypeFromTypeId(int typeId) const
 
 	// First check if the typeId is an object type
 	asCTypeInfo *ot = 0;
-	ACQUIRESHARED(engineRWLock);
 	asSMapNode<int,asCTypeInfo*> *cursor = 0;
 	if( mapTypeIdToTypeInfo.MoveTo(&cursor, baseId) )
 		ot = mapTypeIdToTypeInfo.GetValue(cursor);
-	RELEASESHARED(engineRWLock);
 
 	if( ot )
 	{
@@ -4844,7 +4873,6 @@ asCObjectType *asCScriptEngine::GetObjectTypeFromTypeId(int typeId) const
 
 void asCScriptEngine::RemoveFromTypeIdMap(asCTypeInfo *type)
 {
-	ACQUIREEXCLUSIVE(engineRWLock);
 	asSMapNode<int,asCTypeInfo*> *cursor = 0;
 	mapTypeIdToTypeInfo.MoveFirst(&cursor);
 	while( cursor )
@@ -4856,7 +4884,6 @@ void asCScriptEngine::RemoveFromTypeIdMap(asCTypeInfo *type)
 		}
 		mapTypeIdToTypeInfo.MoveNext(&cursor, cursor);
 	}
-	RELEASEEXCLUSIVE(engineRWLock);
 }
 
 // interface
@@ -5526,11 +5553,8 @@ asCConfigGroup *asCScriptEngine::FindConfigGroupForTypeInfo(const asCTypeInfo *o
 {
 	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
 	{
-		for( asUINT m = 0; m < configGroups[n]->types.GetLength(); m++ )
-		{
-			if( configGroups[n]->types[m] == objType )
-				return configGroups[n];
-		}
+		if (configGroups[n]->FindType(objType->GetName()) == objType)
+			return configGroups[n];
 	}
 
 	return 0;
@@ -5541,7 +5565,7 @@ asCConfigGroup *asCScriptEngine::FindConfigGroupForFuncDef(const asCFuncdefType 
 	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
 	{
 		asCFuncdefType *f = const_cast<asCFuncdefType*>(funcDef);
-		if( configGroups[n]->types.Exists(f) )
+		if (configGroups[n]->FindType(f->GetName()) == f)
 			return configGroups[n];
 	}
 
@@ -5622,27 +5646,23 @@ void asCScriptEngine::RemoveScriptFunction(asCScriptFunction *func)
 				freeScriptFunctionIds.PushLast(id);
 			}
 
+			// Remove the signature id
+			if (func->signatureId != 0)
+				signatureIds.Remove(func);
+
 			// Is the function used as signature id?
 			if( func->signatureId == id )
 			{
-				// Remove the signature id
-				signatureIds.RemoveValue(func);
-
-				// Update all functions using the signature id
 				int newSigId = 0;
-				for( asUINT n = 0; n < scriptFunctions.GetLength(); n++ )
+				signatureIds.FindAll(func->GetName(), [&](asCScriptFunction* otherFunc)
 				{
-					if( scriptFunctions[n] && scriptFunctions[n]->signatureId == id )
+					if( otherFunc && otherFunc->signatureId == id )
 					{
 						if( newSigId == 0 )
-						{
-							newSigId = scriptFunctions[n]->id;
-							signatureIds.PushLast(scriptFunctions[n]);
-						}
-
-						scriptFunctions[n]->signatureId = newSigId;
+							newSigId = otherFunc->id;
+						otherFunc->signatureId = newSigId;
 					}
-				}
+				});
 			}
 		}
 	}
@@ -5690,9 +5710,9 @@ int asCScriptEngine::RegisterFuncdef(const char *decl)
 	funcDefs.PushLast(fdt); // doesn't increase refcount
 	registeredFuncDefs.PushLast(fdt); // doesn't increase refcount
 	allRegisteredTypes.Insert(asSNameSpaceNamePair(fdt->nameSpace, fdt->name), fdt); // constructor already set the ref count to 1
-	allRegisteredTypesByName.Insert(fdt->name, fdt);
+	allRegisteredTypesByName.Add(fdt);
 
-	currentGroup->types.PushLast(fdt);
+	currentGroup->AddType(fdt);
 	if (parentClass)
 	{
 		parentClass->childFuncDefs.PushLast(fdt);
@@ -5867,10 +5887,10 @@ int asCScriptEngine::RegisterTypedef(const char *type, const char *decl)
 	td->aliasForType    = dataType;
 
 	allRegisteredTypes.Insert(asSNameSpaceNamePair(td->nameSpace, td->name), td);
-	allRegisteredTypesByName.Insert(td->name, td);
+	allRegisteredTypesByName.Add(td);
 	registeredTypeDefs.PushLast(td);
 
-	currentGroup->types.PushLast(td);
+	currentGroup->AddType(td);
 
 	return GetTypeIdByDecl(type);
 }
@@ -5938,10 +5958,10 @@ int asCScriptEngine::RegisterEnum(const char *name)
 	st->nameSpace = defaultNamespace;
 
 	allRegisteredTypes.Insert(asSNameSpaceNamePair(st->nameSpace, st->name), st);
-	allRegisteredTypesByName.Insert(st->name, st);
+	allRegisteredTypesByName.Add(st);
 	registeredEnums.PushLast(st);
 
-	currentGroup->types.PushLast(st);
+	currentGroup->AddType(st);
 
 	return GetTypeIdByDecl(name);
 }
@@ -6024,47 +6044,21 @@ asITypeInfo *asCScriptEngine::GetObjectTypeByIndex(asUINT index) const
 // interface
 asITypeInfo *asCScriptEngine::GetTypeInfoByName(const char *name) const
 {
-	asSNameSpace *ns = defaultNamespace;
-	while (ns)
+	return allRegisteredTypesByName.FindFirst(name);
+}
+
+asITypeInfo* asCScriptEngine::GetTypeInfo(const char *name, asSNameSpace* ns) const
+{
+	asITypeInfo* Type = nullptr;
+	allRegisteredTypesByName.FindAllUntil(name, [&](asITypeInfo* CheckType)
 	{
-		// Check the object types
-		for (asUINT n = 0; n < registeredObjTypes.GetLength(); n++)
-		{
-			if (registeredObjTypes[n]->name == name &&
-				registeredObjTypes[n]->nameSpace == ns)
-				return registeredObjTypes[n];
-		}
+		if (((asCTypeInfo*)CheckType)->nameSpace != ns)
+			return false;
 
-		// Perhaps it is a template type? In this case
-		// the returned type will be the generic type
-		for (asUINT n = 0; n < registeredTemplateTypes.GetLength(); n++)
-		{
-			if (registeredTemplateTypes[n]->name == name &&
-				registeredTemplateTypes[n]->nameSpace == ns)
-				return registeredTemplateTypes[n];
-		}
-
-		// Check the enum types
-		for (asUINT n = 0; n < registeredEnums.GetLength(); n++)
-		{
-			if (registeredEnums[n]->name == name &&
-				registeredEnums[n]->nameSpace == ns)
-				return registeredEnums[n];
-		}
-
-		// Check the typedefs
-		for (asUINT n = 0; n < registeredTypeDefs.GetLength();n++)
-		{
-			if (registeredTypeDefs[n]->name == name &&
-				registeredTypeDefs[n]->nameSpace == ns)
-				return registeredTypeDefs[n];
-		}
-
-		// Recursively search parent namespace
-		ns = GetParentNameSpace(ns);
-	}
-
-	return 0;
+		Type = CheckType;
+		return true;
+	});
+	return Type;
 }
 
 // interface
@@ -6101,7 +6095,6 @@ bool asCScriptEngine::IsTemplateType(const char *name) const
 // internal
 int asCScriptEngine::GetScriptSectionNameIndex(const char *name)
 {
-	ACQUIREEXCLUSIVE(engineRWLock);
 
 	// TODO: These names are only released when the engine is freed. The assumption is that
 	//       the same script section names will be reused instead of there always being new
@@ -6112,7 +6105,6 @@ int asCScriptEngine::GetScriptSectionNameIndex(const char *name)
 	{
 		if( scriptSectionNames[n]->Compare(name) == 0 )
 		{
-			RELEASEEXCLUSIVE(engineRWLock);
 			return n;
 		}
 	}
@@ -6122,31 +6114,23 @@ int asCScriptEngine::GetScriptSectionNameIndex(const char *name)
 		scriptSectionNames.PushLast(str);
 	int r = int(scriptSectionNames.GetLength()-1);
 
-	RELEASEEXCLUSIVE(engineRWLock);
-
 	return r;
 }
 
 // interface
 void asCScriptEngine::SetEngineUserDataCleanupCallback(asCLEANENGINEFUNC_t callback, asPWORD type)
 {
-	ACQUIREEXCLUSIVE(engineRWLock);
-
 	for( asUINT n = 0; n < cleanEngineFuncs.GetLength(); n++ )
 	{
 		if( cleanEngineFuncs[n].type == type )
 		{
 			cleanEngineFuncs[n].cleanFunc = callback;
 
-			RELEASEEXCLUSIVE(engineRWLock);
-
 			return;
 		}
 	}
 	SEngineClean otc = {type, callback};
 	cleanEngineFuncs.PushLast(otc);
-
-	RELEASEEXCLUSIVE(engineRWLock);
 }
 
 // interface

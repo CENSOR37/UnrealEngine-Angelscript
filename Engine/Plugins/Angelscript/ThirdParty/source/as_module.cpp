@@ -89,12 +89,9 @@ asCModule::~asCModule()
 			}
 		}
 
-		// Remove the module from the engine
-		ACQUIREEXCLUSIVE(engine->engineRWLock);
 		// The module must have been discarded before it is deleted
 		asASSERT( !engine->scriptModules.Exists(this) );
 		engine->discardedModules.RemoveValue(this);
-		RELEASEEXCLUSIVE(engine->engineRWLock);
 	}
 }
 
@@ -114,12 +111,9 @@ void asCModule::Discard()
 	// Instead of deleting the module immediately, move it to the discarded pile
 	// This will turn it invisible to the application, yet keep it alive until all
 	// external references to its entities have been released.
-	ACQUIREEXCLUSIVE(engine->engineRWLock);
-	if( lEngine->lastModule == this )
-		lEngine->lastModule = 0;
 	lEngine->scriptModules.RemoveValue(this);
 	lEngine->discardedModules.PushLast(this);
-	RELEASEEXCLUSIVE(lEngine->engineRWLock);
+	lEngine->scriptModulesByName.Remove(this);
 
 	// Allow the engine to go over the list of discarded modules to see what can be cleaned up at this moment.
 	// Don't do this if the engine is already shutting down, as it will be done explicitly by the engine itself with error reporting
@@ -141,8 +135,6 @@ void *asCModule::SetUserData(void *data, asPWORD type)
 {
 	// As a thread might add a new new user data at the same time as another
 	// it is necessary to protect both read and write access to the userData member
-	ACQUIREEXCLUSIVE(engine->engineRWLock);
-
 	// It is not intended to store a lot of different types of userdata,
 	// so a more complex structure like a associative map would just have
 	// more overhead than a simple array.
@@ -162,8 +154,6 @@ void *asCModule::SetUserData(void *data, asPWORD type)
 	userData.PushLast(type);
 	userData.PushLast(reinterpret_cast<asPWORD>(data));
 
-	RELEASEEXCLUSIVE(engine->engineRWLock);
-
 	return 0;
 }
 
@@ -172,19 +162,14 @@ void *asCModule::GetUserData(asPWORD type) const
 {
 	// There may be multiple threads reading, but when
 	// setting the user data nobody must be reading.
-	ACQUIRESHARED(engine->engineRWLock);
-
 	for( asUINT n = 0; n < userData.GetLength(); n += 2 )
 	{
 		if( userData[n] == type )
 		{
 			void *ud = reinterpret_cast<void*>(userData[n+1]);
-			RELEASESHARED(engine->engineRWLock);
 			return ud;
 		}
 	}
-
-	RELEASESHARED(engine->engineRWLock);
 
 	return 0;
 }
@@ -198,7 +183,9 @@ asIScriptEngine *asCModule::GetEngine() const
 // interface
 void asCModule::SetName(const char *in_name)
 {
+	engine->scriptModulesByName.Remove(this);
 	name = in_name;
+	engine->scriptModulesByName.Add(this);
 }
 
 // interface
@@ -1746,6 +1733,7 @@ asCGlobalProperty *asCModule::AllocateGlobalProperty(const char *propName, const
 	asCGlobalProperty *prop = engine->AllocateGlobalProperty();
 	prop->name = propName;
 	prop->nameSpace = ns;
+	prop->module = this;
 
 	// Allocate the memory for this property based on its type
 	prop->type = dt;

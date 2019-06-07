@@ -120,24 +120,21 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	{
 		new(Address) FName();
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FName_, "FName");
 
 	FName_.Constructor("void f(const FName& Other)", [](FName* Address, const FName& Other)
 	{
 		new(Address) FName(Other);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FName_, "FName");
 
 	FName_.Constructor("void f(const FString& Other)", [](FName* Address, const FString& Other)
 	{
 		new(Address) FName(*Other);
 	});
 
-	FName_.Destructor("void f()", [](FName& Address)
-	{
-		Address.~FName();
-	});
-
-	FName_.Method("FName& opAssign(const FName& Other)", METHODPR(FName&, FName, operator=, (const FName&)));
-	FName_.Method("bool opEquals(const FName& Other) const", METHODPR(bool, FName, operator==, (const FName&) const));
+	FName_.Method("FName& opAssign(const FName& Other)", METHODPR_TRIVIAL(FName&, FName, operator=, (const FName&)));
+	FName_.Method("bool opEquals(const FName& Other) const", METHODPR_TRIVIAL(bool, FName, operator==, (const FName&) const));
 
 	FAngelscriptBinds::BindGlobalVariable("const FName NAME_None", &SCRIPT_NAME_None);
 

@@ -115,7 +115,7 @@ struct asSFunctionTraits
 	asSFunctionTraits() : traits(0) {}
 	void SetTrait(asEFuncTrait trait, bool set) { if (set) traits |= trait; else traits &= ~trait; }
 	bool GetTrait(asEFuncTrait trait) const { return (traits & trait) ? true : false; }
-protected:
+//protected:
 	asDWORD traits;
 };
 

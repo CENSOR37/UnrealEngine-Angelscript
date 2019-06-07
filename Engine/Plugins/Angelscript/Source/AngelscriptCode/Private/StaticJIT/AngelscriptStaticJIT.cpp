@@ -4,18 +4,21 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
+#include "StaticJIT/PrecompiledData.h"
+
 #include "AngelscriptBytecodes.h"
 #include "AngelscriptManager.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptfunction.h"
 #include "as_module.h"
+#include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
-TConstStrMap<FJITModule>& FJITDatabase::GetJITModules()
+FJITDatabase& FJITDatabase::Get()
 {
-	static TConstStrMap<FJITModule> Database;
+	static FJITDatabase Database;
 	return Database;
 }
 
@@ -38,6 +41,33 @@ asCString GetScriptClassName(asITypeInfo* Type)
 	return Str;
 }
 
+asIScriptFunction* FAngelscriptStaticJIT::GetSystemFactoryForTemplateStub(asIScriptFunction* Function)
+{
+	asCScriptFunction* Func = (asCScriptFunction*)Function;
+	asCObjectType* InstType = Func->objectType;
+	if (InstType == nullptr)
+		return nullptr;
+	asCObjectType* TemplType = InstType->templateBaseType;
+	if (TemplType == nullptr)
+		return nullptr;
+
+	int32 FuncId = Func->id;
+	for (int32 i = 0, Count = InstType->beh.constructors.GetLength(); i < Count; ++i)
+	{
+		if (InstType->beh.constructors[i] == FuncId)
+			return Func->engine->scriptFunctions[TemplType->beh.constructors[i]];
+	}
+
+	for (int32 i = 0, Count = InstType->beh.factories.GetLength(); i < Count; ++i)
+	{
+		if (InstType->beh.factories[i] == FuncId)
+			return Func->engine->scriptFunctions[TemplType->beh.constructors[i]];
+	}
+
+	ensure(false);
+	return nullptr;
+}
+
 int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, asJITFunction* OutJITFunction)
 {
 #if AS_CAN_GENERATE_JIT
@@ -50,55 +80,40 @@ int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, as
 	}
 #endif
 
+	*OutJITFunction = nullptr;
+
 	// See if we can find a pre-registered jit entry function for this
 	asCScriptFunction* Func = (asCScriptFunction*)ScriptFunction;
 	asCModule* Module = (asCModule*)Func->module;
 	asCObjectType* Class = Func->objectType;
 
-	FJITModule* JITModule = nullptr;
-	if (Module != nullptr)
-		JITModule = FJITDatabase::GetJITModules().Find(Module->name.AddressOf());
-	else
-		JITModule = FJITDatabase::GetJITModules().Find("");
+	FGuid FunctionGuid;
 
-	// Couldn't find matching module in jitted stuff
-	if (JITModule == nullptr)
-	{
-		*OutJITFunction = nullptr;
+	auto* PrecompiledData = FAngelscriptManager::Get().PrecompiledData;
+	if (PrecompiledData == nullptr)
 		return 1;
-	}
 
-	FJITClass* JITClass = nullptr;
-	if (Class != nullptr)
+	// If we're compiling a temprate factory stub, look up the GUID
+	// for the actual system factory function instead, and reference that function.
+	if (auto* TemplateSystemFactory = GetSystemFactoryForTemplateStub(ScriptFunction))
 	{
-		if (Class->GetSubTypeCount() == 0)
+		if (!PrecompiledData->GetGuidForFunction(TemplateSystemFactory, FunctionGuid))
 		{
-			JITClass = JITModule->Classes.Find(Class->name.AddressOf());
-		}
-		else
-		{
-			JITClass = JITModule->Classes.Find(GetScriptClassName(Class).AddressOf());
+			ensure(false);
+			return 1;
 		}
 	}
 	else
 	{
-		JITClass = JITModule->Classes.Find("");
+		if (!PrecompiledData->GetGuidForFunction(Func, FunctionGuid))
+			return 1;
 	}
 
-	// Couldn't find matching class in jitted stuff
-	if (JITClass == nullptr)
+	auto& JITDatabase = FJITDatabase::Get();
+	const TArray<asJITFunction>* EntryArray = JITDatabase.Functions.Find(FunctionGuid);
+	if (EntryArray == nullptr)
 	{
-		*OutJITFunction = nullptr;
-		return 1;
-	}
-
-	const char* Decl = Func->GetDeclaration(false, true, false, true);
-	FJITFunction* JITFunction = JITClass->Functions.Find(Decl);
-
-	// Couldn't find matching function in jitted stuff
-	if (JITFunction == nullptr)
-	{
-		*OutJITFunction = nullptr;
+		ensure(false);
 		return 1;
 	}
 
@@ -116,9 +131,9 @@ int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, as
 		asEBCInstr Instr = (asEBCInstr)*(asBYTE*)BC;
 		if (Instr == asBC_JitEntry)
 		{
-			if (JITFunction->Entries.Num() > JitEntryCount)
+			if (EntryArray->Num() > JitEntryCount)
 			{
-				auto FunctionPtr = JITFunction->Entries[JitEntryCount];
+				auto FunctionPtr = (*EntryArray)[JitEntryCount];
 				if (FunctionPtr != nullptr)
 				{
 					// Jit entry found!
@@ -140,8 +155,6 @@ int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, as
 		BC += InstrSize;
 	}
 
-	// TODO: Compare script code hashes for ease of development
-
 	// Succesfully found pre-compiled c++ functions for this script function!
 	return 0;
 }
@@ -153,16 +166,28 @@ void FAngelscriptStaticJIT::ReleaseJITFunction(asJITFunction JITFunction)
 
 #if AS_CAN_GENERATE_JIT
 const FString STANDARD_HEADER =
-TEXT("#include \"Rice/Angelscript/StaticJIT/StaticJITConfig.h\"\n")
+TEXT("#include \"StaticJIT/StaticJITConfig.h\"\n")
+#if UE_BUILD_DEBUGGAME
+TEXT("#if UE_BUILD_DEBUGGAME\n")
+#elif UE_BUILD_DEBUG
+TEXT("#if UE_BUILD_DEBUG\n")
+#elif UE_BUILD_DEVELOPMENT
+TEXT("#if UE_BUILD_DEVELOPMENT\n")
+#elif UE_BUILD_TEST
+TEXT("#if UE_BUILD_TEST\n")
+#elif UE_BUILD_SHIPPING
+TEXT("#if UE_BUILD_SHIPPING\n")
+#endif
 TEXT("#ifndef AS_SKIP_JITTED_CODE\n\n")
 ;
 
 const FString STANDARD_INCLUDES =
-TEXT("#include \"Rice/Angelscript/StaticJIT/StaticJITHeader.h\"\n")
+TEXT("#include \"StaticJIT/StaticJITHeader.h\"\n")
 ;
 
 const FString STANDARD_FOOTER =
-TEXT("#endif")
+TEXT("#endif\n")
+TEXT("#endif\n")
 ;
 
 FJITFile& FAngelscriptStaticJIT::GetFile(asIScriptModule* Module)
@@ -172,8 +197,9 @@ FJITFile& FAngelscriptStaticJIT::GetFile(asIScriptModule* Module)
 		auto File = MakeShared<FJITFile>();
 		if (Module != nullptr)
 		{
-			File->Filename = FString::Printf(TEXT("%s.as.jit.cpp"), ANSI_TO_TCHAR(Module->GetName()));
-			File->JITPrefix = TEXT("__AS_JIT__") + FString(ANSI_TO_TCHAR(Module->GetName())).Replace(TEXT("."), TEXT("_")) + TEXT("__");
+			FString ModuleSymbol = GetUniqueModuleName(*File, Module);
+			File->Filename = FString::Printf(TEXT("%s.as.jit.cpp"), *ModuleSymbol);
+			File->JITPrefix = TEXT("__AS_JIT__") + ModuleSymbol.Replace(TEXT("."), TEXT("_")) + TEXT("__");
 		}
 		else
 		{
@@ -219,6 +245,7 @@ FString FAngelscriptStaticJIT::GetUniqueFunctionName(FJITFile& File, asIScriptFu
 		Num++;
 	} while (UsedUniqueNames.Contains(Name));
 
+
 	UsedUniqueNames.Add(Name);
 	return Name;
 }
@@ -242,6 +269,28 @@ FString FAngelscriptStaticJIT::GetUniqueLabelName(FJITFile& File, asIScriptFunct
 		BaseName += ANSI_TO_TCHAR(ScriptFunction->GetName());
 		BaseName += FString::Printf(TEXT("_%d"), BCCount);
 	}
+
+	FString Name;
+	int Num = 0;
+	do
+	{
+		Name = BaseName;
+		if (Num != 0)
+			Name += FString::Printf(TEXT("__%d"), Num);
+		Num++;
+	} while (UsedUniqueNames.Contains(Name));
+
+	UsedUniqueNames.Add(Name);
+	return Name;
+}
+
+FString FAngelscriptStaticJIT::GetUniqueModuleName(FJITFile& File, asIScriptModule* ScriptModule)
+{
+	FString BaseName = ANSI_TO_TCHAR(ScriptModule->GetName());
+
+	int32 DotIndex;
+	if (BaseName.FindLastChar((TCHAR)'.', DotIndex))
+		BaseName = BaseName.Mid(DotIndex + 1);
 
 	FString Name;
 	int Num = 0;
@@ -410,26 +459,12 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 	FunctionFoot += TEXT("\n}\n");
 
 	// Make sure we're registering the function to the JIT
-	FString ModuleNameLit;
-	if (ScriptFunction->GetModule() == nullptr)
-		ModuleNameLit = TEXT("nullptr");
-	else
-		ModuleNameLit = FString::Printf(TEXT("\"%s\""), ANSI_TO_TCHAR(ScriptFunction->GetModule()->GetName()));
-
-	FString ClassNameLit;
-
-	if (ScriptFunction->GetObjectType() == nullptr)
-		ClassNameLit = TEXT("nullptr");
-	else
-		ClassNameLit = FString::Printf(TEXT("\"%s\""), ANSI_TO_TCHAR(GetScriptClassName(ScriptFunction->GetObjectType()).AddressOf()));
-
-	FString DeclLit = ANSI_TO_TCHAR(ScriptFunction->GetDeclaration(false, true, false, true));
-
-	FunctionFoot += FString::Printf(TEXT("FStaticJITFunction %s_Register(%s, %s, \"%s\", %d, &%s);\n\n"),
+	FunctionFoot += FString::Printf(TEXT("FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), %d, &%s);\n\n"),
 		*FunctionName,
-		*ModuleNameLit,
-		*ClassNameLit,
-		*DeclLit,
+		FunctionGuid.A,
+		FunctionGuid.B,
+		FunctionGuid.C,
+		FunctionGuid.D,
 		JITEntryCount,
 		*FunctionName);
 }
@@ -532,7 +567,7 @@ void FStaticJITContext::WriteOutFunction()
 		break;
 		case EEntryType::InitState:
 			for (FStateVar& Var : StateVars)
-				File->Content.Add(FString::Printf(TEXT("%s %s;"), *Var.Type, *Var.Name));
+				File->Content.Add(FString::Printf(TEXT("%s %s;\n"), *Var.Type, *Var.Name));
 		break;
 		case EEntryType::SyncRegs:
 			if((UsageFlags & BU_l_fp_write) != 0)
@@ -663,6 +698,13 @@ void FStaticJITContext::Push(bool bIsStatic, int32 DWords, const TCHAR* Value)
 	LocalStack.Add(FStackLocal{ DWords, LocalVar, bIsStatic });
 }
 
+void FStaticJITContext::AssumeTopOfStackNonNull()
+{
+	if (LocalStack.Num() == 0)
+		return;
+	Line("SCRIPT_ASSUME_NOT_NULL({0})", LocalStack.Last().VarName);
+}
+
 void FStaticJITContext::Pop(int32 DWords)
 {
 	while (DWords > 0 && LocalStackSize > 0)
@@ -717,6 +759,33 @@ void FStaticJITContext::AddStateVar(const FString& InType, const FString& InName
 
 void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 {
+	auto* PrecompiledData = FAngelscriptManager::Get().PrecompiledData;
+	if (PrecompiledData == nullptr)
+	{
+		ensure(false);
+		return;
+	}
+
+	FGuid Guid = PrecompiledData->CreateFunctionGuid(ScriptFunction);
+
+	// If we're generating for a template factory stub, only generate
+	// once, and then record that we did in our precompiled data.
+	if (auto* TemplateSystemFactory = GetSystemFactoryForTemplateStub(ScriptFunction))
+	{
+		FJITDatabase& DB = FJITDatabase::Get();
+		asIScriptFunction** GenFunction = DB.TemplateStubMap.Find(TemplateSystemFactory);
+		if (GenFunction != nullptr)
+		{
+			// Don't generate this stub, we already have another matching one
+			return;
+		}
+
+		// Continue generating for this function, and mark it for 
+		// use as a template stub.
+		DB.TemplateStubMap.Add(TemplateSystemFactory, ScriptFunction);
+		PrecompiledData->StoreTemplateFactoryGuid(TemplateSystemFactory, Guid);
+	}
+
 	FJITFile& File = GetFile(ScriptFunction->GetModule());
 
 	FString Code;
@@ -724,6 +793,7 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 	asUINT BytecodeLength;
 
 	FStaticJITContext Context;
+	Context.FunctionGuid = Guid;
 	Context.ScriptFunction = ScriptFunction;
 	Context.File = &File;
 	Context.JIT = this;
@@ -731,7 +801,6 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 	Context.BC_FunctionStart = Context.BC;
 	Context.BC_End = Context.BC + BytecodeLength;
 
-	// TODO: Hash during pre-pass
 	while (Context.BC < Context.BC_End)
 	{
 		asEBCInstr Instr = Context.GetInstr();
@@ -806,8 +875,7 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 
 void FAngelscriptStaticJIT::WriteOutputCode()
 {
-	//FString GenDir = FPaths::RootDir() / TEXT("Nuts/Source/Nuts/Rice/Angelscript/JITTED_CODE");
-	FString GenDir = FPaths::ProjectDir() / TEXT("Source") / FApp::GetProjectName() / TEXT("AS_JITTED_CODE");
+	FString GenDir = FPaths::RootDir() / TEXT("AS_JITTED_CODE");
 
 	// Delete and recreate the folder so we don't keep any old code
 	auto& FileManager =	IFileManager::Get();

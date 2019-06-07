@@ -68,11 +68,13 @@ int asCConfigGroup::Release()
 
 asCTypeInfo *asCConfigGroup::FindType(const char *obj)
 {
-	for( asUINT n = 0; n < types.GetLength(); n++ )
-		if( types[n]->name == obj )
-			return types[n];
+	return typesByName.FindFirst(obj);
+}
 
-	return 0;
+void asCConfigGroup::AddType(asCTypeInfo* type)
+{
+	types.PushLast(type);
+	typesByName.Add(type);
 }
 
 void asCConfigGroup::RefConfigGroup(asCConfigGroup *group)

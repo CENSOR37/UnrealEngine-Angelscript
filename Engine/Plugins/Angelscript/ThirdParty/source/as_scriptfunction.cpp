@@ -1018,23 +1018,23 @@ asCTypeInfo *asCScriptFunction::GetTypeInfoOfLocalVar(short varOffset)
 // internal
 void asCScriptFunction::ComputeSignatureId()
 {
-	// This function will compute the signatureId based on the
-	// function name, return type, and parameter types. The object
-	// type for methods is not used, so that class methods and
-	// interface methods match each other.
-	for( asUINT n = 0; n < engine->signatureIds.GetLength(); n++ )
+	int foundSignature = -1;
+	engine->signatureIds.FindAllUntil(GetName(), [&](asCScriptFunction* func)
 	{
-		if( !IsSignatureEqual(engine->signatureIds[n]) ) continue;
+		if (IsSignatureExceptNameEqual(func))
+		{
+			foundSignature = func->signatureId;
+			return true;
+		}
+		return false;
+	});
 
-		// We don't need to increment the reference counter here, because
-		// asCScriptEngine::FreeScriptFunctionId will maintain the signature
-		// id as the function is freed.
-		signatureId = engine->signatureIds[n]->signatureId;
-		return;
-	}
+	if (foundSignature == -1)
+		signatureId = id;
+	else
+		signatureId = foundSignature;
 
-	signatureId = id;
-	engine->signatureIds.PushLast(this);
+	engine->signatureIds.Add(this);
 }
 
 // internal

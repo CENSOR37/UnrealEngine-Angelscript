@@ -1799,7 +1799,7 @@ int asCBuilder::RegisterMixinClass(asCScriptNode *node, asCScriptCode *file, asS
 	asCScriptNode *n = cl->firstChild;
 
 	// Skip potential 'final' and 'shared' tokens
-	while( n->tokenType == ttIdentifier &&
+	/*while( n->tokenType == ttIdentifier &&
 		   (file->TokenEquals(n->tokenPos, n->tokenLength, FINAL_TOKEN) ||
 		    file->TokenEquals(n->tokenPos, n->tokenLength, SHARED_TOKEN)) )
 	{
@@ -1814,7 +1814,7 @@ int asCBuilder::RegisterMixinClass(asCScriptNode *node, asCScriptCode *file, asS
 		// Remove the invalid node, so compilation can continue as if it wasn't there
 		tmp->DisconnectParent();
 		tmp->Destroy(engine);
-	}
+	}*/
 
 	asCString name(&file->code[n->tokenPos], n->tokenLength);
 
@@ -1867,7 +1867,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 	bool isExternal = false;
 
 	// Check the class modifiers
-	while( n->tokenType == ttIdentifier )
+	/*while( n->tokenType == ttIdentifier )
 	{
 		if( file->TokenEquals(n->tokenPos, n->tokenLength, FINAL_TOKEN) )
 		{
@@ -1930,7 +1930,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		}
 
 		n = n->next;
-	}
+	}*/
 
 	asCString name(&file->code[n->tokenPos], n->tokenLength);
 
@@ -2122,7 +2122,7 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 
 	bool isShared = false;
 	bool isExternal = false;
-	while( n->nodeType == snIdentifier )
+	/*while( n->nodeType == snIdentifier )
 	{
 		if (file->TokenEquals(n->tokenPos, n->tokenLength, SHARED_TOKEN))
 			isShared = true;
@@ -2131,7 +2131,7 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 		else
 			break;
 		n = n->next;
-	}
+	}*/
 
 	int r, c;
 	file->ConvertPosToRowCol(n->tokenPos, &r, &c);
@@ -2751,10 +2751,10 @@ void asCBuilder::DetermineTypeRelations()
 		node = node->firstChild;
 
 		// Skip the 'shared' & 'external' keywords
-		while( node->nodeType == snIdentifier &&
+		/*while( node->nodeType == snIdentifier &&
 			   (intfDecl->script->TokenEquals(node->tokenPos, node->tokenLength, SHARED_TOKEN) ||
 				intfDecl->script->TokenEquals(node->tokenPos, node->tokenLength, EXTERNAL_TOKEN)) )
-			node = node->next;
+			node = node->next;*/
 
 		// Skip the name
 		node = node->next;
@@ -2841,14 +2841,14 @@ void asCBuilder::DetermineTypeRelations()
 		bool multipleInheritance = false;
 		asCScriptNode *node = decl->node->firstChild;
 
-		while (file->TokenEquals(node->tokenPos, node->tokenLength, FINAL_TOKEN) ||
+		/*while (file->TokenEquals(node->tokenPos, node->tokenLength, FINAL_TOKEN) ||
 			file->TokenEquals(node->tokenPos, node->tokenLength, SHARED_TOKEN) ||
 			file->TokenEquals(node->tokenPos, node->tokenLength, ABSTRACT_TOKEN) ||
 			file->TokenEquals(node->tokenPos, node->tokenLength, TIDY_TOKEN) ||
 			file->TokenEquals(node->tokenPos, node->tokenLength, EXTERNAL_TOKEN))
 		{
 			node = node->next;
-		}
+		}*/
 
 		// Skip the name of the class
 		asASSERT(node->tokenType == ttIdentifier);
@@ -3395,6 +3395,10 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 
 		decl->isResolving = false;
 		decl->hasResolved = true;
+
+		// Make sure the size of the struct is aligned with its alignment so it works in arrays and stuff
+		if (ot->alignment != 1)
+			ot->size += (ot->alignment - (ot->size & (ot->alignment - 1)));
 	};
 
 	for (n = 0; n < classDeclarations.GetLength(); n++)
@@ -3993,6 +3997,7 @@ int asCBuilder::CreateVirtualFunction(asCScriptFunction *func, int idx)
 	vf->signatureId      = func->signatureId;
 	vf->vfTableIdx       = idx;
 	vf->traits           = func->traits;
+	engine->signatureIds.Add(vf);
 
 	// Clear the shared trait since the virtual function should not have that
 	vf->SetShared(false);
@@ -4150,7 +4155,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 	bool isExternal = false;
 	asCEnumType *existingSharedType = 0;
 	asCScriptNode *tmp = node->firstChild;
-	while( tmp->nodeType == snIdentifier )
+	/*while( tmp->nodeType == snIdentifier )
 	{
 		if (file->TokenEquals(tmp->tokenPos, tmp->tokenLength, SHARED_TOKEN))
 			isShared = true;
@@ -4159,7 +4164,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 		else
 			break;
 		tmp = tmp->next;
-	}
+	}*/
 
 	// Grab the name of the enumeration
 	asCString name;
@@ -4415,7 +4420,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	// Is the function shared?
 	funcTraits.SetTrait(asTRAIT_SHARED, false);
 	funcTraits.SetTrait(asTRAIT_EXTERNAL, false);
-	while (node->tokenType == ttIdentifier)
+	/*while (node->tokenType == ttIdentifier)
 	{
 		if (file->TokenEquals(node->tokenPos, node->tokenLength, SHARED_TOKEN))
 			funcTraits.SetTrait(asTRAIT_SHARED, true);
@@ -4424,7 +4429,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 		else
 			break;
 		node = node->next;
-	}
+	}*/
 
 	// Is the function a private or protected class method?
 	funcTraits.SetTrait(asTRAIT_PRIVATE, false);
@@ -6164,7 +6169,7 @@ bool asCBuilder::DoesTypeExist(const asCString &type)
 	// Check if the type is known
 	if (knownTypes.MoveTo(0, type))
 		return true;
-	if (engine->allRegisteredTypesByName.MoveTo(0, type))
+	if (engine->allRegisteredTypesByName.Contains(type.AddressOf()))
 		return true;
 	return false;
 }

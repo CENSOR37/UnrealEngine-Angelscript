@@ -51,7 +51,9 @@ struct FScriptSystemCall
 			else if (CppForm.CppGenericType.Len() != 0)
 				return true;
 			else if (CppForm.CppHeader.Len() == 0 && CppForm.CppType.Len() != 0)
+				{
 				return true;
+				}
 			else
 				return false;
 		}
@@ -139,8 +141,18 @@ struct FScriptSystemCall
 		// Analyze arguments and determine what to do
 		AnalyzeArgumentTypes();
 
-		// Determine what type of system call to output
-		if (bHaveNativeFunction && bAllTypesHaveNatives && NativeForm->CanCallNative())
+		// Check if we satisfy all condition to make a fully native function call
+		bool bCanMakeNativeCall = bHaveNativeFunction && bAllTypesHaveNatives;
+		if (bCanMakeNativeCall)
+		{
+			FNativeFunctionContext CallContext;
+			CallContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
+
+			bCanMakeNativeCall = NativeForm->CanCallNative(CallContext);
+		}
+
+		// Proceed to the actual call method to use
+		if (bCanMakeNativeCall)
 		{
 			MakeNativeCall(Context);
 		}
@@ -294,6 +306,7 @@ struct FScriptSystemCall
 
 		// Set up native call context
 		FNativeFunctionContext CallContext;
+		CallContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
 
 		// Determine type for return value
 		bool bHaveReturnValue = ReturnType.HasNativeForm();
@@ -360,7 +373,24 @@ struct FScriptSystemCall
 				else if (ScriptParam.IsObject() && !ScriptParam.IsObjectHandle())
 					bRefToValueOnStack = true;
 
-				if (bRefToValueOnStack)
+				if (ScriptParam.GetTokenType() == ttQuestion)
+				{
+					CallContext.ArgumentValues.Add(
+						FString::Printf(
+							TEXT("*(void**)%s"),
+							*Context.StackAddress_At(StackOffset)
+						)
+					);
+
+					CallContext.ArgumentValues.Add(
+						FString::Printf(
+							TEXT("*(int*)%s"),
+							*ArgumentTypes[i].GetNativeForm(),
+							*Context.StackAddress_At(StackOffset + 2)
+						)
+					);
+				}
+				else if (bRefToValueOnStack)
 				{
 					CallContext.ArgumentValues.Add(
 						FString::Printf(
@@ -418,14 +448,19 @@ struct FScriptSystemCall
 
 		// Inform context of what we're calling
 		if (ShouldInformSystemFunction())
+		{
 			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = ScriptFunc;");
+			Context.Line("  FScopeInformSystemFunction Inform(ScriptFunc);");
+		}
 
 		// Output the function call
 		Context.Line("{0}{1}{2};", CallPrefix, Call.CallCode, CallSuffix);
 
 		// Inform context we're no longer calling anything
 		if (ShouldInformSystemFunction())
+		{
 			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = nullptr;");
+		}
 
 		// Handle copying return value if needed
 		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("ReturnValue"), true);
@@ -506,7 +541,10 @@ struct FScriptSystemCall
 
 		// Inform context of what we're calling
 		if (ShouldInformSystemFunction())
+		{
 			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = ScriptFunc;");
+			Context.Line("  FScopeInformSystemFunction Inform(ScriptFunc);");
+		}
 
 		int32 StackOffset = 0;
 		int32 BaseOffset = 0;
@@ -872,6 +910,7 @@ IMPL_BYTECODE(asBC_PSF)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.PushPtr(true, "{0}", Context.VArg(0));
+		Context.AssumeTopOfStackNonNull();
 		return true;
 	}
 };
@@ -943,6 +982,7 @@ IMPL_BYTECODE(asBC_CALL)
 		Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
 		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
 		Context.Line("  {");
+		Context.Line("    SCRIPT_DROPPED_TO_VM();");
 		Context.Line("    return false;");
 		Context.Line("  }");
 		Context.Line("}");
@@ -1727,10 +1767,35 @@ IMPL_BYTECODE(asBC_JMPP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// We can't do variable jumps, the way C++ works we
-		// need to set up labels to do them, so we're going
-		// to skip back to the angelscript VM for this one.
-		return false;
+		// Create a new switch statements with jumps inside it
+		Context.CloseLocalState();
+
+		Context.Line("switch(*(asDWORD*){0})", Context.VArg(0));
+		Context.Line("{");
+
+		int32 LabelIndex = 0;
+		while(true)
+		{
+			Context.AdvanceBC();
+			if (Context.GetInstr() == asBC_JMP)
+			{
+				Context.Line("case {0}:", LabelIndex);
+				Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+				Context.Line("break;");
+
+				LabelIndex += 1;
+			}
+			else
+			{
+				// Go backwards to the previous jump so our next advance will
+				// proceed to the label again.
+				Context.AdvanceBC(-asBCTypeSize[asBCInfo[asBC_JMP].type]);
+				break;
+			}
+		}
+
+		Context.Line("}");
+		return true;
 	}
 };
 
@@ -1831,6 +1896,7 @@ IMPL_BYTECODE(asBC_CALLBND)
 		Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
 		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
 		Context.Line("  {");
+		Context.Line("    SCRIPT_DROPPED_TO_VM();");
 		Context.Line("    return false;");
 		Context.Line("  }");
 		Context.Line("}");
@@ -1895,6 +1961,7 @@ IMPL_BYTECODE(asBC_ALLOC)
 			Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
 			Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
 			Context.Line("  {");
+			Context.Line("    SCRIPT_DROPPED_TO_VM();");
 			Context.Line("    return false;");
 			Context.Line("  }");
 
@@ -2133,6 +2200,9 @@ IMPL_BYTECODE(asBC_TYPEID)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Push(true, 1, *Context.BCValue_DWord());
+
+		auto* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(asBC_INTARG(Context.BC));
+		Context.LastPushedTypeInfo = TypeInfo;
 		return true;
 	}
 };
@@ -2876,6 +2946,7 @@ IMPL_BYTECODE(asBC_CALLINTF)
 		Context.Line("  auto* FuncJIT = RealScriptFunc->scriptData->jitFunction;");
 		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
 		Context.Line("  {");
+		Context.Line("    SCRIPT_DROPPED_TO_VM();");
 		Context.Line("    return false;");
 		Context.Line("  }");
 		Context.Line("}");

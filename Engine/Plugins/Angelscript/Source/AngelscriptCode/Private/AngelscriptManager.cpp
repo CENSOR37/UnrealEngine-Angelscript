@@ -17,7 +17,11 @@
 #include "AngelscriptDocs.h"
 #include "AngelscriptBindDatabase.h"
 
+#include "StaticJIT/PrecompiledData.h"
 #include "StaticJIT/AngelscriptStaticJIT.h"
+
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SBorder.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -48,6 +52,16 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
 
 void* AngelscriptMalloc(size_t Size);
 void AngelscriptFree(void* Address);
+
+static FAutoConsoleCommand ConsoleToggleEditorViewMode(
+	TEXT("Angelscript.RecompileAllScripts"),
+	TEXT("Mark all scripts for recompile the next time hot reload is calculated. Only works if hot reloading is enabled."),
+	FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda(
+	[](const TArray<FString>& Args, UWorld* World, FOutputDevice& Output)
+	{
+		FAngelscriptManager::Get().bTriggerRecompileAll = true;
+	})
+);
 
 FAngelscriptManager& FAngelscriptManager::Get()
 {
@@ -112,21 +126,11 @@ void FAngelscriptManager::Initialize()
 
 	FAngelscriptStaticJIT* StaticJIT = nullptr;
 
+	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
+	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet();
 
-#if WITH_EDITOR
-	bool bUseStaticJIT = FParse::Param(FCommandLine::Get(), TEXT("as-static-jit"));
-#else
-	bool bUseStaticJIT = !FParse::Param(FCommandLine::Get(), TEXT("as-no-jit"));
-#endif
-
-#if AS_CAN_GENERATE_JIT
-	bool bGenerateJIT = FParse::Param(FCommandLine::Get(), TEXT("as-jit-generate"));
-	if (bGenerateJIT)
-		bUseStaticJIT = true;
-#else
-	bool bGenerateJIT = false;
-#endif
-
+	if (bGeneratePrecompiledData)
+		PrecompiledData = new FAngelscriptPrecompiledData(Engine);
 
 #if AS_ENABLE_DYNAMIC_JIT
 	if (FParse::Param(FCommandLine::Get(), TEXT("as-dynamic-jit")))
@@ -140,14 +144,14 @@ void FAngelscriptManager::Initialize()
 	}
 	else
 #endif
-	if (bUseStaticJIT)
+	if (bGeneratePrecompiledData || bUsePrecompiledData)
 	{
 		Engine->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
 
 		StaticJIT = new FAngelscriptStaticJIT();
 
 #if AS_CAN_GENERATE_JIT
-		StaticJIT->bGenerateOutputCode = bGenerateJIT;
+		StaticJIT->bGenerateOutputCode = bGeneratePrecompiledData;
 #endif
 
 		Engine->SetJITCompiler(StaticJIT);
@@ -163,7 +167,8 @@ void FAngelscriptManager::Initialize()
 	Start the debug server that external tools can connect to.
 	*/
 #if WITH_AS_DEBUGSERVER
-	DebugServer = new FAngelscriptDebugServer;
+	if (!bGeneratePrecompiledData)
+		DebugServer = new FAngelscriptDebugServer;
 #endif
 
 #if AS_USE_BIND_DB
@@ -189,16 +194,73 @@ void FAngelscriptManager::Initialize()
 	FAngelscriptBindDatabase::Get().Clear();
 #endif
 
+	// Load precompiled data if it is available and we can use it
+	if (bUsePrecompiledData)
+	{
+		FAngelscriptScopeTimer Timer(TEXT("load precompiled data"));
+
+		FString Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript.Cache");
+		if (IFileManager::Get().FileExists(*Filename))
+		{
+			PrecompiledData = new FAngelscriptPrecompiledData(Engine);
+			PrecompiledData->Load(Filename);
+
+			if (!PrecompiledData->IsValidForCurrentBuild())
+			{
+				delete PrecompiledData;
+				PrecompiledData = nullptr;
+
+				UE_LOG(Angelscript, Warning, TEXT("Loaded angelscript precompiled data was for a different build configuration. Discarding all precompiled data."));
+			}
+
+			PrecompiledData->ApplyJITToTemplateTypes();
+		}
+	}
+
+	// Perform the initial compile of all script files
 	InitialCompile();
+
+	bool bForcedExit = false;
 
 #if AS_CAN_GENERATE_JIT
 	// If we're in static jit generate mode, write it to the output files
 	if (StaticJIT != nullptr && StaticJIT->bGenerateOutputCode)
 	{
 		StaticJIT->WriteOutputCode();
-		FPlatformMisc::RequestExit(false);
+		bForcedExit = true;
 	}
 #endif
+
+	// Save out precompiled data if we indicated we should
+	if (bGeneratePrecompiledData)
+	{
+		FString Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript.Cache");
+		PrecompiledData->InitFromActiveScript();
+		PrecompiledData->Save(Filename);
+		bForcedExit = true;
+	}
+
+	// Delete any precompiled data we used during initial compile
+	if (PrecompiledData != nullptr)
+	{
+		delete PrecompiledData;
+		PrecompiledData = nullptr;
+	}
+
+	// We may have requested an exit due to compilation
+	if (bForcedExit)
+	{
+		FPlatformMisc::RequestExitWithStatus(false, 0);
+	}
+
+	StartHotReloadThread();
+}
+
+void FAngelscriptManager::StartHotReloadThread()
+{
+	if (bHotReloadThreadStarted)
+		return;
+	bHotReloadThreadStarted = true;
 
 #if AS_CAN_HOTRELOAD
 	struct FAngelscriptHotReloadThread : public FRunnable
@@ -368,7 +430,7 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FString>& OutFilenames)
 	for (const FString& ScriptFile : AllFiles)
 	{
 		/* Cooked builds skip a bunch of irrelevant script files here. */
-		if (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked)
+		if (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame())
 		{
 			// Skip editor scripts
 			if (ScriptFile.Contains(TEXT("/Editor/")))
@@ -418,7 +480,7 @@ void FAngelscriptManager::InitialCompile()
 		UE_LOG(Angelscript, Error, TEXT("Angelscript preprocessing failed!"));
 	}
 
-	while (!bSuccess)
+	if (!bSuccess && !IsRunningCommandlet())
 	{
 		// Next hot-reload compiles everything, since it's hard to tell what needs reloading.
 		for (const FString& Filename : Filenames)
@@ -429,63 +491,64 @@ void FAngelscriptManager::InitialCompile()
 			PreviouslyFailedReloadFiles.Add(RelativePath);
 		}
 
-		// Show an error and prompt for retry
-		FString Callstack = FormatDiagnostics();
-		FString Message = FString::Printf(
-			TEXT("Angelscript code failed to compile at boot.\n")
-			TEXT("This may cause everything to be extremely paj, be careful when opening or saving existing levels.")
-			TEXT("\n\nFixing the script and restarting the editor is advised.")
-			TEXT("\n\n%s"),
-			*Callstack);
+		// Prematurely start the hot reload thread since we will be using it in our modal window
+		StartHotReloadThread();
 
-#if WITH_AS_DEBUGSERVER
-		DebugServer->SleepForCommunicate(5.f);
-#endif
+		auto PromptWindow = SNew(SWindow)
+			.Title(FText::FromString("Angelscript Compile Errors"))
+			.ClientSize(FVector2D(800, 600))
+			.SizingRule(ESizingRule::UserSized);
 
-		EAppReturnType::Type Choice = EAppReturnType::Continue;
-		if (!IsRunningCommandlet())
+		auto PromptText = SNew(STextBlock);
+		PromptWindow->SetContent(
+			SNew(SBorder)
+			[
+				SNew(SScrollBox)
+				+ SScrollBox::Slot()
+					.Padding(10.f)
+					[
+						PromptText
+					]
+			]);
+
+		auto TickHandle = FSlateApplication::Get().GetOnModalLoopTickEvent().AddLambda([&](float DeltaTime)
 		{
-			Choice = FPlatformMisc::MessageBoxExt(EAppMsgType::CancelRetryContinue,
-				*Message,
-				TEXT("Angelscript Compile Error"));
-		}
-
-#if WITH_EDITOR
-		if (Choice == EAppReturnType::Continue)
-		{
-			if (!FParse::Param(FCommandLine::Get(), TEXT("coders-rool")) && !IsRunningCommandlet())
+			if (PreviouslyFailedReloadFiles.Num() == 0)
 			{
-				FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, TEXT("I'm sorry, Dave. I'm afraid I can't do that."), TEXT("Denied"));
-				Choice = EAppReturnType::Retry;
+				// We succesfully compiled! Close the prompt.
+				FSlateApplication::Get().RequestDestroyWindow(PromptWindow);
+				bSuccess = true;
 			}
-		}
-#endif
 
-		if (Choice == EAppReturnType::Cancel)
-		{
-			FPlatformMisc::RequestExit(false);
-			break;
-		}
-		else if (Choice == EAppReturnType::Continue)
-		{
+			// Show an error and prompt for retry
+			FString Callstack = FormatDiagnostics();
+			FString Message = FString::Printf(
+				TEXT("Angelscript code failed to compile at engine startup.\n")
+				TEXT("Various assets will not load correctly without working angelscript code.\n")
+				TEXT("\n\nPlease fix the errors and save the script files to proceed to open the editor.")
+				TEXT("\n\n%s"),
+				*Callstack);
+			PromptText->SetText(FText::FromString(Message));
+
+			// Make sure we detect hot reloads when we need them
+			CheckForHotReload(ECompileType::FullReload);
+
+			// Run the debug server if we have one to send diagnostics through
 #if WITH_AS_DEBUGSERVER
-			DebugServer->SleepForCommunicate(5.f);
+			if (DebugServer != nullptr)
+				DebugServer->ProcessMessages();
 #endif
-			break;
-		}
-		else if (Choice == EAppReturnType::Retry)
-		{
-			TArray<FString> ReloadFiles;
-			// PreviouslyFailedReloadFiles are already taken care of
-			bSuccess = PerformHotReload(ECompileType::FullReload, ReloadFiles);
-		}	
-		else
-		{
-			check(false);
-		}
+		});
+
+		FSlateApplication::Get().AddModalWindow(PromptWindow, nullptr);
+		FSlateApplication::Get().GetOnModalLoopTickEvent().Remove(TickHandle);
+
+		if (!bSuccess)
+			FPlatformMisc::RequestExit(false);
 	}
 
 	bDidInitialCompileSucceed = bSuccess;
+	bIsInitialCompileFinished = true;
 
 #if WITH_EDITOR
 	if (FParse::Param(FCommandLine::Get(), TEXT("dump-as-doc")))
@@ -601,9 +664,16 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 	}
 	else
 	{
+		// If we asked to recompile everything, clear the hot reload state so all files appear as new files
+		if (bTriggerRecompileAll)
+		{
+			FileHotReloadState.Empty();
+			bTriggerRecompileAll = false;
+		}
+
 		// Spawn new background task to check for reloads
-		bWaitingForHotReloadResults = true;
 		PendingHotReloadType = CompileType;
+		bWaitingForHotReloadResults = true;
 	}
 }
 
@@ -642,7 +712,8 @@ void FAngelscriptManager::Tick(float DeltaTime)
 	}
 #endif
 #if WITH_AS_DEBUGSERVER
-	DebugServer->Tick();
+	if(DebugServer != nullptr)
+		DebugServer->Tick();
 #endif
 }
 
@@ -928,16 +999,14 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 
 	// Decide whether to swap in the new modules or not
 	bool bShouldSwapInModules = true;
-	if (CompileType != ECompileType::Initial)
+
+	// In script reloads, don't swap in anything unless
+	// *everything* compiled without errors, so we don't
+	// end up in inconsistent state.
+	if (bHadCompileErrors)
 	{
-		// In script reloads, don't swap in anything unless
-		// *everything* compiled without errors, so we don't
-		// end up in inconsistent state.
-		if (bHadCompileErrors)
-		{
-			UE_LOG(Angelscript, Error, TEXT("Hot reload failed due to script compile errors. Keeping all old script code."));
-			bShouldSwapInModules = false;
-		}
+		UE_LOG(Angelscript, Error, TEXT("Hot reload failed due to script compile errors. Keeping all old script code."));
+		bShouldSwapInModules = false;
 	}
 
 	TArray<TSharedRef<FAngelscriptModuleDesc>> DiscardedModules;
@@ -1020,24 +1089,33 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	if (bShouldSwapInModules)
 	{
 		// Actually delete old modules
-		for (auto OldModule : DiscardedModules)
 		{
-			if (OldModule->ScriptModule != nullptr)
+			FAngelscriptScopeTimer PostTimer(TEXT("old module cleanup"));
+			for (auto OldModule : DiscardedModules)
 			{
-				// Discard it from the engine as well
-				Engine->DiscardModule(OldModule->ScriptModule->GetName());
-				OldModule->ScriptModule = nullptr;
+				if (OldModule->ScriptModule != nullptr)
+				{
+					// Discard it from the engine as well
+					Engine->DiscardModule(OldModule->ScriptModule->GetName());
+					OldModule->ScriptModule = nullptr;
+				}
 			}
 		}
 
 		// We keep a cache of all global functions so we can look them up faster at runtime
-		for (auto Module : Modules)
-			UpdateGlobalFunctionCache(Module);
+		{
+			FAngelscriptScopeTimer PostTimer(TEXT("update global function cache"));
+			for (auto Module : Modules)
+				UpdateGlobalFunctionCache(Module);
+		}
 
 		// We changed some modules, so we should re-resolve all declared imports in all modules
 		//  Technically we could store dependencies for these as well and only re-resolve as needed,
 		//  but it's not expensive at all so not worth doing.
-		ResolveAllDeclaredImports();
+		{
+			FAngelscriptScopeTimer PostTimer(TEXT("resolve declared imports"));
+			ResolveAllDeclaredImports();
+		}
 	}
 	else
 	{
@@ -1081,12 +1159,50 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	auto* ScriptModule = Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
 
 	// Add stuff from all imported modules into the newly generated module
+	bool bAllImportsPreCompiled = true;
 	for (auto ImportModule : ImportedModules)
 	{
 		if (ensure(ImportModule->ScriptModule != nullptr))
 		{
 			Module->DependencyRelativeFilenames.Append(ImportModule->DependencyRelativeFilenames);
 			ImportIntoModule(ScriptModule, ImportModule->ScriptModule);
+		}
+
+		// If any of our imports are not precompiled, we should not use precompiled code either
+		if (!ImportModule->bLoadedPrecompiledCode)
+		{
+			bAllImportsPreCompiled = false;
+		}
+	}
+
+	// Check if we have precompiled data for this module and use it if we can
+	if (PrecompiledData != nullptr && bAllImportsPreCompiled && bUsePrecompiledData)
+	{
+		const FAngelscriptPrecompiledModule* CompiledModule = PrecompiledData->Modules.Find(Module->ModuleName);
+		if (CompiledModule != nullptr)
+		{
+			// Check if file content hashes are the same or not
+#if AS_ASSUME_MATCHING_SCRIPT_HASHES
+			if (true)
+#else
+			if (CompiledModule->CodeHash == Module->CodeHash)
+#endif
+			{
+				CompiledModule->ApplyToModule(*PrecompiledData, ScriptModule);
+
+				Module->bCompileError = false;
+				Module->ScriptModule = ScriptModule;
+				Module->bLoadedPrecompiledCode = true;
+				return;
+			}
+			else
+			{
+				UE_LOG(Angelscript, Warning, TEXT("Angelscript precompiled data for module '%s' did not match script as loaded from file. Discarding precompiled data."), *Module->ModuleName);
+			}
+		}
+		else
+		{
+			UE_LOG(Angelscript, Warning, TEXT("Angelscript precompiled data did not include any code for module '%s'."), *Module->ModuleName);
 		}
 	}
 
@@ -1200,6 +1316,9 @@ void FAngelscriptManager::EmitDiagnostics(class FSocket* Client)
 void FAngelscriptManager::EmitDiagnostics(FDiagnostics& Diag, class FSocket* Client)
 {
 #if WITH_AS_DEBUGSERVER
+	if (DebugServer == nullptr)
+		return;
+
 	FAngelscriptDiagnostics Message;
 	Message.Filename = Diag.Filename;
 	for (auto& Ms : Diag.Diagnostics)
@@ -1620,8 +1739,11 @@ void LogAngelscriptException(asIScriptContext* Context)
 	}
 
 #if WITH_AS_DEBUGSERVER
-	if(IsInGameThread())
-		FAngelscriptManager::Get().DebugServer->ProcessException(Context);
+	if (IsInGameThread())
+	{
+		if (auto* DebugServer = FAngelscriptManager::Get().DebugServer)
+			DebugServer->ProcessException(Context);
+	}
 #endif
 }
 
@@ -1727,8 +1849,10 @@ FDebugValuePrototype* GetDebugPrototype(asIScriptFunction* Function)
 
 FAngelscriptManager::FAngelscriptDebugFrame::~FAngelscriptDebugFrame()
 {
+#if WITH_AS_DEBUGVALUES
 	if (Variables != nullptr)
 		Prototype->Free(Variables);
+#endif
 }
 
 void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
@@ -1801,7 +1925,8 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 #endif
 
 #if WITH_AS_DEBUGSERVER
-	FAngelscriptManager::Get().DebugServer->ProcessScriptLine(Context);
+	if (auto* DebugServer = FAngelscriptManager::Get().DebugServer)
+		DebugServer->ProcessScriptLine(Context);
 #endif
 
 	GAngelscriptLineReentry = false;

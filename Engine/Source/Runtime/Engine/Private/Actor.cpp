@@ -408,6 +408,17 @@ void AActor::ResetInheritedComponentAttachment()
 		};
 	} AttachmentFixer;
 
+	// Fix root component attachment if we need to
+	if (auto* Root = GetRootComponent())
+	{
+		if (Root->GetAttachParent() != nullptr)
+		{
+			FDetachmentTransformRules Rules(EDetachmentRule::KeepRelative, false);
+			Root->DetachFromComponent(Rules);
+		}
+	}
+
+	// Fix the attachment to match the archetype for all components
 	AttachmentFixer.Actor = this;
 	for (auto* Comp : GetComponents())
 	{
