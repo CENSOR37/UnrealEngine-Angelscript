@@ -682,6 +682,20 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		*bSkipGC = true;
 		return ValidateMapOperations(TemplateType);
 	});
+	
+	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key) const", [](FScriptMap& Map, void* Key) -> void*
+	{
+		auto* Ops = GetMapOperations();
+
+		int32 Index = Ops->FindPairIndex(Map, Key);
+		if (!Map.IsValidIndex(Index))
+		{
+			FAngelscriptManager::Throw("Index out of bounds.");
+			return nullptr;
+		}
+
+		return Ops->GetValue(Map, Index);
+	});
 
 	TMap_.Method("void Add(const K&in if_handle_then_const Key, const V&in if_handle_then_const Value)", [](FScriptMap& Map, void* Key, void* Value)
 	{
