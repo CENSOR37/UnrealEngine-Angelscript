@@ -730,6 +730,9 @@ void FAngelscriptPreprocessor::ProcessMacros(FFile& File)
 			else if (Macro.Type == EMacroType::Class)
 				ProcessClassMacro(File, Chunk, Macro);
 		}
+
+		// We do this last of the chunk to make sure whole chunk and all functions within etc. has been processed
+		VerifyPropertySpecifiers(File, Chunk.ClassDesc);
 	}
 }
 
@@ -1652,6 +1655,7 @@ static FName PP_NAME_EditAnywhere("EditAnywhere");
 static FName PP_NAME_Transient("Transient");
 static FName PP_NAME_Replicated("Replicated");
 static FName PP_NAME_ReplicationCondition("ReplicationCondition");
+static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -1781,6 +1785,21 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 				bHasError = true;
 			}
 		}
+		else if (Spec.Name == PP_NAME_ReplicatedUsing)
+		{
+			if (!Spec.Value.IsEmpty())
+			{
+				PropDesc->bReplicated = true;
+				PropDesc->bRepNotify = true;
+				PropDesc->Meta.Add(PP_NAME_ReplicatedUsing, Spec.Value);
+			}
+			else
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("No function specified for ReplicatedUsing on property %s::%s."),
+					*ClassDesc->ClassName, *PropDesc->PropertyName));
+				bHasError = true;
+			}
+		}
 #endif
 		else if (Spec.Name == PP_NAME_AdvancedDisplay)
 		{
@@ -1849,6 +1868,32 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 	// Blank out the actual macro from the code angelscript reads
 	ReplaceWithBlank(Chunk, Macro.MacroStartPos, Macro.MacroEndPos);
+}
+
+void FAngelscriptPreprocessor::VerifyPropertySpecifiers(FFile& File, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
+{
+	if (!ClassDesc.IsValid())
+		return;
+
+	// Go through and make sure all RepNotify functions exist within the script class
+	for (auto Property : ClassDesc->Properties)
+	{
+		if (Property->bRepNotify)
+		{
+			FString* RepNotifyFunc = Property->Meta.Find(PP_NAME_ReplicatedUsing);
+			if (RepNotifyFunc != nullptr)
+			{
+				// Make sure there is a script function with this name, otherwise it might silently call C++ functions.
+				auto FuncDesc = ClassDesc->GetMethod(*RepNotifyFunc);
+				if (!FuncDesc.IsValid())
+				{
+					LineError(File, Property->LineNumber, FString::Printf(TEXT("Function '%s' specified for ReplicatedUsing on property %s::%s, could not be found within the script class. (It also has to be UFUNCTION())"),
+						**RepNotifyFunc, *ClassDesc->ClassName, *Property->PropertyName));
+					bHasError = true;
+				}
+			}
+		}
+	}
 }
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetClassDescFor(const FString& ClassName)

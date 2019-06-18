@@ -1914,6 +1914,16 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			{
 				NewProperty->SetPropertyFlags(CPF_Net);
 				NewProperty->SetBlueprintReplicationCondition(PropDesc->ReplicationCondition);
+
+				if (PropDesc->bRepNotify)
+				{
+					FString* RepNotifyFunc = PropDesc->Meta.Find(TEXT("ReplicatedUsing"));
+					if (RepNotifyFunc != nullptr)
+					{
+						NewProperty->SetPropertyFlags(CPF_RepNotify);
+						NewProperty->RepNotifyFunc = FName(**RepNotifyFunc);
+					}
+				}
 			}
 
 			// Read property specifiers from descriptor
