@@ -3082,6 +3082,9 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 		if (type.IsReference())
 		{
+			if (expr->property_get || expr->property_set)
+				ProcessPropertyGetAccessor(expr, node);
+
 			bool bValidRef = true;
 			if (!type.IsEqualExceptRefAndConst(expr->type.dataType))
 			{

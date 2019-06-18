@@ -742,6 +742,11 @@ int CallSystemFunction(int id, asCContext *context)
 	}
 
 	context->m_callingSystemFunction = descr;
+
+	auto* tld = asCThreadManager::GetLocalData();
+	auto* prevActiveFunction = tld->activeFunction;
+	tld->activeFunction = descr;
+
 	bool cppException = false;
 #ifdef AS_NO_EXCEPTIONS
 	retQW = CallSystemFunctionNative(context, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
@@ -764,7 +769,9 @@ int CallSystemFunction(int id, asCContext *context)
 		context->HandleAppException();
 	}
 #endif
+
 	context->m_callingSystemFunction = 0;
+	tld->activeFunction = prevActiveFunction;
 
 	// Store the returned value in our stack
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )

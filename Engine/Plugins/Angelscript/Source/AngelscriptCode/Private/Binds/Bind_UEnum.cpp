@@ -192,11 +192,7 @@ struct FEnumType : FAngelscriptType
 		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
 		int32 EnumValue = 0;
 
-		if (Enum != nullptr)
-			EnumValue = Usage.ResolvePrimitive<uint8>(Address);
-		else
-			EnumValue = Usage.ResolvePrimitive<int32>(Address);
-
+		EnumValue = Usage.ResolvePrimitive<uint8>(Address);
 		FString EnumName = UsedEnum->GetNameByValue(EnumValue).ToString();
 
 		Value.Type = Usage.GetAngelscriptDeclaration();
@@ -258,7 +254,7 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 			continue;
 
 		// Angelscript should know the values
-		auto EnumBind = FAngelscriptBinds::Enum(TCHAR_TO_ANSI(*Enum->GetName()));
+		auto EnumBind = FAngelscriptBinds::Enum(Enum->GetName());
 		for (int32 Index = 0, Num = Enum->NumEnums(); Index < Num; ++Index)
 		{
 			FString Name = Enum->GetNameByIndex(Index).ToString();
@@ -267,7 +263,7 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 			if (Name.FindLastChar((TCHAR)':', ColonPos))
 				Name = Name.RightChop(ColonPos+1);
 
-			EnumBind[TCHAR_TO_ANSI(*Name)] = Enum->GetValueByIndex(Index);
+			EnumBind[Name] = Enum->GetValueByIndex(Index);
 		}
 
 		// We need to create a type for it so we can use it

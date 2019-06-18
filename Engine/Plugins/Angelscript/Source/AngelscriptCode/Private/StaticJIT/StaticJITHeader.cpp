@@ -1,4 +1,4 @@
-#include "StaticJITHeader.h"
+#include "StaticJIT/StaticJITHeader.h"
 #include "AngelscriptStaticJIT.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -9,21 +9,19 @@
 #include "as_texts.h"
 #include "EndAngelscriptHeaders.h"
 
-FStaticJITFunction::FStaticJITFunction(const ANSICHAR* ModuleName, const ANSICHAR* ClassName, const ANSICHAR* FunctionDecl, int32 JitEntry, asJITFunction FunctionPtr)
+FStaticJITFunction::FStaticJITFunction(const FGuid& FunctionGuid, int32 JitEntry, asJITFunction FunctionPtr)
 {
-	auto& JITDatabase = FJITDatabase::GetJITModules();
+	auto& JITDatabase = FJITDatabase::Get();
 
-	FJITModule& Module = JITDatabase.FindOrAdd(ModuleName ? ModuleName : "");
-	FJITClass& Class = Module.Classes.FindOrAdd(ClassName ? ClassName : "");
-	FJITFunction& Function = Class.Functions.FindOrAdd(FunctionDecl);
-
-	Function.Entries.SetNumZeroed(JitEntry+1);
-	Function.Entries[JitEntry] = FunctionPtr;
+	TArray<asJITFunction>& EntryArray = JITDatabase.Functions.FindOrAdd(FunctionGuid);
+	EntryArray.SetNumZeroed(JitEntry+1);
+	EntryArray[JitEntry] = FunctionPtr;
 }
 
 void FStaticJITFunction::ScriptCallLineCallback(asSVMRegisters* Registers)
 {
-	((asCContext*)Registers->ctx)->CallLineCallback();
+	if (((asCContext*)Registers->ctx)->m_lineCallback)
+		((asCContext*)Registers->ctx)->CallLineCallback();
 }
 
 void FStaticJITFunction::SetException(asSVMRegisters* Registers, EJITException Exception)

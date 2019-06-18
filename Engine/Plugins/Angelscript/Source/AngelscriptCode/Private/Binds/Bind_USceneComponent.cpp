@@ -47,6 +47,12 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 		Component->SetRelativeLocationAndRotation(NewLocation, NewRotation);
 	});
 
+	USceneComponent_.Method("FQuat GetSocketQuaternion(const FName& SocketName) const",
+		[](const USceneComponent* Component, const FName& SocketName)->FQuat
+	{
+		return Component->GetSocketQuaternion(SocketName);
+	});
+
 	USceneComponent_.Method("FQuat GetComponentQuat() const",
 		[](const USceneComponent* Component)->FQuat
 	{

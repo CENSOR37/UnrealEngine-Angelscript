@@ -18,22 +18,22 @@
 FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto UObject_ = FAngelscriptBinds::ExistingClass("UObject");
-	UObject_.Method("void AddToRoot()", &UObject::AddToRoot);
-	UObject_.Method("void RemoveFromRoot()", &UObject::RemoveFromRoot);
-	UObject_.Method("bool GetIsRooted() const", &UObject::IsRooted);
+	UObject_.Method("void AddToRoot()", METHOD_TRIVIAL(UObject, AddToRoot));
+	UObject_.Method("void RemoveFromRoot()", METHOD_TRIVIAL(UObject, RemoveFromRoot));
+	UObject_.Method("bool GetIsRooted() const", METHOD_TRIVIAL(UObject, IsRooted));
 	UObject_.Method("bool IsTransient() const", [](UObject* Object) { return Object->HasAnyFlags(RF_Transient); });
 
 	//UObject_.Property("FName FName", &UObject::NamePrivate);
-	UObject_.Property("UClass@ Class", &UObject::ClassPrivate);
-	UObject_.Property("UObject@ Outer", &UObject::OuterPrivate);
-	UObject_.Method("UPackage@ GetOutermost() const", &UObject::GetOutermost);
-	UObject_.Method("UWorld@ GetWorld() const", &UObject::GetWorld);
+	UObject_.Property("UClass Class", &UObject::ClassPrivate);
+	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
+	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
+	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
-	UObject_.Method("FString GetName() const", METHODPR(FString, UObject, GetName, () const));
-	UObject_.Method("FString GetFullName(UObject@ StopOuter = nullptr) const", METHODPR(FString, UObject, GetFullName, (const UObject*) const));
-	UObject_.Method("FString GetPathName(UObject@ StopOuter = nullptr) const", METHODPR(FString, UObject, GetPathName, (const UObject*) const));
+	UObject_.Method("FString GetName() const", METHODPR_TRIVIAL(FString, UObject, GetName, () const));
+	UObject_.Method("FString GetFullName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetFullName, (const UObject*) const));
+	UObject_.Method("FString GetPathName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
 
-	UObject_.Method("bool IsA(UClass@ Class) const", METHODPR(bool, UObject, IsA, (const UClass*) const));
+	UObject_.Method("bool IsA(UClass Class) const", METHODPR_TRIVIAL(bool, UObject, IsA, (const UClass*) const));
 
 	// Save config property changes to ini files
 	UObject_.Method("void SaveConfig()", [](UObject* Object)
@@ -81,8 +81,9 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 			*(UObject**)OutAddress = Object;
 		}
 	});
+	SCRIPT_TRIVIAL_NATIVE_UOBJECT_CAST(UObject_, TEXT("?"), false);
 
-	FToStringHelper::Register(TEXT("UObject@"), [](void* Ptr, FString& Str)
+	FToStringHelper::Register(TEXT("UObject"), [](void* Ptr, FString& Str)
 	{
 		UObject* Object = (UObject*)Ptr;
 		if(Object == nullptr)
@@ -90,7 +91,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 		else
 			Str += FString::Printf(TEXT("{ %s (%s) at 0x%x }"),
 				*Object->GetName(), *Object->GetClass()->GetName(), Object);
-	});
+	}, /*bImplicitConversion = */false, /*bIsHandleType = */true);
 });
 
 /**
@@ -99,10 +100,12 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto UClass_ = FAngelscriptBinds::ExistingClass("UClass");
-	UClass_.Method("UObject@ GetDefaultObject() const", [](UClass* Class)
+	UClass_.Method("UObject GetDefaultObject() const", [](UClass* Class)
 	{
 		return Class->GetDefaultObject();
 	});
+
+	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UClass, IsChildOf, (const UStruct*) const));
 
 	{
 		FAngelscriptBinds::FNamespace ns("UClass");
@@ -207,13 +210,13 @@ static bool IsPlayingPIE()
  */
 FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
-	FAngelscriptBinds::BindGlobalFunction("UPackage@ GetTransientPackage()", &GetTransientPackage);
-	FAngelscriptBinds::BindGlobalFunction("UPackage@ GetAngelscriptPackage()", []() {
+	FAngelscriptBinds::BindGlobalFunction("UPackage GetTransientPackage()", FUNC_TRIVIAL(GetTransientPackage));
+	FAngelscriptBinds::BindGlobalFunction("UPackage GetAngelscriptPackage()", []() {
 		return FAngelscriptManager::GetPackage();
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject@ NewObject(UObject@ Outer, UClass@ Class, FName Name = NAME_None, bool bTransient = false)",
+	  "UObject NewObject(UObject Outer, UClass Class, FName Name = NAME_None, bool bTransient = false)",
 	[](UObject* Outer, UClass* Class, FName Name, bool bTransient) -> UObject*
 	{
 		if (Class == nullptr)
@@ -236,21 +239,21 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-  	  "UObject@ FindObject(const FString& Name)",
+  	  "UObject FindObject(const FString& Name)",
 	[](const FString& Name) -> UObject*
 	{
 		return FindObject<UObject>(nullptr, *Name);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject@ FindObject(UObject@ Outer, const FString& Name)",
+	  "UObject FindObject(UObject Outer, const FString& Name)",
 	[](UObject* Outer, const FString& Name) -> UObject*
 	{
 		return FindObject<UObject>(Outer, *Name);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject@ GetCDOForCurrentModule()",
+	  "UObject GetCDOForCurrentModule()",
 	[]() -> UObject*
 	{
 		asIScriptContext* Context = asGetActiveContext();
@@ -280,7 +283,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	});
 
 	auto AssetRef = FAngelscriptBinds::ReferenceClass("Asset");
-	AssetRef.Factory("Asset@ f(const FString& Path)", [](const FString& Path) -> UObject*
+	AssetRef.Factory("Asset f(const FString& Path)", [](const FString& Path) -> UObject*
 	{
 #if WITH_EDITOR
 		UObject* Asset = nullptr;
@@ -306,7 +309,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		}
 
 		// Force load in editor, but not in PIE
-		bShouldForceLoad = !IsPlayingPIE();
+		bShouldForceLoad = !IsPlayingPIE() || IsInAsyncLoadingThread();
 
 		const bool bIsCooking = IsRunningCommandlet();
 		if (bIsCooking)

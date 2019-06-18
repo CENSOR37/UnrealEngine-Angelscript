@@ -9,10 +9,13 @@
 #include "Internationalization/Regex.h"
 #include "Misc/FileHelper.h"
 
+#define XXH_PRIVATE_API
+#include "Hash/xxhash.h"
+
 FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	: RootDirectory(ScriptRootDir)
 {
-	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && !IsRunningCommandlet());
+	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && !IsRunningCommandlet() && !IsRunningGame());
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
 
@@ -144,6 +147,15 @@ bool FAngelscriptPreprocessor::Preprocess()
 		Section.RelativeFilename = File.RelativeFilename;
 		Section.AbsoluteFilename = File.AbsoluteFilename;
 		Section.Code = File.ProcessedCode;
+		Section.CodeHash = 0;
+
+#if !AS_ASSUME_MATCHING_SCRIPT_HASHES
+		if (File.ProcessedCode.Len() > 0)
+		{
+			Section.CodeHash = XXH64(&File.ProcessedCode[0], File.ProcessedCode.Len() * sizeof(TCHAR), 0);
+			File.Module->CodeHash ^= Section.CodeHash;
+		}
+#endif
 
 		File.Module->Code.Emplace(MoveTemp(Section));
 	}
@@ -235,6 +247,29 @@ static FString GetReturnInit(const FString& ReturnType)
 	return TEXT("");
 }
 
+FString FAngelscriptPreprocessor::GetPushArgumentSuffix(const FString& Type)
+{
+	if (Type.Contains(TEXT("<")))
+	{
+		// Template types are always passed using the generic push argument syntax
+		return TEXT("");
+	}
+
+	FString PushType = Type;
+	PushType.RemoveFromStart(TEXT("const "));
+	PushType.RemoveFromEnd(TEXT("&"));
+	PushType.TrimStartAndEndInline();
+
+	// If we don't have a specialization for this type, call the generic push functions
+	if(!FAngelscriptManager::Get().BoundBlueprintEventArgumentSpecializations.Contains(PushType))
+	{
+		return TEXT("");
+	}
+
+	PushType = TEXT("__") + PushType;
+	return PushType;
+}
+
 void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 {
 	for (FDelegateDesc& Delegate : File.Delegates)
@@ -298,11 +333,15 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			if (bIsRefArgument)
 			{
 				const bool bIsConstRefArgument = ArgumentTypes[ArgIndex].Contains(TEXT("const "));
-				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgumentRef(%s, %s);"), *Arg,
+				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s, %s);"),
+					*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+					*Arg,
 					bIsConstRefArgument ? TEXT("true") : TEXT("false"));
 			}
 			else
-				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgument(%s);"), *Arg);
+				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
+					*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+					*Arg);
 		}
 
 		bool bHaveReturn = ReturnType != TEXT("void");
@@ -330,7 +369,8 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			{
 				GeneratedReturn += FString::Printf(TEXT(" %s ReturnValue%s;"),
 					*ReturnType, *GetReturnInit(ReturnType));
-				GeneratedBody += TEXT("__Evt_ReturnInto(ReturnValue);");
+				GeneratedBody += FString::Printf(TEXT("__Evt_ReturnInto%s(ReturnValue);"),
+					*GetPushArgumentSuffix(ReturnType));
 			}
 
 			GeneratedBody += PushArgumentCode;
@@ -1450,8 +1490,8 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 
 	if (bHaveReturn)
 	{
-		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_ReturnInto(ReturnValue);"),
-			*ReturnType, *GetReturnInit(ReturnType));
+		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_ReturnInto%s(ReturnValue);"),
+			*ReturnType, *GetReturnInit(ReturnType), *GetPushArgumentSuffix(ReturnType));
 	}
 
 	for (int32 ArgIndex = 0, ArgCount = ArgumentNames.Num(); ArgIndex < ArgCount; ++ArgIndex)
@@ -1461,15 +1501,19 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 		if (bIsRefArgument)
 		{
 			const bool bIsConstRefArgument = ArgumentTypes[ArgIndex].Contains(TEXT("const "));
-			Code += FString::Printf(TEXT(" __Evt_PushArgumentRef(%s, %s);"), *Arg,
+			Code += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s, %s);"),
+				*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+				*Arg,
 				bIsConstRefArgument ? TEXT("true") : TEXT("false"));
 		}
 		else
-			Code += FString::Printf(TEXT(" __Evt_PushArgument(%s);"), *Arg);
+			Code += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
+				*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+				*Arg);
 	}
 
 	if (bIsStatic)
-		Code += FString::Printf(TEXT(" __Evt_PushArgument(WorldContext);"));
+		Code += FString::Printf(TEXT(" __Evt_PushArgument__UObject(WorldContext);"));
 
 	Code += FString::Printf(TEXT(" __Evt_Execute(%s, %s);"), bIsStatic ? TEXT("GetCDOForCurrentModule()") : TEXT("this"), *GenerateStaticName(File, FunctionDesc->FunctionName));
 
@@ -2333,6 +2377,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case '}':
 			if (bInString || bInComment)
 				break;
+			if (IsTopLevelScope() && NamespaceStack.Num() != 0)
+				NamespaceStack.Pop();
 			ScopeCount -= 1;
 			if (ScopeCount < 0)
 				ScopeCount = 0;
@@ -2347,8 +2393,6 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				ChunkLine = LineNumber;
 				ChunkType = EChunkType::Global;
 			}
-			if (IsTopLevelScope() && NamespaceStack.Num() != 0)
-				NamespaceStack.Pop();
 		break;
 		case '/':
 			// Deal with comment starts

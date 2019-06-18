@@ -205,7 +205,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 		if (Params.bCanRead && !BindClass.HasGetter(NativeProperty->GetName()))
 		{
 			FString Decl = FString::Printf(TEXT("bool Get%s() const"), *PropName);
-			BindClass.Method(TCHAR_TO_ANSI(*Decl), [](UObject* Object) -> bool
+			BindClass.Method(Decl, [](UObject* Object) -> bool
 			{
 				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UBoolProperty>();
 				return Prop->GetPropertyValue_InContainer(Object);
@@ -215,7 +215,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 		if (Params.bCanWrite && !BindClass.HasSetter(NativeProperty->GetName()))
 		{
 			FString Decl = FString::Printf(TEXT("void Set%s(bool Value)"), *PropName);
-			BindClass.Method(TCHAR_TO_ANSI(*Decl), [](UObject* Object, bool Value)
+			BindClass.Method(Decl, [](UObject* Object, bool Value)
 			{
 				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UBoolProperty>();
 				Prop->SetPropertyValue_InContainer(Object, Value);
@@ -345,6 +345,7 @@ static float AS_TAU = 2.f*PI;
 static float AS_SMALL_NUMBER = SMALL_NUMBER;
 static float AS_KINDA_SMALL_NUMBER = KINDA_SMALL_NUMBER;
 static float AS_BIG_NUMBER = BIG_NUMBER;
+static float AS_EULERS_NUMBER = EULERS_NUMBER;
 static float AS_THRESH_VECTOR_NORMALIZED = THRESH_VECTOR_NORMALIZED;
 static float AS_DEG_TO_RAD = PI / 180;
 static float AS_RAD_TO_DEG = 180 / PI;
@@ -392,6 +393,7 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptBinds::BindGlobalVariable("const float NAN_flt", &AS_NAN_flt);
 	FAngelscriptBinds::BindGlobalVariable("const float NAN_dbl", &AS_NAN_dbl);
 
+	FAngelscriptBinds::BindGlobalVariable("const float EULERS_NUMBER", &AS_EULERS_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float PI", &AS_PI);
 	FAngelscriptBinds::BindGlobalVariable("const float TAU", &AS_TAU);
 	FAngelscriptBinds::BindGlobalVariable("const float SMALL_NUMBER", &AS_SMALL_NUMBER);

@@ -32,11 +32,12 @@ FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FBox(ForceInit);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
 
 	FBox_.Method("FBox opAdd(const FBox& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FBox&) const));
 	FBox_.Method("FBox& opAddAssign(const FBox& Other) const", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
 	FBox_.Method("bool opEquals(const FBox& Other) const", METHODPR_TRIVIAL(bool, FBox, operator==, (const FBox&) const));
-	FBox_.Method("bool Intersect(const FBox& other) const", &FBox::Intersect);
+	FBox_.Method("bool Intersect(const FBox& other) const", METHOD_TRIVIAL(FBox, Intersect));
 
 	FToStringHelper::Register(TEXT("FBox"), [](void* Ptr, FString& Str)
 	{
@@ -52,16 +53,17 @@ FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 	{
 		new(Address) FBox(InMin, InMax);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
 
 	FBox_.Property("FVector Min", &FBox::Min);
 	FBox_.Property("FVector Max", &FBox::Max);
 	FBox_.Method("FBox opAdd(const FVector& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FVector&) const));
 	FBox_.Method("FBox& opAddAssign(const FVector& Other) const", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FVector&)));
 	FBox_.Method("FVector& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
-	FBox_.Method("FVector GetCenter() const", &FBox::GetCenter);
-	FBox_.Method("FVector GetExtent() const", &FBox::GetExtent);
-	FBox_.Method("void GetCenterAndExtents(FVector& center, FVector& Extents) const", &FBox::GetCenterAndExtents);
-	FBox_.Method("FBox InverseTransformBy( const FTransform& M ) const", &FBox::InverseTransformBy);
+	FBox_.Method("FVector GetCenter() const", METHOD_TRIVIAL(FBox, GetCenter));
+	FBox_.Method("FVector GetExtent() const", METHOD_TRIVIAL(FBox, GetExtent));
+	FBox_.Method("void GetCenterAndExtents(FVector& Center, FVector& Extents) const", METHOD_TRIVIAL(FBox, GetCenterAndExtents));
+	FBox_.Method("FBox InverseTransformBy( const FTransform& M ) const", METHOD_TRIVIAL(FBox, InverseTransformBy));
 
 	FBox_.Method("FBox TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBox, FBox, TransformBy, (const FTransform&) const));
 
@@ -70,7 +72,7 @@ FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBox");
- 		FAngelscriptBinds::BindGlobalFunction("FBox BuildAABB( const FVector& Origin, const FVector& Extent)", &FBox::BuildAABB);
+ 		FAngelscriptBinds::BindGlobalFunction("FBox BuildAABB( const FVector& Origin, const FVector& Extent)", FUNC_TRIVIAL(FBox::BuildAABB));
 	}
 
 });

@@ -185,6 +185,7 @@ public:
 	asUINT              m_stackBlockSize;
 	asUINT              m_stackIndex;
 	asDWORD            *m_originalStackPointer;
+	asUINT              m_originalStackIndex;
 
 	// Exception handling
 	bool      m_isStackMemoryNotAllocated;

@@ -7,7 +7,6 @@
 #include "UObject/Package.h"
 
 #include "HAL/FileManager.h"
-#include "SourceCodeNavigation.h"
 
 
 static TMap<asIScriptFunction*, FScriptFunctionNativeForm*> GScriptNativeForms;
@@ -38,9 +37,10 @@ struct FScriptNativeConstructor : public FScriptFunctionNativeForm
 {
 	const ANSICHAR* Name;
 	bool bTrivial;
+	const ANSICHAR* CustomForm;
 	
-	FScriptNativeConstructor(const ANSICHAR* InName, bool InTrivial)
-		: Name(InName), bTrivial(InTrivial)
+	FScriptNativeConstructor(const ANSICHAR* InName, bool InTrivial, const ANSICHAR* InCustomForm)
+		: Name(InName), bTrivial(InTrivial), CustomForm(InCustomForm)
 	{
 	}
 
@@ -62,15 +62,195 @@ struct FScriptNativeConstructor : public FScriptFunctionNativeForm
 		FNativeFunctionCall Call;
 		Call.CallCode = FString::Printf(TEXT("new (%s) %s("), *Context.ObjectAddress, ANSI_TO_TCHAR(Name));
 		Context.AppendArgumentsTo(Call.CallCode);
+		if (CustomForm != nullptr)
+			Call.CallCode += ANSI_TO_TCHAR(CustomForm);
 		Call.CallCode += TEXT(")");
 
 		return Call;
 	}
 };
 
-void FScriptFunctionNativeForm::BindNativeConstructor(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
+void FScriptFunctionNativeForm::BindNativeConstructor(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, const ANSICHAR* CustomForm)
 {
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeConstructor(Name, bTrivial));
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeConstructor(Name, bTrivial, CustomForm));
+}
+
+struct FScriptNativeDestructor : public FScriptFunctionNativeForm
+{
+	const ANSICHAR* Name;
+	bool bTrivial;
+	
+	FScriptNativeDestructor(const ANSICHAR* InName, bool InTrivial)
+		: Name(InName), bTrivial(InTrivial)
+	{
+	}
+
+	bool ShouldIgnoreObjectArgument() const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction() const override
+	{
+		return bTrivial;
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ReturnValueAddress.Len() == 0);
+		check(Context.ArgumentValues.Num() == 0);
+
+		FNativeFunctionCall Call;
+		Call.CallCode = FString::Printf(TEXT("((%s*)%s)->~%s()"),
+			ANSI_TO_TCHAR(Name),
+			*Context.ObjectAddress,
+			ANSI_TO_TCHAR(Name)
+		);
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindNativeDestructor(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
+{
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDestructor(Name, bTrivial));
+}
+
+struct FScriptNativeAssignment : public FScriptFunctionNativeForm
+{
+	const ANSICHAR* Name;
+	bool bTrivial;
+	
+	FScriptNativeAssignment(const ANSICHAR* InName, bool InTrivial)
+		: Name(InName), bTrivial(InTrivial)
+	{
+	}
+
+	bool ShouldIgnoreObjectArgument() const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction() const override
+	{
+		return bTrivial;
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ArgumentValues.Num() == 1);
+
+		FNativeFunctionCall Call;
+		Call.CallCode = FString::Printf(TEXT("(*((%s*)%s) = %s)"),
+			ANSI_TO_TCHAR(Name),
+			*Context.ObjectAddress,
+			*Context.ArgumentValues[0]
+		);
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindNativeAssignment(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
+{
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeAssignment(Name, bTrivial));
+}
+
+struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
+{
+	FString TargetType;
+	bool bGuaranteed;
+	
+	FScriptNativeUObjectCast(const FString& InTargetType, bool InGuaranteed)
+		: TargetType(InTargetType), bGuaranteed(InGuaranteed)
+	{
+	}
+
+	bool ShouldIgnoreObjectArgument() const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction() const override
+	{
+		return true;
+	}
+
+	bool CanCallNative(const FNativeFunctionContext& Context) const override
+	{
+		if (bGuaranteed)
+			return true;
+
+		if (Context.LastPushedTypeInfo == nullptr)
+			return false;
+		if ((Context.LastPushedTypeInfo->GetFlags() & asOBJ_REF) == 0)
+			return false;
+
+		FAngelscriptTypeUsage Usage;
+		Usage = FAngelscriptTypeUsage::FromTypeId(Context.LastPushedTypeInfo->GetTypeId());
+
+		if (Usage.IsValid())
+		{
+			FAngelscriptType::FCppForm CppForm;
+			Usage.GetCppForm(CppForm);
+			if (!CppForm.CppType.Len() != 0)
+				return false;
+			return true;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+
+		FNativeFunctionCall Call;
+
+		if (bGuaranteed)
+		{
+			check(Context.ArgumentValues.Num() == 0);
+
+			Call.CallCode = FString::Printf(TEXT("(%s*)%s"),
+				*TargetType,
+				*Context.ObjectAddress
+			);
+		}
+		else
+		{
+			check(Context.ArgumentValues.Num() == 2);
+
+			FAngelscriptTypeUsage Usage;
+			Usage = FAngelscriptTypeUsage::FromTypeId(Context.LastPushedTypeInfo->GetTypeId());
+
+			FAngelscriptType::FCppForm CppForm;
+			Usage.GetCppForm(CppForm);
+
+			FString NativeClassName = CppForm.CppType;
+			NativeClassName.RemoveFromEnd(TEXT("*"));
+
+			Call.Header = CppForm.CppHeader;
+			Call.CallCode = FString::Printf(TEXT("*((void**)%s) = Cast<%s>(%s)"),
+				*Context.ArgumentValues[0],
+				*NativeClassName,
+				*Context.ObjectAddress
+			);
+
+			Call.bHandledReturnValue = true;
+			check(Context.ReturnValueAddress.Len() == 0);
+		}
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindNativeUObjectCast(FAngelscriptBinds& Binds, const FString& TargetType, bool bGuaranteed)
+{
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUObjectCast(TargetType, bGuaranteed));
 }
 
 struct FScriptNativeMethod : public FScriptFunctionNativeForm
@@ -151,7 +331,7 @@ struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 	{
 	}
 
-	bool CanCallNative() const override
+	bool CanCallNative(const FNativeFunctionContext& Context) const override
 	{
 		if (Function->HasAnyFunctionFlags(FUNC_Static))
 		{

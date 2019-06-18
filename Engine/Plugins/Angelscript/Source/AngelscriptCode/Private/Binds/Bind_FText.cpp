@@ -43,19 +43,22 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FText();
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FText_, "FText");
 
 	FText_.Constructor("void f(const FText& Other)", [](FText* Address, const FText& Other)
 	{
 		new(Address) FText(Other);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FText_, "FText");
 
 	FText_.Destructor("void f()", [](FText& Str)
 	{
 		Str.~FText();
 	});
+	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(FText_, "FText");
 	
 	// Bind operator overloads
-	FText_.Method("FText& opAssign(const FText& Other)", METHODPR(FText&, FText, operator=, (const FText&)));
+	FText_.Method("FText& opAssign(const FText& Other)", METHODPR_TRIVIAL(FText&, FText, operator=, (const FText&)));
 
 	FToStringHelper::Register(TEXT("FText"), [](void* Ptr, FString& Str)
 	{
@@ -69,7 +72,7 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 
 	{
 		FAngelscriptBinds::FNamespace ns("FText");
-		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", &FText::FromName);
-		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR(FText, FText::FromString, (const FString&)));
+		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", FUNC_TRIVIAL(FText::FromName));
+		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
 	}
 });

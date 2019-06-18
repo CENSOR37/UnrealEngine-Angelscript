@@ -61,6 +61,25 @@ class asCContext;
 // TODO: import: Remove this when import is removed
 struct sBindInfo;
 
+struct sSystemFunctionBindArg
+{
+	asCDataType type;
+	const char* name = nullptr;
+	asETypeModifiers flags = asETypeModifiers::asTM_NONE;
+	const char* defaultArg = nullptr;
+};
+
+struct sSystemFunctionBind
+{
+	const char* name;
+	asCDataType returnType;
+	int parameterCount = 0;
+	sSystemFunctionBindArg* parameters = nullptr;
+	asSFunctionTraits traits;
+	asCObjectType* objectType = nullptr;
+	asSNameSpace* nameSpace = nullptr;
+};
+
 class asCScriptEngine : public asIScriptEngine
 {
 //=============================================================
@@ -84,6 +103,9 @@ public:
 	// JIT Compiler
 	virtual int SetJITCompiler(asIJITCompiler *compiler);
 	virtual asIJITCompiler *GetJITCompiler() const;
+
+	// Generic functions
+	asCScriptFunction* RegisterSystemFunctionBind(const sSystemFunctionBind& bind, const asSFuncPtr& funcPointer, asDWORD callConv);
 
 	// Global functions
 	virtual int                RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary = 0);
@@ -157,6 +179,8 @@ public:
 	virtual asITypeInfo   *GetTypeInfoById(int typeId) const;
 	virtual asITypeInfo   *GetTypeInfoByName(const char *name) const;
 	virtual asITypeInfo   *GetTypeInfoByDecl(const char *decl) const;
+
+	asITypeInfo   *GetTypeInfo(const char *name, asSNameSpace* ns) const;
 
 	// Script execution
 	virtual asIScriptContext      *CreateContext();
@@ -344,7 +368,7 @@ public:
 
 	// Stores all registered types
 	asCMap<asSNameSpaceNamePair, asCTypeInfo*> allRegisteredTypes; // increases ref count
-	asCMap<asCString, asCTypeInfo*> allRegisteredTypesByName;
+	asCMapByName<asCTypeInfo*> allRegisteredTypesByName;
 
 	// Dummy types used to name the subtypes in the template objects
 	asCArray<asCTypeInfo *>        templateSubTypes;
@@ -369,7 +393,7 @@ public:
 	// Stores all functions, i.e. registered functions, script functions, class methods, behaviours, etc.
 	asCArray<asCScriptFunction *> scriptFunctions;       // doesn't increase ref count
 	asCArray<int>                 freeScriptFunctionIds;
-	asCArray<asCScriptFunction *> signatureIds;
+	asCMapByName<asCScriptFunction*> signatureIds;
 
 	// An array with all module imported functions
 	asCArray<sBindInfo *>  importedFunctions; // doesn't increase ref count
@@ -380,10 +404,7 @@ public:
 	// Synchronized with engineRWLock
 	// This array holds all live script modules
 	asCArray<asCModule *>  scriptModules;
-	// Synchronized with engineRWLock
-	// This is a pointer to the last module that was requested. It is used for performance
-	// improvement, since it is common that the same module is accessed many times in a row
-	asCModule             *lastModule;
+	asCMapByName<asCModule*> scriptModulesByName;
 	// Synchronized with engineRWLock
 	// This flag is true if a script is currently being compiled. It is used to prevent multiple
 	// threads from requesting builds at the same time (without blocking)
@@ -446,6 +467,7 @@ public:
 	// These are shared between all entities and are
 	// only deleted once the engine is destroyed
 	asCArray<asSNameSpace*> nameSpaces;
+	asCMapByName<asSNameSpace*> nameSpacesByName;
 
 	// Callbacks for context pooling
 	asREQUESTCONTEXTFUNC_t  requestCtxFunc;

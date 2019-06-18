@@ -65,21 +65,21 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 		// Some functions have a meta tag to put them in global scope
 		if (Signature.bGlobalScope)
 		{
-			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*Signature.Declaration), ASFuncPtr);
+			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr);
 			Signature.ModifyScriptFunction(GlobalFunctionId);
 		}
 
 		// Static functions should be bound as a global function in a namespace
-		FAngelscriptBinds::FNamespace ns(TCHAR_TO_ANSI(*Signature.ClassName));
-		int FunctionId = FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*Signature.Declaration), ASFuncPtr);
+		FAngelscriptBinds::FNamespace ns(Signature.ClassName);
+		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else if (Signature.bStaticInUnreal)
 	{
 		// This is a static function converted through mixin to a script member function
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
-			TCHAR_TO_ANSI(*Signature.ClassName),
-			TCHAR_TO_ANSI(*Signature.Declaration), ASFuncPtr,
+			Signature.ClassName,
+			Signature.Declaration, ASFuncPtr,
 			asCALL_CDECL_OBJFIRST);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
@@ -87,8 +87,8 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 	{
 		// Member methods should be bound as THISCALL
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
-			TCHAR_TO_ANSI(*InType->GetAngelscriptTypeName()),
-			TCHAR_TO_ANSI(*Signature.Declaration), ASFuncPtr);
+			InType->GetAngelscriptTypeName(),
+			Signature.Declaration, ASFuncPtr);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 

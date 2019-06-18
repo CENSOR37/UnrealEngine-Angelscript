@@ -477,7 +477,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 static void BindUClass(UClass* Class, const FString& TypeName)
 {
 	// Bind into angelscript engine
-	auto Class_ = FAngelscriptBinds::ReferenceClass(TCHAR_TO_ANSI(*TypeName));
+	auto Class_ = FAngelscriptBinds::ReferenceClass(TypeName);
 
 	// Register angelscript type
 	auto Type = MakeShared<FUObjectType>(Class, TypeName, Class_.GetTypeInfo());
@@ -514,21 +514,23 @@ static void BindTypeCasting(FAngelscriptBinds& Binds, const FString& TypeName)
 	//  Classes implement an opImplCast to their own type, which then
 	//  gets copied into subclasses automatically to allow up-casting
 	FString Decl = FString::Printf(
-		TEXT("%s@ opImplCast() const"),
+		TEXT("%s opImplCast() const"),
 		*TypeName
 	);
-	Binds.Method(TCHAR_TO_ANSI(*Decl), [](UObject* Object) -> UObject*
+	Binds.Method(Decl, [](UObject* Object) -> UObject*
 	{
 		return Object;
 	});
+
+	SCRIPT_TRIVIAL_NATIVE_UOBJECT_CAST(Binds, TypeName, true);
 }
 
 static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, UClass* Class)
 {
 	// Bind the StaticClass() function.
 	{
-		FAngelscriptBinds::FNamespace ns(TCHAR_TO_ANSI(*TypeName));
-		FAngelscriptBinds::BindGlobalFunction("UClass@ StaticClass()", []()
+		FAngelscriptBinds::FNamespace ns(TypeName);
+		FAngelscriptBinds::BindGlobalFunction("UClass StaticClass()", []()
 		{
 			return FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 		}, Class);
@@ -573,8 +575,6 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 		if (Class == nullptr)
 			continue;
 
-		// TODO: Bind Functions and Events
-
 		auto ClassType = FAngelscriptType::GetByClass(Class);
 		auto* SuperClass = Class->GetSuperClass();
 
@@ -601,7 +601,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 		if (Class == nullptr)
 			continue;
 	
-		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*DBBind.TypeName));
+		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(DBBind.TypeName);
 		auto* ScriptType = Binds.GetTypeInfo();
 
 		// Inherit properties an functions from the parent class
@@ -627,7 +627,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 
 			if (DBProp.Declaration.Len() != 0)
 			{
-				Binds.Property(TCHAR_TO_ANSI(*DBProp.Declaration), Property->GetOffset_ForUFunction());
+				Binds.Property(DBProp.Declaration, Property->GetOffset_ForUFunction());
 			}
 			else
 			{
@@ -805,7 +805,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			Usage.bIsConst = true;
 
 		FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
-		Binds.Property(TCHAR_TO_ANSI(*Declaration), Property->GetOffset_ForUFunction());
+		Binds.Property(Declaration, Property->GetOffset_ForUFunction());
 
 		// Simple declarations can be stored in the database by declaration
 		FAngelscriptPropertyBind DBProp;
@@ -910,7 +910,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 		auto* SuperClass = BindOrder.Class->GetSuperClass();
 
 		FString TypeName = BindOrder.Type->GetAngelscriptTypeName();
-		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*TypeName));
+		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(TypeName);
 
 		if (BindOrder.InheritScriptType != nullptr)
 		{
@@ -1046,7 +1046,7 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 		}
 	});
 
-	TSubclassOf_.Method("UClass@ opImplConv() const", [](UClass** Ptr)
+	TSubclassOf_.Method("UClass opImplConv() const", [](UClass** Ptr)
 	{
 		return *Ptr;
 	});

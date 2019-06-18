@@ -59,7 +59,7 @@ BEGIN_AS_NAMESPACE
 const int RESERVE_STACK = 2*AS_PTR_SIZE;
 
 // For each script function call we push 9 PTRs on the call stack
-const int CALLSTACK_FRAME_SIZE = 9;
+const int CALLSTACK_FRAME_SIZE = 10;
 
 #if defined(AS_DEBUG)
 
@@ -211,6 +211,7 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_status                    = asEXECUTION_UNINITIALIZED;
 	m_stackBlockSize            = 0;
 	m_originalStackPointer      = 0;
+	m_originalStackIndex        = 0;
 	m_inExceptionHandler        = false;
 	m_isStackMemoryNotAllocated = false;
 	m_needToCleanupArgs         = false;
@@ -438,6 +439,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 
 		// Reset stack pointer
 		m_regs.stackPointer = m_originalStackPointer;
+		m_stackIndex = m_originalStackIndex;
 
 		// Make sure the stack pointer is pointing to the original position,
 		// otherwise something is wrong with the way it is being updated
@@ -464,6 +466,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 
 			// Reset stack pointer
 			m_regs.stackPointer = m_originalStackPointer;
+			m_stackIndex = m_originalStackIndex;
 
 			// Make sure the stack pointer is pointing to the original position,
 			// otherwise something is wrong with the way it is being updated
@@ -515,6 +518,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 
 	// Reserve space for the arguments and return value
 	m_originalStackPointer   = m_regs.stackPointer;
+	m_originalStackIndex     = m_stackIndex;
 	m_regs.stackPointer      = m_regs.stackFramePointer;
 
 	// Set arguments to 0
@@ -574,6 +578,7 @@ int asCContext::Unprepare()
 
 		// Reset stack pointer
 		m_regs.stackPointer = m_originalStackPointer;
+		m_stackIndex = m_originalStackIndex;
 
 		// Make sure the stack pointer is pointing to the original position,
 		// otherwise something is wrong with the way it is being updated
@@ -1437,6 +1442,7 @@ int asCContext::PushState()
 	tmp[6] = (asPWORD)asDWORD(m_regs.valueRegister>>32);
 	tmp[7] = (asPWORD)m_regs.objectRegister;
 	tmp[8] = (asPWORD)m_regs.objectType;
+	tmp[9] = (asPWORD)m_originalStackIndex;
 
 	// Decrease stackpointer to prevent the top value from being overwritten
 	m_regs.stackPointer -= 2;
@@ -1476,6 +1482,7 @@ int asCContext::PopState()
 	// Restore the previous initial function and the associated values
 	m_initialFunction      = reinterpret_cast<asCScriptFunction*>(tmp[2]);
 	m_originalStackPointer = (asDWORD*)tmp[3];
+	m_originalStackIndex   = (asUINT)tmp[9];
 	m_argumentsSize        = (int)tmp[4];
 
 	m_regs.valueRegister   = asQWORD(asDWORD(tmp[5]));
@@ -1764,7 +1771,7 @@ void asCContext::PrepareScriptFunction()
 		int numDwords = m_currentFunction->GetSpaceNeededForArguments() + 
 		                (m_currentFunction->objectType ? AS_PTR_SIZE : 0) + 
 		                (m_currentFunction->DoesReturnOnStack() ? AS_PTR_SIZE : 0);
-		memcpy(m_regs.stackPointer, oldStackPointer, sizeof(asDWORD)*numDwords);
+		memmove(m_regs.stackPointer, oldStackPointer, sizeof(asDWORD)*numDwords);
 	}
 
 	// Update framepointer
@@ -4469,8 +4476,16 @@ void asCContext::ExecuteNext()
 
 				// Call the method
 				m_callingSystemFunction = Function;
+
+				auto* tld = asCThreadManager::GetLocalData();
+				auto* prevActiveFunction = tld->activeFunction;
+				tld->activeFunction = Function;
+
 				void *ptr = m_engine->CallObjectMethodRetPtr(obj, arg, Function);
+
 				m_callingSystemFunction = 0;
+				tld->activeFunction = prevActiveFunction;
+
 				*(asPWORD*)&m_regs.valueRegister = (asPWORD)ptr;
 			}
 
@@ -5318,6 +5333,11 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 	asCGeneric gen(m_engine, descr, currentObject, args);
 
 	m_callingSystemFunction = descr;
+
+	auto* tld = asCThreadManager::GetLocalData();
+	auto* prevActiveFunction = tld->activeFunction;
+	tld->activeFunction = descr;
+
 #ifdef AS_NO_EXCEPTIONS
 	func(&gen);
 #else
@@ -5334,7 +5354,9 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 		HandleAppException();
 	}
 #endif
+
 	m_callingSystemFunction = 0;
+	tld->activeFunction = prevActiveFunction;
 
 	m_regs.valueRegister = gen.returnVal;
 	m_regs.objectRegister = gen.objectRegister;

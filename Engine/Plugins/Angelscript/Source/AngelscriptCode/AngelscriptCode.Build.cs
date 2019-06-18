@@ -17,6 +17,9 @@ namespace UnrealBuildTool.Rules
 				"Json",
 				"Networking",
 				"Sockets",
+				"InputCore",
+				"SlateCore",
+				"Slate",
 			});
 
 			if (Target.bBuildEditor)
@@ -27,7 +30,7 @@ namespace UnrealBuildTool.Rules
 				});
 			}
 
-			var PluginPath = Path.Combine("..", "Plugins", "Angelscript");				
+			var PluginPath = Path.Combine("..", "Plugins", "Angelscript");
 
 			/* Link to Angelscript */
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");

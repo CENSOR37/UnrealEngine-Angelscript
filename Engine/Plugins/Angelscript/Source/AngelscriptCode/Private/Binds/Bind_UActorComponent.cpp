@@ -14,6 +14,12 @@
 
 FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActor* InActor, FName WithName)
 {
+	if (InActor == nullptr)
+	{
+		FAngelscriptManager::Throw("Actor was null.");
+		return nullptr;
+	}
+
 	if (WithName != NAME_None)
 	{
 		// Throw an exception if we've already created a component with this name before, or things will go wrong
@@ -101,6 +107,12 @@ FORCEINLINE static UActorComponent* ASGetComponent(AActor* OnActor, UClass* Comp
 
 FORCEINLINE static UActorComponent* ASGetOrCreateComponent(AActor* OnActor, UClass* ComponentClass, const FName& WithName)
 {
+	if (OnActor == nullptr)
+	{
+		FAngelscriptManager::Throw("Actor was null.");
+		return nullptr;
+	}
+
 	if (auto* ExistingComponent = ASGetComponent(OnActor, ComponentClass, WithName))
 		return ExistingComponent;
 
@@ -180,10 +192,10 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 			continue;
 
 		FString ClassName = Type->GetAngelscriptTypeName();
-		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(TCHAR_TO_ANSI(*ClassName));
-		FString Decl = FString::Printf(TEXT("%s f(AActor@ InActor, FName Name = NAME_None)"), *ClassName);
+		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(ClassName);
+		FString Decl = FString::Printf(TEXT("%s f(AActor InActor, FName Name = NAME_None)"), *ClassName);
 
-		Binds.Factory(TCHAR_TO_ANSI(*Decl),
+		Binds.Factory(Decl,
 		[](AActor* InActor, FName Name) -> UActorComponent*
 		{
 			UClass* ComponentClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -192,12 +204,12 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 
 		// Static accessors to get or create components
 		{
-			FAngelscriptBinds::FNamespace ns(TCHAR_TO_ANSI(*ClassName));
+			FAngelscriptBinds::FNamespace ns(ClassName);
 
 			// UActorComponent::Get(Actor)
 			{
 				FString FuncDecl = FString::Printf(TEXT("%s Get(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, const FName& WithName) -> UActorComponent*
 				{
 					if (OnActor == nullptr)
@@ -234,7 +246,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 			// UActorComponent::GetAll(Actor, TArray<UActorComponent>& )
 			{
 				FString FuncDecl = FString::Printf(TEXT("void GetAll(AActor Actor, TArray<%s>& OutComponents)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, TArray<UActorComponent*>& OutComponents)
 				{
 					if (OnActor == nullptr)
@@ -255,7 +267,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 			// UActorComponent::GetOrCreate(Actor)
 			{
 				FString FuncDecl = FString::Printf(TEXT("%s GetOrCreate(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, const FName& WithName) -> UActorComponent*
 				{
 					if (OnActor == nullptr)
@@ -292,7 +304,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 			// UActorComponent::Create(Actor)
 			{
 				FString FuncDecl = FString::Printf(TEXT("%s Create(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(TCHAR_TO_ANSI(*FuncDecl),
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, const FName& WithName) -> UActorComponent*
 				{
 					UClass* ComponentClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();

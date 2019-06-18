@@ -9,45 +9,11 @@
 
 #include "StaticJIT/StaticJITConfig.h"
 
-template<typename ValueType>
-struct TConstStrKeyFuncs : TDefaultMapKeyFuncs<const char*, ValueType, false>
-{
-	static FORCEINLINE bool Matches(const char* A, const char* B)
-	{
-		return FCStringAnsi::Strcmp(A, B) == 0;
-	}
-
-	static FORCEINLINE uint32 GetKeyHash(const char* Str)
-	{
-		return FCrc::Strihash_DEPRECATED(Str);
-	}
-};
-
-template<typename ValueType>
-struct TConstStrMap : public TMap<const char*, ValueType, FDefaultSetAllocator, TConstStrKeyFuncs<ValueType>>
-{};
-
-
-extern uint32 GetTypeHash(const asCString& Str);
-
-struct FJITFunction
-{
-	TArray<asJITFunction> Entries;
-};
-
-struct FJITClass
-{
-	TConstStrMap<FJITFunction> Functions;
-};
-
-struct FJITModule
-{
-	TConstStrMap<FJITClass> Classes;
-};
-
 struct FJITDatabase
 {
-	static TConstStrMap<FJITModule>& GetJITModules();
+	TMap<FGuid, TArray<asJITFunction>> Functions;
+	TMap<asIScriptFunction*, asIScriptFunction*> TemplateStubMap;
+	static FJITDatabase& Get();
 };
 
 #if AS_CAN_GENERATE_JIT
@@ -61,6 +27,7 @@ struct FJITFile
 
 struct FStaticJITContext
 {
+	FGuid FunctionGuid;
 	asIScriptFunction* ScriptFunction = nullptr;
 	asDWORD* BC_FunctionStart = nullptr;
 	asDWORD* BC_EntryStart = nullptr;
@@ -70,6 +37,7 @@ struct FStaticJITContext
 	struct FAngelscriptStaticJIT* JIT = nullptr;
 	FJITFile* File = nullptr;
 	bool bHasEnteredJIT = false;
+	asITypeInfo* LastPushedTypeInfo = nullptr;
 
 	enum class EEntryType : uint8
 	{
@@ -163,6 +131,8 @@ struct FStaticJITContext
 
 	void SyncStackLocals(bool bClearLocalStack);
 
+	void AssumeTopOfStackNonNull();
+
 	void Push(bool bIsStatic, int32 DWords, const TCHAR* Value);
 	void Pop(int32 DWords);
 
@@ -254,6 +224,7 @@ struct FStaticJITContext
 
 struct FAngelscriptStaticJIT : public asIJITCompiler
 {
+	asIScriptFunction* GetSystemFactoryForTemplateStub(asIScriptFunction* Function);
 
 	// Interface for asIJITCompiler
 	int CompileFunction(asIScriptFunction* ScriptFunction, asJITFunction* OutJITFunction) override;
@@ -267,6 +238,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 	FJITFile& GetFile(asIScriptModule* Module);
 	FString GetUniqueFunctionName(FJITFile& File, asIScriptFunction* Function, int32 EntryCount);
 	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, int32 BCCount);
+	FString GetUniqueModuleName(FJITFile& File, asIScriptModule* Module);
 
 	void GenerateCppCode(asIScriptFunction* ScriptFunction);
 	void WriteOutputCode();

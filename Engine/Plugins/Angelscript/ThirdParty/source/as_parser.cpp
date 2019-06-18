@@ -2368,12 +2368,12 @@ asCScriptNode *asCParser::ParseScript(bool inBlock)
 
 			// Optimize by skipping tokens 'shared', 'external', 'final', 'abstract' so they don't have to be checked in every condition
 			sToken t1 = tStart;
-			while (IdentifierIs(t1, SHARED_TOKEN) ||
+			/*while (IdentifierIs(t1, SHARED_TOKEN) ||
 				IdentifierIs(t1, EXTERNAL_TOKEN) ||
 				IdentifierIs(t1, FINAL_TOKEN) ||
 				IdentifierIs(t1, TIDY_TOKEN) ||
 				IdentifierIs(t1, ABSTRACT_TOKEN))
-				GetToken(&t1);
+				GetToken(&t1);*/
 			RewindTo(&tStart);
 
 			if( t1.type == ttImport )
@@ -2540,7 +2540,7 @@ asCScriptNode *asCParser::ParseEnumeration()
 
 	// Optional 'shared' and 'external' token
 	GetToken(&token);
-	while( IdentifierIs(token, SHARED_TOKEN) ||
+	/*while( IdentifierIs(token, SHARED_TOKEN) ||
 		   IdentifierIs(token, EXTERNAL_TOKEN) )
 	{
 		RewindTo(&token);
@@ -2548,7 +2548,7 @@ asCScriptNode *asCParser::ParseEnumeration()
 		if( isSyntaxError ) return node;
 
 		GetToken(&token);
-	}
+	}*/
 
 	// Check for enum
 	if( token.type != ttEnum )
@@ -2900,7 +2900,7 @@ asCScriptNode *asCParser::ParseFuncDef()
 	// Allow keywords 'external' and 'shared' before 'interface'
 	sToken t1;
 	GetToken(&t1);
-	while (IdentifierIs(t1, SHARED_TOKEN) ||
+	/*while (IdentifierIs(t1, SHARED_TOKEN) ||
 		   IdentifierIs(t1, EXTERNAL_TOKEN))
 	{
 		RewindTo(&t1);
@@ -2908,7 +2908,7 @@ asCScriptNode *asCParser::ParseFuncDef()
 		if (isSyntaxError) return node;
 
 		GetToken(&t1);
-	}
+	}*/
 
 	if( t1.type != ttFuncDef )
 	{
@@ -2951,7 +2951,7 @@ asCScriptNode *asCParser::ParseFunction(bool isMethod)
 
 	sToken t1;
 	GetToken(&t1);
-	if (!isMethod)
+	/*if (!isMethod)
 	{
 		// A global function can be marked as shared and external
 		while (t1.type == ttIdentifier)
@@ -2968,7 +2968,7 @@ asCScriptNode *asCParser::ParseFunction(bool isMethod)
 
 			GetToken(&t1);
 		}
-	}
+	}*/
 
 	// A class method can start with 'private' or 'protected'
 	if (isMethod && t1.type == ttPrivate)
@@ -3194,7 +3194,7 @@ asCScriptNode *asCParser::ParseInterface()
 
 	// Allow keywords 'external' and 'shared' before 'interface'
 	GetToken(&t);
-	while( IdentifierIs(t, SHARED_TOKEN) ||
+	/*while( IdentifierIs(t, SHARED_TOKEN) ||
 		   IdentifierIs(t, EXTERNAL_TOKEN) )
 	{
 		RewindTo(&t);
@@ -3202,7 +3202,7 @@ asCScriptNode *asCParser::ParseInterface()
 		if (isSyntaxError) return node;
 
 		GetToken(&t);
-	}
+	}*/
 
 	if( t.type != ttInterface )
 	{
@@ -3317,7 +3317,7 @@ asCScriptNode *asCParser::ParseClass()
 	GetToken(&t);
 
 	// Allow the keywords 'shared', 'abstract', 'final', and 'external' before 'class'
-	while( IdentifierIs(t, SHARED_TOKEN) ||
+	/*while( IdentifierIs(t, SHARED_TOKEN) ||
 		   IdentifierIs(t, ABSTRACT_TOKEN) ||
 		   IdentifierIs(t, TIDY_TOKEN) ||
 		   IdentifierIs(t, FINAL_TOKEN) ||
@@ -3326,7 +3326,7 @@ asCScriptNode *asCParser::ParseClass()
 		RewindTo(&t);
 		node->AddChildLast(ParseIdentifier());
 		GetToken(&t);
-	}
+	}*/
 
 	if( t.type != ttClass && t.type != ttStruct )
 	{

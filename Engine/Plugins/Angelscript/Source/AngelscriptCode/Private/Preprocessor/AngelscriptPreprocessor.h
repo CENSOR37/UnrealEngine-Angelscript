@@ -216,4 +216,6 @@ private:
 	void KillRawLine(FFile& File, int32 FromPos);
 
 	void StripCommentsFromLine(FString& Line);
+
+	FString GetPushArgumentSuffix(const FString& Type);
 };

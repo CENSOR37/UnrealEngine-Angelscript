@@ -134,8 +134,14 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	TArray<FAngelscriptTypeUsage> PropertyTypes;
 	if (ScriptType != nullptr)
 	{
-		for (int32 i = 0, PropertyCount = ScriptType->GetPropertyCount(); i < PropertyCount; ++i)
+		int32 PropertyCount = ScriptType->GetPropertyCount();
+		PropertyTypes.SetNum(PropertyCount);
+		for (int32 i = 0; i < PropertyCount; ++i)
 		{
+			// Skip inherited properties here, they will be handled by the parent class
+			if (ScriptType->IsPropertyInherited(i))
+				continue;
+
 			const char* Name;
 			ScriptType->GetProperty(i, &Name);
 
@@ -143,7 +149,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			PropertyIndexMap.Add(ScriptPropertyName, i);
 
 			auto PropertyType = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
-			PropertyTypes.Add(PropertyType);
+			PropertyTypes[i] = PropertyType;
 		}
 	}
 
@@ -715,12 +721,14 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		// Check if we added any new properties that weren't in the old class.
 		for (auto PropertyDesc : ClassData.NewClass->Properties)
 		{
+			TSharedPtr<FAngelscriptPropertyDesc> PreviousProperty;
 			bool bFound = false;
 			for (auto OldPropertyDesc : ClassData.OldClass->Properties)
 			{
 				if (PropertyDesc->PropertyName == OldPropertyDesc->PropertyName
 					&& OldPropertyDesc->bHasUProperty)
 				{
+					PreviousProperty = OldPropertyDesc;
 					bFound = true;
 					break;
 				}
@@ -740,6 +748,19 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				{
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
 						ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+				}
+			}
+			else
+			{
+				// In structs, changing the offset of a property also requires a full reload,
+				// since we can't loop over all instances of a struct to change them.
+				if (ClassData.NewClass->bIsStruct)
+				{
+					if (PreviousProperty->ScriptPropertyOffset != PropertyDesc->ScriptPropertyOffset)
+					{
+						if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+							ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+					}
 				}
 			}
 		}
@@ -1269,13 +1290,24 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Setup
 
 FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::PropagateReloadRequirements(const FAngelscriptTypeUsage& Type)
 {
+	EReloadRequirement Req = EReloadRequirement::SoftReload;
+
+	// Recursively propagate for any subtypes in this type (ex. array element type)
+	for (const FAngelscriptTypeUsage& SubType : Type.SubTypes)
+	{
+		EReloadRequirement SubReq = PropagateReloadRequirements(SubType);
+		if (SubReq > Req)
+			Req = SubReq;
+	}
+
+	// Types that don't have a script class will never reload
 	if (Type.ScriptClass == nullptr)
-		return EReloadRequirement::SoftReload;
+		return Req;
 
 	auto* ScriptType = Type.ScriptClass;
 	FString* ModuleName = ReloadingScriptTypes.Find(ScriptType);
 	if (ModuleName == nullptr)
-		return EReloadRequirement::SoftReload;
+		return Req;
 
 	for (auto& ModuleData : Modules)
 	{
@@ -1301,8 +1333,7 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 		}
 	}
 
-	ensure(false);
-	return EReloadRequirement::SoftReload;
+	return Req;
 }
 
 void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& ModuleData, FClassData& ClassData)
@@ -1311,12 +1342,12 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		return;
 	ClassData.bPropagated = true;
 
+	// Don't need to propagate if we're already forcing a full reload
+	if (ClassData.ReloadReq >= EReloadRequirement::FullReloadRequired)
+		return;
+
 	auto Propagate = [&](const FAngelscriptTypeUsage& Type)
 	{
-		// Things that aren't script types can't be reloaded anyway
-		if (Type.ScriptClass == nullptr)
-			return;
-
 		auto Req = PropagateReloadRequirements(Type);
 		if (Req > ClassData.ReloadReq)
 			ClassData.ReloadReq = Req;
@@ -1370,12 +1401,12 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		return;
 	DelegateData.bPropagated = true;
 
+	// Don't need to propagate if we're already forcing a full reload
+	if (DelegateData.ReloadReq >= EReloadRequirement::FullReloadRequired)
+		return;
+
 	auto Propagate = [&](const FAngelscriptTypeUsage& Type)
 	{
-		// Things that aren't script types can't be reloaded anyway
-		if (Type.ScriptClass == nullptr)
-			return;
-
 		auto Req = PropagateReloadRequirements(Type);
 		if (Req > DelegateData.ReloadReq)
 			DelegateData.ReloadReq = Req;
@@ -1548,6 +1579,8 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 	if (bIsDoingFullReload)
 	{
+		FAngelscriptScopeTimer PostTimer(TEXT("post full reload"));
+
 		if (bReinstancingAny)
 		{
 			FAngelscriptScopeTimer Timer(TEXT("unreal hot reload"));
@@ -1643,6 +1676,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 	}
 	else
 	{
+		FAngelscriptScopeTimer PostTimer(TEXT("post soft reload"));
 		OnPostReload.Broadcast(bIsDoingFullReload);
 	}
 }
@@ -2016,7 +2050,7 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 #endif
 
 	NewStruct->PropertyLink = nullptr;
-	NewStruct->MinAlignment = 1;
+	NewStruct->MinAlignment = ScriptType->alignment;
 	NewStruct->Bind();
 
 	// Add all properties from angelscript as UProperty to the class
@@ -2094,6 +2128,22 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	UClass* SuperClass = ParentASClass ? ParentASClass : ParentCodeClass;
 	UASClass* NewClass = (UASClass*)ClassDesc->Class;
 	UASClass* ReplacedClass = ClassData.ReplacedClass;
+
+	// Need to make sure all instances we're going to full reload are fully constructed before we can do anything
+	TArray<UObject*> Instances;
+	TArray<UObject*> CDOInstances;
+	GetObjectsOfClass(ReplacedClass, Instances, true, RF_NoFlags);
+
+	for (UObject* Instance : Instances)
+	{
+		if (Instance->IsPendingKill())
+			continue;
+
+		if (Instance->HasAnyFlags(RF_CreateNoDefaults))
+			UASClass::EnsureObjectFullyConstructed(Instance);
+		if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
+			UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
+	}
 
 	// Set up the class' base data
 	NewClass->ClassFlags = CLASS_CompiledFromBlueprint;
@@ -2438,7 +2488,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 		);
 
 		TArray<TPair<FName, int64>> EmptyNames;
-		Enum->SetEnums(EmptyNames, UEnum::ECppForm::Namespaced);
+		Enum->SetEnums(EmptyNames, UEnum::ECppForm::EnumClass);
 
 #if WITH_EDITOR
 		Enum->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
@@ -2456,7 +2506,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 			Values.Emplace(*FullNameStr, Elem.Value);
 		}
 
-		Enum->SetEnums(Values, UEnum::ECppForm::Namespaced);
+		Enum->SetEnums(Values, UEnum::ECppForm::EnumClass);
 
 		for (auto& Elem : Values)
 			Enum->DisplayNameMap.Add(Elem.Key, FText::FromName(Elem.Key));
@@ -2665,10 +2715,28 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	UASClass* Class = (UASClass*)ClassData.OldClass->Class;
 	check(Class);
 
+	// Re-create angelscript objects for all direct instances of the class
+	TArray<UObject*> Instances;
+	TArray<UObject*> CDOInstances;
+	GetObjectsOfClass(Class, Instances, true, RF_NoFlags);
+
+	// Need to make sure all instances we're going to soft reload are fully constructed before we can do anything
+	for (UObject* Instance : Instances)
+	{
+		if (Instance->IsPendingKill())
+			continue;
+
+		if (Instance->HasAnyFlags(RF_CreateNoDefaults))
+			UASClass::EnsureObjectFullyConstructed(Instance);
+		if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
+			UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
+	}
+
 	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
 	UObject* CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
 		MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
 		RF_ArchetypeObject | RF_CreateNoDefaults);
+	Instances.Add(CDONoDefaults);
 
 	// Soft reloads preserve defaults-code, so we shouldn't take the new defaults code yet
 	ClassDesc->DefaultsCode = ClassData.OldClass->DefaultsCode;
@@ -2989,11 +3057,6 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			}
 		}
 
-		// Re-create angelscript objects for all direct instances of the class
-		TArray<UObject*> Instances;
-		TArray<UObject*> CDOInstances;
-		GetObjectsOfClass(Class, Instances, true, RF_NoFlags);
-
 		// Temp buffer is used to copy values to from the old script object
 		// so we can copy them back in after constructing the new script object
 		// in the same place in memory.
@@ -3017,6 +3080,8 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			// Re-create this only if the script object is directly our script type,
 			// descendant types will be handled by that type's soft reload.
 			if (ScriptObject->GetObjectType() != ScriptType)
+				continue;
+			if (Instance->HasAnyFlags(RF_FinishDestroyed))
 				continue;
 
 			// CDOs will be reinstanced later, so we can still check their property values
@@ -3115,10 +3180,6 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			UObject* CDO = CDOInstances[i];
 			asCScriptObject* CDOScriptObject = (asCScriptObject*)FAngelscriptManager::UObjectToAngelscript(CDO);
 
-			// Skip the temporary NoDefaults CDO we created earlier
-			if (CDO->HasAnyFlags(RF_CreateNoDefaults))
-				continue;
-
 			FCDOReinstanceData& Data = CDOReinstanceData[i];
 			Data.TempBuffer.AddUninitialized(ScriptType->GetSize() + 32);
 			Data.TempShouldCopy.AddUninitialized(PropertiesToCopy.Num());
@@ -3195,10 +3256,6 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		{
 			UObject* CDO = CDOInstances[i];
 			FCDOReinstanceData& Data = CDOReinstanceData[i];
-
-			// Skip the temporary NoDefaults CDO we created earlier
-			if (CDO->HasAnyFlags(RF_CreateNoDefaults))
-				continue;
 
 			// Actually reinstance the CDO script object
 			asCScriptObject* ScriptObject = (asCScriptObject*)FAngelscriptManager::UObjectToAngelscript(CDO);

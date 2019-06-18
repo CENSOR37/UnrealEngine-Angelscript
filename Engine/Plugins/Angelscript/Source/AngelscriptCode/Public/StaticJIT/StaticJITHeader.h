@@ -3,6 +3,8 @@
 #include "AngelscriptInclude.h"
 #include <cmath>
 
+#include "Kismet/KismetMathLibrary.h"
+
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptfunction.h"
 #include "as_callfunc.h"
@@ -26,9 +28,9 @@ enum class EJITException : uint8
 	UnboundFunction,
 };
 
-struct FStaticJITFunction
+struct ANGELSCRIPTCODE_API FStaticJITFunction
 {
-	FStaticJITFunction(const ANSICHAR* ModuleName, const ANSICHAR* ClassName, const ANSICHAR* FunctionDecl, int32 JitEntry, asJITFunction Function);
+	FStaticJITFunction(const FGuid& FunctionGuid, int32 JitEntry, asJITFunction Function);
 
 	static void ScriptCallLineCallback(asSVMRegisters* Registers);
 	static void ScriptFinishConstruct(asSVMRegisters* Registers, asIScriptObject* Object, asITypeInfo* TypeInfo);
@@ -38,6 +40,24 @@ struct FStaticJITFunction
 	{
 		l_sp += CallSystemFunction(Function->id, (asCContext*)Registers->ctx);
 		return ((asCContext*)Registers->ctx)->m_status == asEXECUTION_ACTIVE;
+	}
+};
+
+struct FScopeInformSystemFunction
+{
+	asIScriptFunction* PrevActiveFunction;
+	asCThreadLocalData* TLD;
+
+	FORCEINLINE FScopeInformSystemFunction(asIScriptFunction* ScriptFunc)
+	{
+		TLD = asCThreadManager::GetLocalData();
+		PrevActiveFunction = TLD->activeFunction;
+		TLD->activeFunction = ScriptFunc;
+	}
+
+	FORCEINLINE ~FScopeInformSystemFunction()
+	{
+		TLD->activeFunction = PrevActiveFunction;
 	}
 };
 
@@ -65,7 +85,7 @@ struct TAutoDereference
 	}
 };
 
-#define SCRIPT_CALLSTACK_FRAME_SIZE 9
+#define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
 #define INIT_REGS() \
 	auto l_bc_entry = Registers->programPointer;\
@@ -132,3 +152,14 @@ struct TAutoDereference
 
 #define SCRIPT_UNBOUND_EXCEPTION() \
 	FStaticJITFunction::SetException(Registers, EJITException::UnboundFunction);
+
+#if PLATFORM_WINDOWS || PLATFORM_XBOXONE
+#define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);
+#elif PLATFORM_PS4
+#define SCRIPT_ASSUME_NOT_NULL(V) __builtin_assume(V != 0);
+#else
+#define SCRIPT_ASSUME_NOT_NULL(V) 
+#endif
+
+//#define SCRIPT_DROPPED_TO_VM() ensure(false);
+#define SCRIPT_DROPPED_TO_VM() 

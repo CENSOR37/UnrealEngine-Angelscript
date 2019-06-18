@@ -13,4 +13,7 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return GEngine->GetWorldFromContextObject(FAngelscriptManager::CurrentWorldContext, EGetWorldErrorMode::ReturnNull);
 	});
+
+	auto UWorld_ = FAngelscriptBinds::ExistingClass("UWorld");
+	UWorld_.Method("bool IsGameWorld()", METHOD_TRIVIAL(UWorld, IsGameWorld));
 });

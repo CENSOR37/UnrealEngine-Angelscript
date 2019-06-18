@@ -78,20 +78,23 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FString();
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FString_, "FString");
 
 	FString_.Constructor("void f(const FString& Other)", [](FString* Address, const FString& Other)
 	{
 		new(Address) FString(Other);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FString_, "FString");
 
 	FString_.Destructor("void f()", [](FString& Str)
 	{
 		Str.~FString();
 	});
+	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(FString_, "FString");
 	
 	// Bind operator overloads
-	FString_.Method("FString& opAssign(const FString& Other)", METHODPR(FString&, FString, operator=, (const FString&)));
-	FString_.Method("FString& opAddAssign(const FString& Other)", METHODPR(FString&, FString, operator+=, (const FString&)));
+	FString_.Method("FString& opAssign(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, operator=, (const FString&)));
+	FString_.Method("FString& opAddAssign(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, operator+=, (const FString&)));
 	FString_.Method("bool opEquals(const FString& Other) const", [](const FString& Left, const FString& Right) -> bool
 	{
 		return Left == Right;
@@ -101,35 +104,35 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 		return Left + Right;
 	});
 
-	FString_.Method("int16& opIndex(uint Index)", METHODPR(TCHAR&, FString, operator[], (int32)));
-	FString_.Method("const int16& opIndex(uint Index) const", METHODPR(TCHAR&, FString, operator[], (int32)));
+	FString_.Method("int16& opIndex(uint Index)", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
+	FString_.Method("const int16& opIndex(uint Index) const", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
 
 	// Manipulation as array
-	FString_.Method("void Empty(int Slack = 0)", &FString::Empty);
-	FString_.Method("bool IsEmpty() const", &FString::IsEmpty);
-	FString_.Method("void Reset(int NewReservedSize = 0)", &FString::Reset);
-	FString_.Method("void Reserve(int Count)", &FString::Reserve);
-	FString_.Method("void Shrink()", &FString::Shrink);
-	FString_.Method("void IsValidIndex(int Index) const", &FString::IsValidIndex);
+	FString_.Method("void Empty(int Slack = 0)", METHOD_TRIVIAL(FString, Empty));
+	FString_.Method("bool IsEmpty() const", METHOD_TRIVIAL(FString, IsEmpty));
+	FString_.Method("void Reset(int NewReservedSize = 0)", METHOD_TRIVIAL(FString, Reset));
+	FString_.Method("void Reserve(int Count)", METHOD_TRIVIAL(FString, Reserve));
+	FString_.Method("void Shrink()", METHOD_TRIVIAL(FString, Shrink));
+	FString_.Method("void IsValidIndex(int Index) const", METHOD_TRIVIAL(FString, IsValidIndex));
 
 	// Handling as string
-	FString_.Method("int Len() const", &FString::Len);
-	FString_.Method("bool IsNumeric() const", &FString::IsNumeric);
-	FString_.Method("FString Reverse() const", &FString::Reverse);
+	FString_.Method("int Len() const", METHOD_TRIVIAL(FString, Len));
+	FString_.Method("bool IsNumeric() const", METHOD_TRIVIAL(FString, IsNumeric));
+	FString_.Method("FString Reverse() const", METHOD_TRIVIAL(FString, Reverse));
 
 	// Substring handling
-	FString_.Method("bool RemoveFromStart(const FString& Prefix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR(bool, FString, RemoveFromStart, (const FString&,ESearchCase::Type)));
-	FString_.Method("bool RemoveFromEnd(const FString& Suffix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR(bool, FString, RemoveFromEnd, (const FString&,ESearchCase::Type)));
+	FString_.Method("bool RemoveFromStart(const FString& Prefix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR_TRIVIAL(bool, FString, RemoveFromStart, (const FString&,ESearchCase::Type)));
+	FString_.Method("bool RemoveFromEnd(const FString& Suffix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR_TRIVIAL(bool, FString, RemoveFromEnd, (const FString&,ESearchCase::Type)));
 
-	FString_.Method("FString Left(int Count)", &FString::Left);
-	FString_.Method("FString LeftChop(int Count)", &FString::LeftChop);
-	FString_.Method("FString Right(int Count)", &FString::Right);
-	FString_.Method("FString RightChop(int Count)", &FString::RightChop);
-	FString_.Method("FString Mid(int Start, int Count = -1)", &FString::RightChop);
+	FString_.Method("FString Left(int Count)", METHOD_TRIVIAL(FString, Left));
+	FString_.Method("FString LeftChop(int Count)", METHOD_TRIVIAL(FString, LeftChop));
+	FString_.Method("FString Right(int Count)", METHOD_TRIVIAL(FString, Right));
+	FString_.Method("FString RightChop(int Count)", METHOD_TRIVIAL(FString, RightChop));
+	FString_.Method("FString Mid(int Start, int Count = -1)", METHOD_TRIVIAL(FString, RightChop));
 
 	FString_.Method("bool Split(const FString& Needle, FString& OutLeft, FString& OutRight, "
 		"ESearchCase SearchCase = ESearchCase::IgnoreCase, ESearchDir SearchDir = ESearchDir::FromStart) const",
-		&FString::Split);
+		METHOD_TRIVIAL(FString, Split));
 
 	FString_.Method("FString Replace(const FString& From, const FString& To, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
 	[](const FString& Str, const FString& From, const FString& To, ESearchCase::Type SearchCase) -> FString
@@ -141,24 +144,24 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method(
 		"int Find(const FString& SubStr, ESearchCase SearchCase = ESearchCase::IgnoreCase, "
 		"ESearchDir SearchDir = ESearchDir::FromStart, int StartPosition=-1) const",
-		METHODPR(int32, FString, Find, (const FString&, ESearchCase::Type, ESearchDir::Type, int32)const));
+		METHODPR_TRIVIAL(int32, FString, Find, (const FString&, ESearchCase::Type, ESearchDir::Type, int32)const));
 
 	FString_.Method(
 		"bool Contains(const FString& SubStr, ESearchCase SearchCase = ESearchCase::IgnoreCase, "
 		"ESearchDir SearchDir = ESearchDir::FromStart) const",
-		METHODPR(bool, FString, Contains, (const FString&, ESearchCase::Type, ESearchDir::Type)const));
+		METHODPR_TRIVIAL(bool, FString, Contains, (const FString&, ESearchCase::Type, ESearchDir::Type)const));
 
-	FString_.Method("bool FindChar(int16 Char, int& Index) const", &FString::FindChar);
-	FString_.Method("bool FindLastChar(int16 Char, int& Index) const", &FString::FindLastChar);
+	FString_.Method("bool FindChar(int16 Char, int& Index) const", METHOD_TRIVIAL(FString, FindChar));
+	FString_.Method("bool FindLastChar(int16 Char, int& Index) const", METHOD_TRIVIAL(FString, FindLastChar));
 
 	FString_.Method("bool StartsWith(const FString& SubStr, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
-		METHODPR(bool, FString, StartsWith, (const FString&, ESearchCase::Type)const));
+		METHODPR_TRIVIAL(bool, FString, StartsWith, (const FString&, ESearchCase::Type)const));
 
 	FString_.Method("bool EndsWith(const FString& SubStr, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
-		METHODPR(bool, FString, EndsWith, (const FString&, ESearchCase::Type)const));
+		METHODPR_TRIVIAL(bool, FString, EndsWith, (const FString&, ESearchCase::Type)const));
 
 	FString_.Method("bool MatchesWildcard(const FString& Wildcard, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
-		METHODPR(bool, FString, MatchesWildcard, (const FString&, ESearchCase::Type)const));
+		METHODPR_TRIVIAL(bool, FString, MatchesWildcard, (const FString&, ESearchCase::Type)const));
 
 	// Case handling
 	FString_.Method("FString ToUpper() const", [](const FString& Str) -> FString
@@ -172,9 +175,9 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	});
 
 	// Whitespace handling
-	FString_.Method("FString LeftPad(int Count)", &FString::LeftPad);
-	FString_.Method("FString RightPad(int Count)", &FString::RightPad);
-	FString_.Method("FString TrimQuotes(bool& OutQuotesRemoved)", &FString::TrimQuotes);
+	FString_.Method("FString LeftPad(int Count)", METHOD_TRIVIAL(FString, LeftPad));
+	FString_.Method("FString RightPad(int Count)", METHOD_TRIVIAL(FString, RightPad));
+	FString_.Method("FString TrimQuotes(bool& OutQuotesRemoved)", METHOD_TRIVIAL(FString, TrimQuotes));
 
 	FString_.Method("FString TrimStartAndEnd() const", [](const FString& Str) -> FString
 	{
@@ -234,6 +237,7 @@ struct FToStringType
 	FString TypeName;
 	FToStringHelper::FToStringFunction ToString;
 	bool bImplicitConversion;
+	bool bIsHandleType;
 };
 
 static TArray<FToStringType>& GetToStringList()
@@ -242,9 +246,9 @@ static TArray<FToStringType>& GetToStringList()
 	return List;
 }
 
-void FToStringHelper::Register(const FString& TypeName, FToStringHelper::FToStringFunction ToString, bool bImplicitConversion)
+void FToStringHelper::Register(const FString& TypeName, FToStringHelper::FToStringFunction ToString, bool bImplicitConversion, bool bIsHandleType)
 {
-	GetToStringList().Add({TypeName, ToString, bImplicitConversion});
+	GetToStringList().Add({TypeName, ToString, bImplicitConversion, bIsHandleType});
 }
 
 static FString Type_ToString(void* Obj)
@@ -300,19 +304,13 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		FString QualifiedType = ToString.TypeName;
 		FString ObjectType = ToString.TypeName;
 
-		if (ToString.TypeName.EndsWith(TEXT("@")))
-		{
-			ObjectType = ObjectType.LeftChop(1);
-		}
-		else
-		{
+		if (!ToString.bIsHandleType)
 			QualifiedType += TEXT("&");
-		}
 
 
 		{
 			FString Decl = FString::Printf(TEXT("FString opAdd(const %s Value) const"), *QualifiedType);
-			FString_.Method(TCHAR_TO_ANSI(*Decl), [](FString& Str, void* Value) -> FString
+			FString_.Method(Decl, [](FString& Str, void* Value) -> FString
 			{
 				FString OutValue = Str;
 
@@ -325,7 +323,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 
 		{
 			FString Decl = FString::Printf(TEXT("FString& opAddAssign(const %s Value)"), *QualifiedType);
-			FString_.Method(TCHAR_TO_ANSI(*Decl), [](FString& Str, void* Value) -> FString&
+			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
 			{
 				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
 				Func(Value, Str);
@@ -343,7 +341,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		if (ToString.bImplicitConversion)
 		{
 			FString Decl = FString::Printf(TEXT("void f(const %s Value)"), *QualifiedType);
-			FString_.Constructor(TCHAR_TO_ANSI(*Decl), [](FString* Str, void* Value)
+			FString_.Constructor(Decl, [](FString* Str, void* Value)
 			{
 				new(Str) FString();
 				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();

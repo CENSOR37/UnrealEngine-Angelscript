@@ -16,6 +16,8 @@
 #include "as_scriptobject.h"
 #include "EndAngelscriptHeaders.h"
 
+UObject* UASClass::OverrideConstructingObject = nullptr;
+
 UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -199,6 +201,8 @@ void UASClass::RuntimeDestroyObject(UObject* Object)
 		DebugValues.Free(Object->Debug);
 #endif
 
+	check(!HasAnyFlags(RF_CreateNoDefaults) || !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject));
+
 	if (ScriptTypePtr == nullptr)
 		return;
 
@@ -210,6 +214,9 @@ static TArray<FObjectInitializer> CurrentObjectInitializers;
 
 UObject* UASClass::GetConstructingASObject()
 {
+	if (UASClass::OverrideConstructingObject != nullptr)
+		return UASClass::OverrideConstructingObject;
+
 	FUObjectThreadContext& ThreadContext = FUObjectThreadContext::Get();
 	auto* Initializer = ThreadContext.TopInitializer();
 	if (Initializer == nullptr)
@@ -313,50 +320,140 @@ void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class 
 	}
 }
 
-static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class)
+static FORCEINLINE_DEBUGGABLE void ExecuteDefaultsFunctions(UObject* Object, UASClass* Class)
 {
-	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && Class->ConstructFunction != nullptr)
+	UASClass* DefaultsClass = Class;
+	UASClass* ParentDefaults = Cast<UASClass>(Class->GetSuperClass());
+
+	if (ParentDefaults == nullptr)
+	{
+		if (Class->DefaultsFunction != nullptr)
+		{
+			FAngelscriptContext Context(Object);
+			Context->Prepare(Class->DefaultsFunction);
+			Context->SetObject(Object);
+			Context->Execute();
+		}
+	}
+	else
+	{
+		TArray<asIScriptFunction*, TFixedAllocator<32>> DefaultsFunctions;
+		while (DefaultsClass != nullptr)
+		{
+			if (DefaultsClass->DefaultsFunction != nullptr)
+				DefaultsFunctions.Add(DefaultsClass->DefaultsFunction);
+			DefaultsClass = Cast<UASClass>(DefaultsClass->GetSuperClass());
+		}
+
+		for (int32 i = DefaultsFunctions.Num() - 1; i >= 0; --i)
+		{
+			FAngelscriptContext Context(Object);
+			Context->Prepare(DefaultsFunctions[i]);
+			Context->SetObject(Object);
+			Context->Execute();
+		}
+	}
+}
+
+static FORCEINLINE_DEBUGGABLE void ExecuteConstructFunction(UObject* Object, UASClass* Class)
+{
+	if (Class->ConstructFunction != nullptr)
 	{
 		FAngelscriptContext Context(Object);
 		Context->Prepare(Class->ConstructFunction);
 		Context->SetObject(Object);
 		Context->Execute();
 	}
+}
 
+void UASClass::EnsureObjectFullyConstructed(UObject* Object)
+{
+#if WITH_EDITOR
 	if (!Object->HasAnyFlags(RF_CreateNoDefaults))
-	{
-		UASClass* DefaultsClass = Class;
-		UASClass* ParentDefaults = Cast<UASClass>(Class->GetSuperClass());
+		return;
 
-		if (ParentDefaults == nullptr)
+	if (auto* SuperClass = Object->GetClass()->GetSuperClass())
+		UASClass::EnsureObjectFullyConstructed(SuperClass->GetDefaultObject());
+
+	if (auto* ScriptClass = Cast<UASClass>(Object->GetClass()))
+	{
+		// Make sure all the default subobjects we create in script are also initialized
+		ForEachObjectWithOuter(Object, [](UObject* SubObject)
 		{
-			if (Class->DefaultsFunction != nullptr)
-			{
-				FAngelscriptContext Context(Object);
-				Context->Prepare(Class->DefaultsFunction);
-				Context->SetObject(Object);
-				Context->Execute();
-			}
+			UASClass::EnsureObjectFullyConstructed(SubObject);
+		}, false);
+
+		// Fully initialize this object
+		TGuardValue<UObject*> ScopedConstructingObject(UASClass::OverrideConstructingObject, Object);
+		ExecuteConstructFunction(Object, ScriptClass);
+		ExecuteDefaultsFunctions(Object, ScriptClass);
+	}
+	else
+		ensure(false);
+
+	Object->ClearFlags(RF_CreateNoDefaults);
+#endif
+}
+
+static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class, const FObjectInitializer& Initializer)
+{
+#if WITH_EDITOR
+	{
+		/* 
+			The stuff below is a pretty weird hack for improving editor startup performance.
+
+			Essentially, we're keeping CDOs for script types in an uninitialized state to prevent them
+			from loading stuff until we create an instance that actually inherits from them.
+
+			This is not a problem in cooked because CDOs are not allowed to load anything there,
+			but in editor we need to load assets as they are used, so this will allow us to avoid
+			loading a bunch of assets we won't necessarily need.
+		*/
+
+		bool bCreatingCDO = false;
+
+		const bool bRequiresInit = Object->GetClass()->HasAnyClassFlags(CLASS_Config);
+
+		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
+		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);
+		const bool bIsASClass = Object->GetClass()->bIsScriptClass;
+		if (bIsASClass && bIsCDO)
+		{
+			// CDOs for script classes
+			bCreatingCDO = true;
+		}
+		else if (bIsASClass && bIsArchetype)
+		{
+			// Archetypes of components inside CDOs for script actor classes
+			UObject* OuterObject = Object->GetOuter();
+			if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
+				bCreatingCDO = true;
+		}
+
+		if (bCreatingCDO && !bRequiresInit && !FAngelscriptManager::Get().bIsInitialCompileFinished)
+		{
+			// Don't execute the defaults function of CDOs or archetypes inside
+			// script objects, we don't want to load the assets until we need them.
+			Object->SetFlags(RF_CreateNoDefaults);
+			return;
 		}
 		else
 		{
-			TArray<asIScriptFunction*, TFixedAllocator<32>> DefaultsFunctions;
-			while (DefaultsClass != nullptr)
-			{
-				if (DefaultsClass->DefaultsFunction != nullptr)
-					DefaultsFunctions.Add(DefaultsClass->DefaultsFunction);
-				DefaultsClass = Cast<UASClass>(DefaultsClass->GetSuperClass());
-			}
-
-			for (int32 i = DefaultsFunctions.Num() - 1; i >= 0; --i)
-			{
-				FAngelscriptContext Context(Object);
-				Context->Prepare(DefaultsFunctions[i]);
-				Context->SetObject(Object);
-				Context->Execute();
-			}
+			// We're creating something that may be using CDOs or archetypes
+			// that do not have any defaults created, so make sure we initialize
+			// their defaults right now before we apply our own.
+			UASClass::EnsureObjectFullyConstructed(Class->GetDefaultObject());
+			if(auto* Archetype = Initializer.GetArchetype())
+				UASClass::EnsureObjectFullyConstructed(Archetype);
 		}
 	}
+#endif
+
+	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct))
+		ExecuteConstructFunction(Object, Class);
+
+	if (!Object->HasAnyFlags(RF_CreateNoDefaults))
+		ExecuteDefaultsFunctions(Object, Class);
 }
 
 static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
@@ -484,7 +581,7 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	CreateDefaultComponents(Initializer, Actor, Class);
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class);
+	DefaultConstructFunction(Object, Class, Initializer);
 }
 
 void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
@@ -508,7 +605,7 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 #endif
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class);
+	DefaultConstructFunction(Object, Class, Initializer);
 }
 
 void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
@@ -530,7 +627,7 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 		new(Object) asCScriptObject(ScriptType);
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class);
+	DefaultConstructFunction(Object, Class, Initializer);
 }
 
 FString UASClass::GetSourceFilePath() const

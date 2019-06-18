@@ -3,6 +3,7 @@
 
 #define WITH_AS_DEBUGVALUES WITH_PEROBJECT_DEBUGVALUES && (UE_BUILD_DEBUG || UE_BUILD_DEBUGGAME)
 
+
 struct FASDebugValue
 {
 	FName Name;
@@ -37,6 +38,7 @@ struct FDebugValueHandle
 	}
 };
 
+#if WITH_AS_DEBUGVALUES
 struct FDebugValues : FDebugValue
 {
 	FASDebugValue** Values;
@@ -127,3 +129,18 @@ struct FDebugValuePrototype
 		FMemory::Free(ValueStruct->FreePtr);
 	}
 };
+#else
+
+struct FDebugValuePrototype
+{
+	template<typename T, typename... ArgsType>
+	T* Create(ArgsType... Arguments)
+	{
+		return nullptr;
+	}
+
+	void Reset()
+	{}
+};
+
+#endif
