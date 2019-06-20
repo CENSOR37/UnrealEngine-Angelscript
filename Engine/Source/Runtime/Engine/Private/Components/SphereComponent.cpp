@@ -81,7 +81,10 @@ void USphereComponent::SetSphereRadius( float InSphereRadius, bool bUpdateOverla
 {
 	SphereRadius = InSphereRadius;
 	UpdateBounds();
-	UpdateBodySetup();
+// HAZE FIX(LV): Fix body setup being created too early
+	if (ShapeBodySetup != nullptr)
+		UpdateBodySetup();
+// END HAZE FIX
 	MarkRenderStateDirty();
 
 	if (bPhysicsStateCreated)

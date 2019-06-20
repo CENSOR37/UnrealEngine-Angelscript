@@ -165,7 +165,10 @@ void UCapsuleComponent::SetCapsuleSize(float NewRadius, float NewHalfHeight, boo
 	CapsuleHalfHeight = FMath::Max3(0.f, NewHalfHeight, NewRadius);
 	CapsuleRadius = FMath::Max(0.f, NewRadius);
 	UpdateBounds();
-	UpdateBodySetup();
+// HAZE FIX(LV): Fix body setup being created too early
+	if (ShapeBodySetup != nullptr)
+		UpdateBodySetup();
+// END HAZE FIX
 	MarkRenderStateDirty();
 
 	// do this if already created

@@ -24,7 +24,10 @@ void UBoxComponent::SetBoxExtent(FVector NewBoxExtent, bool bUpdateOverlaps)
 	BoxExtent = NewBoxExtent;
 	UpdateBounds();
 	MarkRenderStateDirty();
-	UpdateBodySetup();
+// HAZE FIX(LV): Fix body setup being created too early
+	if (ShapeBodySetup != nullptr)
+		UpdateBodySetup();
+// END HAZE FIX
 
 	// do this if already created
 	// otherwise, it hasn't been really created yet
