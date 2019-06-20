@@ -34,6 +34,8 @@ void FStaticJITFunction::SetException(asSVMRegisters* Registers, EJITException E
 		((asCContext*)Registers->ctx)->SetInternalException(TXT_DIVIDE_OVERFLOW);
 	else if (Exception == EJITException::UnboundFunction)
 		((asCContext*)Registers->ctx)->SetInternalException(TXT_UNBOUND_FUNCTION);
+	else if (Exception == EJITException::OutOfBounds)
+		((asCContext*)Registers->ctx)->SetInternalException("Index out of bounds.");
 	else
 		((asCContext*)Registers->ctx)->SetInternalException("Unknown exception.");
 }

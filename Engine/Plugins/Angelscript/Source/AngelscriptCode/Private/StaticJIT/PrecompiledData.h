@@ -3,6 +3,7 @@
 #include "AngelscriptStaticJIT.h"
 #include "StaticJIT/StringInArchive.h"
 #include "StaticJIT/PrecompiledDataAllocator.h"
+#include "AngelscriptManager.h"
 
 struct FAngelscriptPrecompiledData;
 
@@ -77,6 +78,7 @@ struct FAngelscriptPrecompiledFunctionSignature
 
 struct FAngelscriptPrecompiledFunction
 {
+	// Angelscript data
 	FStringInArchive FunctionName;
 	FStringInArchive Namespace;
 	FAngelscriptPrecompiledDataType ReturnType;
@@ -95,6 +97,28 @@ struct FAngelscriptPrecompiledFunction
 	TArray<int32, TPrecompiledAllocator<>> VariableInfoOption;
 	int32 StackNeeded = -1;
 	FGuid Guid;
+	int32 DeclaredAt = 0;
+	TArray<int32, TPrecompiledAllocator<>> LineNumbers;
+
+	// Preprocessor data
+	bool bIsUFunction = false;
+	FStringInArchive UnrealFunctionName;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
+	bool bBlueprintCallable;
+	bool bBlueprintOverride;
+	bool bBlueprintEvent;
+	bool bBlueprintPure;
+	bool bNetFunction;
+	bool bNetMulticast;
+	bool bNetClient;
+	bool bNetServer;
+	bool bUnreliable;
+	bool bBlueprintAuthorityOnly;
+	bool bCanOverrideEvent;
+	bool bDevFunction;
+	bool bIsStatic;
+	bool bIsConstMethod;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledFunction& Data)
 	{
@@ -116,6 +140,30 @@ struct FAngelscriptPrecompiledFunction
 		Ar << Data.VariableInfoOption;
 		Ar << Data.StackNeeded;
 		Ar << Data.Guid;
+		Ar << Data.DeclaredAt;
+		Ar << Data.LineNumbers;
+
+		Ar << Data.bIsUFunction;
+		if (Data.bIsUFunction)
+		{
+			Ar << Data.UnrealFunctionName;
+			Ar << Data.MetaSpec;
+			Ar << Data.MetaValues;
+			Ar << Data.bBlueprintCallable;
+			Ar << Data.bBlueprintOverride;
+			Ar << Data.bBlueprintEvent;
+			Ar << Data.bBlueprintPure;
+			Ar << Data.bNetFunction;
+			Ar << Data.bNetMulticast;
+			Ar << Data.bNetClient;
+			Ar << Data.bNetServer;
+			Ar << Data.bUnreliable;
+			Ar << Data.bBlueprintAuthorityOnly;
+			Ar << Data.bCanOverrideEvent;
+			Ar << Data.bDevFunction;
+			Ar << Data.bIsStatic;
+			Ar << Data.bIsConstMethod;
+		}
 		return Ar;
 	}
 
@@ -123,15 +171,34 @@ struct FAngelscriptPrecompiledFunction
 
 	asCScriptFunction* Create(FAngelscriptPrecompiledData& Context, class asCModule* Module) const;
 	void Process(FAngelscriptPrecompiledData& Context, asCScriptFunction* Function) const;
+
+	TSharedPtr<FAngelscriptFunctionDesc> MakeDesc() const;
 };
 
 struct FAngelscriptPrecompiledProperty
 {
+	// Angelscript data
 	FStringInArchive Name;
 	FAngelscriptPrecompiledDataType Type;
 	int32 ByteOffset;
 	bool bIsPrivate = false;
 	bool bIsProtected = false;
+
+	// Preprocessor data
+	bool bIsUProperty;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
+	bool bBlueprintReadable;
+	bool bBlueprintWritable;
+	bool bVisible;
+	bool bEditableOnDefaults;
+	bool bEditableOnInstance;
+	bool bInstancedReference;
+	bool bAdvancedDisplay;
+	bool bTransient;
+	bool bReplicated;
+	int32 ReplicationCondition;
+	bool bConfig;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledProperty& Data)
 	{
@@ -140,6 +207,24 @@ struct FAngelscriptPrecompiledProperty
 		Ar << Data.ByteOffset;
 		Ar << Data.bIsPrivate;
 		Ar << Data.bIsProtected;
+
+		Ar << Data.bIsUProperty;
+		if (Data.bIsUProperty)
+		{
+			Ar << Data.MetaSpec;
+			Ar << Data.MetaValues;
+			Ar << Data.bBlueprintReadable;
+			Ar << Data.bBlueprintWritable;
+			Ar << Data.bVisible;
+			Ar << Data.bEditableOnDefaults;
+			Ar << Data.bEditableOnInstance;
+			Ar << Data.bInstancedReference;
+			Ar << Data.bAdvancedDisplay;
+			Ar << Data.bTransient;
+			Ar << Data.bReplicated;
+			Ar << Data.ReplicationCondition;
+			Ar << Data.bConfig;
+		}
 		return Ar;
 	}
 
@@ -149,6 +234,7 @@ struct FAngelscriptPrecompiledProperty
 
 struct FAngelscriptPrecompiledClass
 {
+	// Angelscript data
 	FStringInArchive ClassName;
 	FStringInArchive Namespace;
 	int32 Size;
@@ -163,6 +249,21 @@ struct FAngelscriptPrecompiledClass
 	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> Behaviors;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Constructors;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Factories;
+
+	// Preprocessor data
+	bool bIsInPreprocessor;
+	FStringInArchive SuperClass;
+	FStringInArchive CodeSuperClass;
+	bool bSuperIsCodeClass;
+	bool bIsStaticsClass;
+	bool bAbstract;
+	FStringInArchive ConfigName;
+	FStringInArchive StaticClassGlobalVariableName;
+	bool bPlaceable;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
+	FStringInArchive ComposeOntoClassModule;
+	FStringInArchive ComposeOntoClassName;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledClass& Data)
 	{
@@ -180,6 +281,22 @@ struct FAngelscriptPrecompiledClass
 		Ar << Data.Behaviors;
 		Ar << Data.Constructors;
 		Ar << Data.Factories;
+
+		Ar << Data.bIsInPreprocessor;
+		if (Data.bIsInPreprocessor)
+		{
+			Ar << Data.SuperClass;
+			Ar << Data.CodeSuperClass;
+			Ar << Data.bSuperIsCodeClass;
+			Ar << Data.bAbstract;
+			Ar << Data.ConfigName;
+			Ar << Data.StaticClassGlobalVariableName;
+			Ar << Data.bPlaceable;
+			Ar << Data.MetaSpec;
+			Ar << Data.MetaValues;
+			Ar << Data.ComposeOntoClassModule;
+			Ar << Data.ComposeOntoClassName;
+		}
 		return Ar;
 	}
 
@@ -258,7 +375,13 @@ struct FAngelscriptPrecompiledModule
 	TArray<FAngelscriptPrecompiledEnum, TPrecompiledAllocator<>> Enums;
 	TArray<FAngelscriptPrecompiledGlobalVariable, TPrecompiledAllocator<>> GlobalVariables;
 	TArray<FAngelscriptPrecompiledFunctionImport, TPrecompiledAllocator<>> FunctionImports;
+
 	int64 CodeHash = 0;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> ImportedModules;
+	FStringInArchive StaticsClassName;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredEvents;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredDelegates;
+	FStringInArchive ScriptRelativeFilename;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledModule& Data)
 	{
@@ -269,6 +392,11 @@ struct FAngelscriptPrecompiledModule
 		Ar << Data.GlobalVariables;
 		Ar << Data.FunctionImports;
 		Ar << Data.CodeHash;
+		Ar << Data.ImportedModules;
+		Ar << Data.StaticsClassName;
+		Ar << Data.DeclaredEvents;
+		Ar << Data.DeclaredDelegates;
+		Ar << Data.ScriptRelativeFilename;
 		return Ar;
 	}
 
@@ -386,6 +514,9 @@ struct FAngelscriptPrecompiledData
 	struct asSNameSpace* GetNamespace(const FStringInArchive& Namespace);
 	void AddRefTo(const class asCDataType& DataType);
 
+	// Serve loaded data that would normally come from preprocessor
+	TArray<TSharedRef<FAngelscriptModuleDesc>> GetModulesToCompile();
+
 	// Processed function guid maps
 	TMap<asIScriptFunction*, FGuid> ProcessedFunctionToGuid;
 
@@ -395,12 +526,17 @@ struct FAngelscriptPrecompiledData
 
 	bool GetGuidForFunction(asIScriptFunction* Function, FGuid& OutGuid);
 
-
 	// Context state and reference maps
 	asCScriptEngine* Engine = nullptr;
 	TMap<int64, void*> CachedPointerReferences;
 	TMap<int, void*> CachedFunctionIdReferences;
 	TMap<int, int> CachedTypeIdReferences;
+
+	int32 ScriptSectionIdx = -1;
+	TSharedPtr<FAngelscriptModuleDesc> ModuleDesc;
+	TSharedPtr<FAngelscriptClassDesc> ClassDesc;
+	TSharedPtr<FAngelscriptPropertyDesc> PropertyDesc;
+	TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc;
 
 	// References
 	FAngelscriptPrecompiledReference ReferenceTypeInfo(class asITypeInfo* TypeInfo);

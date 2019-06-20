@@ -43,6 +43,18 @@ struct FStringInArchive
 		*this = MoveTemp(Other);
 	}
 
+	FStringInArchive(const FString& Str)
+	{
+		bControlsAllocation = false;
+		*this = Str;
+	}
+
+	FStringInArchive(const ANSICHAR* Str)
+	{
+		bControlsAllocation = false;
+		*this = Str;
+	}
+
 	~FStringInArchive()
 	{
 		Allocate(0);
@@ -129,6 +141,11 @@ struct FStringInArchive
 	const ANSICHAR* operator*() const
 	{
 		return Ptr;
+	}
+
+	FString UnrealString() const
+	{
+		return FString(ANSI_TO_TCHAR(Ptr));
 	}
 
 	inline friend FArchive& operator<<(FArchive& Ar, FStringInArchive& Data)

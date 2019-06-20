@@ -543,7 +543,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		if (FunctionDesc->bBlueprintOverride)
 		{
 			// Check if we should use a displayname override for this function
-			FString OriginalFunctionName = FunctionDesc->FunctionName;
+			FunctionDesc->OriginalFunctionName = FunctionDesc->FunctionName;
 			auto* ParentFunction = GetBlueprintEventByScriptName(CodeSuperClass, FunctionDesc->FunctionName);
 			if (ParentFunction != nullptr)
 				FunctionDesc->FunctionName = ParentFunction->GetName();
@@ -633,7 +633,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					FString ExpectedSignature;
 					if (ScriptType != nullptr)
 					{
-						asIScriptFunction* ScriptParentFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*OriginalFunctionName));
+						asIScriptFunction* ScriptParentFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionDesc->OriginalFunctionName));
 						if (ScriptParentFunction != nullptr)
 						{
 							ExpectedSignature = ANSI_TO_TCHAR(ScriptParentFunction->GetDeclaration(false, false, true));
@@ -1716,7 +1716,20 @@ void FAngelscriptClassGenerator::EnsureReloaded(int TypeId)
 	FClassData* ClassDataPtr = nullptr;
 	FDelegateData* DelegateDataPtr = nullptr;
 
-	if (GetDataFor(TypeId, ModuleDataPtr, ClassDataPtr, DelegateDataPtr))
+	asITypeInfo* ScriptType = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+	if (ScriptType == nullptr)
+		return;
+
+	// Also ensure reloads on subtypes
+	for (int32 i = 0, SubCount = ScriptType->GetSubTypeCount(); i < SubCount; ++i)
+	{
+		int32 SubTypeId = ScriptType->GetSubTypeId(i);
+		if ((SubTypeId & asTYPEID_OBJHANDLE) == 0)
+			EnsureReloaded(SubTypeId);
+	}
+
+	// Ensure that the type we're acting on is actually reloaded
+	if (GetDataFor(ScriptType, ModuleDataPtr, ClassDataPtr, DelegateDataPtr))
 	{
 		if (ClassDataPtr != nullptr)
 			EnsureReloaded(*ModuleDataPtr, *ClassDataPtr);
@@ -1746,7 +1759,7 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 		FAngelscriptManager::GetPackage(),
 		UASClass::StaticClass(),
 		FName(*UnrealName),
-		RF_Public | RF_Standalone
+		RF_Public | RF_Standalone | RF_MarkAsRootSet
 	);
 
 	asITypeInfo* ScriptType = ClassDesc->ScriptType;
@@ -1781,7 +1794,7 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 		FAngelscriptManager::GetPackage(),
 		UASStruct::StaticClass(),
 		FName(*UnrealName),
-		RF_Public | RF_Standalone
+		RF_Public | RF_Standalone | RF_MarkAsRootSet
 	);
 
 	if (ReplacedStruct != nullptr)
@@ -1826,7 +1839,7 @@ void FAngelscriptClassGenerator::CreateFullReloadDelegate(FModuleData& Module, F
 		FAngelscriptManager::GetPackage(),
 		UDelegateFunction::StaticClass(),
 		FunctionName,
-		RF_Public | RF_Standalone
+		RF_Public | RF_Standalone | RF_MarkAsRootSet
 	);
 
 	DelegateDesc->Function = Function;
@@ -2484,7 +2497,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 			FAngelscriptManager::GetPackage(),
 			UUserDefinedEnum::StaticClass(),
 			FName(*EnumDesc->EnumName),
-			RF_Public | RF_Standalone
+			RF_Public | RF_Standalone | RF_MarkAsRootSet
 		);
 
 		TArray<TPair<FName, int64>> EmptyNames;
@@ -3558,6 +3571,15 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			FAngelscriptManager::Get().ScriptCompileError(
 				ModuleData.NewModule, Property->LineNumber,
 				FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but is not a type of component."),
+				*ClassDesc->ClassName, *Property->PropertyName), false);
+			continue;
+		}
+
+		if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			FAngelscriptManager::Get().ScriptCompileError(
+				ModuleData.NewModule, Property->LineNumber,
+				FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but the component class is abstract and cannot be added."),
 				*ClassDesc->ClassName, *Property->PropertyName), false);
 			continue;
 		}

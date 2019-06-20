@@ -667,7 +667,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			GeneratedStatics += FString::Printf(
 				TEXT("\n %s Get(AHazeCharacter Character) {")
 				TEXT("if(Character != nullptr) {")
-				TEXT("UHazeCharacterSkeletalMeshComponent Mesh = Cast<UHazeCharacterSkeletalMeshComponent>(Character.GetMesh());")
+				TEXT("UHazeCharacterSkeletalMeshComponent Mesh = Cast<UHazeCharacterSkeletalMeshComponent>(Character.Mesh);")
 				TEXT("if(Mesh != nullptr) { return Cast<%s>(Mesh.GetFeatureByClass(%s)); }")
 				TEXT("}")
 				TEXT("return nullptr;")
@@ -1206,16 +1206,41 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 		if (Property->Meta.Contains(NAME_NoCompose))
 			continue;
 
+		const FString& PropertyName = Property->PropertyName;
+		const FString& PropertyLiteralType = Property->LiteralType;
+
 		if (Property->Meta.Contains(NAME_ComposedStruct))
 		{
 			ComposeCode += FString::Printf(
 				TEXT("%s.ComposeOnto(Base.%s);"),
 				*Property->PropertyName, *Property->PropertyName);
+
+			StaticsCode += FString::Printf(
+				TEXT(" void Apply%s(AHazeActor Actor, %s NewValue, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
+				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
+				TEXT("TransientSettings.%s = NewValue;")
+				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
+				TEXT("} "),
+				*PropertyName,
+				*PropertyLiteralType,
+				*ClassDesc->ClassName,
+				*PropertyName,
+				*PropertyName
+			);
+
+			StaticsCode += FString::Printf(
+				TEXT(" void Clear%s(AHazeActor Actor, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
+				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
+				TEXT("TransientSettings.%s = %s();")
+				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
+				TEXT("} "),
+				*PropertyName,
+				*ClassDesc->ClassName,
+				*PropertyName,
+				*PropertyLiteralType
+			);
 			continue;
 		}
-
-		const FString& PropertyName = Property->PropertyName;
-		const FString& PropertyLiteralType = Property->LiteralType;
 
 		// Generate the edit condition bool for the property
 		FString EditConditionPropertyName = TEXT("bOverride_");
@@ -2553,6 +2578,13 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 		FString FinalGroup = MatchFor.GetCaptureGroup(5);
 		bool bSingleLine = (FinalGroup != TEXT("{"));
 
+		FString StoreType = MatchFor.GetCaptureGroup(2);
+
+		// If we're iterating with auto, turn it into auto& for performance reasons
+		StoreType.TrimStartAndEndInline();
+		if (StoreType.StartsWith("auto "))
+			StoreType = TEXT("auto& ") + StoreType.Mid(5);
+
 		NewCode += FString::Printf(
 			TEXT("for%s(auto _Iterator = %s.Iterator();")
 			TEXT("_Iterator.CanProceed; )")
@@ -2561,7 +2593,7 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 			*MatchFor.GetCaptureGroup(1),
 			*MatchFor.GetCaptureGroup(3),
 			bSingleLine ? TEXT("") : *MatchFor.GetCaptureGroup(4),
-			*MatchFor.GetCaptureGroup(2)
+			*StoreType
 		);
 
 		if (bSingleLine)

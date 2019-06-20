@@ -112,10 +112,7 @@ int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, as
 	auto& JITDatabase = FJITDatabase::Get();
 	const TArray<asJITFunction>* EntryArray = JITDatabase.Functions.Find(FunctionGuid);
 	if (EntryArray == nullptr)
-	{
-		ensure(false);
 		return 1;
-	}
 
 	// Loop through all JIT entries and assign them
 	*OutJITFunction = nullptr;

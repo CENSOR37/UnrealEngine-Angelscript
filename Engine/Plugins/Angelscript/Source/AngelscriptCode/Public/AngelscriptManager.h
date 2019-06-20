@@ -7,7 +7,7 @@
 
 #include "AngelscriptType.h"
 
-#define AS_CAN_HOTRELOAD true
+#define AS_CAN_HOTRELOAD (PLATFORM_WINDOWS)
 #define AS_MAX_POOLED_CONTEXTS 10
 #define AS_PRINT_STATS (!UE_BUILD_SHIPPING)
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
@@ -284,6 +284,8 @@ public:
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
 	bool bGeneratePrecompiledData = false;
 	bool bUsePrecompiledData = false;
+	bool bUsedPrecompiledDataForPreprocessor = false;
+	bool bScriptDevelopmentMode = false;
 
 	// Argument type specializations that were bound by Bind_BlueprintEvent.cpp,
 	// the preprocessor uses this list to look up what push argument function to call
@@ -442,6 +444,9 @@ struct FAngelscriptFunctionDesc
 {
 	/* Name of the function in unreal. */
 	FString FunctionName;
+
+	/* Original name of the function as it was declared if FunctionName has been changed, empty otherwise. */
+	FString OriginalFunctionName;
 
 	/* Name of the angelscript function to bind. */
 	FString ScriptFunctionName;
@@ -616,6 +621,18 @@ struct FAngelscriptClassDesc
 		}
 		return nullptr;
 	}
+
+	TSharedPtr<FAngelscriptFunctionDesc> GetMethodByScriptName(const FString& FuncName)
+	{
+		for (auto FuncDesc : Methods)
+		{
+			if (FuncName == FuncDesc->ScriptFunctionName)
+			{
+				return FuncDesc;
+			}
+		}
+		return nullptr;
+	}
 };
 
 /**
@@ -712,6 +729,18 @@ struct FAngelscriptModuleDesc
 		for (auto ClassDesc : Classes)
 		{
 			if (ClassName == ClassDesc->ClassName)
+			{
+				return ClassDesc;
+			}
+		}
+		return nullptr;
+	}
+
+	TSharedPtr<FAngelscriptClassDesc> GetClass(asITypeInfo* Type)
+	{
+		for (auto ClassDesc : Classes)
+		{
+			if (ClassDesc->ScriptType == Type)
 			{
 				return ClassDesc;
 			}

@@ -38,58 +38,6 @@ struct FScriptSystemCall
 	bool bIsTrivialFunction = false;
 
 	FScriptFunctionNativeForm* NativeForm = nullptr;
-
-	struct FResolvedType
-	{
-		FAngelscriptTypeUsage Usage;
-		FAngelscriptType::FCppForm CppForm;
-
-		bool HasGenericForm() const
-		{
-			if (Usage.bIsReference)
-				return true;
-			else if (CppForm.CppGenericType.Len() != 0)
-				return true;
-			else if (CppForm.CppHeader.Len() == 0 && CppForm.CppType.Len() != 0)
-				{
-				return true;
-				}
-			else
-				return false;
-		}
-
-		FString GetGenericForm() const
-		{
-			if (Usage.bIsReference)
-				return TEXT("void*");
-			else if (CppForm.CppGenericType.Len() != 0)
-				return CppForm.CppGenericType;
-			else if (CppForm.CppHeader.Len() == 0)
-				return CppForm.CppType;
-			else
-				return TEXT("");
-		}
-
-		FString GetFuncCastForm() const
-		{
-			if (CppForm.OverrideFuncCastType.Len() != 0)
-				return CppForm.OverrideFuncCastType;
-			return GetGenericForm();
-		}
-
-		bool HasNativeForm() const
-		{
-			if (CppForm.CppType.Len() != 0)
-				return true;
-			else
-				return false;
-		}
-
-		FString GetNativeForm() const
-		{
-			return CppForm.CppType;
-		}
-	};
 	
 	enum class ELookupType
 	{
@@ -98,9 +46,9 @@ struct FScriptSystemCall
 		IdArg_AfterPtr,
 	};
 
-	FResolvedType ObjectType;
-	FResolvedType ReturnType;
-	TArray<FResolvedType> ArgumentTypes;
+	FResolvedNativeType ObjectType;
+	FResolvedNativeType ReturnType;
+	TArray<FResolvedNativeType> ArgumentTypes;
 	ELookupType Type;
 
 	FScriptSystemCall(asIScriptFunction* InFunction, ELookupType InType)
@@ -132,6 +80,9 @@ struct FScriptSystemCall
 
 	void MakeCall(FStaticJITContext& Context)
 	{
+		FNativeFunctionContext NativeContext;
+		NativeContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
+
 		// Comment the actual call we're doing
 		Context.Line("// {0}", ScriptFunction->GetDeclaration(true, true, true, false));
 
@@ -141,20 +92,23 @@ struct FScriptSystemCall
 		// Analyze arguments and determine what to do
 		AnalyzeArgumentTypes();
 
-		// Check if we satisfy all condition to make a fully native function call
-		bool bCanMakeNativeCall = bHaveNativeFunction && bAllTypesHaveNatives;
-		if (bCanMakeNativeCall)
-		{
-			FNativeFunctionContext CallContext;
-			CallContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
+		// Fill native context types
+		NativeContext.ArgumentTypes = ArgumentTypes;
+		NativeContext.ReturnType = ReturnType;
+		NativeContext.ObjectType = ObjectType;
 
-			bCanMakeNativeCall = NativeForm->CanCallNative(CallContext);
-		}
+		// Check if we satisfy all condition to make a fully native function call
+		bool bCanMakeNativeCall = bHaveNativeFunction && bAllTypesHaveNatives && NativeForm->CanCallNative(NativeContext);
+		bool bCanMakeCustomCall = NativeForm != nullptr && NativeForm->CanCallCustom(NativeContext);
 
 		// Proceed to the actual call method to use
-		if (bCanMakeNativeCall)
+		if (bCanMakeCustomCall)
 		{
-			MakeNativeCall(Context);
+			MakeCustomCall(Context, NativeContext);
+		}
+		else if (bCanMakeNativeCall)
+		{
+			MakeNativeCall(Context, NativeContext);
 		}
 		else if (bAllTypesHaveGenerics && SupportsCallingConventionForGeneric())
 		{
@@ -293,7 +247,7 @@ struct FScriptSystemCall
 		return false;
 	}
 
-	void MakeNativeCall(FStaticJITContext& Context)
+	void MakeNativeCall(FStaticJITContext& Context, FNativeFunctionContext& NativeContext)
 	{
 		if (!bIsTrivialFunction)
 			Context.Line("RETURN_REGS({0});", Context.GetBCOffset());
@@ -303,10 +257,6 @@ struct FScriptSystemCall
 		Context.Line("{");
 		if (NeedNativeScriptFuncLookup())
 			LookupScriptFunc(Context);
-
-		// Set up native call context
-		FNativeFunctionContext CallContext;
-		CallContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
 
 		// Determine type for return value
 		bool bHaveReturnValue = ReturnType.HasNativeForm();
@@ -343,14 +293,14 @@ struct FScriptSystemCall
 			StackOffset += 2;
 			BaseOffset += 2;
 
-			CallContext.ObjectAddress = TEXT("Object");
+			NativeContext.ObjectAddress = TEXT("Object");
 		}
 
 		if (bHaveReturnValue)
 		{
 			if (ScriptFunction->DoesReturnOnStack())
 			{
-				CallContext.ReturnValueAddress = FString::Printf(TEXT("(*(void**)%s)"), *Context.StackAddress_At(StackOffset));
+				NativeContext.ReturnValueAddress = FString::Printf(TEXT("(*(void**)%s)"), *Context.StackAddress_At(StackOffset));
 
 				ReturnValueOffset = StackOffset;
 				StackOffset += 2;
@@ -361,7 +311,7 @@ struct FScriptSystemCall
 		// Handle arguments
 		{
 			if (HasObjectPointerFirst() && !NativeForm->ShouldIgnoreObjectArgument())
-				CallContext.ArgumentValues.Add(FString::Printf(TEXT("TAutoDereference<%s>(Object)"), *NativeObjectName));
+				NativeContext.ArgumentValues.Add(FString::Printf(TEXT("TAutoDereference<%s>(Object)"), *NativeObjectName));
 
 			for (int32 i = 0, Count = ArgumentTypes.Num(); i < Count; ++i)
 			{
@@ -375,24 +325,23 @@ struct FScriptSystemCall
 
 				if (ScriptParam.GetTokenType() == ttQuestion)
 				{
-					CallContext.ArgumentValues.Add(
+					NativeContext.ArgumentValues.Add(
 						FString::Printf(
 							TEXT("*(void**)%s"),
 							*Context.StackAddress_At(StackOffset)
 						)
 					);
 
-					CallContext.ArgumentValues.Add(
+					NativeContext.ArgumentValues.Add(
 						FString::Printf(
 							TEXT("*(int*)%s"),
-							*ArgumentTypes[i].GetNativeForm(),
 							*Context.StackAddress_At(StackOffset + 2)
 						)
 					);
 				}
 				else if (bRefToValueOnStack)
 				{
-					CallContext.ArgumentValues.Add(
+					NativeContext.ArgumentValues.Add(
 						FString::Printf(
 							TEXT("(**(%s**)%s)"),
 							*ArgumentTypes[i].GetNativeForm(),
@@ -402,7 +351,7 @@ struct FScriptSystemCall
 				}
 				else
 				{
-					CallContext.ArgumentValues.Add(
+					NativeContext.ArgumentValues.Add(
 						FString::Printf(
 							TEXT("(*(%s*)%s)"),
 							*ArgumentTypes[i].GetNativeForm(),
@@ -415,11 +364,11 @@ struct FScriptSystemCall
 			}
 
 			if (HasObjectPointerLast() && !NativeForm->ShouldIgnoreObjectArgument())
-				CallContext.ArgumentValues.Add(FString::Printf(TEXT("TAutoDereference<%s>(Object)"), *NativeObjectName));
+				NativeContext.ArgumentValues.Add(FString::Printf(TEXT("TAutoDereference<%s>(Object)"), *NativeObjectName));
 		}
 
 		// Call the native form
-		FNativeFunctionCall Call = NativeForm->GenerateCall(CallContext);
+		FNativeFunctionCall Call = NativeForm->GenerateCall(NativeContext);
 		if (Call.Header.Len() != 0)
 			Context.AddHeader(Call.Header);
 
@@ -466,6 +415,101 @@ struct FScriptSystemCall
 		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("ReturnValue"), true);
 		DoFunctionCleanup(Context, BaseOffset);
 
+		Context.Line("}");
+		Context.Pop(StackOffset);
+
+		// Check for thrown angelscript exceptions
+		if (!bIsTrivialFunction)
+		{
+			Context.Line("if (SCRIPT_CONTEXT->m_status != asEXECUTION_ACTIVE)");
+			Context.Line("{");
+			Context.SyncForException();
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+	}
+
+	void MakeCustomCall(FStaticJITContext& Context, FNativeFunctionContext& NativeContext)
+	{
+		if (!bIsTrivialFunction)
+			Context.Line("RETURN_REGS({0});", Context.GetBCOffset());
+
+		AddNativeHeaders(Context);
+
+		bool bHaveReturnValue = ScriptFunction->returnType.IsValid() && ScriptFunction->returnType.GetTokenType() != ttVoid;
+
+		int32 StackOffset = 0;
+		int32 BaseOffset = 0;
+		int32 ReturnValueOffset = 0;
+
+		Context.Line("{");
+
+		if (NativeForm->ShouldCustomLookupScriptFunction(NativeContext))
+			LookupScriptFunc(Context);
+
+		if (HasObjectPointer())
+		{
+			check(SysFunc->auxiliary == nullptr);
+			
+			Context.Line("  void* Object = *(void**){0};", Context.StackAddress_At(StackOffset));
+			Context.Line("  if(Object == nullptr)");
+			Context.Line("  {");
+			Context.SyncForException();
+			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
+			Context.Line("  return false;");
+			Context.Line("  }");
+
+			StackOffset += 2;
+			BaseOffset += 2;
+
+			NativeContext.ObjectAddress = TEXT("Object");
+		}
+
+		if (bHaveReturnValue && ScriptFunction->DoesReturnOnStack())
+		{
+			NativeContext.ReturnValueAddress = FString::Printf(TEXT("(*(void**)%s)"), *Context.StackAddress_At(StackOffset));
+
+			ReturnValueOffset = StackOffset;
+			StackOffset += 2;
+			BaseOffset += 2;
+		}
+
+		for (int32 i = 0, Count = ArgumentTypes.Num(); i < Count; ++i)
+		{
+			NativeContext.ArgumentValues.Add(
+				FString::Printf(
+					TEXT("((void*)%s)"),
+					*Context.StackAddress_At(StackOffset)
+				)
+			);
+
+			auto& ScriptParam = ScriptFunction->parameterTypes[i];
+			if (ScriptParam.GetTokenType() == ttQuestion)
+			{
+				NativeContext.ArgumentValues.Add(
+					FString::Printf(
+						TEXT("(void*)%s"),
+						*Context.StackAddress_At(StackOffset + 2)
+					)
+				);
+			}
+
+			StackOffset += ScriptFunction->parameterTypes[i].GetSizeOnStackDWords();
+		}
+
+		// Call the native form
+		FNativeFunctionCall Call = NativeForm->GenerateCustomCall(NativeContext, Context);
+		if (Call.Header.Len() != 0)
+			Context.AddHeader(Call.Header);
+
+		// Output the function call
+		if (Call.CallCode.Len() != 0)
+			Context.Line("{0};", Call.CallCode);
+
+		if (!Call.bHandledReturnValue && Call.ReturnValue.Len() != 0)
+			CopyReturnValue(Context, Call.ReturnValue, false);
+
+		DoFunctionCleanup(Context, BaseOffset);
 		Context.Line("}");
 		Context.Pop(StackOffset);
 
@@ -1949,11 +1993,11 @@ IMPL_BYTECODE(asBC_ALLOC)
 			Context.Line("  asDWORD* mem = (asDWORD*)SCRIPT_ENGINE->AllocScriptObject(objType);");
 			Context.Line("  ScriptObject_Construct(objType, (asCScriptObject*)mem);");
 
-			Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*)(l_sp + {0});", f->GetSpaceNeededForArguments());
+			Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*)(Registers->stackPointer + {0});", f->GetSpaceNeededForArguments());
 			Context.Line("  if(a != nullptr) *a = mem;");
 
-			Context.Line("  l_sp -= 2;");
-			Context.Line("  *(asDWORD**)l_sp = mem;");
+			Context.Line("  Registers->stackPointer -= 2;");
+			Context.Line("  *(asDWORD**)Registers->stackPointer = mem;");
 
 			Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord(2));
 			Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");

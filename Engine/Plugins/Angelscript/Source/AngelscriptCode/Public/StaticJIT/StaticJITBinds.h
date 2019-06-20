@@ -5,21 +5,7 @@
 #if AS_CAN_GENERATE_JIT
 
 struct FAngelscriptBinds;
-
-struct FNativeFunctionContext
-{
-	// This expression is the address to put the return value at
-	//  Can be nothing if return value is handled locally.
-	FString ReturnValueAddress;
-	// This expression is the object's pointer that we're calling on
-	FString ObjectAddress;
-	// Expressions for each of the arguments, already casted to their native types
-	TArray<FString> ArgumentValues;
-	// Last TYPEID that was pushed. Useful for pre-resolving ? arguments
-	class asITypeInfo* LastPushedTypeInfo = nullptr;
-
-	int32 AppendArgumentsTo(FString& CallCode, int32 ArgumentStart = 0);
-};
+struct FNativeFunctionContext;
 
 struct FNativeFunctionCall
 {
@@ -32,10 +18,14 @@ struct FNativeFunctionCall
 struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 {
 	virtual ~FScriptFunctionNativeForm() {}
-	virtual FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const = 0;
+	virtual FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const { return FNativeFunctionCall{}; };
 	virtual bool ShouldIgnoreObjectArgument() const { return false; }
 	virtual bool IsTrivialFunction() const { return false; }
 	virtual bool CanCallNative(const FNativeFunctionContext& Context) const { return true; }
+
+	virtual bool CanCallCustom(const FNativeFunctionContext& Context) const { return false; }
+	virtual bool ShouldCustomLookupScriptFunction(const FNativeFunctionContext& Context) const { return false; }
+	virtual FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, struct FStaticJITContext& JITContext) const { return FNativeFunctionCall{}; }
 
 	static FScriptFunctionNativeForm* GetNativeForm(class asIScriptFunction* ScriptFunction);
 
@@ -46,6 +36,10 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindNativeMethod(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
 	static void BindNativeFunction(const ANSICHAR* Name, bool bTrivial);
 	static void BindUFunction(class UFunction* Function, const FString& Name);
+
+	static void BindTArrayNum(FAngelscriptBinds& Binds);
+	static void BindTArrayIndex(FAngelscriptBinds& Binds);
+	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
 };
 
 #define SCRIPT_NATIVE_CONSTRUCTOR(Binds, Name) FScriptFunctionNativeForm::BindNativeConstructor(Binds, Name, false);
@@ -57,6 +51,9 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_METHOD(Binds, Name, Trivial) FScriptFunctionNativeForm::BindNativeMethod(Binds, Name, Trivial);
 #define SCRIPT_NATIVE_FUNCTION(Name, Trivial) FScriptFunctionNativeForm::BindNativeFunction(Name, Trivial);
 #define SCRIPT_NATIVE_UFUNCTION(UnrealFunction, Name) FScriptFunctionNativeForm::BindUFunction(UnrealFunction, Name)
+#define SCRIPT_NATIVE_TARRAY_NUM(Binds) FScriptFunctionNativeForm::BindTArrayNum(Binds)
+#define SCRIPT_NATIVE_TARRAY_INDEX(Binds) FScriptFunctionNativeForm::BindTArrayIndex(Binds)
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -69,5 +66,8 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_METHOD(Binds, Name, Trivial)
 #define SCRIPT_NATIVE_FUNCTION(Name, Trivial) 
 #define SCRIPT_NATIVE_UFUNCTION(UnrealFunction)
+#define SCRIPT_NATIVE_TARRAY_NUM(Binds) 
+#define SCRIPT_NATIVE_TARRAY_INDEX(Binds) 
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
 
 #endif // AS_CAN_GENERATE_JIT

@@ -26,6 +26,7 @@ enum class EJITException : uint8
 	Div0,
 	Overflow,
 	UnboundFunction,
+	OutOfBounds,
 };
 
 struct ANGELSCRIPTCODE_API FStaticJITFunction
@@ -152,6 +153,9 @@ struct TAutoDereference
 
 #define SCRIPT_UNBOUND_EXCEPTION() \
 	FStaticJITFunction::SetException(Registers, EJITException::UnboundFunction);
+
+#define SCRIPT_OUT_OF_BOUNDS_EXCEPTION() \
+	FStaticJITFunction::SetException(Registers, EJITException::OutOfBounds);
 
 #if PLATFORM_WINDOWS || PLATFORM_XBOXONE
 #define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);

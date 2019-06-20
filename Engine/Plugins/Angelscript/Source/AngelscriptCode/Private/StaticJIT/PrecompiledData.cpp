@@ -291,6 +291,51 @@ void FAngelscriptPrecompiledFunction::InitFrom(FAngelscriptPrecompiledData& Cont
 
 	ObjVariablesOnHeap = scriptData->objVariablesOnHeap;
 	StackNeeded = scriptData->stackNeeded;
+
+#if !UE_BUILD_SHIPPING
+	DeclaredAt = scriptData->declaredAt;
+
+	int32 LineNumberCount = scriptData->lineNumbers.GetLength();
+	LineNumbers.SetNum(LineNumberCount);
+	for (int32 i = 0; i < LineNumberCount; ++i)
+		LineNumbers[i] = scriptData->lineNumbers[i];
+#endif
+
+	if (Context.FunctionDesc.IsValid())
+	{
+		auto FunctionDesc = Context.FunctionDesc;
+		bIsUFunction = true;
+
+		for (auto Elem : FunctionDesc->Meta)
+		{
+			MetaSpec.Add(Elem.Key.ToString());
+			MetaValues.Add(Elem.Value);
+		}
+
+		if (FunctionDesc->OriginalFunctionName.Len() != 0)
+			UnrealFunctionName = FunctionDesc->OriginalFunctionName;
+		else
+			UnrealFunctionName = FunctionDesc->FunctionName;
+
+		bBlueprintCallable = FunctionDesc->bBlueprintCallable;
+		bBlueprintOverride = FunctionDesc->bBlueprintOverride;
+		bBlueprintEvent = FunctionDesc->bBlueprintEvent;
+		bBlueprintPure = FunctionDesc->bBlueprintPure;
+		bNetFunction = FunctionDesc->bNetFunction;
+		bNetMulticast = FunctionDesc->bNetMulticast;
+		bNetClient = FunctionDesc->bNetClient;
+		bNetServer = FunctionDesc->bNetServer;
+		bUnreliable = FunctionDesc->bUnreliable;
+		bBlueprintAuthorityOnly = FunctionDesc->bBlueprintAuthorityOnly;
+		bCanOverrideEvent = FunctionDesc->bCanOverrideEvent;
+		bDevFunction = FunctionDesc->bDevFunction;
+		bIsStatic = FunctionDesc->bIsStatic;
+		bIsConstMethod = FunctionDesc->bIsConstMethod;
+	}
+	else
+	{
+		bIsUFunction = false;
+	}
 }
 
 asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompiledData& Context, asCModule* Module) const
@@ -353,6 +398,14 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 		scriptData->objVariableInfo[i].variableOffset = VariableInfoOffset[i];
 		scriptData->objVariableInfo[i].option = (asEObjVarInfoOption)VariableInfoOption[i];
 	}
+
+	scriptData->declaredAt = DeclaredAt;
+	scriptData->scriptSectionIdx = Context.ScriptSectionIdx;
+
+	int32 LineNumberCount = LineNumbers.Num();
+	scriptData->lineNumbers.SetLength(LineNumberCount);
+	for (int32 i = 0; i < LineNumberCount; ++i)
+		scriptData->lineNumbers[i] = LineNumbers[i];
 
 	return Function;
 }
@@ -419,6 +472,34 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 	ByteOffset = Property->byteOffset;
 	bIsPrivate = Property->isPrivate;
 	bIsProtected = Property->isProtected;
+
+	if (Context.PropertyDesc.IsValid())
+	{
+		auto PropertyDesc = Context.PropertyDesc;
+		bIsUProperty = true;
+
+		for (auto Elem : PropertyDesc->Meta)
+		{
+			MetaSpec.Add(Elem.Key.ToString());
+			MetaValues.Add(Elem.Value);
+		}
+
+		bBlueprintReadable = PropertyDesc->bBlueprintReadable;
+		bBlueprintWritable = PropertyDesc->bBlueprintWritable;
+		bVisible = PropertyDesc->bVisible;
+		bEditableOnDefaults = PropertyDesc->bEditableOnDefaults;
+		bEditableOnInstance = PropertyDesc->bEditableOnInstance;
+		bInstancedReference = PropertyDesc->bInstancedReference;
+		bAdvancedDisplay = PropertyDesc->bAdvancedDisplay;
+		bTransient = PropertyDesc->bTransient;
+		bReplicated = PropertyDesc->bReplicated;
+		bConfig = PropertyDesc->bConfig;
+		ReplicationCondition = (int32)PropertyDesc->ReplicationCondition;
+	}
+	else
+	{
+		bIsUProperty = false;
+	}
 }
 
 asCObjectProperty* FAngelscriptPrecompiledProperty::Create(FAngelscriptPrecompiledData& Context) const
@@ -452,6 +533,11 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 		if (Property->isShadowed)
 			continue;
 
+		if (Context.ClassDesc.IsValid())
+			Context.PropertyDesc = Context.ClassDesc->GetProperty(ANSI_TO_TCHAR(Property->name.AddressOf()));
+		else
+			Context.PropertyDesc = nullptr;
+
 		Properties.Emplace_GetRef().InitFrom(Context, Property);
 	}
 
@@ -472,6 +558,11 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 			}
 			else
 			{
+				if (Context.ClassDesc.IsValid())
+					Context.FunctionDesc = Context.ClassDesc->GetMethodByScriptName(ANSI_TO_TCHAR(Function->GetName()));
+				else
+					Context.FunctionDesc = nullptr;
+
 				// Actually add the method data to the method list
 				MethodTable.Add(Methods.Num());
 				Methods.Emplace_GetRef().InitFrom(Context, Module, Function);
@@ -487,9 +578,18 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 		for (int32 i = 0; i < MethodCount; ++i)
 		{
 			auto* Function = Context.Engine->GetScriptFunction(Type->methods[i]);
+
+			if (Context.ClassDesc.IsValid())
+				Context.FunctionDesc = Context.ClassDesc->GetMethodByScriptName(ANSI_TO_TCHAR(Function->GetName()));
+			else
+				Context.FunctionDesc = nullptr;
+
 			Methods[i].InitFrom(Context, Module, Function);
 		}
 	}
+
+	Context.FunctionDesc = nullptr;
+	Context.PropertyDesc = nullptr;
 
 	DerivedFrom = Context.ReferenceTypeInfo(Type->derivedFrom);
 	ShadowType = Context.ReferenceTypeInfo(Type->shadowType);
@@ -518,6 +618,41 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 	{
 		auto* Function = Context.Engine->GetScriptFunction(beh.factories[i]);
 		Factories[i].InitFrom(Context, Module, Function);
+	}
+
+	// Fill preprocessor data
+	if (Context.ClassDesc.IsValid())
+	{
+		auto ClassDesc = Context.ClassDesc;
+		bIsInPreprocessor = true;
+
+		bSuperIsCodeClass = ClassDesc->bSuperIsCodeClass;
+		if (ClassDesc->CodeSuperClass != nullptr)
+			CodeSuperClass = ClassDesc->CodeSuperClass->GetPathName();
+		else
+			CodeSuperClass.Empty();
+
+		bAbstract = ClassDesc->bAbstract;
+		SuperClass = ClassDesc->SuperClass;
+		ConfigName = ClassDesc->ConfigName;
+		StaticClassGlobalVariableName = ClassDesc->StaticClassGlobalVariableName;
+		bPlaceable = ClassDesc->bPlaceable;
+
+		for (auto Elem : ClassDesc->Meta)
+		{
+			MetaSpec.Add(Elem.Key.ToString());
+			MetaValues.Add(Elem.Value);
+		}
+
+		if (ClassDesc->ComposeOntoClass.IsValid())
+		{
+			ComposeOntoClassModule = ClassDesc->ComposeOntoClass->ScriptType->GetModule()->GetName();
+			ComposeOntoClassName = ClassDesc->ComposeOntoClass->ScriptType->GetName();
+		}
+	}
+	else
+	{
+		bIsInPreprocessor = false;
 	}
 }
 
@@ -616,6 +751,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 				Module->AddScriptFunction(Function);
 
 				Function->objectType = Type;
+				Function->objectType->AddRefInternal();
 				Function->vfTableIdx = i;
 
 				Function->AddRefInternal();
@@ -660,6 +796,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 			Function->id = Context.Engine->GetNextScriptFunctionId();
 			Module->AddScriptFunction(Function);
 			Function->objectType = Type;
+			Function->objectType->AddRefInternal();
 
 			Function->AddRefInternal();
 			Type->methods[i] = Function->GetId();
@@ -673,6 +810,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	{
 		auto* Function = Constructors[i].Create(Context, Module);
 		Function->objectType = Type;
+		Function->objectType->AddRefInternal();
 
 		Function->id = Context.Engine->GetNextScriptFunctionId();
 		Module->AddScriptFunction(Function);
@@ -687,6 +825,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	{
 		auto* Function = Factories[i].Create(Context, Module);
 		Function->objectType = Type;
+		Function->objectType->AddRefInternal();
 
 		Function->id = Context.Engine->GetNextScriptFunctionId();
 		Module->AddScriptFunction(Function);
@@ -970,9 +1109,24 @@ void FAngelscriptPrecompiledFunctionImport::AddToModule(FAngelscriptPrecompiledD
 void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Context, asCModule* Module)
 {
 	ModuleName = Module->GetName();
+	CodeHash = Context.ModuleDesc->CodeHash;
+	for (FString& ImportModule : Context.ModuleDesc->ImportedModules)
+		ImportedModules.Add(ImportModule);
 
-	auto ModuleDesc = FAngelscriptManager::Get().GetModule(Module);
-	CodeHash = ModuleDesc->CodeHash;
+	TSharedPtr<FAngelscriptClassDesc> StaticsClass;
+	for (auto ClassDescInModule : Context.ModuleDesc->Classes)
+	{
+		if (ClassDescInModule->bIsStaticsClass)
+		{
+			StaticsClass = ClassDescInModule;
+			break;
+		}
+	}
+
+	if (StaticsClass.IsValid())
+		StaticsClassName = StaticsClass->ClassName;
+	else
+		StaticsClassName.Empty();
 
 	for (int i = 0, Count = Module->scriptFunctions.GetLength(); i < Count; ++i)
 	{
@@ -982,11 +1136,21 @@ void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Contex
 		if (Function->objectType != nullptr)
 			continue;
 
+		if (StaticsClass.IsValid())
+			Context.FunctionDesc = StaticsClass->GetMethodByScriptName(ANSI_TO_TCHAR(Function->GetName()));
+		else
+			Context.FunctionDesc = nullptr;
+
 		Functions.Emplace_GetRef().InitFrom(Context, Module, Function);
 	}
 
+	Context.FunctionDesc = nullptr;
+
 	for (int i = 0, Count = Module->classTypes.GetLength(); i < Count; ++i)
+	{
+		Context.ClassDesc = Context.ModuleDesc->GetClass(Module->classTypes[i]);
 		Classes.Emplace_GetRef().InitFrom(Context, Module, Module->classTypes[i]);
+	}
 
 	for (int i = 0, Count = Module->enumTypes.GetLength(); i < Count; ++i)
 		Enums.Emplace_GetRef().InitFrom(Context, Module, Module->enumTypes[i]);
@@ -997,11 +1161,25 @@ void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Contex
 
 	for (int i = 0, Count = Module->bindInformations.GetLength(); i < Count; ++i)
 		FunctionImports.Emplace_GetRef().InitFrom(Context, Module, Module->bindInformations[i]);
+
+	for (auto DelegateDesc : Context.ModuleDesc->Delegates)
+	{
+		if (DelegateDesc->bIsMulticast)
+			DeclaredEvents.Add(DelegateDesc->DelegateName);
+		else
+			DeclaredDelegates.Add(DelegateDesc->DelegateName);
+	}
+
+	if (Context.ModuleDesc->Code.Num() != 0)
+		ScriptRelativeFilename = Context.ModuleDesc->Code[0].RelativeFilename;
 }
 
 void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
 {
 	asCModule* Module = (asCModule*)InModule;
+
+	FString ScriptFile = FAngelscriptManager::GetScriptRootDirectory() / ScriptRelativeFilename.UnrealString();
+	Context.ScriptSectionIdx = Context.Engine->GetScriptSectionNameIndex(TCHAR_TO_ANSI(*ScriptFile));
 
 	// Create classes for this module
 	TArray<asCObjectType*> ClassTypes;
@@ -1693,6 +1871,7 @@ void FAngelscriptPrecompiledData::InitFromActiveScript()
 	for (int32 i = 0; i < ModuleCount; ++i)
 	{
 		asCModule* Module = (asCModule*)Engine->GetModuleByIndex(i);
+		ModuleDesc = FAngelscriptManager::Get().GetModule(Module);
 
 		FString ModuleName = Module->GetName();
 		Modules.FindOrAdd(ModuleName).InitFrom(*this, Module);
@@ -1781,4 +1960,202 @@ void FAngelscriptPrecompiledData::MapFunctionGuid(asIScriptFunction* Function, c
 void FAngelscriptPrecompiledData::StoreTemplateFactoryGuid(asIScriptFunction* Function, const FGuid& Guid)
 {
 	TemplateFactoryGuids.Add(Guid, ReferenceFunction(Function));
+}
+
+TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModulesToCompile()
+{
+	TArray<TSharedRef<FAngelscriptModuleDesc>> ModuleDescs;
+	TMap<FString, TSharedPtr<FAngelscriptModuleDesc>> ModuleDescByName;
+	FString ScriptRootDir = FAngelscriptManager::GetScriptRootDirectory();
+
+	struct FDelayCompose
+	{
+		TSharedPtr<FAngelscriptClassDesc> ClassDesc;
+		FStringInArchive ModuleName;
+		FStringInArchive ClassName;
+	};
+	TArray<FDelayCompose> ComposeLookupClasses;
+
+	for (auto Elem : Modules)
+	{
+		FAngelscriptPrecompiledModule& Module = Elem.Value;
+
+		ModuleDesc = MakeShared<FAngelscriptModuleDesc>();
+		ModuleDesc->ModuleName = Module.ModuleName.UnrealString();
+		ModuleDesc->CodeHash = Module.CodeHash;
+
+		// * Look up all imported modules that this relies on
+		for (FStringInArchive& ImportStr : Module.ImportedModules)
+			ModuleDesc->ImportedModules.Add(ImportStr.UnrealString());
+
+		// * Add the statics class for this module
+		TSharedPtr<FAngelscriptClassDesc> StaticsClass;
+		if (Module.StaticsClassName.Len() != 0)
+		{
+			StaticsClass = MakeShared<FAngelscriptClassDesc>();
+			StaticsClass->ClassName = Module.StaticsClassName.UnrealString();
+			StaticsClass->SuperClass = TEXT("UObject");
+			StaticsClass->bIsStaticsClass = true;
+			StaticsClass->bSuperIsCodeClass = true;
+			StaticsClass->CodeSuperClass = UObject::StaticClass();
+			StaticsClass->Meta.Add(TEXT("NotBlueprintable"), TEXT("true"));
+			StaticsClass->Meta.Add(TEXT("IsBlueprintBase"), TEXT("false"));
+
+			ModuleDesc->Classes.Add(StaticsClass.ToSharedRef());
+		}
+
+		// * Add static functions that were in the pre-processor
+		for (FAngelscriptPrecompiledFunction& GlobalFunction : Module.Functions)
+		{
+			auto NewFunction = GlobalFunction.MakeDesc();
+			if (NewFunction.IsValid())
+				StaticsClass->Methods.Add(NewFunction.ToSharedRef());
+		}
+
+		// * Add classes that were in the pre-processor
+		for (FAngelscriptPrecompiledClass& Class : Module.Classes)
+		{
+			if (!Class.bIsInPreprocessor)
+				continue;
+
+			ClassDesc = MakeShared<FAngelscriptClassDesc>();
+			ClassDesc->ClassName = Class.ClassName.UnrealString();
+			ClassDesc->SuperClass = Class.SuperClass.UnrealString();
+			ClassDesc->bSuperIsCodeClass = Class.bSuperIsCodeClass;
+
+			if(Class.CodeSuperClass.Len() != 0)
+			{
+				ClassDesc->CodeSuperClass = FindObject<UClass>(nullptr, ANSI_TO_TCHAR(*Class.CodeSuperClass));
+				check(ClassDesc->CodeSuperClass != nullptr);
+			}
+
+			ClassDesc->bAbstract = Class.bAbstract;
+			ClassDesc->ConfigName = Class.ConfigName.UnrealString();
+			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;
+			ClassDesc->StaticClassGlobalVariableName = Class.StaticClassGlobalVariableName.UnrealString();
+			ClassDesc->bPlaceable = Class.bPlaceable;
+
+			if (Class.ComposeOntoClassModule.Len() != 0)
+				ComposeLookupClasses.Add({ ClassDesc, Class.ComposeOntoClassModule, Class.ComposeOntoClassName });
+
+			for (int32 i = 0, MetaCount = Class.MetaSpec.Num(); i < MetaCount; ++i)
+			{
+				ClassDesc->Meta.Add(
+					ANSI_TO_TCHAR(*Class.MetaSpec[i]),
+					Class.MetaValues[i].UnrealString()
+				);
+			}
+
+			// * Add properties into the class
+			for (FAngelscriptPrecompiledProperty& Property : Class.Properties)
+			{
+				if (!Property.bIsUProperty)
+					continue;
+
+				PropertyDesc = MakeShared<FAngelscriptPropertyDesc>();
+				PropertyDesc->PropertyName = Property.Name.UnrealString();
+
+				for (int32 i = 0, MetaCount = Property.MetaSpec.Num(); i < MetaCount; ++i)
+				{
+					PropertyDesc->Meta.Add(
+						ANSI_TO_TCHAR(*Property.MetaSpec[i]),
+						Property.MetaValues[i].UnrealString()
+					);
+				}
+
+				PropertyDesc->bBlueprintReadable = Property.bBlueprintReadable;
+				PropertyDesc->bBlueprintWritable = Property.bBlueprintWritable;
+				PropertyDesc->bVisible = Property.bVisible;
+				PropertyDesc->bEditableOnDefaults = Property.bEditableOnDefaults;
+				PropertyDesc->bEditableOnInstance = Property.bEditableOnInstance;
+				PropertyDesc->bInstancedReference = Property.bInstancedReference;
+				PropertyDesc->bAdvancedDisplay = Property.bAdvancedDisplay;
+				PropertyDesc->bTransient = Property.bTransient;
+				PropertyDesc->bReplicated = Property.bReplicated;
+				PropertyDesc->ReplicationCondition = (ELifetimeCondition)Property.ReplicationCondition;
+				PropertyDesc->bConfig = Property.bConfig;
+
+				ClassDesc->Properties.Add(PropertyDesc.ToSharedRef());
+			}
+
+			// * Add functions into the class
+			for (FAngelscriptPrecompiledFunction& Function : Class.Methods)
+			{
+				auto NewFunction = Function.MakeDesc();
+				if(NewFunction.IsValid())
+					ClassDesc->Methods.Add(NewFunction.ToSharedRef());
+			}
+
+			ModuleDesc->Classes.Add(ClassDesc.ToSharedRef());
+		}
+
+		// * Add delegate descriptors for this module
+		for (FStringInArchive& Event : Module.DeclaredEvents)
+		{
+			auto DelegateDesc = MakeShared<FAngelscriptDelegateDesc>();
+			DelegateDesc->DelegateName = Event.UnrealString();
+			DelegateDesc->bIsMulticast = true;
+			ModuleDesc->Delegates.Add(DelegateDesc);
+		}
+
+		for (FStringInArchive& Delegate : Module.DeclaredDelegates)
+		{
+			auto DelegateDesc = MakeShared<FAngelscriptDelegateDesc>();
+			DelegateDesc->DelegateName = Delegate.UnrealString();
+			DelegateDesc->bIsMulticast = false;
+			ModuleDesc->Delegates.Add(DelegateDesc);
+		}
+
+		ModuleDescs.Add(ModuleDesc.ToSharedRef());
+		ModuleDescByName.Add(ModuleDesc->ModuleName, ModuleDesc);
+	}
+
+	// Do delayed lookups for all composable types
+	for (FDelayCompose& Elem : ComposeLookupClasses)
+	{
+		auto* ComposeToModule = ModuleDescByName.Find(Elem.ModuleName.UnrealString());
+		check(ComposeToModule);
+
+		auto ComposeToClass = (*ComposeToModule)->GetClass(Elem.ClassName.UnrealString());
+		check(ComposeToClass.IsValid());
+
+		Elem.ClassDesc->ComposeOntoClass = ComposeToClass;
+	}
+
+	return ModuleDescs;
+}
+
+TSharedPtr<FAngelscriptFunctionDesc> FAngelscriptPrecompiledFunction::MakeDesc() const
+{
+	if (!bIsUFunction)
+		return nullptr;
+
+	auto FunctionDesc = MakeShared<FAngelscriptFunctionDesc>();
+	FunctionDesc->FunctionName = UnrealFunctionName.UnrealString();
+	FunctionDesc->ScriptFunctionName = FunctionName.UnrealString();
+
+	for (int32 i = 0, MetaCount = MetaSpec.Num(); i < MetaCount; ++i)
+	{
+		FunctionDesc->Meta.Add(
+			ANSI_TO_TCHAR(*MetaSpec[i]),
+			MetaValues[i].UnrealString()
+		);
+	}
+
+	FunctionDesc->bBlueprintCallable = bBlueprintCallable;
+	FunctionDesc->bBlueprintOverride = bBlueprintOverride;
+	FunctionDesc->bBlueprintEvent = bBlueprintEvent;
+	FunctionDesc->bBlueprintPure = bBlueprintPure;
+	FunctionDesc->bNetFunction = bNetFunction;
+	FunctionDesc->bNetMulticast = bNetMulticast;
+	FunctionDesc->bNetClient = bNetClient;
+	FunctionDesc->bNetServer = bNetServer;
+	FunctionDesc->bUnreliable = bUnreliable;
+	FunctionDesc->bBlueprintAuthorityOnly = bBlueprintAuthorityOnly;
+	FunctionDesc->bCanOverrideEvent = bCanOverrideEvent;
+	FunctionDesc->bDevFunction = bDevFunction;
+	FunctionDesc->bIsStatic = bIsStatic;
+	FunctionDesc->bIsConstMethod = bIsConstMethod;
+
+	return FunctionDesc;
 }

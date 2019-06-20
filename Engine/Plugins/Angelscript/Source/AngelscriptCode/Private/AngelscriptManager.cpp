@@ -128,6 +128,7 @@ void FAngelscriptManager::Initialize()
 
 	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
 	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet();
+	bScriptDevelopmentMode = GIsEditor || FParse::Param(FCommandLine::Get(), TEXT("as-development-mode"));
 
 	if (bGeneratePrecompiledData)
 		PrecompiledData = new FAngelscriptPrecompiledData(Engine);
@@ -213,7 +214,8 @@ void FAngelscriptManager::Initialize()
 				UE_LOG(Angelscript, Warning, TEXT("Loaded angelscript precompiled data was for a different build configuration. Discarding all precompiled data."));
 			}
 
-			PrecompiledData->ApplyJITToTemplateTypes();
+			if (PrecompiledData != nullptr)
+				PrecompiledData->ApplyJITToTemplateTypes();
 		}
 	}
 
@@ -258,6 +260,8 @@ void FAngelscriptManager::Initialize()
 
 void FAngelscriptManager::StartHotReloadThread()
 {
+	if (bUsedPrecompiledDataForPreprocessor)
+		return;
 	if (bHotReloadThreadStarted)
 		return;
 	bHotReloadThreadStarted = true;
@@ -450,26 +454,49 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FString>& OutFilenames)
 void FAngelscriptManager::InitialCompile()
 {
 	FString RootDir = GetScriptRootDirectory();
-	FAngelscriptPreprocessor Preprocessor(RootDir);
 
-	/* Add all files from the script root recursively.*/
+	bool bSuccess = true;
+	TArray<TSharedRef<FAngelscriptModuleDesc>> ModulesToCompile;
 	TArray<FString> Filenames;
-	FindAllScriptFilenames(Filenames);
 
-	RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
-	for (FString& Filename : Filenames)
+	if (PrecompiledData != nullptr && bUsePrecompiledData && !bScriptDevelopmentMode)
 	{
-		FString RelativePath = Filename;
-		FPaths::MakePathRelativeTo(RelativePath, *RootDir);
-		Preprocessor.AddFile(RelativePath);
+		FAngelscriptScopeTimer Timer(TEXT("instantiating precompiled descriptors"));
 
-		UpdateHotReloadState(Filename, RelativePath, ECompileType::Initial);
+		// Use precompiled data instead of the preprocessor
+		bUsedPrecompiledDataForPreprocessor = true;
+		ModulesToCompile = PrecompiledData->GetModulesToCompile();
+		
+#if AS_CAN_HOTRELOAD
+		UE_LOG(Angelscript, Warning, TEXT("Using fully precompiled scripts. Hot reloading is disabled for this run."));
+		UE_LOG(Angelscript, Warning, TEXT("Delete PrecompiledScript.Cache or run with -as-development-mode flag to enable hot reload."));
+#endif
+	}
+	else
+	{
+		// Use preprocessor to read script files from disk
+		FAngelscriptPreprocessor Preprocessor(RootDir);
+
+		/* Add all files from the script root recursively.*/
+		FindAllScriptFilenames(Filenames);
+
+		RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
+		for (FString& Filename : Filenames)
+		{
+			FString RelativePath = Filename;
+			FPaths::MakePathRelativeTo(RelativePath, *RootDir);
+			Preprocessor.AddFile(RelativePath);
+
+			UpdateHotReloadState(Filename, RelativePath, ECompileType::Initial);
+		}
+
+		bSuccess = Preprocessor.Preprocess();
+		ModulesToCompile = Preprocessor.GetModulesToCompile();
 	}
 
-	bool bSuccess = Preprocessor.Preprocess();
 	if (bSuccess)
 	{
-		ECompileResult Result = CompileModules(ECompileType::Initial, Preprocessor.GetModulesToCompile());
+		ECompileResult Result = CompileModules(ECompileType::Initial, ModulesToCompile);
 		if (Result == ECompileResult::Error)
 		{
 			bSuccess = false;
@@ -652,6 +679,10 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 	// Still waiting for hot reload results to come back,
 	// so don't do anything for now.
 	if (bWaitingForHotReloadResults)
+		return;
+
+	// If we used precompiled data we can't hot reload at all
+	if (bUsedPrecompiledDataForPreprocessor)
 		return;
 
 	// Check if anything is queued for hot reload
@@ -1193,6 +1224,13 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 				Module->bCompileError = false;
 				Module->ScriptModule = ScriptModule;
 				Module->bLoadedPrecompiledCode = true;
+
+#if AS_CAN_HOTRELOAD
+				// Make sure we still note down code dependencies
+				for (auto& Section : Module->Code)
+					Module->DependencyRelativeFilenames.Add(Section.RelativeFilename);
+#endif
+
 				return;
 			}
 			else
@@ -1586,7 +1624,10 @@ void FAngelscriptManager::ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> 
 	Diagnostic.bIsError = bIsError;
 	Diagnostic.bIsInfo = false;
 
-	ScriptCompileError(Module->Code[0].AbsoluteFilename, Diagnostic);
+	if (Module->Code.Num() != 0)
+		ScriptCompileError(Module->Code[0].AbsoluteFilename, Diagnostic);
+	else
+		ScriptCompileError(Module->ModuleName, Diagnostic);
 }
 
 UObject* FAngelscriptManager::GetCDOForCurrentModule(asIScriptModule* Module)
