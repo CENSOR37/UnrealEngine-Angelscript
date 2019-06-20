@@ -198,6 +198,7 @@ struct FAngelscriptPrecompiledProperty
 	bool bTransient;
 	bool bReplicated;
 	int32 ReplicationCondition;
+	bool bRepNotify;
 	bool bConfig;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledProperty& Data)
@@ -222,7 +223,11 @@ struct FAngelscriptPrecompiledProperty
 			Ar << Data.bAdvancedDisplay;
 			Ar << Data.bTransient;
 			Ar << Data.bReplicated;
-			Ar << Data.ReplicationCondition;
+			if (Data.bReplicated)
+			{
+				Ar << Data.ReplicationCondition;
+				Ar << Data.bRepNotify;
+			}
 			Ar << Data.bConfig;
 		}
 		return Ar;
