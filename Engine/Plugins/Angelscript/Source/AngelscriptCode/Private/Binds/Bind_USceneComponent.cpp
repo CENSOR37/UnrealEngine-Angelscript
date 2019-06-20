@@ -1,5 +1,7 @@
 #include "Components/SceneComponent.h"
 
+#include "UObject/UObjectThreadContext.h"
+
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
