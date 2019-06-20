@@ -849,10 +849,6 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<K,V>";
 
 	auto TMapIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapIterator<class K, class V>", ItFlags);
-	TMapIterator_.Destructor("void f()", [](FMapIterator& Iterator)
-	{
-	});
-
 	TMapIterator_.Constructor("void f(int&in Type, const TMapIterator<K,V>& Other)",
 	[](FMapIterator& Iterator, asITypeInfo* TemplateType, const FMapIterator& Other)
 	{

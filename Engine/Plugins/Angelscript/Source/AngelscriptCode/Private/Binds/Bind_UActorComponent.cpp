@@ -33,6 +33,12 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 		}
 	}
 
+	if (ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		FAngelscriptManager::Throw("Cannot create component: component class is abstract.");
+		return nullptr;
+	}
+
 	UActorComponent* Component = NewObject<UActorComponent>(InActor, ComponentClass, WithName);
 
 	if (!ensure(Component))
@@ -81,13 +87,7 @@ FORCEINLINE static UActorComponent* ASGetComponent(AActor* OnActor, UClass* Comp
 	// If a name is passed in, always find a component with that name only, or create it
 	if (WithName == NAME_None)
 	{
-		for (UActorComponent* Comp : OnActor->GetComponents())
-		{
-			if (Comp->IsA(ComponentClass))
-			{
-				return Comp;
-			}
-		}
+		return OnActor->FindComponentByClass(ComponentClass);
 	}
 	else
 	{
@@ -222,11 +222,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 					UClass* ComponentClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 					if (WithName == NAME_None)
 					{
-						for (UActorComponent* Comp : OnActor->GetComponents())
-						{
-							if (Comp->IsA(ComponentClass))
-								return Comp;
-						}
+						return OnActor->FindComponentByClass(ComponentClass);
 					}
 					else
 					{
@@ -280,11 +276,9 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 					UClass* ComponentClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 					if (WithName == NAME_None)
 					{
-						for (UActorComponent* Comp : OnActor->GetComponents())
-						{
-							if (Comp->IsA(ComponentClass))
-								return Comp;
-						}
+						auto* Component = OnActor->FindComponentByClass(ComponentClass);
+						if (Component != nullptr)
+							return Component;
 					}
 					else
 					{

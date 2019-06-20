@@ -1,5 +1,7 @@
+#pragma once
 #include "AngelscriptBinds.h"
 #include "AngelscriptType.h"
+#include "Bind_TArray_Structs.h"
 
 struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 {
@@ -32,17 +34,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override;
 	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override;
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override;
-};
-
-struct ANGELSCRIPTCODE_API FArrayIterator
-{
-	FScriptArray* Array;
-	int32 Stride;
-	int32 Index;
-	bool bCanProceed;
-
-	FArrayIterator() {}
-	FArrayIterator& operator=(const FArrayIterator& Other) = default;
 };
 
 struct ANGELSCRIPTCODE_API FArrayOperations

@@ -161,6 +161,8 @@ struct asCExprContext
 	bool property_ref;     // If the property accessor is called on a reference
 	bool isVoidExpression; // Set to true if the expression is an explicit 'void', e.g. used to ignore out parameters in func calls
 	bool isCleanArg;       // Set to true if the expression has only been initialized with default constructor
+	int  shadowed_property_get;
+	int  shadowed_property_set;
 	asCExprContext *property_arg;
 	asCArray<asSDeferredParam> deferredParams;
 	asCScriptNode  *exprNode;

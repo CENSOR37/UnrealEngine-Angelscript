@@ -267,10 +267,34 @@ bool FAngelscriptBinds::HasMethod(const FString& MethodName)
 
 bool FAngelscriptBinds::HasGetter(const FString& PropertyName)
 {
-	return HasMethod(TEXT("Get") + PropertyName);
+	TArray<ANSICHAR, TInlineAllocator<64>> FuncName;
+	FuncName.SetNumUninitialized(PropertyName.Len() + 4);
+	FuncName[0] = 'G';
+	FuncName[1] = 'e';
+	FuncName[2] = 't';
+	for (int32 i = 0, Count = PropertyName.Len(); i < Count; ++i)
+		FuncName[i + 3] = (ANSICHAR)PropertyName[i];
+	FuncName[FuncName.Num() - 1] = '\0';
+
+	auto* Type = GetTypeInfo();
+	if (!ensure(Type != nullptr))
+		return false;
+	return Type->GetMethodByName(&FuncName[0]) != nullptr;
 }
 
 bool FAngelscriptBinds::HasSetter(const FString& PropertyName)
 {
-	return HasMethod(TEXT("Set") + PropertyName);
+	TArray<ANSICHAR, TInlineAllocator<64>> FuncName;
+	FuncName.SetNumUninitialized(PropertyName.Len() + 4);
+	FuncName[0] = 'S';
+	FuncName[1] = 'e';
+	FuncName[2] = 't';
+	for (int32 i = 0, Count = PropertyName.Len(); i < Count; ++i)
+		FuncName[i + 3] = (ANSICHAR)PropertyName[i];
+	FuncName[FuncName.Num() - 1] = '\0';
+
+	auto* Type = GetTypeInfo();
+	if (!ensure(Type != nullptr))
+		return false;
+	return Type->GetMethodByName(&FuncName[0]) != nullptr;
 }

@@ -4,6 +4,7 @@
 #include "AngelscriptType.h"
 
 #include "Helper_PropertyBind.h"
+#include "AngelscriptDocs.h"
 
 #include "UObject/UObjectIterator.h"
 #include "UObject/UObjectGlobals.h"
@@ -12,6 +13,8 @@
 
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
+
+static const FName NAME_Struct_Tooltip("ToolTip");
 
 struct FUStructType : FAngelscriptType
 {
@@ -788,6 +791,12 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 		auto* ScriptType = Binds.GetTypeInfo();
 		auto ScriptFlags = ScriptType->GetFlags();
 
+#if WITH_EDITOR
+		const FString& Tooltip = Struct->GetMetaData(NAME_Struct_Tooltip);
+		if (Tooltip.Len() != 0)
+			FAngelscriptDocs::AddUnrealDocumentationForType(ScriptType->GetTypeId(), Tooltip);
+#endif
+
 		FAngelscriptStructBind DBBind;
 		DBBind.TypeName = TypeName;
 		DBBind.UnrealPath = Struct->GetPathName();
@@ -826,6 +835,12 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 			if (!Params.bCanWrite && !Usage.bIsHandle)
 				Usage.bIsConst = true;
+
+#if WITH_EDITOR
+			const FString& PropertyTooltip = Property->GetMetaData(NAME_Struct_Tooltip);
+			if (PropertyTooltip.Len() != 0)
+				FAngelscriptDocs::AddUnrealDocumentationForProperty(ScriptType->GetTypeId(), Property->GetOffset_ForUFunction(), PropertyTooltip);
+#endif
 
 			FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
 			Binds.Property(Declaration, Property->GetOffset_ForUFunction());

@@ -12,6 +12,10 @@ struct FAngelscriptPropertyBind
 	FString UnrealPath;
 	bool bCanWrite = false;
 	bool bCanRead = false;
+	bool bGeneratedGetter = false;
+	bool bGeneratedSetter = false;
+	bool bGeneratedHandle = false;
+	FString GeneratedName;
 	int32 Offset = 0;
 
 	inline friend FArchive& operator<<(FArchive& Archive, FAngelscriptPropertyBind& Data)
@@ -20,6 +24,10 @@ struct FAngelscriptPropertyBind
 		Archive << Data.UnrealPath;
 		Archive << Data.bCanWrite;
 		Archive << Data.bCanRead;
+		Archive << Data.bGeneratedGetter;
+		Archive << Data.bGeneratedSetter;
+		Archive << Data.GeneratedName;
+		Archive << Data.bGeneratedHandle;
 		Archive << Data.Offset;
 		return Archive;
 	}

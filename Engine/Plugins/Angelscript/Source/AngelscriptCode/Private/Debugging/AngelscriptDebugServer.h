@@ -328,8 +328,10 @@ public:
 
 		for (auto* Client : Clients)
 		{
-			int32 BytesSent;
-			Client->Send(Buffer.GetData(), Buffer.Num(), BytesSent);
+			FQueuedMessage& Msg = QueuedSends.FindOrAdd(Client).Emplace_GetRef();
+			Msg.Buffer = Buffer;
+
+			TrySendingMessages(Client);
 		}
 	}
 
@@ -340,8 +342,10 @@ public:
 		FMemoryWriter BodyWriter(Body);
 		BodyWriter << Message;
 
-		TArray<uint8> Buffer;
+		FQueuedMessage& Msg = QueuedSends.FindOrAdd(Client).Emplace_GetRef();
+		TArray<uint8>& Buffer = Msg.Buffer;
 		FMemoryWriter Writer(Buffer);
+
 		// prepend a header
 		int32 MessageLength = Body.Num();
 		uint8 MessageTypeByte = (uint8)MessageType;
@@ -349,8 +353,7 @@ public:
 		Writer << MessageTypeByte;
 		Buffer.Append(Body);
 
-		int32 BytesSent;
-		Client->Send(Buffer.GetData(), Buffer.Num(), BytesSent);
+		TrySendingMessages(Client);
 	}
 
 	void SendDebugDatabase(FSocket* Client);
@@ -362,6 +365,16 @@ public:
 	};
 
 	FString CanonizeFilename(const FString& Filename);
+
+	struct FQueuedMessage
+	{
+		TArray<uint8> Buffer;
+		double FirstTry = -1.0;
+	};
+
+	TMap<FSocket*, TArray<FQueuedMessage>> QueuedSends;
+
+	void TrySendingMessages(FSocket* Client);
 
 	int32 BreakpointCount = 0;
 	TMap<FString, TSharedPtr<FFileBreakpoints>> Breakpoints;

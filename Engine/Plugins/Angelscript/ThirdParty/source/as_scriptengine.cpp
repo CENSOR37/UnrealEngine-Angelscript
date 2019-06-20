@@ -839,9 +839,14 @@ asCScriptEngine::~asCScriptEngine()
 	}
 
 	// Free the script section names
-	for( asUINT n = 0; n < scriptSectionNames.GetLength(); n++ )
+	/*for( asUINT n = 0; n < scriptSectionNames.GetLength(); n++ )
 		asDELETE(scriptSectionNames[n],asCString);
-	scriptSectionNames.SetLength(0);
+	scriptSectionNames.SetLength(0);*/
+
+	scriptSectionIndexMap.IterateAll([](ScriptSectionName* SectionName)
+	{
+		asDELETE(SectionName, ScriptSectionName);
+	});
 
 	// Clean the user data
 	for( asUINT n = 0; n < userData.GetLength(); n += 2 )
@@ -3165,7 +3170,7 @@ void asCScriptEngine::PrepareEngine()
 				}
 			}
 			// Verify that non-pod value types have the constructor and destructor registered
-			if( (type->flags & asOBJ_VALUE) &&
+			/*if( (type->flags & asOBJ_VALUE) &&
 				!(type->flags & asOBJ_POD) )
 			{
 				if( type->beh.constructors.GetLength() == 0 ||
@@ -3174,7 +3179,7 @@ void asCScriptEngine::PrepareEngine()
 					infoMsg = TXT_NON_POD_REQUIRE_CONSTR_DESTR_BEHAVIOUR;
 					missingBehaviour = true;
 				}
-			}
+			}*/
 
 			if( missingBehaviour )
 			{
@@ -3613,6 +3618,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	ot->beh.getWeakRefFlag = templateType->beh.getWeakRefFlag;
 	if( scriptFunctions[ot->beh.getWeakRefFlag] ) scriptFunctions[ot->beh.getWeakRefFlag]->AddRefInternal();
 
+	if (ot->beh.destruct != 0)
 	{
 		int funcId = ot->beh.destruct;
 		asCScriptFunction *func = scriptFunctions[funcId];
@@ -6100,21 +6106,21 @@ int asCScriptEngine::GetScriptSectionNameIndex(const char *name)
 	//       the same script section names will be reused instead of there always being new
 	//       names. Is this assumption valid? Do we need to add reference counting?
 
-	// Store the script section names for future reference
-	for( asUINT n = 0; n < scriptSectionNames.GetLength(); n++ )
+	ScriptSectionName* ExistingName = scriptSectionIndexMap.FindFirst(name);
+	if (ExistingName != nullptr)
 	{
-		if( scriptSectionNames[n]->Compare(name) == 0 )
-		{
-			return n;
-		}
+		return ExistingName->index;
 	}
 
-	asCString *str = asNEW(asCString)(name);
-	if( str )
-		scriptSectionNames.PushLast(str);
-	int r = int(scriptSectionNames.GetLength()-1);
+	// Store the script section names for future reference
+	ScriptSectionName* SectionName = asNEW(ScriptSectionName)();
+	SectionName->name = name;
+	SectionName->index = scriptSectionNames.GetLength();
 
-	return r;
+	scriptSectionNames.PushLast(&SectionName->name);
+	scriptSectionIndexMap.Add(SectionName);
+
+	return SectionName->index;
 }
 
 // interface

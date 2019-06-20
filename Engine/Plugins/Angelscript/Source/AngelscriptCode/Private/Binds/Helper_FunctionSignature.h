@@ -186,20 +186,34 @@ struct FAngelscriptFunctionSignature
 			}
 
 			// If our class is marked as a 'script mixin', and our argument matches, bind it as a member
-			const FString& MixinClass = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
-			if (MixinClass.Len() != 0 && ArgumentTypes.Num() > 0 && ArgumentTypes[0].Type->GetAngelscriptTypeName() == MixinClass)
+			bool bFoundMixin = false;
+			const FString& MixinClasses = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
+			if (MixinClasses.Len() != 0 && ArgumentTypes.Num() > 0)
 			{
-				if (ArgumentTypes[0].bIsConst)
-					bForceConst = true;
+				TArray<FString> MixinList;
+				MixinClasses.ParseIntoArray(MixinList, TEXT(" "));
 
-				ArgumentTypes.RemoveAt(0);
-				ArgumentNames.RemoveAt(0);
-				ArgumentDefaults.RemoveAt(0);
-				ClassName = MixinClass;
+				FString FirstParamType = ArgumentTypes[0].Type->GetAngelscriptTypeName();
+				for (const FString& Mixin : MixinList)
+				{
+					if (FirstParamType == Mixin)
+					{
+						if (ArgumentTypes[0].bIsConst)
+							bForceConst = true;
 
-				bStaticInScript = false;
+						ArgumentTypes.RemoveAt(0);
+						ArgumentNames.RemoveAt(0);
+						ArgumentDefaults.RemoveAt(0);
+						ClassName = Mixin;
+
+						bStaticInScript = false;
+						bFoundMixin = true;
+						break;
+					}
+				}
 			}
-			else
+
+			if (!bFoundMixin)
 			{
 				ClassName = Namespace;
 				bStaticInScript = true;

@@ -328,13 +328,13 @@ public:
 	{
 		for (auto Elem : InnerMap)
 		{
-			if (Elem->second.Single != nullptr)
+			if (Elem.second.Single != nullptr)
 			{
-				callback(Elem->second.Single);
+				callback(Elem.second.Single);
 			}
-			else for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
+			else for (asUINT i = 0, Num = Elem.second.List.GetLength(); i < Num; ++i)
 			{
-				callback(Elem->second.List[i]);
+				callback(Elem.second.List[i]);
 			}
 		}
 	}

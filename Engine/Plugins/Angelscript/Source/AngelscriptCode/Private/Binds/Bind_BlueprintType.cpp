@@ -15,10 +15,18 @@
 #include "Helper_ToString.h"
 #include "Helper_PropertyBind.h"
 
+#include "AngelscriptDocs.h"
+
 #if WITH_EDITOR
 #include "HAL/FileManager.h"
 #include "SourceCodeNavigation.h"
 #endif
+
+static const FName NAME_BlueprintType("BlueprintType");
+static const FName NAME_NotBlueprintType("NotBlueprintType");
+static const FName NAME_NotInAngelscript("NotInAngelscript");
+static const FName NAME_ScriptCallable("ScriptCallable");
+static const FName NAME_Func_Tooltip("ToolTip");
 
 /**
  * Type operations for an UObject type.
@@ -487,6 +495,12 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 	auto* TypeInfo = Class_.GetTypeInfo();
 	if (TypeInfo)
 		TypeInfo->SetUserData(Class);
+
+#if WITH_EDITOR
+	const FString& Tooltip = Class->GetMetaData(NAME_Func_Tooltip);
+	if (Tooltip.Len() != 0)
+		FAngelscriptDocs::AddUnrealDocumentationForType(TypeInfo->GetTypeId(), Tooltip);
+#endif
 }
 
 static void BindUClassLookup()
@@ -559,11 +573,6 @@ FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrd
 	BindUClassLookup();
 });
 
-static const FName NAME_BlueprintType("BlueprintType");
-static const FName NAME_NotBlueprintType("NotBlueprintType");
-static const FName NAME_NotInAngelscript("NotInAngelscript");
-static const FName NAME_ScriptCallable("ScriptCallable");
-
 FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 100, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("blueprinttype bindings"));
@@ -625,7 +634,56 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 			if (Property == nullptr)
 				continue;
 
-			if (DBProp.Declaration.Len() != 0)
+			if (DBProp.bGeneratedSetter || DBProp.bGeneratedGetter)
+			{
+				const FString& PropertyName = DBProp.GeneratedName;
+				const FString& PropertyType = DBProp.Declaration;
+
+				if (DBProp.bGeneratedGetter)
+				{
+					FString Decl = FString::Printf(TEXT("%s Get%s() const"), *PropertyType, *PropertyName);
+
+					if (DBProp.bGeneratedHandle)
+					{
+						Binds.Method(Decl, [](UObject* Object) -> void*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object) -> void*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							return Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+				}
+
+				if (DBProp.bGeneratedSetter)
+				{
+					FString Decl = FString::Printf(TEXT("void Set%s(%s Value) const"), *PropertyName, *PropertyType);
+
+					if (DBProp.bGeneratedHandle)
+					{
+						Binds.Method(Decl, [](UObject* Object, void* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
+						}, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object, void* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
+						}, (void*)Property);
+					}
+				}
+			}
+			else if (DBProp.Declaration.Len() != 0)
 			{
 				Binds.Property(DBProp.Declaration, Property->GetOffset_ForUFunction());
 			}
@@ -681,10 +739,6 @@ bool IsEditorOnlyClass(UClass* Class)
 }
 #endif
 
-static const FName NAME_BlueprintType("BlueprintType");
-static const FName NAME_NotBlueprintType("NotBlueprintType");
-static const FName NAME_NotInAngelscript("NotInAngelscript");
-static const FName NAME_ScriptCallable("ScriptCallable");
 bool ShouldBindEngineType(UClass* Class)
 {
 	if (Class == nullptr)
@@ -761,6 +815,7 @@ FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrd
 /**
  * Binds everything that was declared as a blueprint accessible UPROPERTY()
  */
+static const FName NAME_Property_ScriptName("ScriptName");
 void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, TArray<FAngelscriptPropertyBind>& DBProperties)
 {
 	UClass* Class = Type->GetClass(FAngelscriptTypeUsage::DefaultUsage);
@@ -788,6 +843,24 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		if (!Usage.IsValid())
 			continue;
 
+		// Don't bind properties that have a Get or Set accessor bound already
+		FString PropertyName = Property->GetName();
+
+#if WITH_EDITOR
+		const FString& ScriptName = Property->GetMetaData(NAME_Property_ScriptName);
+		if (ScriptName.Len() != 0)
+			PropertyName = ScriptName;
+
+		const FString& Tooltip = Property->GetMetaData(NAME_Func_Tooltip);
+		if (Tooltip.Len() != 0)
+			FAngelscriptDocs::AddUnrealDocumentationForProperty(Binds.GetTypeInfo()->GetTypeId(), Property->GetOffset_ForUFunction(), Tooltip);
+#endif
+
+		FString PropertyType = Usage.GetAngelscriptDeclaration();
+
+		bool bHasGetter = Binds.HasGetter(PropertyName);
+		bool bHasSetter = Binds.HasSetter(PropertyName);
+
 		if (Usage.Type->BindProperty(Usage, Params, Property))
 		{
 			// Need to replicate the BindProperty in the database
@@ -804,16 +877,88 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		if (!Params.bCanWrite && !Usage.bIsHandle)
 			Usage.bIsConst = true;
 
-		FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
-		Binds.Property(Declaration, Property->GetOffset_ForUFunction());
-
-		// Simple declarations can be stored in the database by declaration
 		FAngelscriptPropertyBind DBProp;
 		DBProp.UnrealPath = Property->GetName();
-		DBProp.Declaration = Declaration;
 
-		if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
-			DBProperties.Add(DBProp);
+		if (bHasSetter || bHasGetter)
+		{
+			DBProp.bGeneratedGetter = !bHasGetter && Params.bCanRead;
+			DBProp.bGeneratedSetter = !bHasSetter && Params.bCanWrite;
+
+			FString AccessorType;
+			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
+			{
+				AccessorType = PropertyType;
+				if (!Usage.bIsHandle)
+					AccessorType = FString::Printf(TEXT("const %s&"), *AccessorType);
+				DBProp.bGeneratedHandle = Usage.bIsHandle;
+			}
+
+			// Bind a generated getter if the property should be readable but
+			// we only have a setter declared.
+			if (DBProp.bGeneratedGetter)
+			{
+				FString Decl = FString::Printf(TEXT("%s Get%s() const"), *AccessorType, *PropertyName);
+
+				if (DBProp.bGeneratedHandle)
+				{
+					Binds.Method(Decl, [](UObject* Object) -> void*
+					{
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
+					}, (void*)Property);
+				}
+				else
+				{
+					Binds.Method(Decl, [](UObject* Object) -> void*
+					{
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						return Prop->ContainerPtrToValuePtr<void>(Object);
+					}, (void*)Property);
+				}
+			}
+
+			// Bind a generated setter if the property should be writable
+			// but we only have a getter declared.
+			if (DBProp.bGeneratedSetter)
+			{
+				FString Decl = FString::Printf(TEXT("void Set%s(%s Value) const"), *PropertyName, *AccessorType);
+				if (DBProp.bGeneratedHandle)
+				{
+					Binds.Method(Decl, [](UObject* Object, void* NewValue)
+					{
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
+					}, (void*)Property);
+				}
+				else
+				{
+					Binds.Method(Decl, [](UObject* Object, void* NewValue)
+					{
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
+					}, (void*)Property);
+				}
+			}
+
+			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
+			{
+				DBProp.Declaration = AccessorType;
+				DBProp.GeneratedName = PropertyName;
+				DBProperties.Add(DBProp);
+			}
+		}
+		else
+		{
+			FString Declaration = FString::Printf(TEXT("%s %s"), *PropertyType, *PropertyName);
+			Binds.Property(Declaration, Property->GetOffset_ForUFunction());
+
+			// Simple declarations can be stored in the database by declaration
+			DBProp.Declaration = Declaration;
+
+			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
+				DBProperties.Add(DBProp);
+		}
 	}
 }
 

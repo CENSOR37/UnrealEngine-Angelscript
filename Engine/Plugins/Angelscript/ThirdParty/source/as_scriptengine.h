@@ -432,6 +432,18 @@ public:
 	// Stores the names of the script sections for debugging purposes
 	asCArray<asCString *> scriptSectionNames;
 
+	struct ScriptSectionName
+	{
+		int index;
+		asCString name;
+		const char* GetName()
+		{
+			return name.AddressOf();
+		}
+	};
+
+	asCMapByName<ScriptSectionName*> scriptSectionIndexMap;
+
 	// Type identifiers
 	mutable int                             typeIdSeqNbr;
 	mutable asCMap<int, asCTypeInfo*>       mapTypeIdToTypeInfo;

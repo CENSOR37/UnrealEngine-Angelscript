@@ -2836,13 +2836,80 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 		}
 		else
 		{
-			// Warn if this variable hides another variable in a higher scope
-			//if( variables->parent && variables->parent->GetVariable(name.AddressOf()) )
-			//{
-			//	asCString str;
-			//	str.Format(TXT_s_HIDES_VAR_IN_OUTER_SCOPE, name.AddressOf());
-			//	Warning(str, node);
-			//}
+			// skip variables that start with _, they are internal and are assumed to not care about shadowing
+			if (name.GetLength() >= 1 && name[0] != '_')
+			{
+				// Warn if this variable hides another variable in a higher scope
+				if (variables->parent && variables->parent->GetVariable(name.AddressOf()))
+				{
+					asCString str;
+					str.Format(TXT_s_HIDES_VAR_IN_OUTER_SCOPE, name.AddressOf());
+					Warning(str, node);
+				}
+
+				// Warn if the variable shadows a getter or setter in the class
+				if (auto* objType = outFunc->objectType)
+				{
+					asCString getName = AS_GET_PREFIX + name;
+					asCString setName = AS_SET_PREFIX + name;
+
+					bool foundGetter = false;
+					bool foundSetter = false;
+
+					objType->methodTable.FindAllUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
+					{
+						bool isValidGetter = true;
+						for (int i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+						{
+							if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
+							{
+								isValidGetter = false;
+								break;
+							}
+						}
+
+						if (isValidGetter)
+						{
+							foundGetter = true;
+							return true;
+						}
+						return false;
+					});
+
+					objType->methodTable.FindAllUntil(setName.AddressOf(), [&](asCScriptFunction* setterFunc)
+					{
+						bool isValidSetter = true;
+						for (int i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+						{
+							if (i >= setterFunc->defaultArgs.GetLength() || setterFunc->defaultArgs[i] == nullptr)
+							{
+								isValidSetter = false;
+								break;
+							}
+						}
+
+						if (isValidSetter)
+						{
+							foundSetter = true;
+							return true;
+						}
+						return false;
+					});
+
+					if (foundGetter)
+					{
+						asCString str;
+						str.Format("Variable '%s' shadows get accessor '%s' from the class scope", name.AddressOf(), getName.AddressOf());
+						Warning(str, node);
+					}
+					else if (foundSetter)
+					{
+						asCString str;
+						str.Format("Variable '%s' shadows set accessor '%s' from the class scope", name.AddressOf(), setName.AddressOf());
+						Warning(str, node);
+					}
+				}
+			}
 		}
 
 		// Add marker that the variable has been declared
@@ -8388,6 +8455,17 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 		lctx->type.isExplicitHandle = true;
 	}
 
+	if (!lctx->property_set && lctx->shadowed_property_set)
+	{
+		asCString Msg = "Assigned property also has a ";
+		Msg += engine->GetScriptFunction(lctx->shadowed_property_set)->GetName();
+		Msg += " accessor declared. Write is ambiguous. (NB: Direct property access has priority over accessors)";
+
+		Warning(Msg, lexpr);
+		ctx->shadowed_property_get = 0;
+		ctx->shadowed_property_set = 0;
+	}
+
 	// If the left hand expression is a property accessor, then that should be used
 	// to do the assignment instead of the ordinary operator. The exception is when
 	// the property accessor is for a handle property, and the operation is a value
@@ -8408,7 +8486,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			// set_opIndex has 2 arguments, where as normal setters have only 1
 			asCArray<asCDataType>& parameterTypes =
 				builder->GetFunctionDescription(lctx->property_set)->parameterTypes;
-			if( !parameterTypes[parameterTypes.GetLength() - 1].IsObjectHandle() )
+			if( !parameterTypes[lctx->property_arg ? 1 : 0].IsObjectHandle() )
 			{
 				// Process the property to free the memory
 				ProcessPropertySetAccessor(lctx, rctx, opNode);
@@ -9286,8 +9364,14 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			if( v->onHeap || v->type.IsObjectHandle() ) ctx->type.dataType.MakeReference(true);
 
 			// Implicitly dereference handle parameters sent by reference
-			if( v->type.IsReference() && (!v->type.IsObject() || v->type.IsObjectHandle()) )
+			if (v->type.IsReference() && (!v->type.IsObject() || v->type.IsObjectHandle()))
+			{
 				ctx->bc.Instr(asBC_RDSPtr);
+
+				// It is now no longer directly a stack variable, since we did something to it,
+				// too bad.
+				ctx->type.Set(ctx->type.dataType);
+			}
 
 			// Mark the object as safe for access unless it is a handle, as the
 			// life time of the object is guaranteed throughout the scope.
@@ -9438,7 +9522,6 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			}
 		}
 
-
 		if( !found )
 		{
 			// See if there are any matching property accessors
@@ -9448,13 +9531,14 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			else
 				access.type.Set(asCDataType::CreateType(outFunc->objectType, outFunc->IsReadOnly()));
 			access.type.dataType.MakeReference(true);
+
 			int r = 0;
-			if( errNode->next && errNode->next->tokenType == ttOpenBracket )
+			/*if( errNode->next && errNode->next->tokenType == ttOpenBracket )
 			{
 				// This is an index access, check if there is a property accessor that takes an index arg
 				asCExprContext dummyArg(engine);
 				r = FindPropertyAccessor(name, &access, &dummyArg, errNode, 0, true);
-			}
+			}*/
 			if( r == 0 )
 			{
 				// Normal property access
@@ -9463,7 +9547,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			if( r < 0 ) return -1;
 			if( access.property_get || access.property_set )
 			{
-				if( !objType )
+				if (!objType)
 				{
 					// Prepare the bytecode for the member access
 					// This is only done when accessing through the implicit this pointer
@@ -9472,6 +9556,25 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				MergeExprBytecodeAndType(ctx, &access);
 
 				found = true;
+			}
+		}
+		else
+		{
+			// Check if the property access is shadowing any accessors
+			asCObjectType* accessorObj = objType;
+			if (objType == nullptr)
+				accessorObj = outFunc->objectType;
+
+			if (accessorObj != nullptr)
+			{
+				asCString getName = AS_GET_PREFIX + name;
+				asCString setName = AS_SET_PREFIX + name;
+
+				auto* getFunc = accessorObj->methodTable.FindFirst(getName.AddressOf());
+				auto* setFunc = accessorObj->methodTable.FindFirst(setName.AddressOf());
+
+				ctx->shadowed_property_get = getFunc && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
+				ctx->shadowed_property_set = setFunc && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
 			}
 		}
 	}
@@ -9492,12 +9595,12 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			// See if there are any matching global property accessors
 			asCExprContext access(engine);
 			int r = 0;
-			if( errNode->next && errNode->next->tokenType == ttOpenBracket )
+			/*if( errNode->next && errNode->next->tokenType == ttOpenBracket )
 			{
 				// This is an index access, check if there is a property accessor that takes an index arg
 				asCExprContext dummyArg(engine);
 				r = FindPropertyAccessor(name, &access, &dummyArg, errNode, ns);
-			}
+			}*/
 			if( r == 0 )
 			{
 				// Normal property access
@@ -11748,35 +11851,81 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 			asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
 			ot->methodTable.FindAll(getName.AddressOf(), [&](asCScriptFunction* f)
 			{
-				// TODO: The type of the parameter should match the argument (unless the arg is a dummy)
-				if ((int)f->parameterTypes.GetLength() == (arg ? 1 : 0))
-				{
-					if (getId == 0)
-						getId = f->id;
-					else
-					{
-						if (multipleGetFuncs.GetLength() == 0)
-							multipleGetFuncs.PushLast(getId);
+				int paramCount = f->parameterTypes.GetLength();
+				if (arg && paramCount == 0)
+					return;
 
-						multipleGetFuncs.PushLast(f->id);
-					}
+				if (f->funcType == asFUNC_VIRTUAL)
+					f = ot->virtualFunctionTable[f->vfTableIdx];
+
+				if (arg)
+				{
+					if (f->defaultArgs.GetLength() > 0 && f->defaultArgs[0] != nullptr) 
+						return;
+				}
+
+				// Make sure all further arguments have default values
+				for (int i = arg ? 1 : 0; i < paramCount; ++i)
+				{
+					if (i >= f->defaultArgs.GetLength())
+						return;
+					if (f->defaultArgs[i] == nullptr)
+						return;
+				}
+
+				// TODO: The type of the parameter should match the argument (unless the arg is a dummy)
+				if (getId == 0)
+				{
+					getId = f->id;
+				}
+				else
+				{
+					if (multipleGetFuncs.GetLength() == 0)
+						multipleGetFuncs.PushLast(getId);
+
+					multipleGetFuncs.PushLast(f->id);
 				}
 			});
 
 			ot->methodTable.FindAll(setName.AddressOf(), [&](asCScriptFunction* f)
 			{
-				// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
-				if( (int)f->parameterTypes.GetLength() == (arg?2:1) )
-				{
-					if (setId == 0)
-						setId = f->id;
-					else
-					{
-						if( multipleSetFuncs.GetLength() == 0 )
-							multipleSetFuncs.PushLast(setId);
+				int paramCount = f->parameterTypes.GetLength();
+				if (paramCount < (arg ? 2 : 1))
+					return;
 
-						multipleSetFuncs.PushLast(f->id);
-					}
+				if (f->funcType == asFUNC_VIRTUAL)
+					f = ot->virtualFunctionTable[f->vfTableIdx];
+
+				if (arg)
+				{
+					if (f->defaultArgs.GetLength() > 0 && f->defaultArgs[0] != nullptr) 
+						return;
+				}
+
+				int valueParm = arg ? 1 : 0;
+				if (f->defaultArgs.GetLength() > valueParm && f->defaultArgs[valueParm] != nullptr) 
+					return;
+
+				// Make sure all further arguments have default values
+				for (int i = arg ? 2 : 1; i < paramCount; ++i)
+				{
+					if (i >= f->defaultArgs.GetLength())
+						return;
+					if (f->defaultArgs[i] == nullptr)
+						return;
+				}
+
+				// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
+				if (setId == 0)
+				{
+					setId = f->id;
+				}
+				else
+				{
+					if( multipleSetFuncs.GetLength() == 0 )
+						multipleSetFuncs.PushLast(setId);
+
+					multipleSetFuncs.PushLast(f->id);
 				}
 			});
 		}
@@ -11792,18 +11941,47 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		for( n = 0; n < funcs.GetLength(); n++ )
 		{
 			asCScriptFunction *f = builder->GetFunctionDescription(funcs[n]);
-			// TODO: The type of the parameter should match the argument (unless the arg is a dummy)
-			if( (int)f->parameterTypes.GetLength() == (arg?1:0) )
-			{
-				if( getId == 0 )
-					getId = funcs[n];
-				else
-				{
-					if( multipleGetFuncs.GetLength() == 0 )
-						multipleGetFuncs.PushLast(getId);
 
-					multipleGetFuncs.PushLast(funcs[n]);
+			int paramCount = f->parameterTypes.GetLength();
+			if (arg && paramCount == 0)
+				continue;
+
+			if (arg)
+			{
+				if (f->defaultArgs.GetLength() > 0 && f->defaultArgs[0] != nullptr) 
+					continue;
+			}
+
+			// Make sure all further arguments have default values
+			bool bInvalid = false;
+			for (int i = arg ? 1 : 0; i < paramCount; ++i)
+			{
+				if (i >= f->defaultArgs.GetLength())
+				{
+					bInvalid = true;
+					break;
 				}
+				if (f->defaultArgs[i] == nullptr)
+				{
+					bInvalid = true;
+					break;
+				}
+			}
+
+			if (bInvalid)
+				continue;
+
+			// TODO: The type of the parameter should match the argument (unless the arg is a dummy)
+			if (getId == 0)
+			{
+				getId = f->id;
+			}
+			else
+			{
+				if (multipleGetFuncs.GetLength() == 0)
+					multipleGetFuncs.PushLast(getId);
+
+				multipleGetFuncs.PushLast(f->id);
 			}
 		}
 
@@ -11812,18 +11990,51 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		for( n = 0; n < funcs.GetLength(); n++ )
 		{
 			asCScriptFunction *f = builder->GetFunctionDescription(funcs[n]);
-			// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
-			if( (int)f->parameterTypes.GetLength() == (arg?2:1) )
-			{
-				if( setId == 0 )
-					setId = funcs[n];
-				else
-				{
-					if( multipleSetFuncs.GetLength() == 0 )
-						multipleSetFuncs.PushLast(getId);
 
-					multipleSetFuncs.PushLast(funcs[n]);
+			int paramCount = f->parameterTypes.GetLength();
+			if (paramCount < (arg ? 2 : 1))
+				continue;
+
+			if (arg)
+			{
+				if (f->defaultArgs.GetLength() > 0 && f->defaultArgs[0] != nullptr) 
+					continue;
+			}
+
+			int valueParm = arg ? 1 : 0;
+			if (f->defaultArgs.GetLength() > valueParm && f->defaultArgs[valueParm] != nullptr) 
+				continue;
+
+			// Make sure all further arguments have default values
+			bool bInvalid = false;
+			for (int i = arg ? 2 : 1; i < paramCount; ++i)
+			{
+				if (i >= f->defaultArgs.GetLength())
+				{
+					bInvalid = true;
+					break;
 				}
+				if (f->defaultArgs[i] == nullptr)
+				{
+					bInvalid = true;
+					break;
+				}
+			}
+
+			if (bInvalid)
+				continue;
+
+			// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
+			if (setId == 0)
+			{
+				setId = f->id;
+			}
+			else
+			{
+				if( multipleSetFuncs.GetLength() == 0 )
+					multipleSetFuncs.PushLast(setId);
+
+				multipleSetFuncs.PushLast(f->id);
 			}
 		}
 	}
@@ -12034,6 +12245,9 @@ int asCCompiler::ProcessPropertySetAccessor(asCExprContext *ctx, asCExprContext 
 		return -1;
 	}
 
+	asCArray<asSNamedArgument> namedArgs;
+	int r = CompileDefaultAndNamedArgs(node, args, funcs[0], func->objectType, &namedArgs);
+
 	if( func->objectType )
 	{
 		// Setup the context with the original type so the method call gets built correctly
@@ -12056,6 +12270,8 @@ int asCCompiler::ProcessPropertySetAccessor(asCExprContext *ctx, asCExprContext 
 
 	ctx->property_get = 0;
 	ctx->property_set = 0;
+	ctx->shadowed_property_get = 0;
+	ctx->shadowed_property_set = 0;
 	if( ctx->property_arg )
 	{
 		asDELETE(ctx->property_arg, asCExprContext);
@@ -12183,8 +12399,10 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 	llctx.property_const  = lctx->property_const;
 	llctx.property_get    = lctx->property_get;
 	llctx.property_handle = lctx->property_handle;
-	llctx.property_ref    = lctx->property_ref;
 	llctx.property_set    = lctx->property_set;
+	llctx.property_ref    = lctx->property_ref;
+	llctx.shadowed_property_set    = lctx->shadowed_property_set;
+	llctx.shadowed_property_get    = lctx->shadowed_property_get;
 
 	// Compile the dual operator using the get accessor
 	CompileOperator(errNode, lctx, rctx, ctx, op, false);
@@ -12210,6 +12428,18 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 
 void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode *node)
 {
+	if (!ctx->property_get && ctx->shadowed_property_get)
+	{
+		asCString Msg = "Used property also has a ";
+		Msg += engine->GetScriptFunction(ctx->shadowed_property_get)->GetName();
+		Msg += " accessor declared. Read is ambiguous. (NB: Direct property access has priority over accessors)";
+
+		Warning(Msg, node);
+		ctx->shadowed_property_get = 0;
+		ctx->shadowed_property_set = 0;
+		return;
+	}
+
 	// If no property accessor has been prepared then don't do anything
 	if( !ctx->property_get && !ctx->property_set )
 		return;
@@ -12244,6 +12474,9 @@ void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode 
 		return;
 	}
 
+	asCArray<asSNamedArgument> namedArgs;
+	int r = CompileDefaultAndNamedArgs(node, args, funcs[0], func->objectType, &namedArgs);
+
 	if( func->objectType )
 	{
 		// Setup the context with the original type so the method call gets built correctly
@@ -12272,6 +12505,8 @@ void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode 
 	// Clear the property get/set ids
 	ctx->property_get = 0;
 	ctx->property_set = 0;
+	ctx->shadowed_property_get = 0;
+	ctx->shadowed_property_set = 0;
 	if( ctx->property_arg )
 	{
 		asDELETE(ctx->property_arg, asCExprContext);
@@ -12452,16 +12687,32 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 
 				if (prop == nullptr)
 				{
-					if( node->next && node->next->tokenType == ttOpenBracket )
+					/*if( node->next && node->next->tokenType == ttOpenBracket )
 					{
 						// The property accessor should take an index arg
 						asCExprContext dummyArg(engine);
 						r = FindPropertyAccessor(name, ctx, &dummyArg, node, 0);
-					}
+					}*/
 					if( r == 0 )
 						r = FindPropertyAccessor(name, ctx, node, 0);
 					if( r != 0 )
 						return r;
+				}
+				else
+				{
+					// Check if the property access is shadowing any accessors
+					asCObjectType* accessorObj = CastToObjectType(ctx->type.dataType.GetTypeInfo());
+					if (accessorObj != nullptr)
+					{
+						asCString getName = AS_GET_PREFIX + name;
+						asCString setName = AS_SET_PREFIX + name;
+
+						auto* getFunc = accessorObj->methodTable.FindFirst(getName.AddressOf());
+						auto* setFunc = accessorObj->methodTable.FindFirst(setName.AddressOf());
+
+						ctx->shadowed_property_get = getFunc && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
+						ctx->shadowed_property_set = setFunc && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
+					}
 				}
 
 				if( !ctx->type.dataType.IsPrimitive() )
@@ -12637,6 +12888,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 			}
 
 			ctx->property_get = ctx->property_set = 0;
+			ctx->shadowed_property_get = ctx->shadowed_property_set = 0;
 			if( ctx->property_arg )
 			{
 				asDELETE(ctx->property_arg, asCExprContext);
@@ -12711,7 +12963,9 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					MergeExprBytecodeAndType(&lctx, ctx);
 
 					// Check for accessors methods for the opIndex, either as get/set_opIndex or as get/set with the property name
-					int r = FindPropertyAccessor(propertyName == "" ? "opIndex" : propertyName.AddressOf(), &lctx, args[0], node, ns);
+					int r = 0;
+					if (propertyName == "")
+						r = FindPropertyAccessor(propertyName == "" ? "opIndex" : propertyName.AddressOf(), &lctx, args[0], node, ns);
 					if (r == 0)
 					{
 						asCString str;
@@ -15990,6 +16244,8 @@ void asCExprContext::Clear()
 	origExpr = 0;
 	property_get = 0;
 	property_set = 0;
+	shadowed_property_get = 0;
+	shadowed_property_set = 0;
 	property_const = false;
 	property_handle = false;
 	property_ref = false;
@@ -16071,6 +16327,8 @@ void asCExprContext::Merge(asCExprContext *after)
 	type = after->type;
 	property_get = after->property_get;
 	property_set = after->property_set;
+	shadowed_property_get = after->shadowed_property_get;
+	shadowed_property_set = after->shadowed_property_set;
 	property_const = after->property_const;
 	property_handle = after->property_handle;
 	property_ref = after->property_ref;

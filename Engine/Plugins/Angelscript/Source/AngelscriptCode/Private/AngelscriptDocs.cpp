@@ -21,6 +21,8 @@ struct FPassedDoc
 };
 
 static TMap<int, FPassedDoc> UnrealDocumentation;
+static TMap<int, FString> UnrealTypeDocumentation;
+static TMap<TPair<int, int>, FString> UnrealPropertyDocumentation;
 
 void FAngelscriptDocs::AddUnrealDocumentation(int FunctionId, const FString& Documentation, const FString& Category, UFunction* Function)
 {
@@ -30,6 +32,44 @@ void FAngelscriptDocs::AddUnrealDocumentation(int FunctionId, const FString& Doc
 	Doc.Function = Function;
 
 	UnrealDocumentation.Add(FunctionId, Doc);
+}
+
+void FAngelscriptDocs::AddUnrealDocumentationForType(int TypeId, const FString& Documentation)
+{
+	UnrealTypeDocumentation.Add(TypeId, Documentation);
+}
+
+void FAngelscriptDocs::AddUnrealDocumentationForProperty(int TypeId, int PropertyOffset, const FString& Documentation)
+{
+	UnrealPropertyDocumentation.Add(TPair<int,int>(TypeId, PropertyOffset), Documentation);
+}
+
+const FString& FAngelscriptDocs::GetUnrealDocumentationForType(int TypeId)
+{
+	FString* Found = UnrealTypeDocumentation.Find(TypeId);
+	if (Found == nullptr)
+	{
+		static const FString EmptyString;
+		return EmptyString;
+	}
+	else
+	{
+		return *Found;
+	}
+}
+
+const FString& FAngelscriptDocs::GetUnrealDocumentationForProperty(int TypeId, int PropertyOffset)
+{
+	FString* Found = UnrealPropertyDocumentation.Find(TPair<int,int>(TypeId, PropertyOffset));
+	if (Found == nullptr)
+	{
+		static const FString EmptyString;
+		return EmptyString;
+	}
+	else
+	{
+		return *Found;
+	}
 }
 
 UFunction* FAngelscriptDocs::LookupAngelscriptFunction(int FunctionId)

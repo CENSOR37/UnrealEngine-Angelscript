@@ -223,9 +223,13 @@ void FAngelscriptDebugServer::ProcessMessages()
 
 	for (int32 ClientIndex = Clients.Num() - 1; ClientIndex >= 0; --ClientIndex)
 	{
-		if (Clients[ClientIndex]->GetConnectionState() != SCS_Connected)
+		TArray<FQueuedMessage>& Queue = QueuedSends.FindOrAdd(Clients[ClientIndex]);
+		if (Clients[ClientIndex]->GetConnectionState() != SCS_Connected
+			|| (Queue.Num() > 0 && Queue[0].FirstTry >= 0.0 && Queue[0].FirstTry < FPlatformTime::Seconds() - 10.0))
 		{
 			UE_LOG(Angelscript, Log, TEXT("Removing angelscript debug client from %s"), *Clients[ClientIndex]->GetDescription());
+			Clients[ClientIndex]->Close();
+			QueuedSends.Remove(Clients[ClientIndex]);
 			Clients.RemoveAtSwap(ClientIndex);
 		}
 	}
@@ -275,6 +279,8 @@ void FAngelscriptDebugServer::ProcessMessages()
 
 			HandleMessage(MessageType, Datagram, Client);
 		}
+
+		TrySendingMessages(Client);
 	}
 
 	if (bIsPaused && CallstackRequests.Num() > 0)
@@ -647,12 +653,10 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		return Decl;
 	};
 
-	TMap<FString, FString> GetAccessors;
-	TMap<FString, FString> SetAccessors;
 	TArray<TSharedPtr<FJsonValueObject>> Constructors;
 	int32 UnsentCount = 0;
 
-	auto MakeFuncDesc = [&](asIScriptFunction* ScriptFunction, bool bRecordAccessors) -> TSharedPtr<FJsonObject>
+	auto MakeFuncDesc = [&](asIScriptFunction* ScriptFunction) -> TSharedPtr<FJsonObject>
 	{
 		auto FuncDesc = MakeShared<FJsonObject>();
 
@@ -665,26 +669,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		FString Name = ANSI_TO_TCHAR(ScriptFunction->GetName());
 		if (Name.StartsWith(TEXT("__")))
 			return nullptr;
-
-		if (bRecordAccessors)
-		{
-			if ((Name.StartsWith(TEXT("Get")) && Name.Len() > 3 && (FChar::IsUpper(Name[3]) || (Name.Len() > 4 && Name[3] == 'b' && FChar::IsUpper(Name[4])))
-				&& (ArgCount == 0 || (ArgCount == 1 && HiddenParam == 0 && false))) && ReturnType != TEXT("void"))
-			{
-				GetAccessors.Add(Name.RightChop(3), ReturnType);
-			}
-			else if (Name.StartsWith(TEXT("Set")) && Name.Len() > 3 && (FChar::IsUpper(Name[3]) || (Name.Len() > 4 && Name[3] == 'b' && FChar::IsUpper(Name[4])))
-				&& (ArgCount == 1 || (ArgCount == 2 && HiddenParam == 0 && false)))
-			{
-				const char* ParamNameRaw;
-				asDWORD ParamFlags;
-				int ParamType;
-
-				ScriptFunction->GetParam(ArgCount == 1 ? 0 : 1, &ParamType, &ParamFlags, &ParamNameRaw);
-
-				SetAccessors.Add(Name.RightChop(3), GetDecl(ParamType, &ParamFlags));
-			}
-		}
 
 		FuncDesc->SetStringField(TEXT("name"), Name);
 		FuncDesc->SetStringField(TEXT("return"), ReturnType);
@@ -742,30 +726,12 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			return FuncDesc;
 	};
 
-	auto ResolveAccessors = [&](TSharedPtr<FJsonObject> Properties)
-	{
-		for (auto& Elem : GetAccessors)
-		{
-			FString Decl = Elem.Value;
-			if (!SetAccessors.Contains(Elem.Key) && !Decl.StartsWith(TEXT("const ")))
-				Decl = TEXT("const ") + Decl;
-
-			TArray<TSharedPtr<FJsonValue>> PropDesc;
-			PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
-			UnsentCount += 1;
-
-			Properties->SetArrayField(Elem.Key, PropDesc);
-		}
-
-		GetAccessors.Empty();
-		SetAccessors.Empty();
-	};
-
 	int32 TypeCount = ScriptEngine->GetObjectTypeCount();
 	for (int32 TypeIndex = 0; TypeIndex < TypeCount; ++TypeIndex)
 	{
 		auto* ScriptType = ScriptEngine->GetObjectTypeByIndex(TypeIndex);
 		FString TypeName = ANSI_TO_TCHAR(ScriptType->GetName());
+		int32 ClassTypeId = ScriptType->GetTypeId();
 		UnsentCount += 1;
 
 		auto TypeDesc = MakeShared<FJsonObject>();
@@ -778,12 +744,18 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		{
 			const char* Name;
 			int TypeId;
-			ScriptType->GetProperty(PropertyIndex, &Name, &TypeId);
+			int Offset;
+			ScriptType->GetProperty(PropertyIndex, &Name, &TypeId, nullptr, nullptr, &Offset);
 
 			FString Decl = GetDecl(TypeId);
 
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
 			PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
+
+			const FString& Doc = FAngelscriptDocs::GetUnrealDocumentationForProperty(ClassTypeId, Offset);
+			if (Doc.Len() != 0)
+				PropDesc.Add(MakeShared<FJsonValueString>(Doc));
+
 			UnsentCount += 1;
 
 			Properties->SetArrayField(ANSI_TO_TCHAR(Name), PropDesc);
@@ -795,7 +767,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		{
 			auto* ScriptFunction = ScriptType->GetMethodByIndex(MethodIndex);
 
-			auto FuncDesc = MakeFuncDesc(ScriptFunction, true);
+			auto FuncDesc = MakeFuncDesc(ScriptFunction);
 			if (FuncDesc.IsValid())
 			{
 				Methods.Add(MakeShared<FJsonValueObject>(FuncDesc));
@@ -820,7 +792,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 					continue;
 			}
 
-			auto FuncDesc = MakeFuncDesc(ScriptFunction, true);
+			auto FuncDesc = MakeFuncDesc(ScriptFunction);
 			if (FuncDesc.IsValid())
 			{
 				FuncDesc->SetStringField(TEXT("name"), TypeName);
@@ -829,8 +801,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			}
 		}
 
-		ResolveAccessors(Properties);
-		
 		if (InheritTypes.Num() != 0)
 		{
 			TArray<TSharedPtr<FJsonValue>> Inherit;
@@ -865,6 +835,13 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 				}
 			}
 		}
+
+		if ((ScriptType->GetFlags() & asOBJ_VALUE) != 0)
+			TypeDesc->SetBoolField(TEXT("isStruct"), true);
+
+		const FString& TypeDoc = FAngelscriptDocs::GetUnrealDocumentationForType(ClassTypeId);
+		if (TypeDoc.Len() != 0)
+			TypeDesc->SetStringField(TEXT("doc"), TypeDoc);
 
 		TypeDesc->SetObjectField(TEXT("properties"), Properties);
 		TypeDesc->SetArrayField(TEXT("methods"), Methods);
@@ -938,7 +915,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		
 		for (asIScriptFunction* ScriptFunction : NS.Value.Functions)
 		{
-			auto FuncDesc = MakeFuncDesc(ScriptFunction, true);
+			auto FuncDesc = MakeFuncDesc(ScriptFunction);
 			if (FuncDesc.IsValid())
 			{
 				Methods.Add(MakeShared<FJsonValueObject>(FuncDesc));
@@ -972,8 +949,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 			Properties->SetArrayField(EnumValue, PropDesc);
 		}
-
-		ResolveAccessors(Properties);
 
 		NSDesc->SetObjectField(TEXT("properties"), Properties);
 		NSDesc->SetArrayField(TEXT("methods"), Methods);
@@ -1360,4 +1335,21 @@ bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerSco
 
 	// This was a regular variable scope, so perform its lookup
 	return CurrentValue.Usage.GetDebuggerScope(CurrentValue.Address, Scope);
+}
+
+void FAngelscriptDebugServer::TrySendingMessages(FSocket* Client)
+{
+	TArray<FQueuedMessage>& Queue = QueuedSends.FindOrAdd(Client);
+	while (Queue.Num() != 0)
+	{
+		FQueuedMessage& Msg = Queue[0];
+		if (Msg.FirstTry < 0)
+			Msg.FirstTry = FPlatformTime::Seconds();
+
+		int32 BytesSent;
+		if (!Client->Send(Msg.Buffer.GetData(), Msg.Buffer.Num(), BytesSent))
+			break;
+
+		Queue.RemoveAt(0);
+	}
 }

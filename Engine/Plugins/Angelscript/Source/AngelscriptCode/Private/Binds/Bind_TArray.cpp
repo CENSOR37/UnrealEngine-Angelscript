@@ -544,6 +544,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			return Ops->Get(Arr, Index);
 		}
 	});
+	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 
 	TArray_.Method("const T& opIndex(int Index) const", [](FScriptArray& Arr, int32 Index) -> void*
 	{
@@ -558,6 +559,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			return Ops->Get(Arr, Index);
 		}
 	});
+	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 
 	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", [](FScriptArray& DestinationArray, FScriptArray& SourceArray) -> FScriptArray&
 	{
@@ -958,6 +960,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	{
 		return Arr.Num();
 	});
+	SCRIPT_NATIVE_TARRAY_NUM(TArray_);
 
 	auto ArrayType = MakeShared<FAngelscriptArrayType>();
 	FAngelscriptType::Register(ArrayType);
@@ -999,10 +1002,6 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		Iterator.bCanProceed = Array.Num() > 0;
 	});
 
-	TArrayIterator_.Destructor("void f()", [](FArrayIterator& Iterator)
-	{
-	});
-
 	TArrayIterator_.Constructor("void f(int&in Type, const TArrayIterator<T>& Other)",
 	[](FArrayIterator& Iterator, asITypeInfo* TemplateType, const FArrayIterator& Other)
 	{
@@ -1033,6 +1032,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		return (void*)((SIZE_T)Iterator.Array->GetData() + ((SIZE_T)Iterator.Stride * RetIndex));
 	});
+	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayIterator_);
 
 	TArray_.Method("TArrayIterator<T> Iterator() const", [](FScriptArray& Array) -> FArrayIterator
 	{

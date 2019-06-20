@@ -527,10 +527,6 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<T>";
 
 	auto TSetIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetIterator<class T>", ItFlags);
-	TSetIterator_.Destructor("void f()", [](FSetIterator& Iterator)
-	{
-	});
-
 	TSetIterator_.Constructor("void f(int&in Type, const TSetIterator<T>& Other)",
 	[](FSetIterator& Iterator, asITypeInfo* TemplateType, const FSetIterator& Other)
 	{

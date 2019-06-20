@@ -136,6 +136,14 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		Actor->bRunConstructionScriptOnDrag = Value;
 #endif
 	});
+
+	AActor_.Method("void RerunConstructionScripts()",
+	[](AActor* Actor)
+	{
+#if WITH_EDITOR
+		Actor->RerunConstructionScripts();
+#endif
+	});
 });
 
 FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
@@ -253,6 +261,11 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 	  "void FinishSpawningActor(AActor Actor)",
 	[](AActor* Actor)
 	{
+		if (Actor->HasActorBegunPlay())
+		{
+			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
+			return;
+		}
 		Actor->FinishSpawning(Actor->GetActorTransform());
 	});
 

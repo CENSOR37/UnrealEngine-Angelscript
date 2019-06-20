@@ -341,6 +341,7 @@ static double AS_MIN_dbl = MIN_dbl;
 static double AS_MAX_dbl = MAX_dbl;
 
 static float AS_PI = PI;
+static float AS_HALF_PI = HALF_PI;
 static float AS_TAU = 2.f*PI;
 static float AS_SMALL_NUMBER = SMALL_NUMBER;
 static float AS_KINDA_SMALL_NUMBER = KINDA_SMALL_NUMBER;
@@ -395,6 +396,7 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 
 	FAngelscriptBinds::BindGlobalVariable("const float EULERS_NUMBER", &AS_EULERS_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float PI", &AS_PI);
+	FAngelscriptBinds::BindGlobalVariable("const float HALF_PI", &AS_HALF_PI);
 	FAngelscriptBinds::BindGlobalVariable("const float TAU", &AS_TAU);
 	FAngelscriptBinds::BindGlobalVariable("const float SMALL_NUMBER", &AS_SMALL_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);

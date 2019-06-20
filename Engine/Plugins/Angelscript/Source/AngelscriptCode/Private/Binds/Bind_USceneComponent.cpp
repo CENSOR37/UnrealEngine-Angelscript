@@ -11,6 +11,21 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 {
 	auto USceneComponent_ = FAngelscriptBinds::ExistingClass("USceneComponent");
 
+	USceneComponent_.Method("FVector GetRelativeLocation()", [](USceneComponent* Component)
+	{
+		return Component->RelativeLocation;
+	});
+
+	USceneComponent_.Method("FRotator GetRelativeRotation()", [](USceneComponent* Component)
+	{
+		return Component->RelativeRotation;
+	});
+
+	USceneComponent_.Method("FVector GetRelativeScale3D()", [](USceneComponent* Component)
+	{
+		return Component->RelativeScale3D;
+	});
+
 	USceneComponent_.Method("void SetRelativeLocation(const FVector& NewLocation)",
 	[](USceneComponent* Component, const FVector& NewLocation)
 	{
@@ -164,6 +179,14 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 	USceneComponent_.Method("void AttachToComponent(USceneComponent Parent, FName SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget)",
 	[](USceneComponent* Component, USceneComponent* Parent, FName SocketName, EAttachmentRule AttachmentRule)
 	{
+#if WITH_EDITOR
+		FUObjectThreadContext& ThreadContext = FUObjectThreadContext::Get();
+		if (ThreadContext.IsInConstructor)
+		{
+			FAngelscriptManager::Throw("Calling AttachToComponent in a default statement is invalid. Please use the 'Attach =' and 'AttachSocket = ' UPROPERTY specifiers instead.");
+			return;
+		}
+#endif
 		Component->K2_AttachToComponent(Parent, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
 	});
 
@@ -189,5 +212,11 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 		}
 
 		return false;
+	});
+
+	USceneComponent_.Method("FVector GetShapeCenter() const",
+		[](USceneComponent* Component)
+	{
+		return Component->Bounds.Origin;
 	});
 });
