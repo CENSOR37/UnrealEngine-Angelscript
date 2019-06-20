@@ -386,6 +386,9 @@ struct FAngelscriptPropertyDesc
 	/* Specified replication condition. */
 	TEnumAsByte<ELifetimeCondition> ReplicationCondition = COND_None;
 
+	/* Whether we should call a function when this is replicated. */
+	bool bRepNotify = false;
+
 	/* Whether this is a config property read from ini files. */
 	bool bConfig = false;
 
@@ -409,6 +412,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bConfig == bConfig
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition
+			&& Other.bRepNotify == bRepNotify
 			;
 	}
 };
