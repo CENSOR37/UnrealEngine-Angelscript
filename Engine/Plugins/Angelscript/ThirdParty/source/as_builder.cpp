@@ -1064,20 +1064,20 @@ asCObjectProperty *asCBuilder::GetObjectProperty(asCDataType &obj, const char *p
 {
 	asASSERT(CastToObjectType(obj.GetTypeInfo()) != 0);
 
-	// TODO: optimize: Improve linear search
-	asCArray<asCObjectProperty *> &props = CastToObjectType(obj.GetTypeInfo())->properties;
-	for( asUINT n = 0; n < props.GetLength(); n++ )
-	{
-		if( props[n]->name == prop )
-		{
-			if( module->accessMask & props[n]->accessMask )
-				return props[n];
-			else
-				return 0;
-		}
-	}
+	auto* objectType = CastToObjectType(obj.GetTypeInfo());
+	asCObjectProperty* foundProp = nullptr;
 
-	return 0;
+	objectType->propertyTable.FindAllUntil(prop, [&](asCObjectProperty* checkProp) -> bool
+	{
+		if (module->accessMask & checkProp->accessMask)
+		{
+			foundProp = checkProp;
+			return true;
+		}
+	});
+
+
+	return foundProp;
 }
 #endif
 

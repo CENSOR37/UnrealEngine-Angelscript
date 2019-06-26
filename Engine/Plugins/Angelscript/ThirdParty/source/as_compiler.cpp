@@ -2847,6 +2847,17 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 					Warning(str, node);
 				}
 
+				// Warn if this variable is also declared in the class
+				if (auto* objType = outFunc->objectType)
+				{
+					if (objType->propertyTable.Contains(name.AddressOf()))
+					{
+						asCString str;
+						str.Format("Variable '%s' shadows property from the class scope", name.AddressOf());
+						Warning(str, node);
+					}
+				}
+
 				// Warn if the variable shadows a getter or setter in the class
 				if (auto* objType = outFunc->objectType)
 				{

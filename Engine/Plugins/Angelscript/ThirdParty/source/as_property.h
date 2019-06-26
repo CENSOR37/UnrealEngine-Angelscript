@@ -65,6 +65,11 @@ public:
 	bool        isProtected;
 	bool        isInherited;
 	bool        isShadowed = false;
+
+	inline const char* GetName() const
+	{
+		return name.AddressOf();
+	}
 };
 
 class asCGlobalProperty

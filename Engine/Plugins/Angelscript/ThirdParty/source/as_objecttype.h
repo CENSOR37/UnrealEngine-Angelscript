@@ -139,6 +139,7 @@ public:
 	void ReleaseAllProperties();
 
 	asCArray<asCObjectProperty*> properties;
+	asCMapByName<asCObjectProperty*> propertyTable;
 	asCArray<asCObjectProperty*> destructProperties;
 	asCArray<int> methods;
 	asCMapByName<asCScriptFunction*> methodTable;

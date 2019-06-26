@@ -160,6 +160,7 @@ void asCObjectType::CopySystemType(asITypeInfo* SystemType)
 		NewProp->isInherited = Prop->isInherited;
 
 		properties.PushLast(NewProp);
+		propertyTable.Add(NewProp);
 		if (NewProp->type.GetTypeInfo())
 			NewProp->type.GetTypeInfo()->AddRefInternal();
 	}
@@ -599,6 +600,7 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	size += propSize;
 
 	properties.PushLast(prop);
+	propertyTable.Add(prop);
 
 	if (!prop->isShadowed)
 	{
@@ -668,6 +670,7 @@ void asCObjectType::ReleaseAllProperties()
 	}
 
 	properties.SetLength(0);
+	propertyTable.EraseAll();
 }
 
 // internal

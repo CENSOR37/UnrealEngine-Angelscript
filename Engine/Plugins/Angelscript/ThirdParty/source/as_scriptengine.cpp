@@ -1482,7 +1482,9 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	prop->isCompositeIndirect = isCompositeIndirect;
 	prop->accessMask          = defaultAccessMask;
 
-	CastToObjectType(dt.GetTypeInfo())->properties.PushLast(prop);
+	auto* objectType = CastToObjectType(dt.GetTypeInfo());
+	objectType->properties.PushLast(prop);
+	objectType->propertyTable.Add(prop);
 
 	// Add references to types so they are not released too early
 	if( type.GetTypeInfo() )
@@ -3663,7 +3665,9 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	for( n = 0; n < templateType->properties.GetLength(); n++ )
 	{
 		asCObjectProperty *prop = templateType->properties[n];
-		ot->properties.PushLast(asNEW(asCObjectProperty)(*prop));
+		auto* newProperty = asNEW(asCObjectProperty)(*prop);
+		ot->properties.PushLast(newProperty);
+		ot->propertyTable.Add(newProperty);
 		if( prop->type.GetTypeInfo() )
 			prop->type.GetTypeInfo()->AddRefInternal();
 	}
