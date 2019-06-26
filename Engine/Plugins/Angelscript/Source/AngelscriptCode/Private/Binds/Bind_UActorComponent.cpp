@@ -20,6 +20,12 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 		return nullptr;
 	}
 
+	if (ComponentClass == nullptr)
+	{
+		FAngelscriptManager::Throw("Class was null.");
+		return nullptr;
+	}
+
 	if (WithName != NAME_None)
 	{
 		// Throw an exception if we've already created a component with this name before, or things will go wrong
@@ -110,6 +116,12 @@ FORCEINLINE static UActorComponent* ASGetOrCreateComponent(AActor* OnActor, UCla
 	if (OnActor == nullptr)
 	{
 		FAngelscriptManager::Throw("Actor was null.");
+		return nullptr;
+	}
+
+	if (ComponentClass == nullptr)
+	{
+		FAngelscriptManager::Throw("Class was null.");
 		return nullptr;
 	}
 

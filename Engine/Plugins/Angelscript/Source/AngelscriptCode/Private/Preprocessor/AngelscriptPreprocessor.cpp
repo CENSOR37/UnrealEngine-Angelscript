@@ -149,13 +149,11 @@ bool FAngelscriptPreprocessor::Preprocess()
 		Section.Code = File.ProcessedCode;
 		Section.CodeHash = 0;
 
-#if !AS_ASSUME_MATCHING_SCRIPT_HASHES
 		if (File.ProcessedCode.Len() > 0)
 		{
 			Section.CodeHash = XXH64(&File.ProcessedCode[0], File.ProcessedCode.Len() * sizeof(TCHAR), 0);
 			File.Module->CodeHash ^= Section.CodeHash;
 		}
-#endif
 
 		File.Module->Code.Emplace(MoveTemp(Section));
 	}

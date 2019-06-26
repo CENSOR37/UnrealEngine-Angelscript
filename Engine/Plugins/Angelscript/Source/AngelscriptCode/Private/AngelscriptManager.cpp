@@ -42,6 +42,7 @@ FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
 static FAngelscriptManager GAngelscriptManager;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
+bool FAngelscriptManager::bTestErrors = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 thread_local FAngelscriptContextPool GAngelscriptContextPool;
@@ -53,7 +54,7 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
 void* AngelscriptMalloc(size_t Size);
 void AngelscriptFree(void* Address);
 
-static FAutoConsoleCommand ConsoleToggleEditorViewMode(
+static FAutoConsoleCommand ConsoleRecompileAllScripts(
 	TEXT("Angelscript.RecompileAllScripts"),
 	TEXT("Mark all scripts for recompile the next time hot reload is calculated. Only works if hot reloading is enabled."),
 	FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda(
@@ -81,6 +82,8 @@ UPackage* FAngelscriptManager::GetPackage()
 void FAngelscriptManager::Initialize()
 {
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
+	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
+
 	RootPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Script"));
 
 	// Store the angelscript package we create everything into
@@ -1213,11 +1216,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		if (CompiledModule != nullptr)
 		{
 			// Check if file content hashes are the same or not
-#if AS_ASSUME_MATCHING_SCRIPT_HASHES
-			if (true)
-#else
 			if (CompiledModule->CodeHash == Module->CodeHash)
-#endif
 			{
 				CompiledModule->ApplyToModule(*PrecompiledData, ScriptModule);
 

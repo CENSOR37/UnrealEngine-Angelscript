@@ -311,6 +311,9 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		// Force load in editor, but not in PIE
 		bShouldForceLoad = !IsPlayingPIE() || IsInAsyncLoadingThread();
 
+		bool bMissingIsError = true;
+		bool bMissingIsThrow = IsPlayingPIE();
+
 		const bool bIsCooking = IsRunningCommandlet();
 		if (bIsCooking)
 		{
@@ -336,27 +339,104 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 
 			if (bCreatingCDO)
 				return nullptr;
+
+			if (!FAngelscriptManager::bTestErrors)
+				bMissingIsError = false;
 		}
 
-		if (bShouldForceLoad)
+		// In PIE, if we're dynamically spawning an object (no force load),
+		// and the object we're constructing is not a BP subclass, then this
+		// load will fail in cooked, so we should error out now.
+		if (!bShouldForceLoad)
 		{
-			Asset = LoadObject<UObject>(nullptr, *Path);
+			bool bWouldAssetBeLoaded = false;
 
-			if (Asset == nullptr)
+			// If the level we're in is not yet visible, we're duplicating
+			// a level during PIE, which should be fine for loading assets
+			ULevel* FoundLevel = nullptr;
+			auto* CheckForLevel = ConstructingObject;
+			while (CheckForLevel != nullptr)
 			{
-				UE_LOG(Angelscript, Error, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+				FoundLevel = Cast<ULevel>(CheckForLevel);
+				if (FoundLevel != nullptr)
+					break;
+				CheckForLevel = CheckForLevel->GetOuter();
+			}
+
+			if (FoundLevel != nullptr && !FoundLevel->bIsVisible)
+			{
+				bWouldAssetBeLoaded = true;
+			}
+
+			// If we have a blueprint class, then the property in the blueprint class would
+			// have been set, so the asset would definitely be loaded
+			if (auto* BPClass = Cast<UBlueprintGeneratedClass>(ConstructingObject->GetClass()))
+			{
+				bWouldAssetBeLoaded = true;
+			}
+
+			// If we are a being created as a default object that's part of a class that
+			// is a blueprint class, then the asset will definitely be loaded
+			if (auto* Component = Cast<UActorComponent>(ConstructingObject))
+			{
+				if (auto* Actor = Component->GetOwner())
+				{
+					if (!Actor->HasActorBegunPlay())
+					{
+						if (auto* ActorBPClass = Cast<UBlueprintGeneratedClass>(Actor->GetClass()))
+						{
+							bWouldAssetBeLoaded = true;
+						}
+					}
+				}
+			}
+
+			if (!bWouldAssetBeLoaded)
+			{
+				FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);
+				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
 				return nullptr;
 			}
 		}
+
+		// Load or find the asset depending on where we're executing
+		if (bShouldForceLoad)
+			Asset = LoadObject<UObject>(nullptr, *Path);
 		else
-		{
 			Asset = FindObject<UObject>(nullptr, *Path);
 
-			if (Asset == nullptr)
+		// Show the appropriate error if the asset is missing
+		if (Asset == nullptr)
+		{
+			if (bMissingIsThrow)
 			{
-				UE_LOG(Angelscript, Error, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
-				return nullptr;
+				FString Msg = FString::Printf(TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
 			}
+			else if (bMissingIsError)
+			{
+				if (bShouldForceLoad)
+				{
+					UE_LOG(Angelscript, Error, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+				}
+				else
+				{
+					UE_LOG(Angelscript, Error, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
+				}
+			}
+			else
+			{
+				if (bShouldForceLoad)
+				{
+					UE_LOG(Angelscript, Warning, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+				}
+				else
+				{
+					UE_LOG(Angelscript, Warning, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
+				}
+			}
+
+			return nullptr;
 		}
 
 		// Resolve a redirector if we loaded one

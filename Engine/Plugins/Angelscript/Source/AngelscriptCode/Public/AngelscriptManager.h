@@ -17,14 +17,6 @@
 #define WITH_ANGELSCRIPT_HAZE 0
 #endif
 
-// Set this define if you are making a guarantee that
-// saved precompiled bytecode is identical to the actual script
-// files that are in the Script folder. Useful to avoid hashing costs
-// on platforms where the files can't be edited anyway.
-#ifndef AS_ASSUME_MATCHING_SCRIPT_HASHES
-#define AS_ASSUME_MATCHING_SCRIPT_HASHES 0
-#endif
-
 ANGELSCRIPTCODE_API DECLARE_LOG_CATEGORY_EXTERN(Angelscript, Log, All);
 
 class asIScriptEngine;
@@ -57,6 +49,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static UPackage* GetPackage();
 	static UObject* CurrentWorldContext;
 	static bool bSimulateCooked;
+	static bool bTestErrors;
 
 	void Initialize();
 
