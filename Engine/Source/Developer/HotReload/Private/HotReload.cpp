@@ -42,6 +42,7 @@
 #include "BlueprintCompilationManager.h"
 #include "K2Node.h"
 #include "K2Node_Event.h"
+#include "K2Node_MacroInstance.h"
 #endif
 // END HAZE FIX
 #include "HotReloadClassReinstancer.h"
@@ -1409,6 +1410,11 @@ void FHotReloadModule::ReinstanceClasses()
 						}
 					}
 				}
+
+				if (auto* MacroInst = Cast<UK2Node_MacroInstance>(Node))
+				{
+					bHasDependency |= ReplacePinType(MacroInst->ResolvedWildcardType);
+				}
 			}
 
 			for (auto& Variable : BP->NewVariables)
@@ -1529,6 +1535,11 @@ void FHotReloadModule::ReinstanceClasses()
 						bShouldRefresh = true;
 					}
 				}
+			}
+
+			if (auto* MacroInst = Cast<UK2Node_MacroInstance>(Node))
+			{
+				bShouldRefresh |= CheckRefresh(MacroInst->ResolvedWildcardType);
 			}
 
 			if (bShouldRefresh)
