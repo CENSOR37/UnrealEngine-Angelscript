@@ -43,6 +43,7 @@ static FAngelscriptManager GAngelscriptManager;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
 bool FAngelscriptManager::bTestErrors = false;
+bool FAngelscriptManager::bIsHotReloading = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 thread_local FAngelscriptContextPool GAngelscriptContextPool;
@@ -591,6 +592,7 @@ void FAngelscriptManager::InitialCompile()
 
 bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArray<FString>& InReloadFiles)
 {
+	TGuardValue<bool> ScopeHotReloading(FAngelscriptManager::bIsHotReloading, true);
 	FAngelscriptScopeTimer Timer(TEXT("==script reload total =="));
 
 	ResetDiagnostics();

@@ -391,6 +391,10 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				}
 			}
 
+			// If this is part of a hot reload, don't bother checking for loaded
+			if (FAngelscriptManager::bIsHotReloading)
+				bWouldAssetBeLoaded = true;
+
 			if (!bWouldAssetBeLoaded)
 			{
 				FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);

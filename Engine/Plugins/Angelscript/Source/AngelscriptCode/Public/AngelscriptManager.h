@@ -50,6 +50,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static UObject* CurrentWorldContext;
 	static bool bSimulateCooked;
 	static bool bTestErrors;
+	static bool bIsHotReloading;
 
 	void Initialize();
 
