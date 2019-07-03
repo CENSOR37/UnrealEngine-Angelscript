@@ -20,6 +20,7 @@ namespace UnrealBuildTool.Rules
 				"InputCore",
 				"SlateCore",
 				"Slate",
+				"UMG",
 			});
 
 			if (Target.bBuildEditor)

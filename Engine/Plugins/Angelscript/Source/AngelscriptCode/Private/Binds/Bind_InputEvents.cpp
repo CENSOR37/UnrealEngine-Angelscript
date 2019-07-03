@@ -7,6 +7,8 @@
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
 
+#include "Components/SlateWrapperTypes.h"
+
 FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FKey_ = FAngelscriptBinds::ExistingClass("FKey");
@@ -94,6 +96,20 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("bool IsTouchFirstMoveEvent() const", &FPointerEvent::IsTouchFirstMoveEvent);
 	FPointerEvent_.Method("const FVector2D& GetGestureDelta() const", &FPointerEvent::GetGestureDelta);
 	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", &FPointerEvent::IsDirectionInvertedFromDevice);
+
+	{
+		FAngelscriptBinds::FNamespace ns("FEventReply");
+
+		FAngelscriptBinds::BindGlobalFunction("FEventReply Handled()", []() -> FEventReply
+		{
+			return FEventReply(true);
+		});
+
+		FAngelscriptBinds::BindGlobalFunction("FEventReply Unhandled()", []() -> FEventReply
+		{
+			return FEventReply(false);
+		});
+	}
 
 	{
 		FAngelscriptBinds::FNamespace ns("EKeys");
