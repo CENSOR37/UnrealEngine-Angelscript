@@ -157,16 +157,16 @@ FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscriptBinds::EOrder::La
 		FAngelscriptBinds::FNamespace ns("FRotator");
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromEuler(const FVector& Euler)", FUNC_TRIVIAL(FRotator::MakeFromEuler));
 
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromX(const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromX));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromY(const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromY));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromZ(const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZ));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromX(const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromX));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromY(const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromY));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZ(const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZ));
 
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromXY(const FVector& XAxis, const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromXY));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromXZ(const FVector& XAxis, const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromXZ));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromYX(const FVector& YAxis, const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromYX));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromYZ(const FVector& YAxis, const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromYZ));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromZX(const FVector& ZAxis, const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZX));
-		FAngelscriptBinds::BindGlobalFunction("FRotator FromZY(const FVector& ZAxis, const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZY));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXY(const FVector& XAxis, const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromXY));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromXZ));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYX(const FVector& YAxis, const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromYX));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromYZ));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZX(const FVector& ZAxis, const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZX));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZY(const FVector& ZAxis, const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZY));
 	}
 
 	FRotator_.Method("FVector Vector() const", METHOD_TRIVIAL(FRotator, Vector));
