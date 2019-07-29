@@ -303,7 +303,7 @@ public:
 	 */
 	FString ToString() const
 	{
-		return FString::Printf(TEXT("RandomStream(InitialSeed=%i)"), InitialSeed);
+		return FString::Printf(TEXT("FRandomStream(InitialSeed=%i, Seed=%i)"), InitialSeed, Seed);
 	}
 
 protected:
