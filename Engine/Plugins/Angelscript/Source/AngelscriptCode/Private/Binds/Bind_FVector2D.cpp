@@ -137,7 +137,7 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 	FVector2D_.Method("bool IsNearlyZero(float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, IsNearlyZero));
 	FVector2D_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector2D, IsZero));
 
-	FVector2D_.Method("bool Normalize(float Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector2D, Normalize));
+	FVector2D_.Method("void Normalize(float Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector2D, Normalize));
 	FVector2D_.Method("FVector2D GetSafeNormal(float Tolerance = SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, GetSafeNormal));
 
 	FVector2D_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FVector2D, ContainsNaN));
