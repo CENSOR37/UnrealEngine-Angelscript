@@ -2451,6 +2451,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				break;
 			if (IsTopLevelScope() && NamespaceStack.Num() != 0)
 				NamespaceStack.Pop();
+			PrevCommentStart = -1;
 			ScopeCount -= 1;
 			if (ScopeCount < 0)
 				ScopeCount = 0;
