@@ -458,6 +458,13 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			ArgDesc.ArgumentName = ANSI_TO_TCHAR(ParamName);
 			ArgDesc.DefaultValue = ANSI_TO_TCHAR(ParamDefaultValue);
 
+			// Some types of arguments are forced to be outparam refs
+			if (Type.IsValid() && Type.Type->IsParamForcedOutParam() && Type.bIsConst)
+			{
+				ArgDesc.bForceOutParmInBlueprint = true;
+				ArgDesc.bForceRefParmInBlueprint = true;
+			}
+
 			// Object arguments named WorldContext are automatically marked
 			// as world context pins, if we don't have one yet.
 			if (Type.Type->IsObjectPointer() && ArgDesc.ArgumentName.Equals(STR_Arg_WorldContext, ESearchCase::IgnoreCase))
@@ -1029,6 +1036,13 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 		ArgDesc.Type = Type;
 		ArgDesc.ArgumentName = ANSI_TO_TCHAR(ParamName);
 		ArgDesc.DefaultValue = ANSI_TO_TCHAR(ParamDefaultValue);
+
+		// Some types of arguments are forced to be outparam refs
+		if (Type.IsValid() && Type.Type->IsParamForcedOutParam() && Type.bIsConst)
+		{
+			ArgDesc.bForceOutParmInBlueprint = true;
+			ArgDesc.bForceRefParmInBlueprint = true;
+		}
 
 		FunctionDesc->Arguments.Add(ArgDesc);
 	}
@@ -2647,6 +2661,8 @@ UProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunctio
 		if (!ArgDesc.Type.bIsConst || ArgDesc.bForceOutParmInBlueprint)
 			NewProperty->SetPropertyFlags(CPF_OutParm);
 		NewProperty->SetPropertyFlags(CPF_ReferenceParm);
+		if (ArgDesc.Type.bIsConst)
+			NewProperty->SetPropertyFlags(CPF_ConstParm);
 	}
 
 #if WITH_EDITOR

@@ -123,6 +123,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 
 	virtual UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const { ensure(false);  return nullptr; }
 
+	// Whether params of this type in UFUNCTIONS are forced outparam refs
+	virtual bool IsParamForcedOutParam() const { return false; }
+
 	// Whether we need to emit any reference info
 	virtual bool HasReferences(const FAngelscriptTypeUsage& Usage) const { return false; }
 
