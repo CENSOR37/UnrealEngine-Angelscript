@@ -264,6 +264,8 @@ public:
 #endif
 
 	TMap<FString, FDiagnostics> Diagnostics;
+	bool bDiagnosticsDirty = false;
+
 	FString FormatDiagnostics();
 	void ResetDiagnostics();
 	void EmitDiagnostics(class FSocket* Client = nullptr);

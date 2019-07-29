@@ -430,7 +430,7 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 				bCreatingCDO = true;
 		}
 
-		if (bCreatingCDO && !bRequiresInit && !FAngelscriptManager::Get().bIsInitialCompileFinished)
+		if (bCreatingCDO && !bRequiresInit && !FAngelscriptManager::Get().bIsInitialCompileFinished && Class->bAllowIncompleteInstances)
 		{
 			// Don't execute the defaults function of CDOs or archetypes inside
 			// script objects, we don't want to load the assets until we need them.

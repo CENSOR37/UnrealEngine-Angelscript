@@ -97,6 +97,8 @@ private:
 	bool GetDataFor(int TypeId, FModuleData*& OutModule, FClassData*& OutClass, FDelegateData*& OutDelegate);
 	bool GetDataFor(class asITypeInfo* Type, FModuleData*& OutModule, FClassData*& OutClass, FDelegateData*& OutDelegate);
 
+	void EnsureClassObjectsFullyConstructed(FModuleData& Module, FClassData& Class);
+
 	void EnsureReloaded(FModuleData& Module, FClassData& Class);
 	void EnsureReloaded(UASClass* Class);
 	void EnsureReloaded(int TypeId);

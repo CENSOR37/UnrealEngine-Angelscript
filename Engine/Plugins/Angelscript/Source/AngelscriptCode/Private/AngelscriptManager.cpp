@@ -7,6 +7,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Async/Async.h"
 #include "Engine/Engine.h"
 #include "UObject/Package.h"
@@ -595,6 +596,12 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	TGuardValue<bool> ScopeHotReloading(FAngelscriptManager::bIsHotReloading, true);
 	FAngelscriptScopeTimer Timer(TEXT("==script reload total =="));
 
+	// Create progress indicator
+	FScopedSlowTask SlowTask(3.f, FText::FromString(TEXT("Angelscript Hot Reload")));
+	if (CompileType == ECompileType::FullReload && bIsInitialCompileFinished)
+		SlowTask.MakeDialogDelayed(0.5f);
+	SlowTask.EnterProgressFrame(0.5f);
+
 	ResetDiagnostics();
 
 	FString RootDir = GetScriptRootDirectory();
@@ -656,6 +663,9 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 		EmitDiagnostics();
 		return false;
 	}
+
+	// Notify for progress after preprocessor
+	SlowTask.EnterProgressFrame(2.5f);
 
 	ECompileResult Result = CompileModules(CompileType, Preprocessor.GetModulesToCompile());
 	if (Result == ECompileResult::Error)
@@ -944,6 +954,11 @@ void FAngelscriptManager::UpdateGlobalFunctionCache(TSharedRef<FAngelscriptModul
 
 ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules)
 {
+	// Create progress indicator
+	FScopedSlowTask SlowTask(3.f, FText::FromString(TEXT("Script Module Compilation")));
+	if (CompileType == ECompileType::FullReload && bIsInitialCompileFinished)
+		SlowTask.MakeDialogDelayed(0.5f);
+
 	bool bWasFullyHandled = true;
 	bool bHadCompileErrors = false;
 
@@ -961,8 +976,18 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	// Always compile every module in the list
 	{
 		FAngelscriptScopeTimer Timer(TEXT("script compilation"));
+		int32 ProgressUpdateCounter = 0;
+		int32 ProgressUpdatesDone = 0;
 		for (auto Module : Modules)
 		{
+			// Update progress indicator
+			if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+			{
+				SlowTask.EnterProgressFrame(0.1f);
+				ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+				ProgressUpdatesDone += 1;
+			}
+
 			// Find all modules, either old or currently compiling, that we should import.
 			bool bImportErrors = false;
 
@@ -1047,6 +1072,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 
 	TArray<TSharedRef<FAngelscriptModuleDesc>> DiscardedModules;
 
+
 	if (bShouldSwapInModules)
 	{
 		FAngelscriptClassGenerator ClassGenerator;
@@ -1060,8 +1086,18 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			}
 		}
 
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.5f, FText::FromString(TEXT("Class Generator Setup")));
+
 		// Perform the actual reload
 		auto ReloadReq = ClassGenerator.Setup();
+
+		// Emit diagnostics before we go into potentially very slow unreal reload
+		EmitDiagnostics();
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(1.5f, FText::FromString(TEXT("Class Generation")));
+
 		switch (ReloadReq)
 		{
 		case FAngelscriptClassGenerator::EReloadRequirement::SoftReload:
@@ -1166,8 +1202,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		}
 	}
 
-	// Output captured diagnostic messages to debugger
-	EmitDiagnostics();
+	// If we have any new diagnostics, emit them again
+	if (bDiagnosticsDirty)
+		EmitDiagnostics();
 
 	if (!bShouldSwapInModules || bHadCompileErrors)
 		return ECompileResult::Error;
@@ -1350,6 +1387,7 @@ void FAngelscriptManager::EmitDiagnostics(class FSocket* Client)
 	// Output captured diagnostic messages to debugger
 	for(auto& Elem : Diagnostics)
 		EmitDiagnostics(Elem.Value, Client);
+	bDiagnosticsDirty = false;
 }
 
 void FAngelscriptManager::EmitDiagnostics(FDiagnostics& Diag, class FSocket* Client)
@@ -1602,6 +1640,8 @@ void FAngelscriptManager::Throw(const ANSICHAR* Exception)
 
 void FAngelscriptManager::ScriptCompileError(const FString& AbsoluteFilename, const FDiagnostic& Diagnostic)
 {
+	bDiagnosticsDirty = true;
+
 	auto& FileDiagnostics = Diagnostics.FindOrAdd(AbsoluteFilename);
 	FileDiagnostics.Filename = AbsoluteFilename;
 	FileDiagnostics.Diagnostics.Add(Diagnostic);
@@ -1691,8 +1731,11 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 	auto& Manager = FAngelscriptManager::Get();
 	auto* FileDiagnostics = Manager.Diagnostics.Find(Section);
 	if (FileDiagnostics != nullptr)
-		FileDiagnostics->Diagnostics.Add({ANSI_TO_TCHAR(Message->message), Message->row, Message->col,
-			Message->type == asMSGTYPE_ERROR, Message->type == asMSGTYPE_INFORMATION});
+	{
+		FileDiagnostics->Diagnostics.Add({ ANSI_TO_TCHAR(Message->message), Message->row, Message->col,
+			Message->type == asMSGTYPE_ERROR, Message->type == asMSGTYPE_INFORMATION });
+		Manager.bDiagnosticsDirty = true;
+	}
 }
 
 void GetStackTrace(asIScriptContext* Context, TArray<FString>& OutTrace)

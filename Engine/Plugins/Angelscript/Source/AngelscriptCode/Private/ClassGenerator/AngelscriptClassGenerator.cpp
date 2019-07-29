@@ -7,6 +7,8 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 
+#include "Misc/ScopedSlowTask.h"
+
 #include "GameFramework/Actor.h"
 #include "Components/ActorComponent.h"
 #include "Components/SceneComponent.h"
@@ -1459,10 +1461,33 @@ void FAngelscriptClassGenerator::PerformSoftReload()
 
 void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 {
+	// Create progress indicator
+	FScopedSlowTask SlowTask(1.8f);
+	if (bFullReload && FAngelscriptManager::Get().bIsInitialCompileFinished)
+		SlowTask.MakeDialogDelayed(0.5f);
+
 	bIsDoingFullReload = bFullReload;
 
 	{
 		FAngelscriptScopeTimer Timer(TEXT("class generator reload"));
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
+
+#if WITH_EDITOR
+		// Make sure all classes we're going to reload have been fully constructed
+		// before we do anything to them.
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				EnsureClassObjectsFullyConstructed(ModuleData, ClassData);
+			}
+		}
+#endif
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
 
 		// Link or create classes to the new script types
 		for (auto& ModuleData : Modules)
@@ -1503,6 +1528,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 			}
 		}
 
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
+
 		// Reload any enums that have changed
 		for (auto& ModuleData : Modules)
 		{
@@ -1514,6 +1542,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 				}
 			}
 		}
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
 
 		// Structs should reload first
 		for (auto& ModuleData : Modules)
@@ -1527,6 +1558,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 			}
 		}
 
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
+
 		// Reload any delegates that have changed
 		for (auto& ModuleData : Modules)
 		{
@@ -1538,6 +1572,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 				}
 			}
 		}
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
 
 		// Reload all classes, now that we have all structs
 		for (auto& ModuleData : Modules)
@@ -1558,6 +1595,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 			}
 		}
 
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
+
 		// Finalize all classes after reload
 		for (auto& ModuleData : Modules)
 		{
@@ -1573,7 +1613,8 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 			}
 		}
 
-		// Handle static initializer functions for anything we have
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.1f);
 
 		// Initialize default objects for all classes after reload
 		for (auto& ModuleData : Modules)
@@ -1593,6 +1634,11 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 	if (bIsDoingFullReload)
 	{
+		// Update progress indicator
+		if (bReinstancingAny && FAngelscriptManager::Get().bIsInitialCompileFinished)
+			SlowTask.MakeDialog();
+		SlowTask.EnterProgressFrame(0.5f, FText::FromString(TEXT("Unreal Hot Reload")));
+
 		FAngelscriptScopeTimer PostTimer(TEXT("post full reload"));
 
 		if (bReinstancingAny)
@@ -1605,6 +1651,9 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		{
 			FCoreUObjectDelegates::RegisterHotReloadAddedClassesDelegate.Broadcast(AddedClasses);
 		}
+
+		// Update progress indicator
+		SlowTask.EnterProgressFrame(0.5f, FText::FromString(TEXT("Unreal Editor Refresh")));
 
 		{
 			FAngelscriptScopeTimer Timer(TEXT("new class propagation"));
@@ -1781,6 +1830,13 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 		ScriptType->SetUserData(NewClass);
 
 	NewClass->ClassDesc = ClassDesc;
+
+#if WITH_EDITOR
+	// If we're doing the initial compile we should allow incomplete instances from this
+	// class to prevent loading a bunch of stuff on editor start.
+	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
+		NewClass->bAllowIncompleteInstances = true;
+#endif
 
 	ClassDesc->Class = NewClass;
 	ClassData.ReplacedClass = ReplacedClass;
@@ -2116,6 +2172,33 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	}
 }
 
+void FAngelscriptClassGenerator::EnsureClassObjectsFullyConstructed(FModuleData& Module, FClassData& Class)
+{
+#if WITH_EDITOR
+	if (Class.OldClass.IsValid() && Class.OldClass->Class != nullptr)
+	{
+		UASClass* ASClass = (UASClass*)Class.OldClass->Class;
+		if (!ASClass->bAllowIncompleteInstances)
+			return;
+
+		TArray<UObject*> Instances;
+		TArray<UObject*> CDOInstances;
+		ForEachObjectOfClass(ASClass, [](UObject* Instance)
+		{
+			if (Instance->IsPendingKill())
+				return;
+
+			if (Instance->HasAnyFlags(RF_CreateNoDefaults))
+				UASClass::EnsureObjectFullyConstructed(Instance);
+			if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
+				UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
+		}, true, RF_NoFlags);
+
+		ASClass->bAllowIncompleteInstances = false;
+	}
+#endif
+}
+
 void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FClassData& ClassData)
 {
 	auto ClassDesc = ClassData.NewClass;
@@ -2170,17 +2253,6 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	TArray<UObject*> Instances;
 	TArray<UObject*> CDOInstances;
 	GetObjectsOfClass(ReplacedClass, Instances, true, RF_NoFlags);
-
-	for (UObject* Instance : Instances)
-	{
-		if (Instance->IsPendingKill())
-			continue;
-
-		if (Instance->HasAnyFlags(RF_CreateNoDefaults))
-			UASClass::EnsureObjectFullyConstructed(Instance);
-		if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
-			UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
-	}
 
 	// Set up the class' base data
 	NewClass->ClassFlags = CLASS_CompiledFromBlueprint;
@@ -2758,18 +2830,6 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	TArray<UObject*> Instances;
 	TArray<UObject*> CDOInstances;
 	GetObjectsOfClass(Class, Instances, true, RF_NoFlags);
-
-	// Need to make sure all instances we're going to soft reload are fully constructed before we can do anything
-	for (UObject* Instance : Instances)
-	{
-		if (Instance->IsPendingKill())
-			continue;
-
-		if (Instance->HasAnyFlags(RF_CreateNoDefaults))
-			UASClass::EnsureObjectFullyConstructed(Instance);
-		if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
-			UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
-	}
 
 	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
 	UObject* CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,

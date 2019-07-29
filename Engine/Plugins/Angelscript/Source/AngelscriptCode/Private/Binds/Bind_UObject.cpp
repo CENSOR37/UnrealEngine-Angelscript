@@ -395,6 +395,11 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 			if (FAngelscriptManager::bIsHotReloading)
 				bWouldAssetBeLoaded = true;
 
+			// RF_WasLoaded usually indicates we're being loaded or duplicated
+			// from something in the level already, which we should allow
+			if (ConstructingObject->HasAnyFlags(RF_WasLoaded))
+				bWouldAssetBeLoaded = true;
+
 			if (!bWouldAssetBeLoaded)
 			{
 				FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);

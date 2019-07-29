@@ -16,6 +16,7 @@ public:
 	UASClass* NewerVersion = nullptr;
 	bool bHasASClassParent = false;
 	bool bCanEverTick = false;
+	bool bAllowIncompleteInstances = false;
 	int32 ContainerSize = 0;
 	int32 ScriptPropertyOffset = 0;
 	class asIScriptFunction* ConstructFunction;

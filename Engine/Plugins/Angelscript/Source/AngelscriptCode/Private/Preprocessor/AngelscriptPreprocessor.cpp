@@ -1,6 +1,7 @@
 #include "AngelscriptPreprocessor.h"
 
 #include "GameFramework/Actor.h"
+#include "Misc/ScopedSlowTask.h"
 
 #include "Helper_CommentFormat.h"
 
@@ -73,6 +74,9 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename)
 
 bool FAngelscriptPreprocessor::Preprocess()
 {
+	FScopedSlowTask SlowTask(1.f, FText::FromString("Script Preprocessing"));
+	SlowTask.EnterProgressFrame(1.f);
+
 	FAngelscriptScopeTimer Timer(TEXT("preprocessing"));
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Can only preprocess once.")))
 		return false;
