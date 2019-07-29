@@ -428,6 +428,35 @@ void AActor::ResetInheritedComponentAttachment()
 
 		AttachmentFixer.FixComponentAttachment(SceneComp);
 	}
+
+	// Fix all default subobjects - if they have changed their base
+	// class the property may have ended up as null and we should fix it
+	for (TFieldIterator<UProperty> It(GetClass()); It; ++It)
+	{
+		UProperty* Prop = *It;
+		if (!Prop->HasAllPropertyFlags(CPF_RuntimeGenerated | CPF_InstancedReference))
+			continue;
+
+		UObjectPropertyBase* ObjProp = Cast<UObjectPropertyBase>(Prop);
+		if (ObjProp == nullptr)
+			continue;
+
+		UObject* Value = ObjProp->GetObjectPropertyValue_InContainer(this);
+		if (Value != nullptr)
+			continue;
+
+		if (ObjProp->PropertyClass == nullptr)
+			continue;
+
+		if (!ObjProp->PropertyClass->IsChildOf(UActorComponent::StaticClass()))
+			continue;
+
+		UObject* FoundComp = GetDefaultSubobjectByName(Prop->GetFName());
+		if (!FoundComp->IsA(ObjProp->PropertyClass))
+			continue;
+
+		ObjProp->SetObjectPropertyValue_InContainer(this, FoundComp);
+	}
 #endif
 }
 // END HAZE FIX
