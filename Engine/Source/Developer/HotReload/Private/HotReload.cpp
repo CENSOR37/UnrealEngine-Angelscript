@@ -43,6 +43,7 @@
 #include "K2Node.h"
 #include "K2Node_Event.h"
 #include "K2Node_MacroInstance.h"
+#include "Serialization/ArchiveHasReferences.h"
 #endif
 // END HAZE FIX
 #include "HotReloadClassReinstancer.h"
@@ -1457,10 +1458,28 @@ void FHotReloadModule::ReinstanceClasses()
 		//	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
 	}
 
+	// Pre-populate a cache of refencers to speed up reinstancing
+	TSet<UObject*> Referencees;
+	for (const TPair<UClass*, UClass*>& Pair : ClassesToReinstance)
+	{
+		Referencees.Add(Pair.Key);
+		ForEachObjectOfClass(Pair.Key,
+			[&Referencees](UObject* Object)
+			{
+				Referencees.Add(Object);
+			}, false, RF_NoFlags);
+	}
+	if (Referencees.Num() != 0)
+		FArchiveHasReferences::CacheReferencersForObjects(Referencees);
+
 	for (const TPair<UClass*, UClass*>& Pair : ClassesToReinstance)
 	{
 		ReinstanceClass(Pair.Key, Pair.Value, OldToNewClassesMap);
 	}
+
+	// Clear cached references
+	if (Referencees.Num() != 0)
+		FArchiveHasReferences::ClearReferencerCache();
 
 	ClassesToReinstance.Empty();
 // END HAZE FIX
