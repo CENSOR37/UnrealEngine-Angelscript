@@ -687,8 +687,10 @@ bool AActor::ExecuteConstruction(const FTransform& Transform, const FRotationCon
 		UBlueprintGeneratedClass::CreateComponentsForActor(ParentDynamicClassStack[i], this);
 	}
 
+// HAZE FIX(LV): Script classes should also run BP construction script data collection
 	// If this actor has a blueprint lineage, go ahead and run the construction scripts from least derived to most
-	if( (ParentBPClassStack.Num() > 0)  )
+	if ((ParentBPClassStack.Num() > 0) || GetClass()->bIsScriptClass)
+// END HAZE FIX
 	{
 		if (bErrorFree)
 		{
