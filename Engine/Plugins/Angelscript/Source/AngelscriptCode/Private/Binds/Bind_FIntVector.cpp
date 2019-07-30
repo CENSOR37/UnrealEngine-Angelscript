@@ -36,7 +36,7 @@ FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FIntVector(0);
 	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FIntVector_, "FIntVector");
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FIntVector_, "FIntVector", "0");
 
 	FIntVector_.Constructor("void f(int32 F)", [](FIntVector* Address, int32 I)
 	{
