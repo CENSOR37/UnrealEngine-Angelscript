@@ -1074,6 +1074,7 @@ asCObjectProperty *asCBuilder::GetObjectProperty(asCDataType &obj, const char *p
 			foundProp = checkProp;
 			return true;
 		}
+		return false;
 	});
 
 
