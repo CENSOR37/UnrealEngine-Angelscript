@@ -233,7 +233,7 @@ void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 {
 	if (ScriptType->GetFlags() & asOBJ_VALUE)
 	{
-		void* Mem = FMemory::Malloc(Size);
+		void* Mem = FMemory::Malloc(Size, ScriptType->alignment);
 		FMemory::Memzero(Mem, Size);
 		return Mem;
 	}

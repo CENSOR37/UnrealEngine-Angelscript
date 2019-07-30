@@ -53,7 +53,7 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
 void LogAngelscriptException(asIScriptContext* Context);
 void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
 
-void* AngelscriptMalloc(size_t Size);
+void* AngelscriptMalloc(size_t Size, size_t Alignment);
 void AngelscriptFree(void* Address);
 
 static FAutoConsoleCommand ConsoleRecompileAllScripts(
@@ -2093,10 +2093,10 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 
 DECLARE_MEMORY_STAT(TEXT("Angelscript Memory"), STAT_AngelscriptMemory, STATGROUP_Memory);
 
-void* AngelscriptMalloc(size_t Size)
+void* AngelscriptMalloc(size_t Size, size_t Alignment)
 {
 	INC_MEMORY_STAT_BY(STAT_AngelscriptMemory, Size);
-	return FMemory::Malloc(Size);
+	return FMemory::Malloc(Size, Alignment);
 }
 
 void AngelscriptFree(void* Address)

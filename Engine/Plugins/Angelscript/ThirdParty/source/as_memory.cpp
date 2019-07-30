@@ -116,8 +116,8 @@ bool isAligned(const void* const pointer, asUINT alignment)
 // MSVC let's us choose between a couple of different initialization orders.
 #pragma warning(disable: 4073)
 #pragma init_seg(lib)
-asALLOCFUNC_t userAlloc = malloc;
-asFREEFUNC_t  userFree  = free;
+asALLOCFUNC_t userAlloc = nullptr;
+asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
 #ifdef WIP_16BYTE_ALIGN
@@ -130,8 +130,8 @@ asFREEALIGNEDFUNC_t  userFreeAligned  = alignedFree;
 #endif
 #else
 // Other compilers will just have to rely on luck.
-asALLOCFUNC_t userAlloc = malloc;
-asFREEFUNC_t  userFree  = free;
+asALLOCFUNC_t userAlloc = nullptr;
+asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
 #ifdef WIP_16BYTE_ALIGN
@@ -173,8 +173,8 @@ int asResetGlobalMemoryFunctions()
 	// routine than used when allocating it.
 	asThreadCleanup();
 
-	userAlloc = malloc;
-	userFree  = free;
+	userAlloc = nullptr;
+	userFree  = nullptr;
 
 	return 0;
 }
@@ -237,11 +237,7 @@ void *asCMemoryMgr::AllocScriptNode()
 
 	LEAVECRITICALSECTION(cs);
 
-#if defined(AS_DEBUG) 
-	return ((asALLOCFUNCDEBUG_t)(userAlloc))(sizeof(asCScriptNode), __FILE__, __LINE__);
-#else
-	return userAlloc(sizeof(asCScriptNode));
-#endif
+	return userAlloc(sizeof(asCScriptNode), alignof(asCScriptNode));
 }
 
 void asCMemoryMgr::FreeScriptNode(void *ptr)
@@ -264,11 +260,7 @@ void *asCMemoryMgr::AllocByteInstruction()
 	if( byteInstructionPool.GetLength() )
 		return byteInstructionPool.PopLast();
 
-#if defined(AS_DEBUG) 
-	return ((asALLOCFUNCDEBUG_t)(userAlloc))(sizeof(asCByteInstruction), __FILE__, __LINE__);
-#else
-	return userAlloc(sizeof(asCByteInstruction));
-#endif
+	return userAlloc(sizeof(asCByteInstruction), alignof(asCByteInstruction));
 }
 
 void asCMemoryMgr::FreeByteInstruction(void *ptr)

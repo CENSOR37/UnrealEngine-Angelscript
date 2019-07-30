@@ -484,8 +484,17 @@ int asCContext::Prepare(asIScriptFunction *func)
 		// Reserve space for the arguments and return value
 		if( m_currentFunction->DoesReturnOnStack() )
 		{
-			m_returnValueSize = m_currentFunction->returnType.GetSizeInMemoryDWords();
 			m_argumentsSize += AS_PTR_SIZE;
+
+			// Alignment is in bytes, m_argumentsSize in dwords, so only need to apply alignments bigger than 4
+			int returnAlignment = m_currentFunction->returnType.GetAlignment();
+			if (returnAlignment > 4)
+			{
+				int dwordAlignment = returnAlignment / 4;
+				m_argumentsSize = (m_argumentsSize + dwordAlignment - 1) & ~(dwordAlignment - 1);
+			}
+
+			m_returnValueSize = m_currentFunction->returnType.GetSizeInMemoryDWords();
 		}
 		else
 			m_returnValueSize = 0;

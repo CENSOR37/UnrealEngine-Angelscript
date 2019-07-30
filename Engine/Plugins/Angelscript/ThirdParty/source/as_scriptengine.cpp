@@ -4675,19 +4675,7 @@ void *asCScriptEngine::CallAlloc(const asCObjectType *type) const
 	if( size & 0x3 )
 		size += 4 - (size & 0x3);
 
-#ifndef WIP_16BYTE_ALIGN
-#if defined(AS_DEBUG)
-	return ((asALLOCFUNCDEBUG_t)userAlloc)(size, __FILE__, __LINE__);
-#else
-	return userAlloc(size);
-#endif
-#else
-#if defined(AS_DEBUG)
-	return ((asALLOCALIGNEDFUNCDEBUG_t)userAllocAligned)(size, type->alignment, __FILE__, __LINE__);
-#else
-	return userAllocAligned(size, type->alignment);
-#endif
-#endif
+	return userAlloc(size, type->alignment);
 }
 
 void *asCScriptEngine::AllocScriptObject(const asCObjectType *type) const

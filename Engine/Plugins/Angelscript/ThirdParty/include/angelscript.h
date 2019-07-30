@@ -391,7 +391,7 @@ typedef unsigned int   asUINT;
 
 typedef void (*asFUNCTION_t)();
 typedef void (*asGENFUNC_t)(asIScriptGeneric *);
-typedef void *(*asALLOCFUNC_t)(size_t);
+typedef void *(*asALLOCFUNC_t)(size_t, size_t);
 typedef void *(*asALLOCSCRIPTOBJECTFUNC_t)(asITypeInfo*, size_t);
 typedef void (*asFINISHCONSTRUCTOBJECTFUNC_t)(asIScriptObject*, asITypeInfo*);
 typedef void (*asFREEFUNC_t)(void *);
