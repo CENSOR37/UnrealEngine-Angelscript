@@ -408,20 +408,11 @@ FAngelscriptContext::~FAngelscriptContext()
 
 FAngelscriptContextPool::~FAngelscriptContextPool()
 {
-	auto& Manager = FAngelscriptManager::Get();
-	FScopeLock Lock(&Manager.GlobalContextPoolLock);
-
+	// NOTE: Don't access FAngelscriptManager here since this destructor is being called at the destruction of every thread (it's a thread_local)
+	// and there's no guarantee AngelscriptManager is still around (e.g. if another global static destroys a thread in the destructor).
 	for (auto* Context : FreeContexts)
 	{
-		if (Manager.GlobalContextPool.Num() < AS_MAX_POOLED_CONTEXTS)
-		{
-			Manager.GlobalContextPool.Push(Context);
-		}
-		else
-		{
-			// Global pool full, deallocate the context
-			Context->Release();
-		}
+		Context->Release();
 	}
 }
 
