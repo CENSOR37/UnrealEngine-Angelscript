@@ -672,6 +672,10 @@ int  asCDataType::GetAlignment() const
 				return 1;
 			if (tokenType == ttInt16 || tokenType == ttUInt16)
 				return 2;
+			if (tokenType == ttDouble)
+				return alignof(double);
+			if (tokenType == ttInt64 || tokenType == ttUInt64)
+				return alignof(asINT64);
 		}
 		return 4;
 	}
