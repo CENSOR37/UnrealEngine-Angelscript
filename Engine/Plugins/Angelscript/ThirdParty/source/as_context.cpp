@@ -5546,6 +5546,10 @@ void *asCContext::GetAddressOfVar(asUINT varIndex, asUINT stackLevel)
 		if( onHeap )
 			return *(void**)(sf - func->scriptData->variables[varIndex]->stackOffset);
 	}
+	else if (func->scriptData->variables[varIndex]->type.IsReference())
+	{
+		return *(void**)(sf - func->scriptData->variables[varIndex]->stackOffset);
+	}
 
 	return sf - func->scriptData->variables[varIndex]->stackOffset;
 }
