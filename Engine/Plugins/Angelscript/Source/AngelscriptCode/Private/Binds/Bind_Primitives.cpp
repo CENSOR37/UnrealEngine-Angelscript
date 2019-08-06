@@ -460,3 +460,4 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 		Str += *(bool*)Ptr ? TEXT("true") : TEXT("false");
 	});
 });
+

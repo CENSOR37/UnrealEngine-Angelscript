@@ -146,6 +146,25 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 	FVector2D_.Method("float Distance(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::Distance));
 	FVector2D_.Method("float DistSquared(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::DistSquared));
 
+	FVector2D_.Method("FVector2D GetClampedToMaxSize(float Max) const", [](FVector2D& Vector, float MaxSize) -> FVector2D
+	{
+		if (MaxSize < KINDA_SMALL_NUMBER)
+		{
+			return FVector2D(0.f, 0.f);
+		}
+
+		const float VSq = Vector.SizeSquared();
+		if (VSq > FMath::Square(MaxSize))
+		{
+			const float Scale = MaxSize * FMath::InvSqrt(VSq);
+			return FVector2D(Vector.X*Scale, Vector.Y*Scale);
+		}
+		else
+		{
+			return Vector;
+		}
+	});
+
 	{
 		FAngelscriptBinds::FNamespace ns("FVector2D");
 		FAngelscriptBinds::BindGlobalVariable("const FVector2D ZeroVector", &FVector2D::ZeroVector);
