@@ -1762,6 +1762,26 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 		gvar->isEnumValue = false;
 		gvar->ns          = ns;
 
+		// We loosen these restrictions for global variables that start with _, as they are used internally and are
+		// assumed to know exactly what they're doing.
+		if (gvar->name.GetLength() >= 1 && gvar->name[0] != '_')
+		{
+			// We don't support handles as global variables
+			if (gvar->datatype.IsObjectHandle())
+			{
+				asCString str;
+				str.Format("Global variable '%s' invalid. Class types are not supported for global variables.", gvar->name.AddressOf());
+				WriteError(str, file, n);
+			}
+			// Global variables must always be const, we don't support modifying them
+			else if (!gvar->datatype.IsReadOnly())
+			{
+				asCString str;
+				str.Format("Global variable '%s' must be const. Mutable global variables are not supported.", gvar->name.AddressOf());
+				WriteError(str, file, n);
+			}
+		}
+
 		// TODO: Give error message if wrong
 		asASSERT(!gvar->datatype.IsReference());
 
