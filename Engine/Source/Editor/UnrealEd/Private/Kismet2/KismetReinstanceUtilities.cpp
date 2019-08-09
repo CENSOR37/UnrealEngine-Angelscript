@@ -1516,6 +1516,10 @@ UClass* FBlueprintCompileReinstancer::MoveCDOToNewClass(UClass* OwnerClass, cons
 	const FName ReinstanceName = MakeUniqueObjectName(GetTransientPackage(), OwnerClass->GetClass(), *(FString(TEXT("REINST_")) + *OwnerClass->GetName()));
 	UClass* CopyOfOwnerClass = CastChecked<UClass>(StaticDuplicateObject(OwnerClass, GetTransientPackage(), ReinstanceName, ~RF_Transactional));
 
+// HAZE FIX(LV): Set script type ptr after duplication (angelscript)
+	CopyOfOwnerClass->ScriptTypePtr = OwnerClass->ScriptTypePtr;
+// END HAZE FIX
+
 	CopyOfOwnerClass->RemoveFromRoot();
 	OwnerClass->ClassFlags &= ~CLASS_NewerVersionExists;
 	GIsDuplicatingClassForReinstancing = false;
