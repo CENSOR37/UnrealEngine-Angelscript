@@ -644,7 +644,8 @@ struct FAngelscriptEnumDesc
 	FString EnumName;
 
 	/* Enum values to add to the enum. */
-	TMap<FString, int32> Values;
+	TArray<FName> ValueNames;
+	TArray<int32> EnumValues;
 
 	/* Actual generated UEnum for this. */
 	UEnum* Enum = nullptr;

@@ -52,6 +52,7 @@ void FAngelscriptClassGenerator::AddModule(TSharedRef<FAngelscriptModuleDesc> Mo
 extern UFunction* GetBlueprintEventByScriptName(UClass* Class, const FString& ScriptName);
 
 static const FName NAME_ExposeOnSpawn(TEXT("ExposeOnSpawn"));
+static const FName NAME_EditFixedSize(TEXT("EditFixedSize"));
 static const FName NAME_DisplayName(TEXT("DisplayName"));
 static const FName NAME_Evt_ScriptName(TEXT("ScriptName"));
 
@@ -1097,7 +1098,8 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 		{
 			int32 Value;
 			FString Name = ANSI_TO_TCHAR(EnumType->GetEnumValueByIndex(v, &Value));
-			EnumDesc->Values.Add(Name, Value);
+			EnumDesc->ValueNames.Add(*Name);
+			EnumDesc->EnumValues.Add(Value);
 		}
 
 		// Look up the previous descriptor for the enum
@@ -1168,7 +1170,8 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 		// Check if we've changed the enum
 		if (EnumData.OldEnum.IsValid())
 		{
-			if (!EnumData.NewEnum->Values.OrderIndependentCompareEqual(EnumData.OldEnum->Values))
+			if (EnumData.NewEnum->ValueNames != EnumData.OldEnum->ValueNames
+				|| EnumData.NewEnum->EnumValues != EnumData.NewEnum->EnumValues)
 			{
 				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
 					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
@@ -2060,6 +2063,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if(PropDesc->Meta.Contains(NAME_ExposeOnSpawn))
 				NewProperty->SetPropertyFlags(CPF_ExposeOnSpawn);
 
+			if(PropDesc->Meta.Contains(NAME_EditFixedSize))
+				NewProperty->SetPropertyFlags(CPF_EditFixedSize);
+
 			// Add property to class children
 			NewProperty->Next = InStruct->Children;
 			InStruct->Children = NewProperty;
@@ -2577,15 +2583,23 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 	{
 		Enum = (UUserDefinedEnum*)EnumData.OldEnum->Enum;
 
-		TMap <FString, int32> OldValues;
 		const int32 EnumeratorsToCopy = Enum->NumEnums() - 1;
 		for (int32 Index = 0; Index < EnumeratorsToCopy; Index++)
 		{
-			OldNames.Emplace(Enum->GetNameByIndex(Index), Enum->GetValueByIndex(Index));
-			OldValues.Add(Enum->GetNameByIndex(Index).ToString(), Enum->GetValueByIndex(Index));
+			FName Name = Enum->GetNameByIndex(Index);
+			int64 Value = Enum->GetValueByIndex(Index);
+			OldNames.Emplace(Name, Value);
+
+			if (Index >= EnumDesc->EnumValues.Num()
+				|| EnumDesc->EnumValues[Index] != Value
+				|| EnumDesc->ValueNames[Index] != Name)
+			{
+				bHasChanged = true;
+			}
 		}
-		
-		bHasChanged = !OldValues.OrderIndependentCompareEqual(EnumDesc->Values);
+
+		if (EnumDesc->EnumValues.Num() != EnumeratorsToCopy)
+			bHasChanged = true;
 	}
 	else
 	{
@@ -2609,10 +2623,10 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 		EnumDesc->Enum = Enum;
 
 		TArray<TPair<FName, int64>> Values;
-		for (auto& Elem : EnumDesc->Values)
+		for (int32 i = 0, Count = EnumDesc->ValueNames.Num(); i < Count; ++i)
 		{
-			const FString FullNameStr = Enum->GenerateFullEnumName(*Elem.Key);
-			Values.Emplace(*FullNameStr, Elem.Value);
+			const FString FullNameStr = Enum->GenerateFullEnumName(*EnumDesc->ValueNames[i].ToString());
+			Values.Emplace(*FullNameStr, EnumDesc->EnumValues[i]);
 		}
 
 		Enum->SetEnums(Values, UEnum::ECppForm::EnumClass);

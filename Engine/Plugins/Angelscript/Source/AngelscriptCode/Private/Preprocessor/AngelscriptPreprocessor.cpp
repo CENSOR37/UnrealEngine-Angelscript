@@ -1683,6 +1683,7 @@ static FName PP_NAME_Transient("Transient");
 static FName PP_NAME_Replicated("Replicated");
 static FName PP_NAME_ReplicationCondition("ReplicationCondition");
 static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
+static FName PP_NAME_EditFixedSize("EditFixedSize");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -1875,6 +1876,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			|| Spec.Name == PP_NAME_EditInline
 			|| Spec.Name == PP_NAME_RootComponent
 			|| Spec.Name == PP_NAME_ExposeOnSpawn
+			|| Spec.Name == PP_NAME_EditFixedSize
 		){
 			PropDesc->Meta.Add(Spec.Name, Spec.Value);
 		}
