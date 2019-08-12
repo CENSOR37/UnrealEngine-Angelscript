@@ -452,6 +452,9 @@ void AActor::ResetInheritedComponentAttachment()
 			continue;
 
 		UObject* FoundComp = GetDefaultSubobjectByName(Prop->GetFName());
+		if (FoundComp == nullptr)
+			continue;
+
 		if (!FoundComp->IsA(ObjProp->PropertyClass))
 			continue;
 
