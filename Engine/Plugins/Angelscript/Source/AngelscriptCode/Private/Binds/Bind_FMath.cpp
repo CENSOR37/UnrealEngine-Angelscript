@@ -82,7 +82,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpConstantTo(const FRotator& Current, const FRotator& Target, float DeltaTime, float InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpConstantTo));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpTo(const FRotator& Current, const FRotator& Target, float DeltaTime, float InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpTo));
-	FAngelscriptBinds::BindGlobalFunction("FRotator RotatorFromAxisAndAngle(const FVector& Axis, const float& Angle)", &UKismetMathLibrary::RotatorFromAxisAndAngle);
+	FAngelscriptBinds::BindGlobalFunction("FRotator RotatorFromAxisAndAngle(FVector Axis, float Angle)", FUNC_TRIVIAL(UKismetMathLibrary::RotatorFromAxisAndAngle));
 
 	// Helper function for lerping rotators using shortest path
 	FAngelscriptBinds::BindGlobalFunction("FRotator LerpShortestPath(const FRotator& A, const FRotator& B, float Alpha)",
