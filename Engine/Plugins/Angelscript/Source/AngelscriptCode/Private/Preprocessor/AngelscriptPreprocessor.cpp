@@ -397,12 +397,12 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& FunctionName) { _Inner.BindUFunction(Object, FunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("void BindUFunction(const FName& FunctionName) { _Inner.BindUFunction(FunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void BindUFunction(const FName& BindFunctionName) { _Inner.BindUFunction(BindFunctionName, __DelegateSignature(this)); }");
 			GeneratedCode += TEXT("UObject GetUObject() const { return _Inner.GetUObject(); }");
 			GeneratedCode += TEXT("FName GetFunctionName() const { return _Inner.GetFunctionName(); }");
 
-			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& FunctionName) { _Inner.BindUFunction(Object, FunctionName, __DelegateSignature(this)); }"), *DelegateName);
+			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
 		}
 
 		GeneratedCode +=

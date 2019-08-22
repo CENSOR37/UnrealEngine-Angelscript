@@ -4597,6 +4597,46 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 			asCString paramName(&file->code[n->tokenPos], n->tokenLength);
 			parameterNames.PushLast(paramName);
 			n = n->next;
+
+			// Check for shadowing with any class members
+			if (objType != nullptr)
+			{
+				if (objType->propertyTable.Contains(paramName.AddressOf()))
+				{
+					asCString str;
+					str.Format("Parameter name '%s' shadows class member.", paramName.AddressOf());
+					WriteWarning(str, file, node);
+				}
+
+				bool foundGetter = false;
+				asCString getName = AS_GET_PREFIX + paramName;
+				objType->methodTable.FindAllUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
+				{
+					bool isValidGetter = true;
+					for (int i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+					{
+						if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
+						{
+							isValidGetter = false;
+							break;
+						}
+					}
+
+					if (isValidGetter)
+					{
+						foundGetter = true;
+						return true;
+					}
+					return false;
+				});
+
+				if (foundGetter)
+				{
+					asCString str;
+					str.Format("Parameter name '%s' shadows class property accessor '%s'.", paramName.AddressOf(), getName.AddressOf());
+					WriteWarning(str, file, node);
+				}
+			}
 		}
 		else
 		{
