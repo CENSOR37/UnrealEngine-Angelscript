@@ -208,6 +208,9 @@ struct FAngelscriptFunctionSignature
 
 						bStaticInScript = false;
 						bFoundMixin = true;
+
+						if (WorldContextArgument >= 0)
+							WorldContextArgument -= 1;
 						break;
 					}
 				}
@@ -286,7 +289,7 @@ struct FAngelscriptFunctionSignature
 
 	void ModifyScriptFunction(int FunctionId)
 	{
-		if (WorldContextArgument != -1 && (bStaticInScript || !bStaticInUnreal))
+		if (WorldContextArgument != -1)
 		{
 			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
