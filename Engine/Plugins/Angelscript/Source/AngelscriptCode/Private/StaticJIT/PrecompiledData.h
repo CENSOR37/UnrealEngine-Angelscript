@@ -476,6 +476,11 @@ struct FAngelscriptGlobalReference
 
 struct FAngelscriptPrecompiledData
 {
+	// AllocMark must be at the top of this struct, because 
+	// all the other members are allocated from that memstack,
+	// and the topmost member will be destructed *last*.
+	FMemMark AllocMark;
+
 	// Saved data
 	TMap<FString, FAngelscriptPrecompiledModule> Modules;
 	TMap<int64, FAngelscriptTypeReference> TypeReferences;
@@ -488,7 +493,6 @@ struct FAngelscriptPrecompiledData
 
 	// We keep the original loaded data so we can reference strings inside it
 	TArray<uint8> LoadedData;
-	FMemMark AllocMark;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledData& Data)
 	{
