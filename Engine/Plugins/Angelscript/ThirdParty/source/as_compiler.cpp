@@ -5029,19 +5029,22 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
 	// If the object already is stored in temporary variable then nothing needs to be done
 	// Note, a type can be temporary without being a variable, in which case it is holding off
 	// on releasing a previously used object.
-	if( ctx->type.isTemporary && ctx->type.isVariable &&
-		!(forceOnHeap && !IsVariableOnHeap(ctx->type.stackOffset)) )
+	if (ctx->type.isTemporary && ctx->type.isVariable)
 	{
-		// If the temporary object is currently not a reference
-		// the expression needs to be reevaluated to a reference
-		if( !ctx->type.dataType.IsReference() )
+		bool varOnHeap = IsVariableOnHeap(ctx->type.stackOffset);
+		if (!(forceOnHeap && !varOnHeap))
 		{
-			ctx->bc.Instr(asBC_PopPtr);
-			ctx->bc.InstrSHORT(asBC_PSF, ctx->type.stackOffset);
-			ctx->type.dataType.MakeReference(true);
-		}
+			// If the temporary object is currently not a reference
+			// the expression needs to be reevaluated to a reference
+			if (!ctx->type.dataType.IsReference() && varOnHeap)
+			{
+				ctx->bc.Instr(asBC_PopPtr);
+				ctx->bc.InstrSHORT(asBC_PSF, ctx->type.stackOffset);
+				ctx->type.dataType.MakeReference(true);
+			}
 
-		return;
+			return;
+		}
 	}
 
 	// Allocate temporary variable
