@@ -22,6 +22,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Method("void RemoveFromRoot()", METHOD_TRIVIAL(UObject, RemoveFromRoot));
 	UObject_.Method("bool GetIsRooted() const", METHOD_TRIVIAL(UObject, IsRooted));
 	UObject_.Method("bool IsTransient() const", [](UObject* Object) { return Object->HasAnyFlags(RF_Transient); });
+	UObject_.Method("bool Modify(bool bAlwaysMarkDirty = true)", METHOD(UObject, Modify));
 
 	//UObject_.Property("FName FName", &UObject::NamePrivate);
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
@@ -405,6 +406,12 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);
 				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
 				return nullptr;
+			}
+			else
+			{
+				// If the asset would be loaded, that means we should load it now,
+				// even if it isn't already loaded. This will cause a hitch but only in editor.
+				bShouldForceLoad = true;
 			}
 		}
 
