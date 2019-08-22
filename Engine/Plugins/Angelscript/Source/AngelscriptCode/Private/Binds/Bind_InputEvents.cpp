@@ -97,6 +97,13 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("const FVector2D& GetGestureDelta() const", &FPointerEvent::GetGestureDelta);
 	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", &FPointerEvent::IsDirectionInvertedFromDevice);
 
+	auto FEventReply_ = FAngelscriptBinds::ExistingClass("FEventReply");
+	FEventReply_.Method("FEventReply& PreventThrottling()", [](FEventReply& Event) -> FEventReply&
+	{
+		Event.NativeReply.PreventThrottling();
+		return Event;
+	});
+
 	{
 		FAngelscriptBinds::FNamespace ns("FEventReply");
 
