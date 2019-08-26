@@ -67,6 +67,8 @@ struct TAngelscriptCppType : FAngelscriptType
 	{
 #if PLATFORM_PS4
 		((NativeType*)DestinationPtr)->~NativeType();
+#elif PLATFORM_LINUX
+		((NativeType*)DestinationPtr)->~NativeType();
 #else
 		((NativeType*)DestinationPtr)->~typename NativeType();
 #endif

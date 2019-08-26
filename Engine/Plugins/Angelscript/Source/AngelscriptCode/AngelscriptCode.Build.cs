@@ -48,6 +48,10 @@ namespace UnrealBuildTool.Rules
 			{
 				PublicAdditionalLibraries.Add("angelscript-xb1.lib");
 			}
+			else if (Target.Platform == UnrealTargetPlatform.Linux)
+			{
+				PublicAdditionalLibraries.Add("angelscript");
+			}
 			else
 			{
 				PublicAdditionalLibraries.Add("angelscript64.lib");
