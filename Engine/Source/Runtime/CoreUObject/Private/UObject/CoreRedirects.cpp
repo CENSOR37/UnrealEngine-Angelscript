@@ -1024,6 +1024,14 @@ ECoreRedirectFlags FCoreRedirects::GetFlagsForTypeName(FName PackageName, FName 
 		return ECoreRedirectFlags::Type_Enum;
 	}
 
+// HAZE FIX(LV): Consider angelscript classes as classes for redirects
+	static const FName NAME_ASClass("ASClass");
+	if (TypeName == NAME_ASClass)
+	{
+		return ECoreRedirectFlags::Type_Class;
+	}
+// END HAZE FIX
+
 	return ECoreRedirectFlags::Type_Object;
 }
 
