@@ -5,6 +5,7 @@
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
 #include "UObject/Class.h"
+#include "Concepts/GetTypeHashable.h"
 #include "Templates/HasOperatorEquals.h"
 
 #include "Helper_AngelscriptArguments.h"
@@ -35,7 +36,7 @@ struct TComparer<CompareType, typename TEnableIf<!THasOperatorEquals<CompareType
 };
 
 template<typename NativeType>
-struct TAngelscriptCppType : FAngelscriptType
+struct TAngelscriptCppType : public FAngelscriptType
 {
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -86,7 +87,7 @@ struct TAngelscriptCppType : FAngelscriptType
 
 	bool CanHashValue(const FAngelscriptTypeUsage& Usage) const
 	{
-		return THasGetTypeHash<NativeType>::Value;
+		return TModels<CGetTypeHashable, NativeType>::Value;
 	}
 
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
@@ -109,7 +110,7 @@ struct TAngelscriptCppType : FAngelscriptType
 };
 
 template<typename PropertyType>
-struct TAngelscriptCppPropertyType : TAngelscriptCppType<typename PropertyType::TCppType>
+struct TAngelscriptCppPropertyType : public TAngelscriptCppType<typename PropertyType::TCppType>
 {
 	typedef typename PropertyType::TCppType NativeType;
 

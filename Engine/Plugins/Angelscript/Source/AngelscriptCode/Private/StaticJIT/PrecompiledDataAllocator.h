@@ -8,6 +8,7 @@ template<uint32 Alignment = DEFAULT_ALIGNMENT>
 class TPrecompiledAllocator
 {
 public:
+	using SizeType = int32;
 
 	enum { NeedsElementType = true };
 	enum { RequireRangeCheck = true };

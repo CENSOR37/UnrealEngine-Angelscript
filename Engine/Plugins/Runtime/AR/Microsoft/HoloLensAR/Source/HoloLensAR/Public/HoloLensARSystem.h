@@ -41,7 +41,7 @@ public:
 	const FString& GetAnchorId() const { return AnchorId; }
 
 	UFUNCTION(BlueprintPure, Category = "HoloLensAR|ARPin", meta = (Keywords = "hololensar wmr pin ar all"))
-	const bool GetIsInAnchorStore() const { return IsInAnchorStore; }
+	bool GetIsInAnchorStore() const { return IsInAnchorStore; }
 
 private:
 	FString AnchorId;

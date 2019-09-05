@@ -38,7 +38,7 @@ FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
 		new(Address) FRandomStream(InSeed);
 	});
 
-	FRandomStream_.Method("void Initialize(int32 InSeed)", METHOD_TRIVIAL(FRandomStream, Initialize));
+	FRandomStream_.Method("void Initialize(int32 InSeed)", METHODPR_TRIVIAL(void, FRandomStream, Initialize, (int32)));
 	FRandomStream_.Method("void Reset() const", METHOD_TRIVIAL(FRandomStream, Reset));
 	FRandomStream_.Method("int GetInitialSeed() const", METHOD_TRIVIAL(FRandomStream, GetInitialSeed));
 	FRandomStream_.Method("void GenerateNewSeed()", METHOD_TRIVIAL(FRandomStream, GenerateNewSeed));
@@ -57,6 +57,8 @@ FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
 FAngelscriptBinds::FBind Bind_FRandomStream_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FRandomStream_ = FAngelscriptBinds::ExistingClass("FRandomStream");
+
+	FRandomStream_.Method("void Initialize(FName InName)", METHODPR_TRIVIAL(void, FRandomStream, Initialize, (FName)));
 
 	FRandomStream_.Method("FVector GetUnitVector() const", METHOD_TRIVIAL(FRandomStream, GetUnitVector));
 	FRandomStream_.Method("FVector VRand() const", METHOD_TRIVIAL(FRandomStream, VRand));

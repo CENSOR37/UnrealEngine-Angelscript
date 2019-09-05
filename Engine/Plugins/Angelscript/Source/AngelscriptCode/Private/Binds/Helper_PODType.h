@@ -7,6 +7,8 @@
 #include "UObject/ScriptMacros.h"
 #include "UObject/Class.h"
 
+#include "Concepts/GetTypeHashable.h"
+
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_Reification.h"
 
@@ -44,7 +46,7 @@ struct TAngelscriptPODType : FAngelscriptType
 
 	bool CanHashValue(const FAngelscriptTypeUsage& Usage) const
 	{
-		return THasGetTypeHash<NativeType>::Value;
+		return TModels<CGetTypeHashable, NativeType>::Value;
 	}
 
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const

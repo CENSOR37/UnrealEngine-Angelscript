@@ -83,7 +83,6 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 	}
 
 #if AS_CAN_GENERATE_JIT
-	FString GetAngelscriptTypeName() const override;
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
 	{
 		OutCppForm.bIsPrimitive = true;

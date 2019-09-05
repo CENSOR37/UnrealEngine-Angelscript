@@ -141,11 +141,23 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 	}
 };
 
-void DeclareDelegate(UDelegateFunction* Function)
+inline static FString CreateAngelscriptNameForDelegate(UDelegateFunction* Function)
 {
 	FString Decl = TEXT("F");
 	Decl += Function->GetName();
 	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+
+	// Delegates declared inside classes get suffixed with the class they're in,
+	// so we don't run into conflicts binding them globally.
+	if (Function->GetOuter()->IsA<UClass>())
+		Decl += TEXT("__") + Function->GetOuter()->GetName();
+
+	return Decl;
+}
+
+void DeclareDelegate(UDelegateFunction* Function)
+{
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
 	FAngelscriptType::Register(MakeShared<FScriptDelegateType>(Decl, Function));
 
@@ -204,9 +216,7 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	FDelegateOps* Ops = new FDelegateOps;
 	Ops->SignatureFunction = Function;
 
-	FString Decl = TEXT("F");
-	Decl += Function->GetName();
-	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
 
@@ -318,7 +328,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 
 	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* Prop = NewObject<UMulticastDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Prop = NewObject<UMulticastInlineDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
 		Prop->SignatureFunction = GetSignature(Usage);
 		Prop->SetPropertyFlags(CPF_BlueprintAssignable | CPF_BlueprintCallable);
 		return Prop;
@@ -336,12 +346,12 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 
 		if (Usage.bIsReference)
 		{
-			FMulticastScriptDelegate& ObjRef = Stack.StepCompiledInRef<UMulticastDelegateProperty, FMulticastScriptDelegate>(ValuePtr);
+			FMulticastScriptDelegate& ObjRef = Stack.StepCompiledInRef<UMulticastInlineDelegateProperty, FMulticastScriptDelegate>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UMulticastDelegateProperty>(ValuePtr);
+			Stack.StepCompiledIn<UMulticastInlineDelegateProperty>(ValuePtr);
 			Context->SetArgObject(ArgumentIndex, ValuePtr);
 		}
 	}
@@ -366,7 +376,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 
 	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
 	{
-		auto* DelegateProp = Cast<UMulticastDelegateProperty>(Property);
+		auto* DelegateProp = Cast<UMulticastInlineDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
 			return false;
 		auto* Signature = GetSignatureMaybeTagged(Usage);
@@ -391,9 +401,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 
 void DeclareMulticastDelegate(UDelegateFunction* Function)
 {
-	FString Decl = TEXT("F");
-	Decl += Function->GetName();
-	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
 	FAngelscriptType::Register(MakeShared<FMulticastScriptDelegateType>(Decl, Function));
 
@@ -454,9 +462,7 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	FDelegateOps* Ops = new FDelegateOps;
 	Ops->SignatureFunction = Function;
 
-	FString Decl = TEXT("F");
-	Decl += Function->GetName();
-	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
 
@@ -507,6 +513,201 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	BindDelegateEvent(Delegate_, Function, true);
 }
 
+struct FScriptSparseDelegateType : public FAngelscriptType
+{
+	FString Name;
+	USparseDelegateFunction* Function;
+
+	FScriptSparseDelegateType(const FString& InName, USparseDelegateFunction* InFunction)
+		: Name(InName)
+		, Function(InFunction)
+	{
+	}
+
+	FScriptSparseDelegateType()
+		: Function(nullptr)
+	{}
+
+	FORCEINLINE USparseDelegateFunction* GetSignature(const FAngelscriptTypeUsage& Usage) const
+	{
+		if (Function != nullptr)
+			return Function;
+		check(Usage.ScriptClass != nullptr);
+		void* UserData = Usage.ScriptClass->GetUserData();
+		check(UserData != FAngelscriptType::TAG_UserData_Delegate);
+		check(UserData != FAngelscriptType::TAG_UserData_Multicast_Delegate);
+		return (USparseDelegateFunction*)UserData;
+	}
+
+	void* GetData() const override
+	{
+		return Function;
+	}
+
+	FString GetAngelscriptTypeName() const override
+	{
+		return Name;
+	}
+
+	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
+	}
+
+	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	{
+		auto* Prop = NewObject<UMulticastSparseDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		Prop->SignatureFunction = GetSignature(Usage);
+		Prop->SetPropertyFlags(CPF_BlueprintAssignable | CPF_BlueprintCallable);
+		return Prop;
+	}
+
+	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return false;
+	}
+
+	bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return false;
+	}
+
+	bool CanQueryPropertyType() const override
+	{
+		return false;
+	}
+
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	{
+		auto* DelegateProp = Cast<UMulticastSparseDelegateProperty>(Property);
+		if (DelegateProp == nullptr)
+			return false;
+		auto* Signature = GetSignature(Usage);
+		return DelegateProp->SignatureFunction == Signature;
+	}
+
+	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
+	bool CanConstruct(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
+	bool CanDestruct(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
+	int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return sizeof(FSparseDelegate);
+	}
+
+	int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const
+	{
+		return alignof(FSparseDelegate);
+	}
+};
+
+void DeclareSparseDelegate(USparseDelegateFunction* Function)
+{
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
+
+	FAngelscriptType::Register(MakeShared<FScriptSparseDelegateType>(Decl, Function));
+
+	auto Delegate_ = FAngelscriptBinds::ValueClass<FSparseDelegate>(Decl, FBindFlags());
+	Delegate_.Constructor("void f()", [](FSparseDelegate* Delegate)
+	{
+		new(Delegate) FSparseDelegate();
+	});
+
+	Delegate_.Destructor("void f()", [](FSparseDelegate* Delegate)
+	{
+		Delegate->~FSparseDelegate();
+	});
+}
+
+void AddSparseDelegateUFunction(FSparseDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
+{
+	if (InObject == nullptr)
+	{
+		FAngelscriptManager::Throw("Null object passed to BindUFunction.");
+		return;
+	}
+
+	UFunction* CallFunction = InObject->FindFunction(InFunctionName);
+	if (CallFunction == nullptr)
+	{
+		FAngelscriptManager::Throw("Could not find function with this name. Is it declared UFUNCTION()?");
+		return;
+	}
+
+	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
+	{
+		FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+		return;
+	}
+
+	FScriptDelegate InnerDelegate;
+	InnerDelegate.BindUFunction(InObject, InFunctionName);
+
+	USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
+	UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
+
+	Delegate->__Internal_AddUnique(OwningObject, SparseDelegateFunc->DelegateName, InnerDelegate);
+}
+
+void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
+{
+	FDelegateOps* Ops = new FDelegateOps;
+	Ops->SignatureFunction = Function;
+
+	FString Decl = CreateAngelscriptNameForDelegate(Function);
+
+	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
+
+	Delegate_.Method("bool IsBound() const", [](FSparseDelegate* Delegate)
+	{
+		return Delegate->IsBound();
+	});
+
+	Delegate_.Method("void Clear()", [](FSparseDelegate* Delegate)
+	{
+		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+
+		USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
+		UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
+
+		Delegate->__Internal_Clear(OwningObject, SparseDelegateFunc->DelegateName);
+	}, Ops);
+
+	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", AddSparseDelegateUFunction, Ops);
+
+	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
+	[](FSparseDelegate* Delegate, UObject* Object, const FName& InFunctionName)
+	{
+		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+
+		FScriptDelegate InnerDelegate;
+		InnerDelegate.BindUFunction(Object, InFunctionName);
+
+		USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
+		UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
+
+		Delegate->__Internal_Remove(OwningObject, SparseDelegateFunc->DelegateName, InnerDelegate);
+
+	}, Ops);
+
+	Delegate_.Method("void UnbindObject(UObject Object)",
+	[](FSparseDelegate* Delegate, UObject* Object, const FName& InFunctionName)
+	{
+		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+
+		USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
+		UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
+
+		FSparseDelegateStorage::RemoveAll(OwningObject, SparseDelegateFunc->DelegateName, Object);
+	}, Ops);
+}
+
 FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::Early, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate declarations"));
@@ -516,10 +717,12 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
-		if (Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
-			DeclareMulticastDelegate(Function);
-		else
+		if (!Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
 			DeclareDelegate(Function);
+		else if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
+			DeclareSparseDelegate(SparseFunction);
+		else 
+			DeclareMulticastDelegate(Function);
 	}
 
 	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
@@ -632,10 +835,12 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
-		if (Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
-			DeclareMulticastDelegateOperations(Function);
-		else
+		if (!Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
 			DeclareDelegateOperations(Function);
+		else if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
+			DeclareSparseDelegateOperations(SparseFunction);
+		else
+			DeclareMulticastDelegateOperations(Function);
 	}
 
 	// A way to look up the delegate signature from an arbitrary script delegate type,

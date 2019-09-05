@@ -74,6 +74,8 @@ FArchive& FArchiveHasReferences::operator<<( UObject*& Obj )
  */
 struct FReferencerCache : public FArchiveUObject, public FReferenceCollector, public FUObjectArray::FUObjectCreateListener, public FUObjectArray::FUObjectDeleteListener
 {
+	bool bShutdown = false;
+
 	FReferencerCache(const TSet<UObject*>& CachedReferencedObjects)
 	{
 		ArIsObjectReferenceCollector = true;
@@ -90,8 +92,11 @@ struct FReferencerCache : public FArchiveUObject, public FReferenceCollector, pu
 
 	~FReferencerCache()
 	{
-		GUObjectArray.RemoveUObjectCreateListener(this);
-		GUObjectArray.RemoveUObjectDeleteListener(this);
+		if (!bShutdown)
+		{
+			GUObjectArray.RemoveUObjectCreateListener(this);
+			GUObjectArray.RemoveUObjectDeleteListener(this);
+		}
 	}
 
 	TSet<UObject*>* GetCachedReferencers(UObject* Object)
@@ -134,6 +139,13 @@ struct FReferencerCache : public FArchiveUObject, public FReferenceCollector, pu
 	void NotifyUObjectDeleted(const class UObjectBase *Object, int32 Index)
 	{
 		DeletedObjects.Add((UObject*)Object);
+	}
+
+	void OnUObjectArrayShutdown()
+	{
+		GUObjectArray.RemoveUObjectCreateListener(this);
+		GUObjectArray.RemoveUObjectDeleteListener(this);
+		bShutdown = true;
 	}
 
 	virtual FArchive& operator<<( UObject*& Obj ) override
