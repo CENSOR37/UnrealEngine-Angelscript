@@ -2801,6 +2801,9 @@ void FAnimBlueprintCompilerContext::FEvaluationHandlerRecord::PatchFunctionNameA
 				  CopyRecord.PostCopyOperation = PropertyCopyRecord.Operation;
 				  CopyRecord.bInstanceIsTarget = PropertyHandler.bInstanceIsTarget;
 				  Handler.CopyRecords.Add(CopyRecord);
+				  // HAZE FIX(LV): Workaround for anim bp compilation breaking because the copyrecord data is already there
+				  Handler.bInitialized = false;
+				  // END HAZE FIX
 			}
 		}
 	}
