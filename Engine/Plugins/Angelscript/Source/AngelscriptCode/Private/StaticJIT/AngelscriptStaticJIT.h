@@ -242,5 +242,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 
 	void GenerateCppCode(asIScriptFunction* ScriptFunction);
 	void WriteOutputCode();
+
+	void SanitizeSymbolName(FString& InOutSymbol);
 #endif
 };

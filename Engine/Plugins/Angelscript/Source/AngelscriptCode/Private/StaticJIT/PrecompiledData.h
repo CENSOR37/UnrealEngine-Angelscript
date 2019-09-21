@@ -251,9 +251,11 @@ struct FAngelscriptPrecompiledClass
 	TArray<int32, TPrecompiledAllocator<>> MethodTable;
 	FAngelscriptPrecompiledReference DerivedFrom;
 	FAngelscriptPrecompiledReference ShadowType;
-	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> Behaviors;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Constructors;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Factories;
+	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> BehaviorRefs;
+	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> BehaviorFunctions;
+	TArray<int32, TPrecompiledAllocator<>> BehaviorFunctionTypes;
 
 	// Preprocessor data
 	bool bIsInPreprocessor;
@@ -283,9 +285,11 @@ struct FAngelscriptPrecompiledClass
 		Ar << Data.MethodTable;
 		Ar << Data.DerivedFrom;
 		Ar << Data.ShadowType;
-		Ar << Data.Behaviors;
 		Ar << Data.Constructors;
 		Ar << Data.Factories;
+		Ar << Data.BehaviorRefs;
+		Ar << Data.BehaviorFunctions;
+		Ar << Data.BehaviorFunctionTypes;
 
 		Ar << Data.bIsInPreprocessor;
 		if (Data.bIsInPreprocessor)

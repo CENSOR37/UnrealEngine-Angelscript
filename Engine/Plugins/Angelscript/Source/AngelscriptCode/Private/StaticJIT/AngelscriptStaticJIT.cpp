@@ -196,7 +196,7 @@ FJITFile& FAngelscriptStaticJIT::GetFile(asIScriptModule* Module)
 		{
 			FString ModuleSymbol = GetUniqueModuleName(*File, Module);
 			File->Filename = FString::Printf(TEXT("%s.as.jit.cpp"), *ModuleSymbol);
-			File->JITPrefix = TEXT("__AS_JIT__") + ModuleSymbol.Replace(TEXT("."), TEXT("_")) + TEXT("__");
+			File->JITPrefix = TEXT("__AS_JIT__") + ModuleSymbol + TEXT("__");
 		}
 		else
 		{
@@ -231,6 +231,8 @@ FString FAngelscriptStaticJIT::GetUniqueFunctionName(FJITFile& File, asIScriptFu
 		BaseName = File.JITPrefix + ANSI_TO_TCHAR(ScriptFunction->GetName());
 		BaseName += FString::Printf(TEXT("_%d"), EntryCount);
 	}
+
+	SanitizeSymbolName(BaseName);
 
 	FString Name;
 	int Num = 0;
@@ -267,6 +269,8 @@ FString FAngelscriptStaticJIT::GetUniqueLabelName(FJITFile& File, asIScriptFunct
 		BaseName += FString::Printf(TEXT("_%d"), BCCount);
 	}
 
+	SanitizeSymbolName(BaseName);
+
 	FString Name;
 	int Num = 0;
 	do
@@ -288,6 +292,8 @@ FString FAngelscriptStaticJIT::GetUniqueModuleName(FJITFile& File, asIScriptModu
 	int32 DotIndex;
 	if (BaseName.FindLastChar((TCHAR)'.', DotIndex))
 		BaseName = BaseName.Mid(DotIndex + 1);
+
+	SanitizeSymbolName(BaseName);
 
 	FString Name;
 	int Num = 0;
@@ -896,6 +902,25 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 		FullContent += STANDARD_FOOTER;
 
 		FFileHelper::SaveStringToFile(FullContent, *FullFilename);
+	}
+}
+
+void FAngelscriptStaticJIT::SanitizeSymbolName(FString& InOutSymbol)
+{
+	for (int32 i = 0, Count = InOutSymbol.Len(); i < Count; ++i)
+	{
+		auto Chr = InOutSymbol[i];
+		if (Chr == '_')
+			continue;
+		if (Chr >= '0' && Chr <= '9')
+			continue;
+		if (Chr >= 'a' && Chr <= 'z')
+			continue;
+		if (Chr >= 'A' && Chr <= 'Z')
+			continue;
+
+		// Replace anything that isn't alphanumeric or underscore with underscore
+		InOutSymbol[i] = '_';
 	}
 }
 #endif // AS_CAN_GENERATE_JIT

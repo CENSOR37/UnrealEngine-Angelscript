@@ -596,14 +596,14 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 	ShadowType = Context.ReferenceTypeInfo(Type->shadowType);
 
 	auto& beh = Type->beh;
-	Behaviors.Reset();
-	Behaviors.Add(Context.ReferenceFunctionId(beh.factory));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.listFactory));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.copyfactory));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.construct));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.copyconstruct));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.destruct));
-	Behaviors.Add(Context.ReferenceFunctionId(beh.copy));
+	BehaviorRefs.Reset();
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.factory));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.listFactory));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.copyfactory));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.construct));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.copyconstruct));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.destruct));
+	BehaviorRefs.Add(Context.ReferenceFunctionId(beh.copy));
 
 	int32 ConstructorCount = beh.constructors.GetLength();
 	Constructors.SetNum(ConstructorCount);
@@ -619,6 +619,13 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 	{
 		auto* Function = Context.Engine->GetScriptFunction(beh.factories[i]);
 		Factories[i].InitFrom(Context, Module, Function);
+	}
+
+	if (beh.destruct != 0)
+	{
+		auto* Function = Context.Engine->GetScriptFunction(beh.destruct);
+		BehaviorFunctions.Emplace_GetRef().InitFrom(Context, Module, Function);
+		BehaviorFunctionTypes.Add(asBEHAVE_DESTRUCT);
 	}
 
 	// Fill preprocessor data
@@ -835,6 +842,29 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 		Type->beh.factories.PushLast(Function->GetId());
 	}
 
+	// Create other behavior functions
+	int32 BehaviorCount = BehaviorFunctions.Num();
+	for (int32 i = 0; i < BehaviorCount; ++i)
+	{
+		auto* Function = BehaviorFunctions[i].Create(Context, Module);
+		Function->objectType = Type;
+		Function->objectType->AddRefInternal();
+		Function->id = Context.Engine->GetNextScriptFunctionId();
+
+		Module->AddScriptFunction(Function);
+		Function->AddRefInternal();
+
+		int32 BehType = BehaviorFunctionTypes[i];
+		if (BehType == asBEHAVE_DESTRUCT)
+		{
+			Type->beh.destruct = Function->GetId();
+		}
+		else
+		{
+			check(false);
+		}
+	}
+
 }
 
 void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const
@@ -942,13 +972,13 @@ void FAngelscriptPrecompiledClass::ProcessFunctions(FAngelscriptPrecompiledData&
 	// Fill out behavior functions
 	int32 BehIndex = 0;
 	auto& beh = Type->beh;
-	beh.factory = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.listFactory = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.copyfactory = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.construct = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.copyconstruct = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.destruct = Context.GetFunctionId(Behaviors[BehIndex++]);
-	beh.copy = Context.GetFunctionId(Behaviors[BehIndex++]);
+	beh.factory = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.listFactory = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.copyfactory = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.construct = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.copyconstruct = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.destruct = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
+	beh.copy = Context.GetFunctionId(BehaviorRefs[BehIndex++]);
 
 	// Process functions
 	bool bIsStruct = (Type->flags & asOBJ_VALUE) != 0;
@@ -989,6 +1019,22 @@ void FAngelscriptPrecompiledClass::ProcessFunctions(FAngelscriptPrecompiledData&
 	{
 		auto* Function = Context.Engine->GetScriptFunction(beh.factories[i]);
 		Factories[i].Process(Context, Function);
+	}
+
+	// Process other behaviors
+	int32 BehaviorCount = BehaviorFunctions.Num();
+	for (int32 i = 0; i < BehaviorCount; ++i)
+	{
+		int32 BehType = BehaviorFunctionTypes[i];
+		if (BehType == asBEHAVE_DESTRUCT)
+		{
+			auto* Function = Context.Engine->GetScriptFunction(beh.destruct);
+			BehaviorFunctions[i].Process(Context, Function);
+		}
+		else
+		{
+			check(false);
+		}
 	}
 }
 
