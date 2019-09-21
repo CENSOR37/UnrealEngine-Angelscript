@@ -240,6 +240,13 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
+  	  "UObject LoadObject(UObject Outer, const FString& Name)",
+	[](UObject* Outer, const FString& Name) -> UObject*
+	{
+		return LoadObject<UObject>(Outer, *Name);
+	});
+
+	FAngelscriptBinds::BindGlobalFunction(
   	  "UObject FindObject(const FString& Name)",
 	[](const FString& Name) -> UObject*
 	{
