@@ -185,6 +185,41 @@ void DeclareDelegate(UDelegateFunction* Function)
 	});
 }
 
+// Build a debug string for a
+FString GetSignatureStringForFunction(UFunction* Function)
+{
+	FString Name;
+	if (auto* DelegateFunc = Cast<UDelegateFunction>(Function))
+		Name = CreateAngelscriptNameForDelegate(DelegateFunc);
+	else
+		Name = Function->GetName();
+
+	FString ReturnType = TEXT("void");
+	FString Arguments;
+
+	for (TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
+	{
+		UProperty* Property = *It;
+		FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
+
+		if( Property->PropertyFlags & CPF_ReturnParm )
+		{
+			ReturnType = Type.GetAngelscriptDeclaration();
+		}
+		else
+		{
+			if (Arguments.Len() != 0)
+				Arguments += TEXT(", ");
+			Arguments += Type.GetAngelscriptDeclaration();
+			Arguments += TEXT(" ");
+			Arguments += Property->GetName();
+		}
+	}
+
+	return FString::Printf(TEXT("%s %s(%s)"),
+		*ReturnType, *Name, *Arguments);
+}
+
 void BindDelegateUFunction(FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
 {
 	if (InObject == nullptr)
@@ -204,7 +239,9 @@ void BindDelegateUFunction(FScriptDelegate* Delegate, UObject* InObject, const F
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
 	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
 	{
-		FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 		return;
 	}
 
@@ -447,7 +484,9 @@ void AddMulticastDelegateUFunction(FMulticastScriptDelegate* Delegate, UObject* 
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
 	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
 	{
-		FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 		return;
 	}
 
@@ -642,7 +681,9 @@ void AddSparseDelegateUFunction(FSparseDelegate* Delegate, UObject* InObject, co
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
 	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
 	{
-		FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 		return;
 	}
 
@@ -879,7 +920,9 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 		if (!CallFunction->IsSignatureCompatibleWith(Signature))
 		{
-			FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 
@@ -915,7 +958,9 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 		if (!CallFunction->IsSignatureCompatibleWith(Signature))
 		{
-			FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 
@@ -962,7 +1007,9 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 		if (!CallFunction->IsSignatureCompatibleWith(Signature))
 		{
-			FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 
@@ -995,7 +1042,9 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 		if (!CallFunction->IsSignatureCompatibleWith(Signature))
 		{
-			FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 
@@ -1028,7 +1077,9 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 		if (!CallFunction->IsSignatureCompatibleWith(Signature))
 		{
-			FAngelscriptManager::Throw("Function is not compatible with delegate signature.");
+			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 
