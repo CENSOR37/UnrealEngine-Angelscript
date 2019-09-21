@@ -315,6 +315,17 @@ struct FUInt8Type : TIntegralAngelscriptType<uint8, UInt8Property>
 	{
 		return TEXT("uint8");
 	}
+
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	{
+		if (auto* ByteProp = Cast<UByteProperty>(Property))
+		{
+			if (ByteProp->Enum == nullptr)
+				return true;
+		}
+
+		return false;
+	}
 };
 
 static uint8 AS_MIN_uint8 = MIN_uint8;
