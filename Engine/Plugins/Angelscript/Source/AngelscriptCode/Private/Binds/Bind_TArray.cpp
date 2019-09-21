@@ -870,6 +870,25 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return false;
 	});
 
+	TArray_.Method("int RemoveAll(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
+	{
+		auto* Ops = GetOperations();
+		if (!Ops->Type.CanCompare())
+			return 0;
+
+		int NumRemoved = 0;
+		for (int32 i = Arr.Num() - 1; i >= 0; --i)
+		{
+			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+			{
+				Ops->Type.DestructValue(Ops->Get(Arr, i));
+				Arr.Remove(i, 1, Ops->NumBytesPerElement);
+				NumRemoved++;
+			}
+		}
+		return NumRemoved;
+	});
+
 	TArray_.Method("bool RemoveSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
 		auto* Ops = GetOperations();
