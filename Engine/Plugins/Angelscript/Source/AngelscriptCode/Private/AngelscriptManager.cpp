@@ -135,6 +135,10 @@ void FAngelscriptManager::Initialize()
 	Engine->SetEngineProperty(asEP_REQUIRE_ENUM_SCOPE, 1);
 	Engine->SetEngineProperty(asEP_ALWAYS_IMPL_DEFAULT_CONSTRUCT, 1);
 
+#if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
+	Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
+#endif
+
 	Engine->SetMessageCallback(asFUNCTION(LogAngelscriptError), 0, asCALL_CDECL);
 
 	FAngelscriptStaticJIT* StaticJIT = nullptr;
@@ -169,12 +173,6 @@ void FAngelscriptManager::Initialize()
 #endif
 
 		Engine->SetJITCompiler(StaticJIT);
-	}
-	else
-	{
-#if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
-		Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
-#endif
 	}
 
 	/*
@@ -268,16 +266,30 @@ void FAngelscriptManager::Initialize()
 		FPlatformMisc::RequestExitWithStatus(false, 0);
 	}
 
-	StartHotReloadThread();
+	// Use the checker thread if we want to detect hot reloads,
+	// but we don't have access to the editor. In editor, the AngelscriptEditor
+	// module will use the directory watcher system to detect reloads instead.
+	bUseHotReloadCheckerThread = bScriptDevelopmentMode && !GIsEditor;
+	if (bUseHotReloadCheckerThread)
+		StartHotReloadThread();
 }
 
 void FAngelscriptManager::StartHotReloadThread()
 {
+	ensure(bUseHotReloadCheckerThread);
+
 	if (bUsedPrecompiledDataForPreprocessor)
+		return;
+	if (!bScriptDevelopmentMode)
 		return;
 	if (bHotReloadThreadStarted)
 		return;
 	bHotReloadThreadStarted = true;
+
+	// Do a check to start with before starting the thread,
+	// this will pre-fill all the timestamps. Discard the actual file change events.
+	CheckForFileChanges();
+	FileChangesDetectedForReload.Empty();
 
 #if AS_CAN_HOTRELOAD
 	struct FAngelscriptHotReloadThread : public FRunnable
@@ -289,9 +301,12 @@ void FAngelscriptManager::StartHotReloadThread()
 			auto& Manager = FAngelscriptManager::Get();
 			while(bRunning)
 			{
+				if (!Manager.bUseHotReloadCheckerThread)
+					break;
+
 				if (Manager.bWaitingForHotReloadResults)
 				{
-					Manager.ComputeHotReload(Manager.PendingHotReloadType);
+					Manager.CheckForFileChanges();
 					Manager.bWaitingForHotReloadResults = false;
 				}
 				FPlatformProcess::Sleep(0.001f);
@@ -490,8 +505,6 @@ void FAngelscriptManager::InitialCompile()
 			FString RelativePath = Filename;
 			FPaths::MakePathRelativeTo(RelativePath, *RootDir);
 			Preprocessor.AddFile(RelativePath);
-
-			UpdateHotReloadState(Filename, RelativePath, ECompileType::Initial);
 		}
 
 		bSuccess = Preprocessor.Preprocess();
@@ -511,8 +524,16 @@ void FAngelscriptManager::InitialCompile()
 		UE_LOG(Angelscript, Error, TEXT("Angelscript preprocessing failed!"));
 	}
 
-	if (!bSuccess && !IsRunningCommandlet())
+	// Don't allow commandlets to run if angelscript is not there
+	if (!bSuccess && IsRunningCommandlet())
 	{
+		UE_LOG(Angelscript, Error, TEXT("Cannot run commandlet when angelscript has failed to compile. Requesting exit."));
+		FPlatformMisc::RequestExit(false);
+	}
+	else if (!bSuccess)
+	{
+		bool bPreviousUseHotReloadCheckerThread = bUseHotReloadCheckerThread;
+
 		// Next hot-reload compiles everything, since it's hard to tell what needs reloading.
 		for (const FString& Filename : Filenames)
 		{
@@ -523,6 +544,7 @@ void FAngelscriptManager::InitialCompile()
 		}
 
 		// Prematurely start the hot reload thread since we will be using it in our modal window
+		bUseHotReloadCheckerThread = true;
 		StartHotReloadThread();
 
 		auto PromptWindow = SNew(SWindow)
@@ -576,6 +598,9 @@ void FAngelscriptManager::InitialCompile()
 
 		if (!bSuccess)
 			FPlatformMisc::RequestExit(false);
+
+		// Reset the hot reload detection mmethod we were using
+		bUseHotReloadCheckerThread = bPreviousUseHotReloadCheckerThread;
 	}
 
 	bDidInitialCompileSucceed = bSuccess;
@@ -648,10 +673,6 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	{
 		UE_LOG(Angelscript, Log, TEXT("Hot reloading angelscript file %s."), *RelativePath);
 		Preprocessor.AddFile(RelativePath);
-
-		// We mark the file as reloaded regardless of whether our compile
-		// fails later or not, so we don't continually try to reload it.
-		UpdateHotReloadState(RootDir / RelativePath, RelativePath, CompileType);
 	}
 
 	bool bPreprocessSuccess = Preprocessor.Preprocess();
@@ -667,22 +688,29 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	SlowTask.EnterProgressFrame(2.5f);
 
 	ECompileResult Result = CompileModules(CompileType, Preprocessor.GetModulesToCompile());
-	if (Result == ECompileResult::Error)
+
+	if (Result == ECompileResult::ErrorNeedFullReload)
 	{
+		// An error was caused because we need a full reload, so queue that up
+		for (const FString& RepeatFile : FileList)
+			QueuedFullReloadFiles.AddUnique(RepeatFile);
+
+		PreviouslyFailedReloadFiles.Append(FileList);
+		return false;
+	}
+	else if (Result == ECompileResult::Error)
+	{
+		// Store failed files so we retry them next reload automatically
 		PreviouslyFailedReloadFiles.Append(FileList);
 		return false;
 	}
 
-	// If the compilation was fully handled, we consider it a full reload for 
-	// timestamp purposes. Not all soft reloads should queue a full reload
-	// since they may not have changed anything that needs it.
-	if (Result == ECompileResult::FullyHandled)
+	// If the compilation wasn't fully handled, queue up the files we soft reloaded
+	// for a full reload later when it is possible.
+	if (Result != ECompileResult::FullyHandled)
 	{
-		for (const FString& RelativePath : FileList)
-		{
-			FHotReloadState& FileState = FileHotReloadState.FindOrAdd(RelativePath);
-			FileState.LastFullReload = FileState.LastSoftReload;
-		}
+		for (const FString& RepeatFile : FileList)
+			QueuedFullReloadFiles.AddUnique(RepeatFile);
 	}
 
 	return true;
@@ -690,34 +718,41 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 {
-	// Still waiting for hot reload results to come back,
-	// so don't do anything for now.
-	if (bWaitingForHotReloadResults)
-		return;
-
 	// If we used precompiled data we can't hot reload at all
 	if (bUsedPrecompiledDataForPreprocessor)
 		return;
 
+	if (bUseHotReloadCheckerThread)
+	{
+		// Still waiting for hot reload results to come back,
+		// so don't do anything for now.
+		if (bWaitingForHotReloadResults)
+			return;
+	}
+
 	// Check if anything is queued for hot reload
-	auto& FileList = (CompileType == ECompileType::FullReload) ? FilesQueuedForFullReload : FilesQueuedForSoftReload;
+	TArray<FString> FileList;
+
+	FileList.Append(FileChangesDetectedForReload);
+	FileChangesDetectedForReload.Empty();
+
+	if (CompileType != ECompileType::SoftReloadOnly)
+	{
+		for (const FString& QueuedFile : QueuedFullReloadFiles)
+			FileList.AddUnique(QueuedFile);
+		QueuedFullReloadFiles.Empty();
+	}
+
 	if (FileList.Num() != 0)
 	{
 		// Background task gave us stuff to reload, so do it now
 		PerformHotReload(CompileType, FileList);
-		FileList.Empty();
 	}
-	else
-	{
-		// If we asked to recompile everything, clear the hot reload state so all files appear as new files
-		if (bTriggerRecompileAll)
-		{
-			FileHotReloadState.Empty();
-			bTriggerRecompileAll = false;
-		}
 
+	// Kick off a new check cycle if we are using the checker thread
+	if (bUseHotReloadCheckerThread)
+	{
 		// Spawn new background task to check for reloads
-		PendingHotReloadType = CompileType;
 		bWaitingForHotReloadResults = true;
 	}
 }
@@ -737,23 +772,28 @@ static bool HasGameWorld()
 void FAngelscriptManager::Tick(float DeltaTime)
 {
 #if AS_CAN_HOTRELOAD
-	// Only check for hot reloads periodically instead of every tick
-	double CurrentTime = FPlatformTime::Seconds();
-	if (NextHotReloadCheck > CurrentTime && !bWaitingForHotReloadResults)
-		return;
-
-	NextHotReloadCheck = CurrentTime + 0.1;
-
-	// If we're in PIE or cooked, only soft reloads are allowed,
-	// otherwise we can do a full reload and reinstantiate all
-	// editor objects using unreal's hot reload mechanisms.
-	if (!GIsEditor || HasGameWorld())
+	if (bScriptDevelopmentMode)
 	{
-		CheckForHotReload(ECompileType::SoftReloadOnly);
-	}
-	else
-	{
-		CheckForHotReload(ECompileType::FullReload);
+		// Only check for hot reloads periodically instead of every tick
+		if (bUseHotReloadCheckerThread)
+		{
+			double CurrentTime = FPlatformTime::Seconds();
+			if (NextHotReloadCheck > CurrentTime && !bWaitingForHotReloadResults)
+				return;
+			NextHotReloadCheck = CurrentTime + 0.1;
+		}
+
+		// If we're in PIE or cooked, only soft reloads are allowed,
+		// otherwise we can do a full reload and reinstantiate all
+		// editor objects using unreal's hot reload mechanisms.
+		if (!GIsEditor || HasGameWorld())
+		{
+			CheckForHotReload(ECompileType::SoftReloadOnly);
+		}
+		else
+		{
+			CheckForHotReload(ECompileType::FullReload);
+		}
 	}
 #endif
 #if WITH_AS_DEBUGSERVER
@@ -767,31 +807,16 @@ TStatId FAngelscriptManager::GetStatId() const
 	RETURN_QUICK_DECLARE_CYCLE_STAT(FAngelscriptManager, STATGROUP_Tickables);
 }
 
-void FAngelscriptManager::UpdateHotReloadState(const FString& AbsolutePath, const FString& RelativePath, ECompileType CompileType)
+void FAngelscriptManager::CheckForFileChanges()
 {
-	auto& FileManager = IFileManager::Get();
-	FDateTime FileTime = FileManager.GetTimeStamp(*AbsolutePath);
+	ensure(bUseHotReloadCheckerThread);
 
-	FHotReloadState& FileState = FileHotReloadState.FindOrAdd(RelativePath);
+#if AS_PRINT_STATS
+	double StartCompute = FPlatformTime::Seconds();
+#endif
 
-	// Soft reload timestamp is always updated, even for a full
-	// reload, since a full reload implies a soft reload.
-	FileState.LastSoftReload = FileTime;
-
-	// Soft reloads do not update the full reload timestamp,
-	// so next time we are able to do a full reload we automatically
-	// trigger it and update everything.
-	if (CompileType != ECompileType::SoftReloadOnly)
-		FileState.LastFullReload = FileTime;
-}
-
-void FAngelscriptManager::ComputeHotReload(ECompileType CompileType)
-{
 	// Clear any previous data we had
-	FilesQueuedForFullReload.Empty();
-	FilesQueuedForSoftReload.Empty();
-
-	auto& FileList = (CompileType == ECompileType::FullReload) ? FilesQueuedForFullReload : FilesQueuedForSoftReload;
+	FileChangesDetectedForReload.Empty();
 
 	// Check all files in script directory for hot reload need
 	FString RootDir = GetScriptRootDirectory();
@@ -807,25 +832,33 @@ void FAngelscriptManager::ComputeHotReload(ECompileType CompileType)
 		FString RelativePath = Filename;
 		FPaths::MakePathRelativeTo(RelativePath, *RootDir);
 
+		FDateTime FileTime = FileManager.GetTimeStamp(*Filename);
+
 		FHotReloadState* FileState = FileHotReloadState.Find(RelativePath);
 		if (FileState == nullptr)
 		{
 			// File didn't exist before, so definitely hot reload it
-			FileList.Add(RelativePath);
-		}
-		else
-		{
-			// Check the modified time of the file with our recorded one
-			FDateTime CompiledTime = (CompileType == ECompileType::FullReload) ? FileState->LastFullReload : FileState->LastSoftReload;
-			FDateTime FileTime = FileManager.GetTimeStamp(*Filename);
+			FileChangesDetectedForReload.Add(RelativePath);
 
-			if (CompiledTime != FileTime)
-			{
-				// File on disk is newer, queue reload
-				FileList.Add(RelativePath);
-			}
+			FHotReloadState NewState;
+			NewState.LastChange = FileTime;
+			FileHotReloadState.Add(RelativePath, NewState);
+		}
+		else if (FileTime != FileState->LastChange)
+		{
+			// File on disk is newer, queue reload
+			FileChangesDetectedForReload.Add(RelativePath);
+			FileState->LastChange = FileTime;
 		}
 	}
+
+#if AS_PRINT_STATS
+	double EndCompute = FPlatformTime::Seconds();
+	if (FileChangesDetectedForReload.Num() != 0)
+	{
+		UE_LOG(Angelscript, Log, TEXT("scanning for changed files took %.3f ms"), (EndCompute - StartCompute) * 1000);
+	}
+#endif
 }
 
 FAngelscriptManager::FGlobalFunction* FAngelscriptManager::FindGlobalFunction(FName FunctionName, bool bInInnerFrame)
@@ -1018,9 +1051,11 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				{
 					if (FoundModule.IsValid() && FoundModule->bCompileError)
 					{
+						/*
 						UE_LOG(Angelscript, Error,
 							TEXT("Could not compile module %s: imported module %s had compile errors."),
 							*Module->ModuleName, *ImportName);
+						*/
 					}
 					else
 					{
@@ -1059,6 +1094,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 
 	// Decide whether to swap in the new modules or not
 	bool bShouldSwapInModules = true;
+	bool bFullReloadRequired = false;
 
 	// In script reloads, don't swap in anything unless
 	// *everything* compiled without errors, so we don't
@@ -1142,6 +1178,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 						ScriptCompileError(Module, 1, Msg, true);
 				}
 				bShouldSwapInModules = false;
+				bFullReloadRequired = true;
 			}
 			else
 			{
@@ -1206,7 +1243,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		EmitDiagnostics();
 
 	if (!bShouldSwapInModules || bHadCompileErrors)
-		return ECompileResult::Error;
+		return bFullReloadRequired ? ECompileResult::ErrorNeedFullReload : ECompileResult::Error;
 
 	if (OnCompileDone.IsBound())
 		OnCompileDone.Broadcast();
@@ -1943,6 +1980,11 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 {
 	// Only do this for things running on the game thread
 	if (!IsInGameThread())
+		return;
+
+	// Don't run any line callbacks until the initial compile is completed,
+	// we don't want to get any debug connections during startup
+	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
 		return;
 
 	// Guard for reentry on this function. Script called

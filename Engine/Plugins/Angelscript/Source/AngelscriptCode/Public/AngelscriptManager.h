@@ -36,6 +36,7 @@ enum class ECompileType : uint8
 enum class ECompileResult : uint8
 {
 	Error,
+	ErrorNeedFullReload,
 	PartiallyHandled,
 	FullyHandled,
 };
@@ -187,20 +188,20 @@ private:
 	/* Hot reload watch state, maps script files to required data for detecting reloads. */
 	struct FHotReloadState
 	{
-		FDateTime LastFullReload;
-		FDateTime LastSoftReload;
+		FDateTime LastChange;
 	};
 
+	bool bUseHotReloadCheckerThread = false;
+
 	TMap<FString, FHotReloadState> FileHotReloadState;
-	void UpdateHotReloadState(const FString& AbsolutePath, const FString& RelativePath, ECompileType CompileType);
 
 	volatile bool bWaitingForHotReloadResults = false;
-	volatile ECompileType PendingHotReloadType;
-	TArray<FString> FilesQueuedForSoftReload;
-	TArray<FString> FilesQueuedForFullReload;
 
 	/* Files that we tried to reload before, but failed to compile, that we should retry later. */
 	TArray<FString> PreviouslyFailedReloadFiles;
+
+	/* Files that we soft reloaded but that we need to do a full reload on once we are able. */
+	TArray<FString> QueuedFullReloadFiles;
 
 	/* Map of global static functions by module. */
 	struct FGlobalFunctionMap
@@ -215,7 +216,7 @@ private:
 	double NextHotReloadCheck = -1.0;
 
 	bool PerformHotReload(ECompileType CompileType, const TArray<FString>& FileList);
-	void ComputeHotReload(ECompileType CompileType);
+	void CheckForFileChanges();
 
 	void ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModule);
 
@@ -232,7 +233,12 @@ private:
 
 	friend class UAngelscriptTestCommandlet;
 
+	static FAngelscriptManager& GetOrCreate();
+	friend class FAngelscriptCodeModule;
+
 public:
+	TArray<FString> FileChangesDetectedForReload;
+
 	bool bDidInitialCompileSucceed = true;
 	bool bIsInitialCompileFinished = false;
 
@@ -276,8 +282,6 @@ public:
 	void FindAllScriptFilenames(TArray<FString>& OutFilenames);
 
 	FAngelScriptCompileDone OnCompileDone;
-
-	bool bTriggerRecompileAll = false;
 
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
 	bool bGeneratePrecompiledData = false;
