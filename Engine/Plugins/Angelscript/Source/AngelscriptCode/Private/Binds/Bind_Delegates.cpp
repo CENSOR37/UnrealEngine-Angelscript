@@ -476,7 +476,7 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 		return Delegate->Clear();
 	});
 
-	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", AddMulticastDelegateUFunction, Ops);
+	Delegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName)", AddMulticastDelegateUFunction, Ops);
 	Delegate_.Method("void AddUFunction(const FName& FunctionName)",
 	[](FMulticastScriptDelegate* Delegate, const FName& InFunctionName)
 	{
@@ -855,7 +855,7 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 	});
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ExistingClass("_FMulticastScriptDelegate");
-	MulticastDelegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)",
+	MulticastDelegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName, UDelegateFunction Signature)",
 	[](FMulticastScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
 	{
 		if (InObject == nullptr)
