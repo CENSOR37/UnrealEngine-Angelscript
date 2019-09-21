@@ -474,7 +474,6 @@ static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitiali
 			DefaultComponent.ComponentClass,
 			DefaultComponent.ComponentClass,
 			true,
-			false,
 			false
 		);
 
