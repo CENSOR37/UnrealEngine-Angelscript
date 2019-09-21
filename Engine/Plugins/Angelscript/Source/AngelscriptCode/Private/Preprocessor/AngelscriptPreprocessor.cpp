@@ -58,18 +58,27 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename)
 	File.AbsoluteFilename = AbsoluteFilename;
 	File.RelativeFilename = RelativeFilename;
 
+	bool bLoaded = false;
+
 	int32 Tries = 0;
-	for (; Tries < 5; ++Tries)
+	for (; Tries < 6; ++Tries)
 	{
 		if (FFileHelper::LoadFileToString(File.RawCode, *AbsoluteFilename))
+		{
+			bLoaded = true;
 			break;
+		}
 
-		UE_LOG(Angelscript, Warning, TEXT("Unable to open script file %s, retrying."), *AbsoluteFilename);
-		FPlatformProcess::Sleep(0.2f);
+		if (Tries >= 4)
+			FPlatformProcess::Sleep(0.2f);
+		else if (Tries >= 3)
+			FPlatformProcess::Sleep(0.1f);
+		else if (Tries >= 2)
+			FPlatformProcess::Sleep(0.01f);
 	}
 
-	if (Tries >= 5)
-		UE_LOG(Angelscript, Warning, TEXT("Unable to open script file %s after 5 tries. Treating file as deleted."), *AbsoluteFilename);
+	if (!bLoaded)
+		UE_LOG(Angelscript, Warning, TEXT("Unable to open script file %s after several retries. Treating file as deleted."), *AbsoluteFilename);
 }
 
 bool FAngelscriptPreprocessor::Preprocess()
@@ -356,7 +365,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			GeneratedCode += TEXT("}");
 
-			GeneratedCode += TEXT("void AddUFunction(UObject Object, const FName& FunctionName) { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
 			GeneratedCode += TEXT("void AddUFunction(const FName& FunctionName) { _Inner.AddUFunction(FunctionName, __DelegateSignature(this)); }");
 
 			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) { _Inner.Unbind(Object, FunctionName); }");

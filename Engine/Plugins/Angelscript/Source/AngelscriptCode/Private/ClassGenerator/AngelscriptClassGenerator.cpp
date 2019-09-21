@@ -44,8 +44,12 @@ void FAngelscriptClassGenerator::AddModule(TSharedRef<FAngelscriptModuleDesc> Mo
 	FModuleData Data;
 	Data.OldModule = FAngelscriptManager::Get().GetModule(Module->ModuleName);
 	Data.NewModule = Module;
+	Data.ModuleIndex = Modules.Num();
 
 	Modules.Add(Data);
+
+	ModuleIndexByName.Add(Module->ModuleName, Data.ModuleIndex);
+	ModuleIndexByNewScriptModule.Add(Module->ScriptModule, Data.ModuleIndex);
 }
 
 // From Bind_BlueprintEvent.cpp
@@ -63,16 +67,16 @@ static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
-	for (auto& ModuleData : Modules)
+	FDataRef* Ref = DataRefByName.Find(ClassName);
+	if (Ref != nullptr && Ref->bIsClass)
 	{
-		for (auto& ClassData : ModuleData.Classes)
+		auto& ModuleData = Modules[Ref->ModuleIndex];
+		auto& ClassData = ModuleData.Classes[Ref->DataIndex];
+		if (ClassData.NewClass.IsValid())
 		{
-			if (ClassData.NewClass.IsValid() && ClassData.NewClass->ClassName == ClassName)
-			{
-				// Class is pending analysis, analyze it now and return it
-				Analyze(ModuleData, ClassData);
-				return ClassData.NewClass;
-			}
+			// Class is pending analysis, analyze it now and return it
+			Analyze(ModuleData, ClassData);
+			return ClassData.NewClass;
 		}
 	}
 
@@ -82,13 +86,13 @@ TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyze
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::GetClassDesc(const FString& ClassName)
 {
-	for (auto& ModuleData : Modules)
+	FDataRef* Ref = DataRefByName.Find(ClassName);
+	if (Ref != nullptr && Ref->bIsClass)
 	{
-		for (auto& ClassData : ModuleData.Classes)
-		{
-			if (ClassData.NewClass.IsValid() && ClassData.NewClass->ClassName == ClassName)
-				return ClassData.NewClass;
-		}
+		auto& ModuleData = Modules[Ref->ModuleIndex];
+		auto& ClassData = ModuleData.Classes[Ref->DataIndex];
+		if (ClassData.NewClass.IsValid())
+			return ClassData.NewClass;
 	}
 
 	return FAngelscriptManager::Get().GetClass(ClassName);
@@ -118,11 +122,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		return;
 
 	// Resolve the compiled script type for the class
-	auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassData.NewClass->ClassName));
-	ClassData.NewClass->ScriptType = ScriptType;
-
-	// Add the script type to those being reloaded, so we know
-	ReloadingScriptTypes.Add(ScriptType, ModuleData.NewModule->ModuleName);
+	auto* ScriptType = ClassData.NewClass->ScriptType;
 
 	if (ClassData.OldClass.IsValid() && ClassData.OldClass->ScriptType)
 		UpdatedScriptTypeMap.Add(ClassData.OldClass->ScriptType, ScriptType);
@@ -963,8 +963,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 	}
 
 	// Resolve the compiled script type for the delegate
-	auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*DelegateDesc->DelegateName));
-	DelegateDesc->ScriptType = ScriptType;
+	auto* ScriptType = DelegateDesc->ScriptType;
 
 	if (ScriptType == nullptr)
 	{
@@ -980,9 +979,6 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 		ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Multicast_Delegate);
 	else
 		ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Delegate);
-
-	// Add the script type to those being reloaded, so we know
-	ReloadingScriptTypes.Add(ScriptType, ModuleData.NewModule->ModuleName);
 
 	if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->ScriptType)
 		UpdatedScriptTypeMap.Add(DelegateData.OldDelegate->ScriptType, ScriptType);
@@ -1064,8 +1060,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 	else
 	{
 		// New delegate, suggest a full reload
-		if (DelegateData.ReloadReq < EReloadRequirement::FullReloadSuggested)
-			DelegateData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+		if (DelegateData.ReloadReq < EReloadRequirement::FullReloadRequired)
+			DelegateData.ReloadReq = EReloadRequirement::FullReloadRequired;
 	}
 }
 
@@ -1091,6 +1087,7 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 
 		FEnumData EnumData;
 		EnumData.NewEnum = EnumDesc;
+		EnumData.DataIndex = ModuleData.Enums.Num();
 
 		// Add all values from script into the enum
 		int32 ValueCount = EnumType->GetEnumValueCount();
@@ -1114,6 +1111,11 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 
 		ModuleData.NewModule->Enums.Add(EnumDesc);
 		ModuleData.Enums.Add(EnumData);
+
+		check(!DataRefByNewScriptType.Contains(EnumType));
+
+		DataRefByNewScriptType.Add(EnumType, FDataRef(ModuleData, EnumData));
+		DataRefByName.Add(EnumDesc->EnumName, FDataRef(ModuleData, EnumData));
 	}
 }
 
@@ -1196,6 +1198,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 	{	
 		FClassData ClassData;
 		ClassData.NewClass = ClassDesc;
+		ClassData.DataIndex = ModuleData.Classes.Num();
 
 		// Find the old class we're replacing
 		if (ModuleData.OldModule.IsValid())
@@ -1211,6 +1214,18 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 		}
 		
 		ModuleData.Classes.Add(ClassData);
+
+		// Store lookup for this class
+		if (!ClassDesc->bIsStaticsClass)
+		{
+			auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassData.NewClass->ClassName));
+			ClassData.NewClass->ScriptType = ScriptType;
+
+			check(!DataRefByNewScriptType.Contains(ScriptType));
+
+			DataRefByNewScriptType.Add(ClassData.NewClass->ScriptType, FDataRef(ModuleData, ClassData));
+			DataRefByName.Add(ClassData.NewClass->ClassName, FDataRef(ModuleData, ClassData));
+		}
 	}
 
 	// Create internal delegate data
@@ -1218,6 +1233,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 	{
 		FDelegateData DelegateData;
 		DelegateData.NewDelegate = DelegateDesc;
+		DelegateData.DataIndex = ModuleData.Delegates.Num();
 
 		// Find the old delegate we're replacing
 		if (ModuleData.OldModule.IsValid())
@@ -1233,6 +1249,15 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 		}
 
 		ModuleData.Delegates.Add(DelegateData);
+
+		// Store lookup for this delegate
+		auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*DelegateDesc->DelegateName));
+		DelegateData.NewDelegate->ScriptType = ScriptType;
+
+		check(!DataRefByNewScriptType.Contains(ScriptType));
+
+		DataRefByNewScriptType.Add(DelegateData.NewDelegate->ScriptType, FDataRef(ModuleData, DelegateData));
+		DataRefByName.Add(DelegateData.NewDelegate->DelegateName, FDataRef(ModuleData, DelegateData));
 	}
 
 	// Analyze each delegate in the module
@@ -1324,31 +1349,25 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 		return Req;
 
 	auto* ScriptType = Type.ScriptClass;
-	FString* ModuleName = ReloadingScriptTypes.Find(ScriptType);
-	if (ModuleName == nullptr)
-		return Req;
-
-	for (auto& ModuleData : Modules)
+	FDataRef* Ref = DataRefByNewScriptType.Find(ScriptType);
+	if (Ref != nullptr)
 	{
-		if (ModuleData.NewModule->ModuleName == *ModuleName)
+		FModuleData& ModuleData = Modules[Ref->ModuleIndex];
+		if (Ref->bIsClass)
 		{
-			for (auto& ClassData : ModuleData.Classes)
-			{
-				if (ClassData.NewClass->ScriptType == ScriptType)
-				{
-					PropagateReloadRequirements(ModuleData, ClassData);
-					return ClassData.ReloadReq;
-				}
-			}
+			FClassData& ClassData = ModuleData.Classes[Ref->DataIndex];
+			check(ClassData.NewClass->ScriptType == ScriptType);
 
-			for (auto& DelegateData : ModuleData.Delegates)
-			{
-				if (DelegateData.NewDelegate->ScriptType == ScriptType)
-				{
-					PropagateReloadRequirements(ModuleData, DelegateData);
-					return DelegateData.ReloadReq;
-				}
-			}
+			PropagateReloadRequirements(ModuleData, ClassData);
+			return ClassData.ReloadReq;
+		}
+		else if (Ref->bIsDelegate)
+		{
+			FDelegateData& DelegateData = ModuleData.Delegates[Ref->DataIndex];
+			check(DelegateData.NewDelegate->ScriptType == ScriptType);
+
+			PropagateReloadRequirements(ModuleData, DelegateData);
+			return DelegateData.ReloadReq;
 		}
 	}
 
@@ -1885,7 +1904,7 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 		NewStruct->SetMetaData(Elem.Key, *Elem.Value);
 #endif
 
-	asITypeInfo* ScriptType = ModuleDesc->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassName));
+	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 	ScriptType->SetUserData(NewStruct);
 	NewStruct->SetPropertiesSize(ScriptType->GetSize());
 
@@ -2099,33 +2118,32 @@ bool FAngelscriptClassGenerator::GetDataFor(int TypeId, FModuleData*& OutModule,
 
 bool FAngelscriptClassGenerator::GetDataFor(class asITypeInfo* ScriptType, FModuleData*& OutModule, FClassData*& OutClass, FDelegateData*& OutDelegate)
 {
-	FString* ModuleName = ReloadingScriptTypes.Find(ScriptType);
-	if (ModuleName == nullptr)
-		return false;
+	FDataRef* Ref = DataRefByNewScriptType.Find(ScriptType);
 
-	for (auto& ModuleData : Modules)
+	if (Ref != nullptr)
 	{
-		if (ModuleData.NewModule->ModuleName == *ModuleName)
+		FModuleData& ModuleData = Modules[Ref->ModuleIndex];
+		if (Ref->bIsClass)
 		{
-			for (auto& ClassData : ModuleData.Classes)
-			{
-				if (ClassData.NewClass->ScriptType == ScriptType)
-				{
-					OutModule = &ModuleData;
-					OutClass = &ClassData;
-					return true;
-				}
-			}
+			FClassData& ClassData = ModuleData.Classes[Ref->DataIndex];
+			check(ClassData.NewClass->ScriptType == ScriptType);
 
-			for (auto& DelegateData : ModuleData.Delegates)
-			{
-				if (DelegateData.NewDelegate->ScriptType == ScriptType)
-				{
-					OutModule = &ModuleData;
-					OutDelegate = &DelegateData;
-					return true;
-				}
-			}
+			OutModule = &ModuleData;
+			OutClass = &ClassData;
+			OutDelegate = nullptr;
+
+			return true;
+		}
+		else if (Ref->bIsDelegate)
+		{
+			FDelegateData& DelegateData = ModuleData.Delegates[Ref->DataIndex];
+			check(DelegateData.NewDelegate->ScriptType == ScriptType);
+
+			OutModule = &ModuleData;
+			OutClass = nullptr;
+			OutDelegate = &DelegateData;
+
+			return true;
 		}
 	}
 
@@ -2138,7 +2156,7 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	auto ModuleDesc = ModuleData.NewModule;
 
 	FString ClassName = ClassDesc->ClassName;
-	asITypeInfo* ScriptType = ModuleDesc->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassName));
+	auto* ScriptType = ClassDesc->ScriptType;
 
 	UASStruct* NewStruct = (UASStruct*)ClassDesc->Struct;
 	UASStruct* ReplacedStruct = (UASStruct*)ClassData.ReplacedStruct;
@@ -2157,7 +2175,6 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	NewStruct->SetPropertiesSize(PropertiesSize);
 
 	// Record data about the class in the descriptor for further pipeline use
-	ClassDesc->ScriptType = ScriptType;
 	ClassDesc->Struct = NewStruct;
 	NewStruct->ScriptType = ScriptType;
 
@@ -2211,7 +2228,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	auto ModuleDesc = ModuleData.NewModule;
 
 	FString ClassName = ClassDesc->ClassName;
-	asITypeInfo* ScriptType = ModuleDesc->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassName));
+	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 
 	UClass* ParentCodeClass = ClassDesc->CodeSuperClass;
 	UASClass* ParentASClass = nullptr;
@@ -3501,6 +3518,10 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		int TypeId;
 
 		ScriptType->GetProperty(i, &Name, &TypeId, nullptr, nullptr, &PropertyOffset);
+
+		// We don't care about primitives for this
+		if (TypeId < asTYPEID_DOUBLE)
+			continue;
 
 		// Our super class will have dealt with inherited properties
 		if (ScriptType->IsPropertyInherited(i))

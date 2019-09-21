@@ -38,6 +38,7 @@ struct FAngelscriptClassGenerator
 private:
 	struct FClassData
 	{
+		int32 DataIndex;
 		TSharedPtr<FAngelscriptClassDesc> NewClass;
 		TSharedPtr<FAngelscriptClassDesc> OldClass;
 		bool bAnalyzed = false;
@@ -50,6 +51,7 @@ private:
 
 	struct FEnumData
 	{
+		int32 DataIndex;
 		TSharedPtr<FAngelscriptEnumDesc> NewEnum;
 		TSharedPtr<FAngelscriptEnumDesc> OldEnum;
 		bool bNeedReload = false;
@@ -57,6 +59,7 @@ private:
 
 	struct FDelegateData
 	{
+		int32 DataIndex;
 		TSharedPtr<FAngelscriptDelegateDesc> NewDelegate;
 		TSharedPtr<FAngelscriptDelegateDesc> OldDelegate;
 		bool bAnalyzed = false;
@@ -66,6 +69,7 @@ private:
 
 	struct FModuleData
 	{
+		int32 ModuleIndex;
 		TSharedPtr<FAngelscriptModuleDesc> NewModule;
 		TSharedPtr<FAngelscriptModuleDesc> OldModule;
 		TArray<FEnumData> Enums;
@@ -75,6 +79,43 @@ private:
 
 		TArray<TSharedPtr<FAngelscriptClassDesc>> RemovedClasses;
 	};
+
+	struct FDataRef
+	{
+		bool bIsClass = false;
+		bool bIsEnum = false;
+		bool bIsDelegate = false;
+		int32 ModuleIndex;
+		int32 DataIndex;
+
+		FDataRef() {}
+
+		FDataRef(const FModuleData& ModuleData, const FClassData& ClassData)
+		{
+			bIsClass = true;
+			ModuleIndex = ModuleData.ModuleIndex;
+			DataIndex = ClassData.DataIndex;
+		}
+
+		FDataRef(const FModuleData& ModuleData, const FDelegateData& DelegateData)
+		{
+			bIsDelegate = true;
+			ModuleIndex = ModuleData.ModuleIndex;
+			DataIndex = DelegateData.DataIndex;
+		}
+
+		FDataRef(const FModuleData& ModuleData, const FEnumData& EnumData)
+		{
+			bIsEnum = true;
+			ModuleIndex = ModuleData.ModuleIndex;
+			DataIndex = EnumData.DataIndex;
+		}
+	};
+
+	TMap<FString, int32> ModuleIndexByName;
+	TMap<class asIScriptModule*, int32> ModuleIndexByNewScriptModule;
+	TMap<FString, FDataRef> DataRefByName;
+	TMap<class asITypeInfo*, FDataRef> DataRefByNewScriptType;
 
 	bool bIsDoingFullReload = false;
 	bool bReinstancingAny = false;
@@ -90,7 +131,6 @@ private:
 	void PropagateReloadRequirements(FModuleData& Module, FDelegateData& Delegate);
 
 	TArray<FModuleData> Modules;
-	TMap<class asITypeInfo*, FString> ReloadingScriptTypes;
 	TMap<class asITypeInfo*, class asITypeInfo*> UpdatedScriptTypeMap;
 	TArray<UClass*> AddedClasses;
 
