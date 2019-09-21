@@ -45,6 +45,8 @@ DECLARE_MULTICAST_DELEGATE(FAngelScriptCompileDone);
 struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 {
 	static FAngelscriptManager& Get();
+	static bool IsInitialized();
+	static FString MakeScriptRootDirectoryPath();
 	static FString GetScriptRootDirectory();
 	static UPackage* GetPackage();
 	static UObject* CurrentWorldContext;

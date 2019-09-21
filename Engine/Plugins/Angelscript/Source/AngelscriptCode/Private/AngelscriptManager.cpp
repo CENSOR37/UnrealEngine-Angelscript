@@ -40,7 +40,7 @@
 DEFINE_LOG_CATEGORY(Angelscript);
 
 FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
-static FAngelscriptManager GAngelscriptManager;
+static FAngelscriptManager* GAngelscriptManager = nullptr;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
 bool FAngelscriptManager::bTestErrors = false;
@@ -56,29 +56,37 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
 void* AngelscriptMalloc(size_t Size, size_t Alignment);
 void AngelscriptFree(void* Address);
 
-static FAutoConsoleCommand ConsoleRecompileAllScripts(
-	TEXT("Angelscript.RecompileAllScripts"),
-	TEXT("Mark all scripts for recompile the next time hot reload is calculated. Only works if hot reloading is enabled."),
-	FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda(
-	[](const TArray<FString>& Args, UWorld* World, FOutputDevice& Output)
-	{
-		FAngelscriptManager::Get().bTriggerRecompileAll = true;
-	})
-);
+bool FAngelscriptManager::IsInitialized()
+{
+	return GAngelscriptManager != nullptr;
+}
 
 FAngelscriptManager& FAngelscriptManager::Get()
 {
-	return GAngelscriptManager;
+	checkf(GAngelscriptManager != nullptr, TEXT("Attempted to use angelscript manager before initialization. Make sure FAngelscriptCodeModule::InitializeAngelscript has been called."));
+	return *GAngelscriptManager;
+}
+
+FAngelscriptManager& FAngelscriptManager::GetOrCreate()
+{
+	if (GAngelscriptManager == nullptr)
+		GAngelscriptManager = new FAngelscriptManager();
+	return *GAngelscriptManager;
+}
+
+FString FAngelscriptManager::MakeScriptRootDirectoryPath()
+{
+	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Script"));
 }
 
 FString FAngelscriptManager::GetScriptRootDirectory()
 {
-	return GAngelscriptManager.RootPath;
+	return GAngelscriptManager->RootPath;
 }
 
 UPackage* FAngelscriptManager::GetPackage()
 {
-	return GAngelscriptManager.AngelscriptPackage;
+	return GAngelscriptManager->AngelscriptPackage;
 }
 
 void FAngelscriptManager::Initialize()
@@ -86,7 +94,7 @@ void FAngelscriptManager::Initialize()
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
 
-	RootPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Script"));
+	RootPath = MakeScriptRootDirectoryPath();
 
 	// Store the angelscript package we create everything into
 	AngelscriptPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/Angelscript")), RF_Public | RF_Standalone);

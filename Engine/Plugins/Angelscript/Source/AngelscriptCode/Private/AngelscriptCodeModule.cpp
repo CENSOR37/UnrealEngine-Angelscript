@@ -49,5 +49,5 @@ void FAngelscriptCodeModule::InitializeAngelscript()
 
 	bInitialized = true;
 	FModuleManager::Get().LoadModuleChecked(TEXT("AngelscriptCode"));
-	FAngelscriptManager::Get().Initialize();
+	FAngelscriptManager::GetOrCreate().Initialize();
 }
