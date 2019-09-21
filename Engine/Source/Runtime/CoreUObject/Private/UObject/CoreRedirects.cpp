@@ -1036,6 +1036,12 @@ ECoreRedirectFlags FCoreRedirects::GetFlagsForTypeName(FName PackageName, FName 
 	{
 		return ECoreRedirectFlags::Type_Struct;
 	}
+
+	static const FName NAME_ASFunction("ASFunction");
+	if (TypeName == NAME_ASFunction)
+	{
+		return ECoreRedirectFlags::Type_Function;
+	}
 // END HAZE FIX
 
 	return ECoreRedirectFlags::Type_Object;
