@@ -7,6 +7,8 @@
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
 
+#include "Components/Widget.h"
+
 #include "Components/SlateWrapperTypes.h"
 
 FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
@@ -103,6 +105,24 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		Event.NativeReply.PreventThrottling();
 		return Event;
 	});
+
+	FEventReply_.Method("FEventReply& SetUserFocus(UWidget Widget, bool bAllUsers = false)",
+		[](FEventReply& Reply, UWidget* FocusWidget, bool bInAllUsers) -> FEventReply&
+		{
+			TSharedPtr<SWidget> CapturingSlateWidget = FocusWidget->GetCachedWidget();
+			if (CapturingSlateWidget.IsValid())
+			{
+				Reply.NativeReply = Reply.NativeReply.SetUserFocus(CapturingSlateWidget.ToSharedRef(), EFocusCause::SetDirectly, bInAllUsers);
+			}
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& ClearUserfocus(bool bAllUsers = false)",
+		[](FEventReply& Reply, bool bInAllUsers) -> FEventReply&
+		{
+			Reply.NativeReply = Reply.NativeReply.ClearUserFocus(bInAllUsers);
+			return Reply;
+		});
 
 	{
 		FAngelscriptBinds::FNamespace ns("FEventReply");
