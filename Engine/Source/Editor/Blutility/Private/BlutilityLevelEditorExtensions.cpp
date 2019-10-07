@@ -79,6 +79,7 @@ public:
 				auto* BPClass = Cast<UBlueprintGeneratedClass>(Class);
 				if (BPClass != nullptr)
 				{
+					// Only collect Blueprint or Angelscript-generated classes (skip internally-generated "SKEL_" classes etc.)
 					UBlueprint* BP = Cast<UBlueprint>(BPClass->ClassGeneratedBy);
 					if (BP == nullptr || BP->GeneratedClass != Class)
 						continue;
