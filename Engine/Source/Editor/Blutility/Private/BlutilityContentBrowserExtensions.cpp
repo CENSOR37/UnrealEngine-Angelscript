@@ -22,6 +22,10 @@
 #include "BlueprintEditorModule.h"
 #include "BlutilityMenuExtensions.h"
 
+// HAZE FIX(LV): Check non-blueprint action utility classes
+#include "Engine/BlueprintGeneratedClass.h"
+// END HAZE FIX
+
 #define LOCTEXT_NAMESPACE "BlutilityContentBrowserExtensions"
 
 static FContentBrowserMenuExtender_SelectedAssets ContentBrowserExtenderDelegate;
@@ -75,6 +79,14 @@ public:
 				continue;
 			auto* DefaultObject = Class->GetDefaultObject<UAssetActionUtility>();
 			auto* SupportedClass = DefaultObject->GetSupportedClass();
+
+			auto* BPClass = Cast<UBlueprintGeneratedClass>(Class);
+			if (BPClass != nullptr)
+			{
+				UBlueprint* BP = Cast<UBlueprint>(BPClass->ClassGeneratedBy);
+				if (BP == nullptr || BP->GeneratedClass != Class)
+					continue;
+			}
 
 			for (const FAssetData& Asset : SelectedAssets)
 			{
