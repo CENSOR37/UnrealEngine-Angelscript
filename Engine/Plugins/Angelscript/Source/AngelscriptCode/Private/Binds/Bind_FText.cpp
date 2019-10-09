@@ -31,6 +31,20 @@ struct FTextType : TAngelscriptCppPropertyType<UTextProperty>
 		OutCppForm.CppType = GetAngelscriptTypeName();
 		return true;
 	}
+
+	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
+	}
+
+	bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		// We use the 'is it the same locale string' compare here, instead of
+		// the lexical compare, because properties of this type should not be
+		// considered equal for reload purposes if they are the same string but
+		// point to different locale entries.
+		return (*(FText*)SourcePtr).IdenticalTo(*(FText*)DestinationPtr);
+	}
 };
 
 FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
