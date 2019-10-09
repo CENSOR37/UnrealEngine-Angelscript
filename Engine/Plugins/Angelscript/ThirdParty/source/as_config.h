@@ -1212,6 +1212,11 @@
 // Detect target hardware
 //------------------------------------------------
 
+// Never use exceptions inside angelscript on any platform
+#ifndef AS_NO_EXCEPTIONS
+#define AS_NO_EXCEPTIONS
+#endif
+
 // Big endian CPU target?
 // see: http://sourceforge.net/p/predef/wiki/Endianness/
 #if !defined(AS_BIG_ENDIAN) && \

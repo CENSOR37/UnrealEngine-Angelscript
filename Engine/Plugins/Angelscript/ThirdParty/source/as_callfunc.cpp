@@ -221,17 +221,17 @@ int PrepareSystemFunctionGeneric(asCScriptFunction *func, asSSystemFunctionInter
 			}
 			else
 			{
-				asSSystemFunctionInterface::SClean clean;
-				clean.op  = 1; // call free
-				clean.ot  = CastToObjectType(dt.GetTypeInfo());
-				clean.off = short(offset);
-
-				// Call the destructor then free the memory
+				// Call the destructor
 				asSTypeBehaviour *beh = &CastToObjectType(dt.GetTypeInfo())->beh;
-				if( beh->destruct )
-					clean.op = 2; // call destruct, then free
+				if (beh->destruct)
+				{
+					asSSystemFunctionInterface::SClean clean;
+					clean.op = 1; // call destructor
+					clean.ot = CastToObjectType(dt.GetTypeInfo());
+					clean.off = short(offset);
 
-				internal->cleanArgs.PushLast(clean);
+					internal->cleanArgs.PushLast(clean);
+				}
 			}
 		}
 
@@ -504,34 +504,22 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 	{
 		asCDataType &dt = func->parameterTypes[n];
 
-#if defined(COMPLEX_OBJS_PASSED_BY_REF) || defined(AS_LARGE_OBJS_PASSED_BY_REF)
-		bool needFree = false;
-#ifdef COMPLEX_OBJS_PASSED_BY_REF
-		if( dt.GetTypeInfo() && dt.GetTypeInfo()->flags & COMPLEX_MASK ) needFree = true;
-#endif
-#ifdef AS_LARGE_OBJS_PASSED_BY_REF
-		if( dt.GetSizeInMemoryDWords() >= AS_LARGE_OBJ_MIN_SIZE ) needFree = true;
-#endif
-		if( needFree &&
-			dt.IsObject() &&
+		if( dt.IsObject() &&
 			!dt.IsObjectHandle() &&
 			!dt.IsReference() )
 		{
-			asSSystemFunctionInterface::SClean clean;
-			clean.op  = 1; // call free
-			clean.ot  = CastToObjectType(dt.GetTypeInfo());
-			clean.off = short(offset);
-
-#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
-			// If the called function doesn't destroy objects passed by value we must do so here
+			// Call the destructor
 			asSTypeBehaviour *beh = &CastToObjectType(dt.GetTypeInfo())->beh;
-			if( beh->destruct )
-				clean.op = 2; // call destruct, then free
-#endif
+			if (beh->destruct)
+			{
+				asSSystemFunctionInterface::SClean clean;
+				clean.op = 3; // call destructor only if native doesn't destroy params (AS_CALLEE_DESTROY_OBJ_BY_VAL)
+				clean.ot = CastToObjectType(dt.GetTypeInfo());
+				clean.off = short(offset);
 
-			internal->cleanArgs.PushLast(clean);
+				internal->cleanArgs.PushLast(clean);
+			}
 		}
-#endif
 
 		if( n < internal->paramAutoHandles.GetLength() && internal->paramAutoHandles[n] )
 		{
@@ -919,15 +907,23 @@ int CallSystemFunction(int id, asCContext *context)
 					*addr = 0;
 				}
 			}
-			else
+			else if (clean->op == 1)
 			{
-				asASSERT( clean->op == 1 || clean->op == 2 );
 				asASSERT( *addr );
 
-				if( clean->op == 2 )
-					engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+				engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+			}
+			else if (clean->op == 3)
+			{
+#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
+				asASSERT( *addr );
 
-				engine->CallFree(*addr);
+				engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+#endif
+			}
+			else
+			{
+				asASSERT(false);
 			}
 		}
 	}

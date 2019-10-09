@@ -370,8 +370,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
 					argIndex++;
 				}
-				// Delete the original memory
-				engine->CallFree(*(void**)stack_pointer);
 			}
 			else if( (parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLFLOATS) ||
 			         (parmType.GetTypeInfo()->flags & asOBJ_APP_FLOAT) )
@@ -390,8 +388,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
 					argIndex++;
 				}
-				// Delete the original memory
-				engine->CallFree(*(void**)stack_pointer);
 			}
 			stack_pointer += 2;
 		}

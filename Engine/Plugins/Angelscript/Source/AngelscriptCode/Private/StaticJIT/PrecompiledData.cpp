@@ -1984,7 +1984,36 @@ FGuid FAngelscriptPrecompiledData::CreateFunctionGuid(asIScriptFunction* Functio
 	if (Found != nullptr)
 		return *Found;
 
-	FGuid Guid = FGuid::NewGuid();
+	FGuid Guid(0, 0, 0, 0);
+	if (Function->GetName()[0] == '\0')
+	{
+		// Functions with an empty name are global property init functions
+		// we don't need to be consistent with Guids for these
+		Guid = FGuid::NewGuid();
+	}
+	else
+	{
+		// Generate a consistent Guid for the function, to improve iteration times
+		auto* ScriptModule = Function->GetModule();
+		if (ScriptModule != nullptr)
+		{
+			Guid.A = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ScriptModule->GetName());
+			Guid.B = (int32)(size_t)ScriptModule->GetUserData();
+		}
+
+		auto* ObjectType = Function->GetObjectType();
+		if (ObjectType != nullptr)
+			Guid.C = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ObjectType->GetEngine()->GetTypeDeclaration(ObjectType->GetTypeId(), true));
+
+		Guid.D = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)Function->GetDeclaration(true, true));
+	}
+
+#if DO_CHECK
+	static TSet<FGuid> PreviouslyGeneratedFunctionGuids;
+	check(!PreviouslyGeneratedFunctionGuids.Contains(Guid));
+	PreviouslyGeneratedFunctionGuids.Add(Guid);
+#endif
+
 	ProcessedFunctionToGuid.Add(Function, Guid);
 	return Guid;
 }

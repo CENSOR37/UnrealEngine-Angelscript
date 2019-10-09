@@ -590,8 +590,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 					// Copy the object's memory to the buffer
 					memcpy( &paramBuffer[dpos], *(void**)(args+spos), descr->parameterTypes[n].GetSizeInMemoryBytes() );
 
-					// Delete the original memory
-					engine->CallFree(*(char**)(args+spos) );
 					spos++;
 					asUINT dwords = descr->parameterTypes[n].GetSizeInMemoryDWords();
 					dpos += dwords;

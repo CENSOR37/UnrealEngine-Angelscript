@@ -1358,7 +1358,7 @@ int asCContext::Execute()
 	if( m_engine->ep.autoGarbageCollect )
 		m_engine->gc.GetStatistics(&gcPreObjects, 0, 0, 0, 0);
 
-	while( m_status == asEXECUTION_ACTIVE )
+	while (m_status == asEXECUTION_ACTIVE)
 		ExecuteNext();
 
 	if( m_lineCallback )
@@ -4662,8 +4662,6 @@ void asCContext::CleanReturnObject()
 
 	if( m_regs.objectRegister == 0 ) return;
 
-	asASSERT( m_regs.objectType != 0 );
-
 	if( m_regs.objectType )
 	{
 		if (m_regs.objectType->GetFlags() & asOBJ_FUNCDEF)
@@ -4699,6 +4697,10 @@ void asCContext::CleanReturnObject()
 				m_regs.objectRegister = 0;
 			}
 		}
+	}
+	else
+	{
+		m_regs.objectRegister = 0;
 	}
 }
 
@@ -5395,15 +5397,23 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 					*addr = 0;
 				}
 			}
-			else 
+			else  if (clean->op == 1)
 			{
-				asASSERT( clean->op == 1 || clean->op == 2 );
 				asASSERT( *addr );
 
-				if( clean->op == 2 )
-					m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-				
-				m_engine->CallFree(*addr);
+				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+			}
+			else if (clean->op == 3)
+			{
+#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
+				asASSERT( *addr );
+
+				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+#endif
+			}
+			else
+			{
+				asASSERT(false);
 			}
 		}
 	}

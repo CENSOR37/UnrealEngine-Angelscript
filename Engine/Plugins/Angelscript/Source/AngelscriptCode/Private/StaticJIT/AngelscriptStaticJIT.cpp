@@ -882,15 +882,19 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 
 	// Delete and recreate the folder so we don't keep any old code
 	auto& FileManager =	IFileManager::Get();
-	if (FileManager.DirectoryExists(*GenDir))
-		FileManager.DeleteDirectory(*GenDir, false, true);
 	FileManager.MakeDirectory(*GenDir, true);
+
+	TArray<FString> PreviousFiles;
+	FileManager.FindFiles(PreviousFiles, *GenDir);
+
+	TSet<FString> CurrentFiles;
 
 	// Write each file we have generate code for
 	for(auto ModuleElem : JITFiles)
 	{
 		FJITFile& File = *ModuleElem.Value;
 		FString FullFilename = GenDir / File.Filename;
+		CurrentFiles.Add(File.Filename);
 
 		FString FullContent = STANDARD_HEADER;
 		for (const FString& Content : File.Headers)
@@ -901,7 +905,26 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 			FullContent.Append(Content);
 		FullContent += STANDARD_FOOTER;
 
-		FFileHelper::SaveStringToFile(FullContent, *FullFilename);
+		// Don't write the file if nothing in it has changed,
+		// helps to improve iteration times
+		bool bWriteOutFile = true;
+
+		FString ExistingFile;
+		if (FFileHelper::LoadFileToString(ExistingFile, *FullFilename))
+		{
+			if (ExistingFile == FullContent)
+				bWriteOutFile = false;
+		}
+
+		if (bWriteOutFile)
+			FFileHelper::SaveStringToFile(FullContent, *FullFilename);
+	}
+
+	// Delete files we no longer want to have
+	for (const FString& PrevFile : PreviousFiles)
+	{
+		if (!CurrentFiles.Contains(PrevFile))
+			FileManager.Delete(*(GenDir / PrevFile));
 	}
 }
 

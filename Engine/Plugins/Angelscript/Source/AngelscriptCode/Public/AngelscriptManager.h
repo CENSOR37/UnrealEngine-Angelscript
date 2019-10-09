@@ -709,6 +709,8 @@ struct FAngelscriptModuleDesc
 
 	// Hash of the preprocessed code that was added to this module
 	int64 CodeHash = 0;
+	// Combined hash of all code in the module and other modules that it depends on
+	int64 CombinedDependencyHash = 0;
 
 	/* List of classes that will be compiled in this module. */
 	TArray<TSharedRef<FAngelscriptClassDesc>> Classes;

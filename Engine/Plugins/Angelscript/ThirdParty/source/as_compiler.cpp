@@ -1088,7 +1088,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 	return -1;
 }
 
-void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnHeap, asCByteCode *bc)
+void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnHeap, asCByteCode *bc, bool alwaysClearHandles)
 {
 	if( !type.IsReference() )
 	{
@@ -1108,7 +1108,7 @@ void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnH
 				// Free the memory
 				if (type.IsFuncdef())
 					bc->InstrW_PTR(asBC_FREE, (short)offset, &engine->functionBehaviours);
-				else
+				else if (!type.IsObjectHandle() || !(type.GetTypeInfo()->flags & asOBJ_NOCOUNT) || alwaysClearHandles)
 					bc->InstrW_PTR(asBC_FREE, (short)offset, type.GetTypeInfo());
 			}
 			else if (type.GetTypeInfo()->GetFlags() & asOBJ_SCRIPT_OBJECT)
@@ -1622,7 +1622,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 
 					// If the parameter is read-only and therefore guaranteed not to be modified by the
 					// function, then it is enough that the variable is local to guarantee the lifetime.
-					if( !ctx->type.isTemporary && !(param.IsReadOnly() && (ctx->type.isVariable || ctx->type.isRefSafe)) )
+					if( (!ctx->type.isTemporary && !(param.IsReadOnly() && (ctx->type.isVariable || ctx->type.isRefSafe))) || (!ctx->type.isVariable && param.IsObjectHandle() && ctx->type.isRefSafe) )
 					{
 						if( ctx->type.dataType.IsFuncdef() || ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && param.IsReadOnly() && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCOPED)) )
 						{
@@ -1680,6 +1680,14 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 							if( paramType->IsReadOnly() )
 								ctx->type.dataType.MakeReadOnly(true);
 						}
+					}
+					else if (ctx->type.isRefSafe && param.IsObjectHandle())
+					{
+						asASSERT(ctx->type.isVariable);
+
+						// Still need to make sure that the value we leave on the stack is a reference
+						ctx->bc.Instr(asBC_PopPtr);
+						ctx->bc.InstrWORD(asBC_PSF, (asWORD)ctx->type.stackOffset);
 					}
 
 					// When calling a function expecting a var arg with a parameter received as reference to handle
@@ -1945,8 +1953,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 
 				// Don't make temporary copies of handles if it is going to be used
 				// for handle assignment anyway, i.e. REFCPY.
-				if( !(!isFunction && isMakingCopy && ctx->type.dataType.IsObjectHandle() && ctx->type.isVariable) )
-					PrepareTemporaryVariable(node, ctx, true);
+				if( !(ctx->type.dataType.IsObjectHandle() && (ctx->type.isVariable || ctx->type.isRefSafe) && !isMakingCopy) )
+					PrepareTemporaryVariable(node, ctx);
 			}
 		}
 	}
@@ -2104,19 +2112,28 @@ void asCCompiler::MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprC
 		}
 		else if( descr->parameterTypes[n].IsObject() || descr->parameterTypes[n].IsFuncdef() )
 		{
-			asASSERT(!args[n]->type.isRefSafe);
+			//asASSERT(!args[n]->type.isRefSafe);
 
 			// TODO: value on stack: What can we do to avoid this unnecessary allocation?
 			// The object must be allocated on the heap, because this memory will be deleted in as_callfunc_xxx
-			asASSERT(IsVariableOnHeap(args[n]->type.stackOffset));
+			//asASSERT(IsVariableOnHeap(args[n]->type.stackOffset));
 
 			// The pointer in the variable will be moved to the stack
-			bc->InstrWORD(asBC_GETOBJ, (asWORD)offset);
+			if (!args[n]->type.isRefSafe)
+			{
+				if (!IsVariableOnHeap(args[n]->type.stackOffset))
+					bc->InstrWORD(asBC_GETREF, (asWORD)offset);
+				else
+					bc->InstrWORD(asBC_GETOBJREF, (asWORD)offset);
+			}
 
 			// Deallocate the variable slot so it can be reused, but do not attempt to
 			// free the content of the variable since it was moved to the stack for the call
-			DeallocateVariable(args[n]->type.stackOffset);
-			args[n]->type.isTemporary = false;
+			if (args[n]->type.isTemporary)
+			{
+				DeallocateVariable(args[n]->type.stackOffset);
+				args[n]->type.isTemporary = false;
+			}
 		}
 
 		offset += descr->parameterTypes[n].GetSizeOnStackDWords();
@@ -3231,6 +3248,65 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 		// since handles will be initialized to null by default anyway
 		if (type.IsObjectHandle() && expr->type.IsNullConstant() && expr->bc.IsSimpleExpression() && bCanAssumeZeroed )
 			return false;
+
+		//   If we're initializing a local variable, and the expression we compiled
+		//   returned a temporary of that type, switch the offset of the 
+		//   variable we're initializing with the temporary's so we don't have to copy it
+		if (isVarGlobOrMem == 0 && expr->type.isVariable && expr->type.stackOffset != 0
+			&& expr->type.isTemporary && !expr->type.isConstant)
+		{
+			int oldOffset = offset;
+			int newOffset = expr->type.stackOffset;
+
+			int oldSlot = GetVariableSlot(oldOffset);
+			auto& oldAlloc = variableAllocations[oldSlot];
+
+			int newSlot = GetVariableSlot(newOffset);
+			auto& newAlloc = variableAllocations[newSlot];
+
+			auto* var = variables->GetVariableByOffset(oldOffset);
+
+			if (oldAlloc == newAlloc && !variableIsOnHeap[oldSlot] && !variableIsOnHeap[newSlot] && !var->isPureConstant)
+			{
+				variableIsTemporary[oldSlot] = true;
+				variableIsTemporary[newSlot] = false;
+
+				tempVariables.RemoveValue(newOffset);
+				tempVariableOffsets.RemoveValue(newOffset);
+				tempVariableOffsets.PushLast(oldOffset);
+
+				freeVariables.PushLast(oldSlot);
+
+				var->stackOffset = newOffset;
+				var->isInitialized = true;
+
+				for (int i = 0, Count = expr->deferredParams.GetLength(); i < Count; ++i)
+				{
+					if (expr->deferredParams[i].argType.stackOffset == oldOffset)
+					{
+						expr->deferredParams[i].argType.stackOffset = (short)newOffset;
+						expr->deferredParams[i].argType.isTemporary = false;
+					}
+				}
+
+				for (int i = 0, Count = outFunc->scriptData->variables.GetLength(); i < Count; ++i)
+				{
+					if (outFunc->scriptData->variables[i]->stackOffset == oldOffset)
+						outFunc->scriptData->variables[i]->stackOffset = (short)newOffset;
+				}
+
+
+				ProcessDeferredParams(expr);
+
+				// Pop the reference left by the RHS of the initialization
+				if (!expr->type.dataType.IsPrimitive())
+					expr->bc.Instr(asBC_PopPtr);
+
+				bc->AddCode(&expr->bc);
+
+				return false;
+			}
+		}
 
 		// Look for appropriate constructor
 		asCArray<int> funcs;
@@ -5292,7 +5368,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 
 					// Prepare the expression to be loaded into the object
 					// register. This will place the reference in local variable
-					PrepareArgument(&v->type, &expr, rnode->firstChild, false, 0);
+					PrepareArgument(&v->type, &expr, rnode->firstChild, false, 0, true);
+
+					asASSERT(expr.type.isVariable);
 
 					// Pop the reference to the temporary variable
 					expr.bc.Instr(asBC_PopPtr);
@@ -5308,7 +5386,8 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 					// LOADOBJ cleared the address in the variable so the object will not be freed
 					// here, but the temporary variable must still be freed so the slot can be reused
 					// By releasing without the bytecode we do just that.
-					ReleaseTemporaryVariable(expr.type, 0);
+					if (expr.type.isTemporary)
+						ReleaseTemporaryVariable(expr.type, 0);
 				}
 			}
 		}
@@ -5337,7 +5416,7 @@ void asCCompiler::DestroyVariables(asCByteCode *bc)
 	{
 		for( int n = (int)vs->variables.GetLength() - 1; n >= 0; n-- )
 			if( vs->variables[n]->stackOffset > 0 )
-				CallDestructor(vs->variables[n]->type, vs->variables[n]->stackOffset, vs->variables[n]->onHeap, bc);
+				CallDestructor(vs->variables[n]->type, vs->variables[n]->stackOffset, vs->variables[n]->onHeap, bc, false);
 
 		vs = vs->parent;
 	}
@@ -5433,11 +5512,11 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
 	if (!bAllowReference)
 		t.MakeReference(false);
 
-	if( t.IsPrimitive() && t.GetSizeOnStackDWords() == 1 )
+	/*if( t.IsPrimitive() && t.GetSizeOnStackDWords() == 1 )
 		t.SetTokenType(ttInt);
 
 	if( t.IsPrimitive() && t.GetSizeOnStackDWords() == 2 )
-		t.SetTokenType(ttDouble);
+		t.SetTokenType(ttDouble);*/
 
 	// Only null handles have the token type unrecognized token
 	asASSERT( t.IsObjectHandle() || t.GetTokenType() != ttUnrecognizedToken );
@@ -5456,29 +5535,53 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
 	{
 		int slot = freeVariables[n];
 
-		if( variableAllocations[slot].IsEqualExceptConst(t) &&
-			variableIsTemporary[slot] == isTemporary &&
+		if( variableIsTemporary[slot] == isTemporary &&
 			variableIsOnHeap[slot] == isOnHeap )
 		{
-			// We can't return by slot, must count variable sizes
-			int offset = GetVariableOffset(slot);
+			auto& other = variableAllocations[slot];
 
-			// Verify that it is not in the list of reserved variables
-			bool isUsed = false;
-			if( reservedVariables.GetLength() )
-				isUsed = reservedVariables.Exists(offset);
-
-			if( !isUsed )
+			bool sameType = false;
+			if (other.IsPrimitive() && t.IsPrimitive())
 			{
-				if( n != freeVariables.GetLength() - 1 )
-					freeVariables[n] = freeVariables.PopLast();
-				else
-					freeVariables.PopLast();
+				if (other.IsReference() == t.IsReference()
+					&& other.GetSizeOnStackDWords() == t.GetSizeOnStackDWords()
+					&& other.GetAlignment() == t.GetAlignment())
+				{
+					sameType = true;
+				}
+			}
+			else
+			{
+				sameType = other.IsEqualExceptConst(t);
+			}
 
-				if( isTemporary )
-					tempVariables.PushLast(offset);
+			if (sameType)
+			{
+				// We can't return by slot, must count variable sizes
+				int offset = GetVariableOffset(slot);
 
-				return offset;
+				// Verify that it is not in the list of reserved variables
+				bool isUsed = false;
+				if (reservedVariables.GetLength())
+					isUsed = reservedVariables.Exists(offset);
+
+				if (!isUsed)
+				{
+					variableAllocations[slot] = t;
+
+					if (n != freeVariables.GetLength() - 1)
+						freeVariables[n] = freeVariables.PopLast();
+					else
+						freeVariables.PopLast();
+
+					if (isTemporary)
+						tempVariables.PushLast(offset);
+
+					asASSERT(GetVariableOffset(slot) == offset);
+					asASSERT(GetVariableSlot(offset) == slot);
+
+					return offset;
+				}
 			}
 		}
 	}
@@ -5512,7 +5615,7 @@ int asCCompiler::GetVariableOffset(int varIndex)
 	for( int n = 0; n < varIndex; n++ )
 	{
 		int size;
-		if( !variableIsOnHeap[n] && variableAllocations[n].IsObject() )
+		if( !variableIsOnHeap[n] && variableAllocations[n].IsObject() && !variableAllocations[n].IsReference() )
 			size = variableAllocations[n].GetSizeInMemoryDWords();
 		else
 			size = variableAllocations[n].GetSizeOnStackDWords();
@@ -5520,13 +5623,9 @@ int asCCompiler::GetVariableOffset(int varIndex)
 		if (size > 1)
 			varOffset += size-1;
 
-		auto* typeInfo = variableAllocations[n].GetTypeInfo();
-		if (typeInfo)
-		{
-			int alignment = typeInfo->alignment;
-			if (alignment != 1)
-				varOffset = (varOffset + alignment - 1) & ~(alignment - 1);
-		}
+		int dwordAlignment = variableAllocations[n].GetAlignment() / 4;
+		if (dwordAlignment > 1)
+			varOffset = (varOffset + dwordAlignment - 1) & ~(dwordAlignment - 1);
 
 		varOffset += 1;
 	}
@@ -5535,20 +5634,16 @@ int asCCompiler::GetVariableOffset(int varIndex)
 	{
 		// For variables larger than 1 dword the returned offset should be to the last dword
 		int size;
-		if( !variableIsOnHeap[varIndex] && variableAllocations[varIndex].IsObject() )
+		if( !variableIsOnHeap[varIndex] && variableAllocations[varIndex].IsObject() && !variableAllocations[varIndex].IsReference() )
 			size = variableAllocations[varIndex].GetSizeInMemoryDWords();
 		else
 			size = variableAllocations[varIndex].GetSizeOnStackDWords();
 		if( size > 1 )
 			varOffset += size-1;
 
-		auto* typeInfo = variableAllocations[varIndex].GetTypeInfo();
-		if (typeInfo)
-		{
-			int alignment = typeInfo->alignment;
-			if (alignment != 1)
-				varOffset = (varOffset + alignment - 1) & ~(alignment - 1);
-		}
+		int dwordAlignment = variableAllocations[varIndex].GetAlignment() / 4;
+		if (dwordAlignment > 1)
+			varOffset = (varOffset + dwordAlignment - 1) & ~(dwordAlignment - 1);
 	}
 
 	return varOffset;
@@ -5561,7 +5656,7 @@ int asCCompiler::GetVariableSlot(int offset)
 	for( asUINT n = 0; n < variableAllocations.GetLength(); n++ )
 	{
 		int size;
-		if( !variableIsOnHeap[n] && variableAllocations[n].IsObject() )
+		if( !variableIsOnHeap[n] && variableAllocations[n].IsObject() && !variableAllocations[n].IsReference() )
 			size = variableAllocations[n].GetSizeInMemoryDWords();
 		else
 			size = variableAllocations[n].GetSizeOnStackDWords();
@@ -5569,13 +5664,9 @@ int asCCompiler::GetVariableSlot(int offset)
 		if (size > 1)
 			varOffset += size-1;
 
-		auto* typeInfo = variableAllocations[n].GetTypeInfo();
-		if (typeInfo)
-		{
-			int alignment = typeInfo->alignment;
-			if (alignment != 1)
-				varOffset = (varOffset + alignment - 1) & ~(alignment - 1);
-		}
+		int dwordAlignment = variableAllocations[n].GetAlignment() / 4;
+		if (dwordAlignment > 1)
+			varOffset = (varOffset + dwordAlignment - 1) & ~(dwordAlignment - 1);
 
 		if( varOffset == offset )
 			return n;
@@ -5584,6 +5675,22 @@ int asCCompiler::GetVariableSlot(int offset)
 	}
 
 	return -1;
+}
+
+bool asCCompiler::IsVariableOnHeapOrReference(int offset)
+{
+	int varSlot = GetVariableSlot(offset);
+	if( varSlot < 0 )
+	{
+		// This happens for function arguments that are considered as on the heap
+		return true;
+	}
+
+	if (variableIsOnHeap[varSlot])
+		return true;
+	if (variableAllocations[varSlot].IsReference())
+		return true;
+	return false;
 }
 
 bool asCCompiler::IsVariableOnHeap(int offset)
@@ -7678,7 +7785,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 				// correct, so nothing should be done other than remove the mark as reference.
 				// For types allocated on the heap, it is necessary to dereference the pointer
 				// that is currently on the stack
-				if( IsVariableOnHeap(ctx->type.stackOffset) )
+				if( IsVariableOnHeapOrReference(ctx->type.stackOffset) )
 					Dereference(ctx, generateCode);
 				else
 					ctx->type.dataType.MakeReference(false);
@@ -8731,7 +8838,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			// Process any property accessor first, before placing the final reference on the stack
 			ProcessPropertyGetAccessor(rctx, rexpr);
 
-			if( rctx->type.dataType.IsReference() && (!(rctx->type.isVariable || rctx->type.isTemporary) || IsVariableOnHeap(rctx->type.stackOffset)) )
+			if( rctx->type.dataType.IsReference() || (IsVariableOnHeap(rctx->type.stackOffset) && rctx->type.isVariable))
 				rctx->bc.Instr(asBC_RDSPtr);
 		}
 
@@ -9387,10 +9494,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				ctx->type.Set(ctx->type.dataType);
 			}
 
-			// Mark the object as safe for access unless it is a handle, as the
-			// life time of the object is guaranteed throughout the scope.
-			if( !v->type.IsObjectHandle() )
-				ctx->type.isRefSafe = true;
+			ctx->type.isRefSafe = true;
 
 			// Set as lvalue unless it is a const variable
 			if (!v->type.IsReadOnly())
@@ -9489,9 +9593,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				}
 				else if (ctx->type.dataType.IsObjectHandle())
 				{
-					// Objects accessed through handles cannot be considered safe
-					// as the handle can be cleared at any time
-					ctx->type.isRefSafe = false;
+					ctx->type.isRefSafe = true;
 				}
 
 				// If the object reference is const, the property will also be const
@@ -9674,6 +9776,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 							ctx->type.Set(prop->type);
 							ctx->type.isLValue = true;
+							ctx->type.isRefSafe = true;
 
 							if( ctx->type.dataType.IsPrimitive() )
 							{
@@ -11863,12 +11966,13 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		{
 			// Check if the object has any methods with the corresponding accessor name(s)
 			asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
-			ot->methodTable.FindAll(getName.AddressOf(), [&](asCScriptFunction* f)
+			ot->methodTable.FindAll(getName.AddressOf(), [&](asCScriptFunction* VirtualFunction)
 			{
-				int paramCount = f->parameterTypes.GetLength();
+				int paramCount = VirtualFunction->parameterTypes.GetLength();
 				if (arg && paramCount == 0)
 					return;
 
+				auto* f = VirtualFunction;
 				if (f->funcType == asFUNC_VIRTUAL)
 					f = ot->virtualFunctionTable[f->vfTableIdx];
 
@@ -11890,23 +11994,24 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				// TODO: The type of the parameter should match the argument (unless the arg is a dummy)
 				if (getId == 0)
 				{
-					getId = f->id;
+					getId = VirtualFunction->id;
 				}
 				else
 				{
 					if (multipleGetFuncs.GetLength() == 0)
 						multipleGetFuncs.PushLast(getId);
 
-					multipleGetFuncs.PushLast(f->id);
+					multipleGetFuncs.PushLast(VirtualFunction->id);
 				}
 			});
 
-			ot->methodTable.FindAll(setName.AddressOf(), [&](asCScriptFunction* f)
+			ot->methodTable.FindAll(setName.AddressOf(), [&](asCScriptFunction* VirtualFunction)
 			{
-				int paramCount = f->parameterTypes.GetLength();
+				int paramCount = VirtualFunction->parameterTypes.GetLength();
 				if (paramCount < (arg ? 2 : 1))
 					return;
 
+				auto* f = VirtualFunction;
 				if (f->funcType == asFUNC_VIRTUAL)
 					f = ot->virtualFunctionTable[f->vfTableIdx];
 
@@ -11932,14 +12037,14 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
 				if (setId == 0)
 				{
-					setId = f->id;
+					setId = VirtualFunction->id;
 				}
 				else
 				{
 					if( multipleSetFuncs.GetLength() == 0 )
 						multipleSetFuncs.PushLast(setId);
 
-					multipleSetFuncs.PushLast(f->id);
+					multipleSetFuncs.PushLast(VirtualFunction->id);
 				}
 			});
 		}
@@ -12804,12 +12909,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						ctx->type.dataType.MakeReference(false);
 
 						// The object is safe (life time guaranteed) if the parent object is also safe
+						ctx->type.isRefSafe = true;
 					}
 					else if (ctx->type.dataType.IsObjectHandle())
 					{
-						// A object accessed through a handle cannot be considered safe,
-						// as it can be cleared at any time
-						ctx->type.isRefSafe = false;
+						ctx->type.isRefSafe = true;
 					}
 
 					ctx->type.dataType.MakeReadOnly(isConst ? true : prop->type.IsReadOnly());

@@ -130,8 +130,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 				// Copy the object's memory to the buffer
 				memcpy(&allArgBuffer[dpos], *(void**)(args+spos), dt.GetSizeInMemoryBytes());
 
-				// Delete the original memory
-				engine->CallFree(*(char**)(args+spos));
 				spos += AS_PTR_SIZE;
 				asUINT dwords = dt.GetSizeInMemoryDWords();
 				asUINT qwords = (dwords >> 1) + (dwords & 1);

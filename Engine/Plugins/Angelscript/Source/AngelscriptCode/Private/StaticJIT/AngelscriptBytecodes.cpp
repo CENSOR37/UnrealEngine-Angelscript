@@ -787,14 +787,25 @@ struct FScriptSystemCall
 					Context.Line("  }");
 					Context.Line("}");
 				}
-				else
+				else if (Clean.op == 1)
 				{
 					Context.Line("{");
 					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
-					if (Clean.op == 2)
-						Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
-					Context.Line("  SCRIPT_ENGINE->CallFree(*addr);");
+					Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
 					Context.Line("}");
+				}
+				else if (Clean.op == 3)
+				{
+					Context.Line("#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL");
+					Context.Line("{");
+					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
+					Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
+					Context.Line("}");
+					Context.Line("#endif");
+				}
+				else
+				{
+					check(false);
 				}
 			}
 		}
@@ -3796,6 +3807,25 @@ IMPL_BYTECODE(asBC_POWu64)
 FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 {
 	asEBCInstr Instr = (asEBCInstr)*(asBYTE*)BC;
+	switch (Instr)
+	{
+		case asBC_ADDSi:
+			return FString::Printf(TEXT("ADDSi +%d"), asBC_SWORDARG0(BC));
+		case asBC_LoadThisR:
+			return FString::Printf(TEXT("LoadThisR +%d"), asBC_SWORDARG0(BC));
+		case asBC_TYPEID:
+		case asBC_OBJTYPE:
+		case asBC_LoadRObjR:
+		case asBC_LoadVObjR:
+		case asBC_COPY:
+		case asBC_ALLOC:
+		case asBC_Cast:
+		case asBC_CALL:
+		case asBC_CALLINTF:
+		case asBC_CALLBND:
+			return ANSI_TO_TCHAR(asBCInfo[Instr].name);
+	}
+
 	FString Out = FString::Printf(TEXT("%s "), ANSI_TO_TCHAR(asBCInfo[Instr].name));
 
 	switch( asBCInfo[Instr].type )
@@ -3838,12 +3868,12 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 	break;
 
 	case asBCTYPE_QW_ARG:
-		Out += FString::Printf(TEXT("%I64d"), asBC_QWORDARG(BC));
+		Out += TEXT("*");
 	break;
 
 	case asBCTYPE_wW_QW_ARG:
 	case asBCTYPE_rW_QW_ARG:
-		Out += FString::Printf(TEXT("v%d, %I64d"), asBC_SWORDARG0(BC), asBC_QWORDARG(BC));
+		Out += FString::Printf(TEXT("v%d, *"), asBC_SWORDARG0(BC));
 	break;
 
 	case asBCTYPE_DW_DW_ARG:
@@ -3855,7 +3885,7 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 	break;
 
 	case asBCTYPE_QW_DW_ARG:
-		Out += FString::Printf(TEXT("%I64d, %d"), asBC_QWORDARG(BC), asBC_DWORDARG(BC+AS_PTR_SIZE));
+		Out += FString::Printf(TEXT("*, %d"), asBC_DWORDARG(BC+AS_PTR_SIZE));
 	break;
 
 	case asBCTYPE_rW_DW_ARG:

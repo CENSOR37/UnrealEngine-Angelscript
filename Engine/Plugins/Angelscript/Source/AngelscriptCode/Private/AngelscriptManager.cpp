@@ -144,7 +144,7 @@ void FAngelscriptManager::Initialize()
 	FAngelscriptStaticJIT* StaticJIT = nullptr;
 
 	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
-	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet();
+	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet() && !WITH_EDITOR;
 	bScriptDevelopmentMode = GIsEditor || FParse::Param(FCommandLine::Get(), TEXT("as-development-mode"));
 
 	if (bGeneratePrecompiledData)
@@ -1267,6 +1267,8 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	// Generate the angelscript module
 	auto* ScriptModule = Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
 
+	Module->CombinedDependencyHash = Module->CodeHash;
+
 	// Add stuff from all imported modules into the newly generated module
 	bool bAllImportsPreCompiled = true;
 	for (auto ImportModule : ImportedModules)
@@ -1282,6 +1284,9 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		{
 			bAllImportsPreCompiled = false;
 		}
+
+		// Combine the hash of the imported module into our own dependency hash
+		Module->CombinedDependencyHash ^= ImportModule->CombinedDependencyHash;
 	}
 
 	// Check if we have precompiled data for this module and use it if we can
@@ -1339,6 +1344,11 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_ANSI(*Section.Code));
 	}
 	
+	// Set the code hash as userdata so we can find it later
+#if AS_CAN_GENERATE_JIT
+	ScriptModule->SetUserData((void*)(size_t)Module->CombinedDependencyHash);
+#endif
+
 	// Compile the angelscript code
 	auto Result = ScriptModule->Build();
 	if (Result == asSUCCESS)
@@ -1515,9 +1525,14 @@ bool FAngelscriptManager::CheckFunctionImportsForNewModules(const TArray<TShared
 				auto FromModule = FindModule(FromModuleName);
 				if (!FromModule.IsValid() || FromModule->ScriptModule == nullptr)
 				{
-					ScriptCompileError(Module, 1, FString::Printf(
-						TEXT("Error resolving import in module %s of function %s: could not find module %s to import from."),
-						ANSI_TO_TCHAR(ScriptModule->GetName()), ANSI_TO_TCHAR(Decl), *FromModuleName));
+					// Don't show error if we had a compile error in that module, we need
+					// to fix that first so this error isn't helpful.
+					if (!FromModule->bCompileError)
+					{
+						ScriptCompileError(Module, 1, FString::Printf(
+							TEXT("Error resolving import in module %s of function %s: could not find module %s to import from."),
+							ANSI_TO_TCHAR(ScriptModule->GetName()), ANSI_TO_TCHAR(Decl), *FromModuleName));
+					}
 					bModuleValid = false;
 					continue;
 				}

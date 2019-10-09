@@ -170,8 +170,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 					// Copy the object's memory to the buffer
 					memcpy(&paramBuffer[dpos], *(void**)(args+spos), descr->parameterTypes[n].GetSizeInMemoryBytes());
 
-					// Delete the original memory
-					engine->CallFree(*(char**)(args+spos));
 					spos++;
 					dpos += descr->parameterTypes[n].GetSizeInMemoryDWords();
 					paramSize += descr->parameterTypes[n].GetSizeInMemoryDWords();
@@ -313,7 +311,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	//----------------------------------------------------------------------------
 
 	//---------------------------------------------------------------------------- RPi
-	// We´ll divide paramBuffer into several segments:
+	// WeÂ´ll divide paramBuffer into several segments:
 	//
 	// 0-1							Unused
 	// 2-5		(+8   / +0   asm)	values that should be placed in R0 - R3
@@ -327,7 +325,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	// Total number of elements: 104
 	//
 	// When passing the paramBuffer to the asm routines via the args pointer we are
-	// offsetting the start of the array to being at element # 2. That´s why in asm
+	// offsetting the start of the array to being at element # 2. ThatÂ´s why in asm
 	// all addresses must have an offset of -2 words (-8 bytes).
 	//---------------------------------------------------------------------------- RPi
 
@@ -450,8 +448,6 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 						paramSize += descr->parameterTypes[n].GetSizeInMemoryDWords();
 					}
 
-					// Delete the original memory
-					engine->CallFree(*(char**)(args+spos));
 					spos++;					
 				}
 
