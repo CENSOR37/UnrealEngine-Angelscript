@@ -1798,33 +1798,80 @@ void GetStackTrace(asIScriptContext* Context, TArray<FString>& OutTrace)
 	}
 
 	int32 FrameCount = FMath::Min((int32)Context->GetCallstackSize(), 64);
-	for (int32 i = 0; i < FrameCount; ++i)
+	OutTrace.Reserve(FrameCount + 2);
+
+	AActor* PreviousThisActor = nullptr;
+	for (int32 i = FrameCount - 1; i >= 0; --i)
 	{
 		asIScriptFunction* ScriptFunction = Context->GetFunction(i);
 
 		if (ScriptFunction)
 		{
-			if (i == 0)
-			{
-				const ANSICHAR* Section = ScriptFunction->GetScriptSectionName();
-				if (Section)
-					OutTrace.Add(ANSI_TO_TCHAR(Section));
-				else
-					OutTrace.Add(TEXT(" <Unknown>"));
-			}
-
 			int32 Line, Column;
 			Line = Context->GetLineNumber(i, &Column);
 
-			FString ModuleName = ANSI_TO_TCHAR(ScriptFunction->GetModuleName());
 			FString Declaration = ANSI_TO_TCHAR(ScriptFunction->GetDeclaration(true, false, false, true));
 
-			OutTrace.Add(FString::Printf(TEXT("  %s::%s | Line %d | Col %d"),
-				*ModuleName, *Declaration,
-				Line, Column));
+			// If this is a function on an actor, show the name and level
+			// of the actor for easier debugging
+			int ThisTypeId = Context->GetThisTypeId(i);
+			if (ThisTypeId != 0)
+			{
+				auto* ThisType = Context->GetEngine()->GetTypeInfoById(ThisTypeId);
+				if (ThisType != nullptr && (ThisType->GetFlags() & asOBJ_REF) != 0)
+				{
+					// All ref objects are UObjects
+					UObject* ThisPtr = (UObject*)Context->GetThisPointer(i);
+					AActor* ThisActor = nullptr;
+
+					// Find the actor that contains the object we're in
+					while (ThisPtr != nullptr)
+					{
+						if (Cast<UPackage>(ThisPtr) != nullptr)
+						{
+							break;
+						}
+						if (Cast<AActor>(ThisPtr) != nullptr)
+						{
+							ThisActor = CastChecked<AActor>(ThisPtr);
+							break;
+						}
+
+						ThisPtr = ThisPtr->GetOuter();
+					}
+
+					// Display the found actor unless we already displayed it earlier
+					if (ThisActor != nullptr && ThisActor != PreviousThisActor)
+					{
+						FString OuterStr;
+						if (auto* InLevel = ThisActor->GetLevel())
+						{
+							if (auto* LevelWorld = InLevel->GetOuter())
+							{
+								OuterStr = FString::Printf(TEXT(" in %s"), *LevelWorld->GetName());
+							}
+						}
+
+						OutTrace.Insert(FString::Printf(TEXT("    (Actor: %s%s)"),
+							*ThisActor->GetName(), *OuterStr), 0);
+						PreviousThisActor = ThisActor;
+					}
+				}
+			}
+
+			OutTrace.Insert(FString::Printf(TEXT("  %s | Line %d | Col %d"),
+				*Declaration,
+				Line, Column), 0);
+
+			// Show the module name on top of the stack
+			if (i == 0)
+			{
+				FString ModuleName = ANSI_TO_TCHAR(ScriptFunction->GetModuleName());
+				OutTrace.Insert(ModuleName, 0);
+			}
 		}
 		else {
-			OutTrace.Add(TEXT("  <Unknown function>"));
+			OutTrace.Insert(TEXT("  <Unknown function>"), 0);
 		}
 	}
 }
@@ -2127,6 +2174,10 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 	if (!Manager.DebugServer->bIsDebugging)
 		return false;
 	if (Manager.DebugServer->bIsPaused)
+		return false;
+
+	auto* Context = asGetActiveContext();
+	if (Context == nullptr)
 		return false;
 
 	FStoppedMessage StopMessage;
