@@ -943,6 +943,13 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 	auto KeyType = FAngelscriptTypeUsage::FromTypeId(KeyTypeId);
 	auto ValueType = FAngelscriptTypeUsage::FromTypeId(ValueTypeId);
 
+	// We don't allow containers of templated types,
+	// except for TSubclassOf<> which is just an object pointer.
+	if (KeyType.SubTypes.Num() != 0 && !KeyType.IsObjectPointer())
+		return false;
+	if (ValueType.SubTypes.Num() != 0 && !ValueType.IsObjectPointer())
+		return false;
+
 	Ops = new FMapOperations(KeyType, ValueType);
 	Ops->bValid = KeyType.CanConstruct() && KeyType.CanDestruct() && KeyType.CanCopy() && KeyType.CanCompare() && KeyType.CanHashValue()
 		&& ValueType.CanConstruct() && ValueType.CanDestruct() && ValueType.CanCopy();

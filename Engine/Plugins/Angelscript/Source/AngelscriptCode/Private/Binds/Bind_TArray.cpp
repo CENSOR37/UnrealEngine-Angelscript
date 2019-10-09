@@ -1094,12 +1094,23 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	{
 		return Ops->bValid ? Ops : nullptr;
 	}
+
+	int32 SubTypeId = TemplateType->GetSubTypeId(0);
+	auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
+
+	if (Type.SubTypes.Num() != 0)
+	{
+		// We don't allow containers of templated types,
+		// except for TSubclassOf<> which is just an object pointer.
+		if (!Type.IsObjectPointer())
+		{
+			return nullptr;
+		}
+	}
 		
 	Ops = new FArrayOperations();
 	TemplateType->SetUserData(Ops);
 
-	int32 SubTypeId = TemplateType->GetSubTypeId(0);
-	auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
 	if (Type.IsValid())
 	{
 		if (Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy())

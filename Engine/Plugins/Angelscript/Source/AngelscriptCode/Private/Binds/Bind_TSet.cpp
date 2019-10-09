@@ -580,6 +580,16 @@ bool ValidateSetOperations(asITypeInfo* TemplateType)
 	int32 SubTypeId = TemplateType->GetSubTypeId(0);
 	auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
 
+	if (Type.SubTypes.Num() != 0)
+	{
+		// We don't allow containers of templated types,
+		// except for TSubclassOf<> which is just an object pointer.
+		if (!Type.IsObjectPointer())
+		{
+			return false;
+		}
+	}
+
 	Ops = new FSetOperations(Type);
 	Ops->bValid = Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy() && Type.CanCompare() && Type.CanHashValue();
 	TemplateType->SetUserData(Ops);
