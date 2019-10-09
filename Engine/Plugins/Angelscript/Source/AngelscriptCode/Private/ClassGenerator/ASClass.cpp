@@ -201,10 +201,12 @@ void UASClass::RuntimeDestroyObject(UObject* Object)
 		DebugValues.Free(Object->Debug);
 #endif
 
-	check(!HasAnyFlags(RF_CreateNoDefaults) || !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject));
-
 	if (ScriptTypePtr == nullptr)
 		return;
+#if WITH_EDITOR
+	if (Object->HasAnyFlags(RF_CreateNoDefaults))
+		return;
+#endif // WITH_EDITOR
 
 	auto* ScriptObject = (asCScriptObject*)(Object);
 	ScriptObject->CallDestructor((asCObjectType*)ScriptTypePtr);
