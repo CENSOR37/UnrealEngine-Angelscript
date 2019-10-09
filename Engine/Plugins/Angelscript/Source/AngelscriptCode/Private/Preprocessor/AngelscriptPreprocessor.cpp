@@ -16,7 +16,7 @@
 FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	: RootDirectory(ScriptRootDir)
 {
-	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && !IsRunningCommandlet() && !IsRunningGame());
+	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && (!IsRunningCommandlet() || FAngelscriptManager::bTestErrors) && !IsRunningGame());
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
 
