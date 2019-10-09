@@ -2205,8 +2205,9 @@ void FAngelscriptClassGenerator::EnsureClassObjectsFullyConstructed(FModuleData&
 			return;
 
 		TArray<UObject*> Instances;
-		TArray<UObject*> CDOInstances;
-		ForEachObjectOfClass(ASClass, [](UObject* Instance)
+		GetObjectsOfClass(ASClass, Instances, true, RF_NoFlags);
+
+		for (UObject* Instance : Instances)
 		{
 			if (Instance->IsPendingKill())
 				return;
@@ -2215,7 +2216,7 @@ void FAngelscriptClassGenerator::EnsureClassObjectsFullyConstructed(FModuleData&
 				UASClass::EnsureObjectFullyConstructed(Instance);
 			if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
 				UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
-		}, true, RF_NoFlags);
+		}
 
 		ASClass->bAllowIncompleteInstances = false;
 	}
