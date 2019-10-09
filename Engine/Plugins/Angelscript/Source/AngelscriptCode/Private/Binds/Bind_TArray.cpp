@@ -610,6 +610,27 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return DestinationArray;
 	});
 
+	TArray_.Method("bool opEquals(const TArray<T>& Other) const", [](FScriptArray& ArrayA, FScriptArray& ArrayB) -> bool
+	{
+		auto* Ops = GetOperations();
+		if (!Ops->Type.CanCompare())
+		{
+			FAngelscriptManager::Throw("Cannot compare element type for equality.");
+			return false;
+		}
+
+		if (ArrayA.Num() != ArrayB.Num())
+			return false;
+
+		for (int32 i = 0, Count = ArrayA.Num(); i < Count; ++i)
+		{
+			if (!Ops->Type.IsValueEqual(Ops->Get(ArrayA, i), Ops->Get(ArrayB, i)))
+				return false;
+		}
+
+		return true;
+	});
+
 	TArray_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptArray& Arr, void* Value)
 	{
 		auto* Ops = GetOperations();

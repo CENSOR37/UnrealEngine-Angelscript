@@ -138,6 +138,10 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		});
 	}
 
+	auto FFocusEvent_ = FAngelscriptBinds::ExistingClass("FFocusEvent");
+	FFocusEvent_.Method("EFocusCause GetCause() const", &FFocusEvent::GetCause);
+	FFocusEvent_.Method("uint32 GetUser() const", &FFocusEvent::GetUser);
+
 	{
 		FAngelscriptBinds::FNamespace ns("EKeys");
 

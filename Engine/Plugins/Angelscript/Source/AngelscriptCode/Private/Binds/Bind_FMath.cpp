@@ -18,6 +18,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FVector VRandCone(const FVector& DDir, float HorizontalConeHalfAngleRad, float VerticalConeHalfAngleRad)",
 		FUNCPR_TRIVIAL(FVector, FMath::VRandCone, (const FVector&, float, float)));
 
+	FAngelscriptBinds::BindGlobalFunction("FVector2D RandPointInCircle(float Radius)",
+		FUNCPR_TRIVIAL(FVector2D, FMath::RandPointInCircle, (float)));
+
 	FAngelscriptBinds::BindGlobalFunction("FVector GetReflectionVector(const FVector& Direction, const FVector& SurfaceNormal)", FUNC_TRIVIAL(FMath::GetReflectionVector));
 	FAngelscriptBinds::BindGlobalFunction("float MakePulsatingValue( const double InCurrentTime, const float InPulsesPerSecond, const float InPhase = 0.0f )", FUNC_TRIVIAL(FMath::MakePulsatingValue));
 

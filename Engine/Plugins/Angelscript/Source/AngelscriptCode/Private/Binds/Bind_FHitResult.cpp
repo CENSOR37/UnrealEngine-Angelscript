@@ -67,12 +67,12 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 		HitResult->bBlockingHit = bIsBlocking;
 	});
 
-	FHitResult_.Method("bool GetStartPenetrating() const", [](FHitResult* HitResult)->bool
+	FHitResult_.Method("bool GetbStartPenetrating() const", [](FHitResult* HitResult)->bool
 	{
 		return HitResult->bStartPenetrating;
 	});
 
-	FHitResult_.Method("void SetStartPenetrating(bool bStartedPenetrating)", [](FHitResult* HitResult, bool bStartedPenetrating)
+	FHitResult_.Method("void SetbStartPenetrating(bool bStartedPenetrating)", [](FHitResult* HitResult, bool bStartedPenetrating)
 	{
 		HitResult->bStartPenetrating = bStartedPenetrating;
 	});

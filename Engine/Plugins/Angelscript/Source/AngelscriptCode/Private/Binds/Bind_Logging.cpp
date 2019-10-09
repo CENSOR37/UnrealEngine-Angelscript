@@ -31,34 +31,34 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void Print(const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
-	[](const FString& Text, float Duration, FLinearColor Color)
+		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, true, Color, Duration);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void PrintFromObject(UObject WorldContextObject, const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
-	[](UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
+		[](UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(WorldContextObject, Text, true, true, Color, Duration);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void PrintToScreen(const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
-	[](const FString& Text, float Duration, FLinearColor Color)
+		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, false, Color, Duration);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void PrintWarning(const FString& Text, float Duration = 8.f, FLinearColor Color = FLinearColor::Yellow)",
-	[](const FString& Text, float Duration, FLinearColor Color)
+		[](const FString& Text, float Duration, FLinearColor Color)
 	{
-	 	const FString& WarningText = FString::Printf(TEXT("[Warning] ")) + Text;
+		const FString& WarningText = FString::Printf(TEXT("[Warning] ")) + Text;
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, WarningText, true, true, Color, Duration);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void PrintError(const FString& Text, float Duration = 8.f, FLinearColor Color = FLinearColor::Red)",
-	[](const FString& Text, float Duration, FLinearColor Color)
+		[](const FString& Text, float Duration, FLinearColor Color)
 	{
-	 	const FString& ErrorText = FString::Printf(TEXT("[Error] ")) + Text;
+		const FString& ErrorText = FString::Printf(TEXT("[Error] ")) + Text;
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, ErrorText, true, true, Color, Duration);
 	});
 });
