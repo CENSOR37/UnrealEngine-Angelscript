@@ -1486,105 +1486,108 @@ void FHotReloadModule::ReinstanceClasses()
 
 // HAZE FIX(LV): runtime generated classes (angelscript)
 #if WITH_EDITOR
-	TSet<UClass*> NewlyCreatedClasses;
-	for (auto& Elem : OldToNewClassesMap)
-		NewlyCreatedClasses.Add(Elem.Value);
-	TSet<UScriptStruct*> NewlyCreatedStructs;
-	for (auto& Elem : OldToNewStructsMap)
-		NewlyCreatedStructs.Add(Elem.Value);
-
-	auto RefreshRelevantNodesInBP = [&](UBlueprint* BP)
+	if (HotReloadBPSetToRecompile.Num() != 0 || HotReloadBPSetToRecompileBytecodeOnly.Num() != 0)
 	{
-		TArray<UK2Node*> AllNodes;
-		FBlueprintEditorUtils::GetAllNodesOfClass(BP, AllNodes);
+		TSet<UClass*> NewlyCreatedClasses;
+		for (auto& Elem : OldToNewClassesMap)
+			NewlyCreatedClasses.Add(Elem.Value);
+		TSet<UScriptStruct*> NewlyCreatedStructs;
+		for (auto& Elem : OldToNewStructsMap)
+			NewlyCreatedStructs.Add(Elem.Value);
 
-		auto CheckRefresh = [&](FEdGraphPinType& PinType) -> bool
+		auto RefreshRelevantNodesInBP = [&](UBlueprint* BP)
 		{
-			if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
-				return false;
+			TArray<UK2Node*> AllNodes;
+			FBlueprintEditorUtils::GetAllNodesOfClass(BP, AllNodes);
 
-			UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
-			return NewlyCreatedStructs.Contains(Struct);
+			auto CheckRefresh = [&](FEdGraphPinType& PinType) -> bool
+			{
+				if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
+					return false;
+
+				UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
+				return NewlyCreatedStructs.Contains(Struct);
+			};
+
+			for (UK2Node* Node : AllNodes)
+			{
+				TArray<UStruct*> Dependencies;
+				bool bShouldRefresh = false;
+
+				if (Node->HasExternalDependencies(&Dependencies))
+				{
+					for (UStruct* Struct : Dependencies)
+					{
+						if (NewlyCreatedClasses.Contains((UClass*)Struct))
+						{
+							bShouldRefresh = true;
+							break;
+						}
+						if (NewlyCreatedStructs.Contains((UScriptStruct*)Struct))
+						{
+							bShouldRefresh = true;
+							break;
+						}
+					}
+				}
+
+				if (NewlyCreatedStructs.Num() != 0 && !bShouldRefresh)
+				{
+					for (auto* Pin : Node->Pins)
+					{
+						bShouldRefresh |= CheckRefresh(Pin->PinType);
+					}
+				}
+
+				if (auto* EditableBase = Cast<UK2Node_EditablePinBase>(Node))
+				{
+					for (auto Desc : EditableBase->UserDefinedPins)
+					{
+						bShouldRefresh |= CheckRefresh(Desc->PinType);
+					}
+				}
+
+				if (auto* Event = Cast<UK2Node_Event>(Node))
+				{
+					if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
+					{
+						if (NewDelegates.Contains(Function) || OldToNewDelegatesMap.Contains(Function))
+						{
+							bShouldRefresh = true;
+						}
+					}
+				}
+
+				if (auto* MacroInst = Cast<UK2Node_MacroInstance>(Node))
+				{
+					bShouldRefresh |= CheckRefresh(MacroInst->ResolvedWildcardType);
+				}
+
+				if (bShouldRefresh)
+				{
+					const UEdGraphSchema* Schema = Node->GetGraph()->GetSchema();
+					Schema->ReconstructNode(*Node, true);
+				}
+			}
 		};
 
-		for (UK2Node* Node : AllNodes)
+		// Trigger a compile of all blueprints that we detected dependencies to our class in
+		for (UBlueprint* BP : HotReloadBPSetToRecompile)
 		{
-			TArray<UStruct*> Dependencies;
-			bool bShouldRefresh = false;
-
-			if (Node->HasExternalDependencies(&Dependencies))
-			{
-				for (UStruct* Struct : Dependencies)
-				{
-					if (NewlyCreatedClasses.Contains((UClass*)Struct))
-					{
-						bShouldRefresh = true;
-						break;
-					}
-					if (NewlyCreatedStructs.Contains((UScriptStruct*)Struct))
-					{
-						bShouldRefresh = true;
-						break;
-					}
-				}
-			}
-
-			if (NewlyCreatedStructs.Num() != 0 && !bShouldRefresh)
-			{
-				for (auto* Pin : Node->Pins)
-				{
-					bShouldRefresh |= CheckRefresh(Pin->PinType);
-				}
-			}
-
-			if (auto* EditableBase = Cast<UK2Node_EditablePinBase>(Node))
-			{
-				for (auto Desc : EditableBase->UserDefinedPins)
-				{
-					bShouldRefresh |= CheckRefresh(Desc->PinType);
-				}
-			}
-
-			if (auto* Event = Cast<UK2Node_Event>(Node))
-			{
-				if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
-				{
-					if (NewDelegates.Contains(Function) || OldToNewDelegatesMap.Contains(Function))
-					{
-						bShouldRefresh = true;
-					}
-				}
-			}
-
-			if (auto* MacroInst = Cast<UK2Node_MacroInstance>(Node))
-			{
-				bShouldRefresh |= CheckRefresh(MacroInst->ResolvedWildcardType);
-			}
-
-			if (bShouldRefresh)
-			{
-				const UEdGraphSchema* Schema = Node->GetGraph()->GetSchema();
-				Schema->ReconstructNode(*Node, true);
-			}
+			RefreshRelevantNodesInBP(BP);
+			FBlueprintCompilationManager::QueueForCompilation(BP);
 		}
-	};
+		for (UBlueprint* BP : HotReloadBPSetToRecompileBytecodeOnly)
+		{
+			RefreshRelevantNodesInBP(BP);
+			FBlueprintCompilationManager::QueueForCompilation(BP);
+		}
 
-	// Trigger a compile of all blueprints that we detected dependencies to our class in
-	for (UBlueprint* BP : HotReloadBPSetToRecompile)
-	{
-		RefreshRelevantNodesInBP(BP);
-		FBlueprintCompilationManager::QueueForCompilation(BP);
+		HotReloadBPSetToRecompile.Empty();
+		HotReloadBPSetToRecompileBytecodeOnly.Empty();
+
+		FBlueprintCompilationManager::FlushCompilationQueueAndReinstance();
 	}
-	for (UBlueprint* BP : HotReloadBPSetToRecompileBytecodeOnly)
-	{
-		RefreshRelevantNodesInBP(BP);
-		FBlueprintCompilationManager::QueueForCompilation(BP);
-	}
-
-	HotReloadBPSetToRecompile.Empty();
-	HotReloadBPSetToRecompileBytecodeOnly.Empty();
-
-	FBlueprintCompilationManager::FlushCompilationQueueAndReinstance();
 #endif
 // END HAZE FIX
 }
