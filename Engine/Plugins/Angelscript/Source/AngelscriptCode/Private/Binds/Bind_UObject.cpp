@@ -322,30 +322,31 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		bool bMissingIsError = true;
 		bool bMissingIsThrow = IsPlayingPIE();
 
+		// Determine whether what we're creating is a script CDO or a template in a script CDO
+		bool bCreatingScriptCDO = false;
+		if (ConstructingObject != nullptr)
+		{
+			const bool bIsCDO = ConstructingObject->HasAnyFlags(RF_ClassDefaultObject);
+			const bool bIsArchetype = ConstructingObject->HasAnyFlags(RF_ArchetypeObject);
+			const bool bIsASClass = ConstructingObject->GetClass()->bIsScriptClass;
+			if (bIsASClass && bIsCDO)
+			{
+				// CDOs for script classes should not resolve assets during cook
+				bCreatingScriptCDO = true;
+			}
+			else if (bIsASClass && bIsArchetype)
+			{
+				// Archetypes of components inside CDOs for script actor classes should not resolve during cook
+				UObject* OuterObject = ConstructingObject->GetOuter();
+				if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
+					bCreatingScriptCDO = true;
+			}
+		}
+
 		const bool bIsCooking = IsRunningCommandlet();
 		if (bIsCooking)
 		{
-			bool bCreatingCDO = false;
-			if (ConstructingObject != nullptr)
-			{
-				const bool bIsCDO = ConstructingObject->HasAnyFlags(RF_ClassDefaultObject);
-				const bool bIsArchetype = ConstructingObject->HasAnyFlags(RF_ArchetypeObject);
-				const bool bIsASClass = ConstructingObject->GetClass()->bIsScriptClass;
-				if (bIsASClass && bIsCDO)
-				{
-					// CDOs for script classes should not resolve assets during cook
-					bCreatingCDO = true;
-				}
-				else if (bIsASClass && bIsArchetype)
-				{
-					// Archetypes of components inside CDOs for script actor classes should not resolve during cook
-					UObject* OuterObject = ConstructingObject->GetOuter();
-					if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
-						bCreatingCDO = true;
-				}
-			}
-
-			if (bCreatingCDO)
+			if (bCreatingScriptCDO)
 				return nullptr;
 
 			if (!FAngelscriptManager::bTestErrors)
@@ -406,6 +407,12 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 			// RF_WasLoaded usually indicates we're being loaded or duplicated
 			// from something in the level already, which we should allow
 			if (ConstructingObject->HasAnyFlags(RF_WasLoaded))
+				bWouldAssetBeLoaded = true;
+
+			// If we're instantiating a script CDO during PIE that must mean
+			// we're in EnsureFullyConstructed for a partially constructed script class.
+			// These are fine to load in PIE, since cooked will have them present at all times.
+			if (bCreatingScriptCDO)
 				bWouldAssetBeLoaded = true;
 
 			if (!bWouldAssetBeLoaded)
