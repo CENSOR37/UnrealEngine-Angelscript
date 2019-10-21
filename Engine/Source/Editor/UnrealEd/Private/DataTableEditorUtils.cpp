@@ -849,8 +849,11 @@ bool FDataTableEditorUtils::IsValidTableStruct(const UScriptStruct* Struct)
 	const bool bBasedOnTableRowBase = TableRowStruct && Struct->IsChildOf(TableRowStruct) && (Struct != TableRowStruct);
 	const bool bUDStruct = Struct->IsA<UUserDefinedStruct>();
 	const bool bValidStruct = (Struct->GetOutermost() != GetTransientPackage());
+// AS FIX: Allow AngelScript structs
+	const bool bASStruct = Struct->bIsScriptStruct;
 
-	return (bBasedOnTableRowBase || bUDStruct) && bValidStruct;
+	return (bBasedOnTableRowBase || bUDStruct || bASStruct) && bValidStruct;
+// END AS FIX
 }
 
 FText FDataTableEditorUtils::GetRowTypeInfoTooltipText(FDataTableEditorColumnHeaderDataPtr ColumnHeaderDataPtr)

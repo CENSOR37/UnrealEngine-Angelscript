@@ -1889,6 +1889,8 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 		RF_Public | RF_Standalone | RF_MarkAsRootSet
 	);
 
+	NewStruct->bIsScriptStruct = true;
+
 	if (ReplacedStruct != nullptr)
 		NewStruct->Guid = ReplacedStruct->Guid;
 	else
