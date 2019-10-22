@@ -179,7 +179,7 @@ void FAngelscriptManager::Initialize()
 	Start the debug server that external tools can connect to.
 	*/
 #if WITH_AS_DEBUGSERVER
-	if (!bGeneratePrecompiledData)
+	if (!bGeneratePrecompiledData && FApp::HasProjectName())
 		DebugServer = new FAngelscriptDebugServer;
 #endif
 
