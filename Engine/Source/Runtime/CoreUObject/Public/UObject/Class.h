@@ -1236,6 +1236,10 @@ public:
 public:
 	EStructFlags StructFlags;
 
+// AS FIX: Runtime generated classes (angelscript)
+	bool bIsScriptStruct = false;
+// END AS FIX
+
 
 #if HACK_HEADER_GENERATOR
 	int32 StructMacroDeclaredLineNumber;
