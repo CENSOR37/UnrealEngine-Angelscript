@@ -104,4 +104,8 @@ public:
 	int GetSourceLineNumber() const;
 
 	void FinalizeArguments();
+
+	uint8 OptimizedCall_ByteReturn(UObject* Object);
+	void OptimizedCall_FloatArg(UObject* Object, float Argument);
+	void OptimizedCall(UObject* Object);
 };

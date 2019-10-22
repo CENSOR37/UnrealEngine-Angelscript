@@ -179,7 +179,7 @@ void FAngelscriptManager::Initialize()
 	Start the debug server that external tools can connect to.
 	*/
 #if WITH_AS_DEBUGSERVER
-	if (!bGeneratePrecompiledData && FApp::HasProjectName())
+	if (!bGeneratePrecompiledData)
 		DebugServer = new FAngelscriptDebugServer;
 #endif
 
@@ -335,7 +335,7 @@ FAngelscriptContext::FAngelscriptContext(UObject* WorldContext)
 		bChangedWorldContext = false;
 	}
 
-	asIScriptContext* ActiveContext = asGetActiveContext();
+	asCContext* ActiveContext = (asCContext*)asGetActiveContext();
 	if (ActiveContext != nullptr && ActiveContext->GetState() == asEXECUTION_ACTIVE)
 	{
 		Context = ActiveContext;
@@ -371,7 +371,7 @@ FAngelscriptContext::FAngelscriptContext(UObject* WorldContext)
 	}
 
 	// Create a new context if none was found
-	Context = Manager.Engine->CreateContext();
+	Context = (asCContext*)Manager.Engine->CreateContext();
 	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
 #if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
 	Context->SetLineCallback(asFUNCTION(AngelscriptLineCallback), 0, asCALL_CDECL);

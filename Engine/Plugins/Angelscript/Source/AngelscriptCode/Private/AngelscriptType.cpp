@@ -9,6 +9,10 @@
 
 #include "AngelscriptInclude.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "EndAngelscriptHeaders.h"
+
 FAngelscriptTypeUsage FAngelscriptTypeUsage::DefaultUsage;
 
 void* FAngelscriptType::TAG_UserData_Delegate = (void*)(SIZE_T*)0x1;

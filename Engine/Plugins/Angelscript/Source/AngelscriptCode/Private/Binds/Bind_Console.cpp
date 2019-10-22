@@ -5,6 +5,10 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptSharedPtr.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "EndAngelscriptHeaders.h"
+
 template<typename VarType>
 struct FScriptConsoleVariable
 {

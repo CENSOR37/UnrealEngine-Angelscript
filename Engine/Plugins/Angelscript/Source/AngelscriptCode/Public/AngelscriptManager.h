@@ -25,6 +25,7 @@ class asIScriptModule;
 class asIScriptFunction;
 class asIScriptObject;
 class asITypeInfo;
+class asCContext;
 
 enum class ECompileType : uint8
 {
@@ -182,7 +183,7 @@ private:
 	/* Global context pool of contexts that don't belong to a thread right now. */
 	friend struct FAngelscriptContext;
 	friend struct FAngelscriptContextPool;
-	TArray<asIScriptContext*> GlobalContextPool;
+	TArray<asCContext*> GlobalContextPool;
 	FCriticalSection GlobalContextPoolLock;
 
 	/* Hot reload watch state, maps script files to required data for detecting reloads. */
@@ -299,7 +300,7 @@ public:
 
 struct FAngelscriptContextPool
 {
-	TArray<asIScriptContext*> FreeContexts;
+	TArray<asCContext*> FreeContexts;
 
 	~FAngelscriptContextPool();
 };
@@ -308,7 +309,7 @@ extern thread_local FAngelscriptContextPool GAngelscriptContextPool;
 extern FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack;
 
 /* Automatically retrieves and manages an angelscript context for the scope of this struct. */
-struct FAngelscriptContext
+struct ANGELSCRIPTCODE_API FAngelscriptContext
 {
 	FAngelscriptContext(UObject* WorldContext = nullptr);
 	~FAngelscriptContext();
@@ -318,22 +319,22 @@ struct FAngelscriptContext
 	FAngelscriptContext(FAngelscriptContext& Other) = delete;
 	void operator=(FAngelscriptContext& Other) = delete;
 
-	bool operator==(asIScriptContext* Ptr) const { return Context == Ptr; }
-	bool operator!=(asIScriptContext* Ptr) const { return Context != Ptr; }
+	bool operator==(asCContext* Ptr) const { return Context == Ptr; }
+	bool operator!=(asCContext* Ptr) const { return Context != Ptr; }
 
-	FORCEINLINE asIScriptContext* operator->() const
+	FORCEINLINE asCContext* operator->() const
 	{
 		return Context;
 	}
 
-	operator asIScriptContext*() const
+	operator asCContext*() const
 	{
 		return Context;
 	}
 
 private:
 	UObject* PreviousWorldContext;
-	asIScriptContext* Context;
+	asCContext* Context;
 	bool bWasNested;
 	bool bChangedWorldContext;
 };

@@ -14,6 +14,7 @@
 #include "as_config.h"
 #include "as_scriptengine.h"
 #include "as_scriptobject.h"
+#include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
 UObject* UASClass::OverrideConstructingObject = nullptr;
@@ -679,4 +680,30 @@ int UASFunction::GetSourceLineNumber() const
 		return -1;
 
 	return scriptData->declaredAt & 0xFFFFF;
+}
+
+uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
+{
+	FAngelscriptContext Context(Object);
+	Context->Prepare(ScriptFunction);
+	Context->SetObject(Object);
+	Context->Execute();
+	return Context->GetReturnByte();
+}
+
+void UASFunction::OptimizedCall_FloatArg(UObject* Object, float Argument)
+{
+	FAngelscriptContext Context(Object);
+	Context->Prepare(ScriptFunction);
+	Context->SetObject(Object);
+	Context->SetArgFloat(0, Argument);
+	Context->Execute();
+}
+
+void UASFunction::OptimizedCall(UObject* Object)
+{
+	FAngelscriptContext Context(Object);
+	Context->Prepare(ScriptFunction);
+	Context->SetObject(Object);
+	Context->Execute();
 }
