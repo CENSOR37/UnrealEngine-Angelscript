@@ -2,7 +2,7 @@
 #include "UObjectInWorld.generated.h"
 
 UCLASS(Blueprintable)
-class UObjectInWorld : public UObject
+class ANGELSCRIPTCODE_API UObjectInWorld : public UObject
 {
 	GENERATED_BODY()
 
