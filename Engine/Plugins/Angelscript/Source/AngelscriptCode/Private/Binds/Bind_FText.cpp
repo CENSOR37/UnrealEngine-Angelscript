@@ -71,6 +71,11 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(FText_, "FText");
 	
+	FText_.Method("bool IsTransient() const", METHOD_TRIVIAL(FText, IsTransient));
+	FText_.Method("bool IsCultureInvariant() const", METHOD_TRIVIAL(FText, IsCultureInvariant));
+	FText_.Method("bool IsInitializedFromString() const", METHOD_TRIVIAL(FText, IsInitializedFromString));
+	FText_.Method("bool IsFromStringTable() const", METHOD_TRIVIAL(FText, IsFromStringTable));
+
 	// Bind operator overloads
 	FText_.Method("FText& opAssign(const FText& Other)", METHODPR_TRIVIAL(FText&, FText, operator=, (const FText&)));
 
