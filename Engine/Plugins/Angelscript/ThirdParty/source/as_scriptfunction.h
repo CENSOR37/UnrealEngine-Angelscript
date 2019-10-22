@@ -134,7 +134,7 @@ struct asSSystemFunctionInterface;
 
 void RegisterScriptFunction(asCScriptEngine *engine);
 
-class asCScriptFunction : public asIScriptFunction
+class asCScriptFunction final : public asIScriptFunction
 {
 public:
 	// From asIScriptFunction

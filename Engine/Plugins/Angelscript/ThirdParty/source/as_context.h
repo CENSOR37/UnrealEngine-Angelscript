@@ -51,7 +51,7 @@ BEGIN_AS_NAMESPACE
 class asCScriptFunction;
 class asCScriptEngine;
 
-class asCContext : public asIScriptContext
+class asCContext final : public asIScriptContext
 {
 public:
 	// Memory management
@@ -128,7 +128,6 @@ public:
 	void *GetUserData(asPWORD type) const;
 
 	void* DebugFramePtr = nullptr;
-
 public:
 	// Internal public functions
 	asCContext(asCScriptEngine *engine, bool holdRef);

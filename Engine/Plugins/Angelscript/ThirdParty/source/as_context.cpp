@@ -610,67 +610,31 @@ int asCContext::Unprepare()
 
 asBYTE asCContext::GetReturnByte()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return *(asBYTE*)&m_regs.valueRegister;
 }
 
 asWORD asCContext::GetReturnWord()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return *(asWORD*)&m_regs.valueRegister;
 }
 
 asDWORD asCContext::GetReturnDWord()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return *(asDWORD*)&m_regs.valueRegister;
 }
 
 asQWORD asCContext::GetReturnQWord()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return m_regs.valueRegister;
 }
 
 float asCContext::GetReturnFloat()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return *(float*)&m_regs.valueRegister;
 }
 
 double asCContext::GetReturnDouble()
 {
-	if( m_status != asEXECUTION_FINISHED ) return 0;
-
-	asCDataType *dt = &m_initialFunction->returnType;
-
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() ) return 0;
-
 	return *(double*)&m_regs.valueRegister;
 }
 
