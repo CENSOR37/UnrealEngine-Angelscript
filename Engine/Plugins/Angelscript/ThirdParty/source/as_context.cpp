@@ -1773,7 +1773,7 @@ void asCContext::PrepareScriptFunction()
 	}
 }
 
-void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+bool asCContext::CallInterfaceMethod(asCScriptFunction *func)
 {
 	// Resolve the interface method using the current script type
 	asCScriptObject *obj = *(asCScriptObject**)(asPWORD*)m_regs.stackPointer;
@@ -1782,7 +1782,7 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
 		// Tell the exception handler to clean up the arguments to this method
 		m_needToCleanupArgs = true;
 		SetInternalException(TXT_NULL_POINTER_ACCESS);
-		return;
+		return false;
 	}
 
 	asCObjectType *objType = (asCObjectType*)obj->GetObjectType();
@@ -1814,7 +1814,7 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
 			// Tell the exception handler to clean up the arguments to this method
 			m_needToCleanupArgs = true;
 			SetInternalException(TXT_NULL_POINTER_ACCESS);
-			return;
+			return false;
 		}
 
 		// Find the real function in the virtual table chunk with the found offset
@@ -1833,6 +1833,7 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
 
 	// Then call the true script function
 	CallScriptFunction(realFunc);
+	return true;
 }
 
 void asCContext::ExecuteNext()

@@ -2996,7 +2996,11 @@ IMPL_BYTECODE(asBC_CALLINTF)
 		Context.Line("{");
 		Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord());
 		Context.Line("  asCScriptFunction* VirtualScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		Context.Line("  SCRIPT_CONTEXT->CallInterfaceMethod(VirtualScriptFunc);");
+		Context.Line("  if (!SCRIPT_CONTEXT->CallInterfaceMethod(VirtualScriptFunc))");
+		Context.Line("  {");
+		Context.Line("    SCRIPT_DROPPED_TO_VM();");
+		Context.Line("    return false;");
+		Context.Line("  }");
 		Context.Line("  asCScriptFunction* RealScriptFunc = SCRIPT_CONTEXT->m_currentFunction;");
 		Context.Line("  auto* FuncJIT = RealScriptFunc->scriptData->jitFunction;");
 		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");

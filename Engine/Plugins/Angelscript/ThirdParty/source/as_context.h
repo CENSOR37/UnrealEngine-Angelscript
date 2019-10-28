@@ -155,7 +155,7 @@ public:
 	void PushCallState();
 	void PopCallState();
 	void CallScriptFunction(asCScriptFunction *func);
-	void CallInterfaceMethod(asCScriptFunction *func);
+	bool CallInterfaceMethod(asCScriptFunction *func);
 	void PrepareScriptFunction();
 
 	bool ReserveStackSpace(asUINT size);
