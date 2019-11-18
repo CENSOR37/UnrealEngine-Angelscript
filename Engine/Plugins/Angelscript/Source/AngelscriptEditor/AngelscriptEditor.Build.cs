@@ -17,6 +17,7 @@ namespace UnrealBuildTool.Rules
 				"UnrealEd", 
 				"AngelscriptCode",
 				"BlueprintGraph",
+				"Kismet",
 				"DirectoryWatcher",
 			});
 		}

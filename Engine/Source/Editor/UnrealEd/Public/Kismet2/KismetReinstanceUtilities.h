@@ -69,6 +69,10 @@ struct UNREALED_API FBatchReplaceInstancesOfClassParameters
 	const TSet<UObject*>* InstancesThatShouldUseOldClass = nullptr;
 
 	bool bArchetypesAreUpToDate = false; 
+
+// AS FIX(LV): Allow replacing class references during ReparentHierarchies
+	bool bReplaceClassReferences = false;
+// END AS FIX
 };
 
 class UNREALED_API FBlueprintCompileReinstancer : public TSharedFromThis<FBlueprintCompileReinstancer>, public FGCObject
@@ -225,5 +229,7 @@ protected:
 
 private:
 	/** Handles the work of ReplaceInstancesOfClass, handling both normal replacement of instances and batch */
-	static void ReplaceInstancesOfClass_Inner(TMap<UClass*, UClass*>& InOldToNewClassMap, UObject* InOriginalCDO, TSet<UObject*>* ObjectsThatShouldUseOldStuff = NULL, bool bClassObjectReplaced = false, bool bPreserveRootComponent = true, bool bArchetypesAreUpToDate = false, const TSet<UObject*>* InstancesThatShouldUseOldClass = nullptr);
+// AS FIX(LV): Don't put duplicates and old classes into this list
+	static void ReplaceInstancesOfClass_Inner(TMap<UClass*, UClass*>& InOldToNewClassMap, UObject* InOriginalCDO, TSet<UObject*>* ObjectsThatShouldUseOldStuff = NULL, bool bClassObjectReplaced = false, bool bPreserveRootComponent = true, bool bArchetypesAreUpToDate = false, const TSet<UObject*>* InstancesThatShouldUseOldClass = nullptr, bool bReplaceClassReferences = false);
+// END AS FIX
 };

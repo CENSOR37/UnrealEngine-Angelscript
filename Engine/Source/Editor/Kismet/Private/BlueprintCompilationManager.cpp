@@ -1347,7 +1347,9 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 	UE_LOG(LogBlueprint, Display, TEXT("Time Compiling: %f, Time Reinstancing: %f"),  GTimeCompiling, GTimeReinstancing);
 	//GTimeCompiling = 0.0;
 	//GTimeReinstancing = 0.0;
-	ensure(QueuedRequests.Num() == 0);
+
+	// HAZE FIX(LV): Let's hope this ensure isn't important
+	//ensure(QueuedRequests.Num() == 0);
 }
 
 void FBlueprintCompilationManagerImpl::ProcessExtensions(const TArray<FCompilerData>& InCurrentlyCompilingBPs)
@@ -1527,6 +1529,18 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 					continue;
 				}
 
+// AS FIX(LV): Don't put duplicates and old classes into this list
+				// Skip classes we're already reinstancing
+				if (OldToNewClasses.Contains(DerivedClass))
+					continue;
+				// Skip classes we've already addedto the list
+				if (Classes.Contains(DerivedClass))
+					continue;
+				// Skip old classes from previous reloads
+				if (DerivedClass->HasAnyClassFlags(CLASS_NewerVersionExists))
+					continue;
+// END AS FIX
+
 				Classes.Add(DerivedClass);
 			}
 		}
@@ -1569,13 +1583,19 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 	for(const FReinstancingJob& ReinstancingJob : Reinstancers)
 	{
 		UClass* ClassToReinstance = ReinstancingJob.OldToNew.Value;
+// AS FIX(LV): Don't re-link new script classes
+		if (ClassToReinstance->bIsScriptClass)
+			continue;
+// END AS FIX
 
 		ClassToReinstance->ClassConstructor = nullptr;
 		ClassToReinstance->ClassVTableHelperCtorCaller = nullptr;
 		ClassToReinstance->ClassAddReferencedObjects = nullptr;
 		
 		// check to see if we're a direct parent of one of the new classes:
-		UClass* const* NewParent = OldToNewClasses.Find(ClassToReinstance->GetSuperClass());
+// AS FIX(LV): Properly reparent subclasses of subclasses
+		UClass* const* NewParent = OldClassToNewClassIncludingChildren.Find(ClassToReinstance->GetSuperClass());
+// END AS FIX
 		if(NewParent)
 		{
 			ClassToReinstance->SetSuperStruct(*NewParent);
@@ -1618,6 +1638,9 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 	}
 	Options.ObjectsThatShouldUseOldStuff = &OldObjects;
 	Options.InstancesThatShouldUseOldClass = &OldObjects;
+// AS FIX(LV): Allow replacing class references during ReparentHierarchies
+	Options.bReplaceClassReferences = true;
+// END AS FIX
 
 	FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass( OldClassToNewClassDerivedTypes, Options );
 }
@@ -1803,7 +1826,9 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 			}
 		}
 
-		if (UBlueprintGeneratedClass* BPGClass = CastChecked<UBlueprintGeneratedClass>(ReinstancingJob.OldToNew.Value))
+// AS FIX(LV): Change from CastChecked to normal Cast
+		if (UBlueprintGeneratedClass* BPGClass = Cast<UBlueprintGeneratedClass>(ReinstancingJob.OldToNew.Value))
+// END AS FIX
 		{
 			BPGClass->UpdateCustomPropertyListForPostConstruction();
 

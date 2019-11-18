@@ -26,12 +26,18 @@
 #include "as_scriptfunction.h"
 #include "as_objecttype.h"
 #include "as_scriptobject.h"
+#include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
 FOnAngelscriptClassReload FAngelscriptClassGenerator::OnClassReload;
 FOnAngelscriptEnumChanged FAngelscriptClassGenerator::OnEnumChanged;
 FOnAngelscriptStructReload FAngelscriptClassGenerator::OnStructReload;
+FOnAngelscriptDelegateReload FAngelscriptClassGenerator::OnDelegateReload;
 FOnAngelscriptPostReload FAngelscriptClassGenerator::OnPostReload;
+FOnAngelscriptFullReload FAngelscriptClassGenerator::OnFullReload;
+
+static int32 GAngelscriptUseNewReload = 1;
+static FAutoConsoleVariableRef CVar_UseNewReload(TEXT("Angelscript.UseNewReload"), GAngelscriptUseNewReload, TEXT("Whether to use the new experimental full reload code path."));
 
 static int32 UniqueGeneratedCounter = 1;
 static FORCEINLINE int32 UniqueCounter()
@@ -1663,15 +1669,55 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 		FAngelscriptScopeTimer PostTimer(TEXT("post full reload"));
 
-		if (bReinstancingAny)
+		if (bReinstancingAny && GAngelscriptUseNewReload == 0)
 		{
 			FAngelscriptScopeTimer Timer(TEXT("unreal hot reload"));
 			FCoreUObjectDelegates::ReinstanceHotReloadedClassesDelegate.Broadcast();
 		}
 
-		if (AddedClasses.Num() != 0)
+		if (AddedClasses.Num() != 0 && GAngelscriptUseNewReload == 0)
 		{
 			FCoreUObjectDelegates::RegisterHotReloadAddedClassesDelegate.Broadcast(AddedClasses);
+		}
+
+		// Inform about all changed classes and structs
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				if (ClassData.NewClass->bIsStruct)
+				{
+					UScriptStruct* OldStruct = nullptr;
+					UScriptStruct* NewStruct = nullptr;
+
+					if (ClassData.OldClass.IsValid())
+						OldStruct = (UScriptStruct*)ClassData.OldClass->Struct;
+					if (ClassData.NewClass.IsValid())
+						NewStruct = (UScriptStruct*)ClassData.NewClass->Struct;
+
+					if((OldStruct != nullptr || NewStruct != nullptr) && OldStruct != NewStruct)
+						OnStructReload.Broadcast(OldStruct, NewStruct);
+				}
+				else
+				{
+					UClass* OldClass = nullptr;
+					UClass* NewClass = nullptr;
+
+					if (ClassData.OldClass.IsValid())
+						OldClass = ClassData.OldClass->Class;
+					if (ClassData.NewClass.IsValid())
+						NewClass = ClassData.NewClass->Class;
+
+					if((OldClass != nullptr || NewClass != nullptr) && OldClass != NewClass)
+						OnClassReload.Broadcast(OldClass, NewClass);
+				}
+			}
+		}
+
+		// Call new reinstancing if needed
+		if (GAngelscriptUseNewReload == 1)
+		{
+			OnFullReload.Broadcast();
 		}
 
 		// Update progress indicator
@@ -1679,39 +1725,6 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 		{
 			FAngelscriptScopeTimer Timer(TEXT("new class propagation"));
-			for (auto& ModuleData : Modules)
-			{
-				for (auto& ClassData : ModuleData.Classes)
-				{
-					if (ClassData.NewClass->bIsStruct)
-					{
-						UScriptStruct* OldStruct = nullptr;
-						UScriptStruct* NewStruct = nullptr;
-
-						if (ClassData.OldClass.IsValid())
-							OldStruct = (UScriptStruct*)ClassData.OldClass->Struct;
-						if (ClassData.NewClass.IsValid())
-							NewStruct = (UScriptStruct*)ClassData.NewClass->Struct;
-
-						if((OldStruct != nullptr || NewStruct != nullptr) && OldStruct != NewStruct)
-							OnStructReload.Broadcast(OldStruct, NewStruct);
-					}
-					else
-					{
-						UClass* OldClass = nullptr;
-						UClass* NewClass = nullptr;
-
-						if (ClassData.OldClass.IsValid())
-							OldClass = ClassData.OldClass->Class;
-						if (ClassData.NewClass.IsValid())
-							NewClass = ClassData.NewClass->Class;
-
-						if((OldClass != nullptr || NewClass != nullptr) && OldClass != NewClass)
-							OnClassReload.Broadcast(OldClass, NewClass);
-					}
-				}
-			}
-
 			OnPostReload.Broadcast(bIsDoingFullReload);
 		}
 
@@ -1758,6 +1771,10 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 					Class->ScriptTypePtr = nullptr;
 			}
 		}
+
+		// Force a garbage collection step if we reinstanced any classes, so we don't litter with old instances
+		if (bReinstancingAny)
+			GEngine->ForceGarbageCollection(true);
 	}
 	else
 	{
@@ -2193,7 +2210,8 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 		ReplacedStruct->NewerVersion = NewStruct;
 		ReplacedStruct->ScriptType = nullptr;
 		ReplacedStruct->UpdateScriptType();
-		FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.Broadcast(ReplacedStruct, NewStruct);
+		if (GAngelscriptUseNewReload == 0)
+			FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.Broadcast(ReplacedStruct, NewStruct);
 	}
 }
 
@@ -2578,7 +2596,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	{
 		bReinstancingAny = true;
 		ReplacedClass->NewerVersion = NewClass;
-		FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.Broadcast(ReplacedClass, NewClass, EHotReloadedClassFlags::Changed);
+		if (GAngelscriptUseNewReload == 0)
+			FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.Broadcast(ReplacedClass, NewClass, EHotReloadedClassFlags::Changed);
 	}
 	else
 	{
@@ -2713,8 +2732,13 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 		NewFunction->ParmsSize = ArgProp->GetOffset_ForUFunction() + ArgProp->GetSize();
 
 	// Tell unreal about the change
+	if (GAngelscriptUseNewReload == 0)
+	{
+		if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->Function != nullptr)
+			FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
+	}
 	if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->Function != nullptr)
-		FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
+		OnDelegateReload.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
 }
 
 UProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunction, const FAngelscriptTypeUsage& ReturnType)

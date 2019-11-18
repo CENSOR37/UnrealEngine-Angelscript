@@ -17,6 +17,15 @@ struct FClassReloadHelper
 	{
 		bool bRefreshAllActions = false;
 		bool bReloadedVolume = false;
+
+		TMap<UClass*, UClass*> ReloadClasses;
+		TSet<UClass*> NewClasses;
+		TSet<UEnum*> ReloadEnums;
+		TMap<UScriptStruct*, UScriptStruct*> ReloadStructs;
+		TMap<UDelegateFunction*, UDelegateFunction*> ReloadDelegates;
+		TSet<UDelegateFunction*> NewDelegates;
+
+		void PerformReinstance();
 	};
 
 	static FReloadState& ReloadState()
@@ -30,12 +39,18 @@ struct FClassReloadHelper
 		FAngelscriptClassGenerator::OnStructReload.AddLambda(
 		[](UScriptStruct* OldStruct, UScriptStruct* NewStruct)
 		{
+			ReloadState().ReloadStructs.Add(OldStruct, NewStruct);
 			ReloadState().bRefreshAllActions = true;
 		});
 
 		FAngelscriptClassGenerator::OnClassReload.AddLambda(
 		[](UClass* OldClass, UClass* NewClass)
 		{
+			if (OldClass != nullptr)
+				ReloadState().ReloadClasses.Add(OldClass, NewClass);
+			else
+				ReloadState().NewClasses.Add(NewClass);
+
 			bool bRefreshedAll = false;
 			if (ReloadState().bRefreshAllActions)
 				bRefreshedAll = true;
@@ -65,11 +80,27 @@ struct FClassReloadHelper
 			}
 		});
 
+		FAngelscriptClassGenerator::OnDelegateReload.AddLambda(
+		[](UDelegateFunction* OldDelegate, UDelegateFunction* NewDelegate)
+		{
+			ReloadState().ReloadDelegates.Add(OldDelegate, NewDelegate);
+			ReloadState().NewDelegates.Add(NewDelegate);
+		});
+
 		FAngelscriptClassGenerator::OnEnumChanged.AddLambda(
 		[](UEnum* Enum, const TArray<TPair<FName, int64>>& OldNames)
 		{
+			ReloadState().ReloadEnums.Add(Enum);
+
 			// Need to refresh blueprints that depend on this
 			FEnumEditorUtils::BroadcastChanges((UUserDefinedEnum*)Enum, OldNames);
+		});
+
+		FAngelscriptClassGenerator::OnFullReload.AddLambda(
+		[]()
+		{
+			// Do the actual reinstancing required
+			ReloadState().PerformReinstance();
 		});
 
 		FAngelscriptClassGenerator::OnPostReload.AddLambda(
