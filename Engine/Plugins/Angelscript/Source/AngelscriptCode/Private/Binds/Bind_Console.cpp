@@ -14,11 +14,11 @@ struct FScriptConsoleVariable
 {
 	IConsoleVariable* Variable = nullptr;
 
-	FScriptConsoleVariable(const FString& Name, VarType DefaultValue)
+	FScriptConsoleVariable(const FString& Name, VarType DefaultValue, const FString& Help)
 	{
 		Variable = IConsoleManager::Get().FindConsoleVariable(*Name);
 		if (Variable == nullptr)
-			Variable = IConsoleManager::Get().RegisterConsoleVariable(*Name, DefaultValue, TEXT(""));
+			Variable = IConsoleManager::Get().RegisterConsoleVariable(*Name, DefaultValue, *Help);
 	}
 
 	float GetFloat() const
@@ -41,16 +41,16 @@ FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder:
 	FBindFlags Flags;
 	auto FConsoleVariable_ = FAngelscriptBinds::ValueClass<FScriptConsoleVariable<int32>>("FConsoleVariable", Flags);
 
-	FConsoleVariable_.Constructor("void f(const FString& Name, int DefaultValue)",
-	[](void* Memory, const FString& Name, int32 DefaultValue)
+	FConsoleVariable_.Constructor("void f(const FString& Name, int DefaultValue, const FString& Help = \"\")",
+	[](void* Memory, const FString& Name, int32 DefaultValue, const FString& Help)
 	{
-		new(Memory) FScriptConsoleVariable<int32>(Name, DefaultValue);
+		new(Memory) FScriptConsoleVariable<int32>(Name, DefaultValue, Help);
 	});
 
-	FConsoleVariable_.Constructor("void f(const FString& Name, float DefaultValue)",
-	[](void* Memory, const FString& Name, float DefaultValue)
+	FConsoleVariable_.Constructor("void f(const FString& Name, float DefaultValue, const FString& Help = \"\")",
+	[](void* Memory, const FString& Name, float DefaultValue, const FString& Help)
 	{
-		new(Memory) FScriptConsoleVariable<float>(Name, DefaultValue);
+		new(Memory) FScriptConsoleVariable<float>(Name, DefaultValue, Help);
 	});
 
 	FConsoleVariable_.Destructor("void f()",
