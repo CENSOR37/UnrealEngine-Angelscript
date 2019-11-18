@@ -3289,10 +3289,16 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 					}
 				}
 
-				for (int i = 0, Count = outFunc->scriptData->variables.GetLength(); i < Count; ++i)
+				for (int i = outFunc->scriptData->variables.GetLength() - 1; i >= 0; --i)
 				{
 					if (outFunc->scriptData->variables[i]->stackOffset == oldOffset)
+					{
 						outFunc->scriptData->variables[i]->stackOffset = (short)newOffset;
+
+						// We only swap the latest variable info, because the same
+						// offset could have been used by a previous variable and deallocated.
+						break;
+					}
 				}
 
 
@@ -10698,6 +10704,17 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 			args[n]->deferredParams[m].origExpr = 0;
 		}
 		args[n]->deferredParams.SetLength(0);
+
+		// If we passed in an object by value into the function,
+		// the function call itself will have called the destructor,
+		// so it is no longer initialized. We should mark this.
+		auto& paramType = descr->parameterTypes[n];
+		asCExprContext* argCtx = args[n];
+		if (paramType.IsObject() && !paramType.IsReference() && !paramType.IsObjectHandle()
+			&& argCtx->type.isVariable)
+		{
+			ctx->bc.ObjInfo(argCtx->type.stackOffset, asOBJ_UNINIT);
+		}
 	}
 }
 

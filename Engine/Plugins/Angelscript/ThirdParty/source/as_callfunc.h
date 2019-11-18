@@ -106,6 +106,7 @@ struct asSSystemFunctionInterface
 	bool                 hostReturnFloat;
 	int                  hostReturnSize;
 	int                  paramSize;
+	int                  maxNativeStackSize;
 	bool                 takesObjByVal;
 	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
 	bool                 returnAutoHandle;
@@ -121,7 +122,7 @@ struct asSSystemFunctionInterface
 	};
 	asCArray<SClean>     cleanArgs;
 
-	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
+	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), maxNativeStackSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
 
 	asSSystemFunctionInterface(const asSSystemFunctionInterface &in)
 	{
@@ -139,6 +140,7 @@ struct asSSystemFunctionInterface
 		hostReturnFloat     = in.hostReturnFloat;
 		hostReturnSize      = in.hostReturnSize;
 		paramSize           = in.paramSize;
+		maxNativeStackSize  = in.maxNativeStackSize;
 		takesObjByVal       = in.takesObjByVal;
 		paramAutoHandles    = in.paramAutoHandles;
 		returnAutoHandle    = in.returnAutoHandle;

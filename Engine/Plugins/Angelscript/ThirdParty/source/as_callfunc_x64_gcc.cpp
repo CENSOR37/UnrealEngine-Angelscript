@@ -53,13 +53,12 @@
 
 BEGIN_AS_NAMESPACE
 
-enum argTypes { x64INTARG = 0, x64FLOATARG = 1 };
+enum argTypes { x64INTARG = 0, x64FLOATARG = 1, x64MEMARG = 2 };
 typedef asQWORD ( *funcptr_t )( void );
 
-#define X64_MAX_ARGS             32
 #define MAX_CALL_INT_REGISTERS    6
 #define MAX_CALL_SSE_REGISTERS    8
-#define X64_CALLSTACK_SIZE        ( X64_MAX_ARGS + MAX_CALL_SSE_REGISTERS + 3 )
+#define CALL_STACK_INITIAL_BLOCK  (MAX_CALL_INT_REGISTERS * 8 + MAX_CALL_SSE_REGISTERS * 8)
 
 // Note to self: Always remember to inform the used registers on the clobber line, 
 // so that the gcc optimizer doesn't try to use them for other things
@@ -93,13 +92,26 @@ static asQWORD __attribute__((noinline)) X64_CallFunction(const asQWORD *args, i
 	// Make sure the stack pointer will be aligned to 16 bytes when the function is called
 		"  movq %%rcx, %%rdx \n"
 		"  salq $3, %%rdx \n"
-		"  movq %%rsp, %%rax \n"
-		"  sub %%rdx, %%rax \n"
-		"  and $15, %%rax \n"
-		"  sub %%rax, %%rsp \n"
+		"  subq %%rdx, %%rsp \n"
+		"  andq $-0x10, %%rsp \n"
 
 	// Push the stack parameters, i.e. the arguments that won't be loaded into registers
-		"  movq %%rcx, %%rsi \n"
+
+		"  xorq %%rdx, %%rdx \n"
+
+		"loopstack: \n"
+		"  cmpq %%rcx, %%rdx \n"
+		"  je endstack \n"
+
+		"  movq 112(%%r10, %%rdx, 8), %%rax \n"
+		"  movq %%rax, (%%rsp, %%rdx, 8) \n"
+
+		"  addq $1, %%rdx \n"
+		"  jmp loopstack \n"
+
+		"endstack: \n"
+
+		/*"  movq %%rcx, %%rsi \n"
 		"  testl %%esi, %%esi \n"
 		"  jle endstack \n"
 		"  subl $1, %%esi \n"
@@ -111,7 +123,7 @@ static asQWORD __attribute__((noinline)) X64_CallFunction(const asQWORD *args, i
 		"  addq $8, %%rdx \n"
 		"  cmpq %%rcx, %%rdx \n"
 		"  jne loopstack \n"
-		"endstack: \n"
+		"endstack: \n"*/
 
 	// Populate integer and floating point parameters
 		"  movq %%r10, %%rax \n"
@@ -178,10 +190,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	asQWORD                     retQW              = 0;
 	asDWORD                    *stack_pointer      = args;
 	funcptr_t                  *vftable            = NULL;
-	int                         totalArgumentCount = 0;
 	int                         n                  = 0;
 	int                         param_post         = 0;
-	int                         argIndex           = 0;
 	funcptr_t                   func               = (funcptr_t)sysFunc->func;
 
 	if( sysFunc->hostReturnInMemory ) 
@@ -207,19 +217,22 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	}
 
 	// Determine the type of the arguments, and prepare the input array for the X64_CallFunction 
-	asQWORD  paramBuffer[X64_CALLSTACK_SIZE] = { 0 };
-	asBYTE	 argsType[X64_CALLSTACK_SIZE] = { 0 };
+	asBYTE* fullBuffer = (asBYTE*)alloca(sysFunc->maxNativeStackSize + 16 + CALL_STACK_INITIAL_BLOCK);
+	asQWORD* intArgs = (asQWORD*)&fullBuffer[0];
+	asQWORD* floatArgs = (asQWORD*)&fullBuffer[MAX_CALL_INT_REGISTERS * 8];
+	asQWORD* memArgs = (asQWORD*)&fullBuffer[CALL_STACK_INITIAL_BLOCK];
+
+	int intArgsUsed = 0;
+	int floatArgsUsed = 0;
+	int memQWordsUsed = 0;
 
 	switch ( callConv ) 
 	{
 		case ICC_CDECL_RETURNINMEM:
 		case ICC_STDCALL_RETURNINMEM: 
 		{
-			paramBuffer[0] = (asPWORD)retPointer;
-			argsType[0] = x64INTARG;
-
-			argIndex = 1;
-
+			intArgs[intArgsUsed] = (asPWORD)retPointer;
+			intArgsUsed += 1;
 			break;
 		}
 #ifndef AS_NO_THISCALL_FUNCTOR_METHOD
@@ -231,11 +244,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 		case ICC_VIRTUAL_THISCALL:
 		case ICC_CDECL_OBJFIRST: 
 		{
-			paramBuffer[0] = (asPWORD)obj;
-			argsType[0] = x64INTARG;
-
-			argIndex = 1;
-
+			intArgs[intArgsUsed] = (asPWORD)obj;
+			intArgsUsed += 1;
 			break;
 		}
 #ifndef AS_NO_THISCALL_FUNCTOR_METHOD
@@ -247,38 +257,31 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 		case ICC_VIRTUAL_THISCALL_RETURNINMEM:
 		case ICC_CDECL_OBJFIRST_RETURNINMEM: 
 		{
-			paramBuffer[0] = (asPWORD)retPointer;
-			paramBuffer[1] = (asPWORD)obj;
-			argsType[0] = x64INTARG;
-			argsType[1] = x64INTARG;
-
-			argIndex = 2;
-
+			intArgs[intArgsUsed] = (asPWORD)retPointer;
+			intArgsUsed += 1;
+			intArgs[intArgsUsed] = (asPWORD)obj;
+			intArgsUsed += 1;
 			break;
 		}
 #ifndef AS_NO_THISCALL_FUNCTOR_METHOD
 		case ICC_THISCALL_OBJFIRST:
 		case ICC_VIRTUAL_THISCALL_OBJFIRST:
 		{
-			paramBuffer[0] = (asPWORD)obj;
-			paramBuffer[1] = (asPWORD)secondObject;
-			argsType[0] = x64INTARG;
-			argsType[1] = x64INTARG;
-
-			argIndex = 2;
+			intArgs[intArgsUsed] = (asPWORD)obj;
+			intArgsUsed += 1;
+			intArgs[intArgsUsed] = (asPWORD)secondObject;
+			intArgsUsed += 1;
 			break;
 		}
 		case ICC_THISCALL_OBJFIRST_RETURNINMEM:
 		case ICC_VIRTUAL_THISCALL_OBJFIRST_RETURNINMEM:
 		{
-			paramBuffer[0] = (asPWORD)retPointer;
-			paramBuffer[1] = (asPWORD)obj;
-			paramBuffer[2] = (asPWORD)secondObject;
-			argsType[0] = x64INTARG;
-			argsType[1] = x64INTARG;
-			argsType[2] = x64INTARG;
-
-			argIndex = 3;
+			intArgs[intArgsUsed] = (asPWORD)retPointer;
+			intArgsUsed += 1;
+			intArgs[intArgsUsed] = (asPWORD)obj;
+			intArgsUsed += 1;
+			intArgs[intArgsUsed] = (asPWORD)secondObject;
+			intArgsUsed += 1;
 			break;
 		}
 #endif
@@ -287,10 +290,9 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			break;
 		case ICC_CDECL_OBJLAST_RETURNINMEM: 
 		{
-			paramBuffer[0] = (asPWORD)retPointer;
-			argsType[0] = x64INTARG;
+			intArgs[intArgsUsed] = (asPWORD)retPointer;
+			intArgsUsed += 1;
 
-			argIndex = 1;
 			param_post = 1;
 
 			break;
@@ -303,44 +305,108 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 		const asCDataType &parmType = descr->parameterTypes[a];
 		if( parmType.IsFloatType() && !parmType.IsReference() ) 
 		{
-			argsType[argIndex] = x64FLOATARG;
-			memcpy(paramBuffer + argIndex, stack_pointer, sizeof(float));
-			argIndex++;
+			if (floatArgsUsed < MAX_CALL_SSE_REGISTERS)
+			{
+				*(((int*)&floatArgs[floatArgsUsed])+1) = 0;
+				*(float*)&floatArgs[floatArgsUsed] = *(float*)stack_pointer;
+
+				floatArgsUsed += 1;
+			}
+			else
+			{
+				*(((int*)&memArgs[memQWordsUsed])+1) = 0;
+				*(float*)&memArgs[memQWordsUsed] = *(float*)stack_pointer;
+				memQWordsUsed += 1;
+			}
+
 			stack_pointer++;
 		}
 		else if( parmType.IsDoubleType() && !parmType.IsReference() ) 
 		{
-			argsType[argIndex] = x64FLOATARG;
-			memcpy(paramBuffer + argIndex, stack_pointer, sizeof(double));
-			argIndex++;
+			if (floatArgsUsed < MAX_CALL_SSE_REGISTERS)
+			{
+				*(double*)&floatArgs[floatArgsUsed] = *(double*)stack_pointer;
+				floatArgsUsed += 1;
+			}
+			else
+			{
+				*(double*)&memArgs[memQWordsUsed] = *(double*)stack_pointer;
+				memQWordsUsed += 1;
+			}
+
 			stack_pointer += 2;
 		}
 		else if( IsVariableArgument( parmType ) ) 
 		{
 			// The variable args are really two, one pointer and one type id
-			argsType[argIndex] = x64INTARG;
-			argsType[argIndex+1] = x64INTARG;
-			memcpy(paramBuffer + argIndex, stack_pointer, sizeof(void*));
-			memcpy(paramBuffer + argIndex + 1, stack_pointer + 2, sizeof(asDWORD));
-			argIndex += 2;
-			stack_pointer += 3;
+			if (intArgsUsed < MAX_CALL_INT_REGISTERS)
+			{
+				*(asQWORD*)&intArgs[intArgsUsed] = *(asQWORD*)stack_pointer;
+				intArgsUsed += 1;
+			}
+			else
+			{
+				*(asQWORD*)&memArgs[memQWordsUsed] = *(asQWORD*)stack_pointer;
+				memQWordsUsed += 1;
+			}
+
+			stack_pointer += 2;
+
+			if (intArgsUsed < MAX_CALL_INT_REGISTERS)
+			{
+				*(((int*)&intArgs[intArgsUsed])+1) = 0;
+				*(int*)&intArgs[intArgsUsed] = *(int*)stack_pointer;
+				intArgsUsed += 1;
+			}
+			else
+			{
+				*(((int*)&memArgs[memQWordsUsed]) + 1) = 0;
+				*(int*)&memArgs[memQWordsUsed] = *(int*)stack_pointer;
+				memQWordsUsed += 1;
+			}
+
+			stack_pointer += 1;
 		}
 		else if( parmType.IsPrimitive() ||
 		         parmType.IsReference() || 
 		         parmType.IsObjectHandle() )
 		{
-			argsType[argIndex] = x64INTARG;
-			if( parmType.GetSizeOnStackDWords() == 1 )
+			if (intArgsUsed < MAX_CALL_INT_REGISTERS)
 			{
-				memcpy(paramBuffer + argIndex, stack_pointer, sizeof(asDWORD));
-				stack_pointer++;
+				if (parmType.GetSizeOnStackDWords() == 1)
+				{
+					*(((int*)&intArgs[intArgsUsed])+1) = 0;
+					*(int*)&intArgs[intArgsUsed] = *(int*)stack_pointer;
+					intArgsUsed += 1;
+
+					stack_pointer++;
+				}
+				else
+				{
+					*(asQWORD*)&intArgs[intArgsUsed] = *(asQWORD*)stack_pointer;
+					intArgsUsed += 1;
+
+					stack_pointer += 2;
+				}
 			}
 			else
 			{
-				memcpy(paramBuffer + argIndex, stack_pointer, sizeof(asQWORD));
-				stack_pointer += 2;
+				if (parmType.GetSizeOnStackDWords() == 1)
+				{
+					*(((int*)&memArgs[memQWordsUsed]) + 1) = 0;
+					*(int*)&memArgs[memQWordsUsed] = *(int*)stack_pointer;
+					memQWordsUsed += 1;
+
+					stack_pointer++;
+				}
+				else
+				{
+					*(asQWORD*)&memArgs[memQWordsUsed] = *(asQWORD*)stack_pointer;
+					memQWordsUsed += 1;
+
+					stack_pointer += 2;
+				}
 			}
-			argIndex++;
 		}
 		else
 		{
@@ -348,48 +414,129 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			if( (parmType.GetTypeInfo()->flags & COMPLEX_MASK) ||
 			    parmType.GetSizeInMemoryDWords() > 4 )
 			{
-				// Copy the address of the object
-				argsType[argIndex] = x64INTARG;
-				memcpy(paramBuffer + argIndex, stack_pointer, sizeof(asQWORD));
-				argIndex++;
-			}
-			else if( (parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLINTS) ||
-			         (parmType.GetTypeInfo()->flags & asOBJ_APP_PRIMITIVE) )
-			{
-				// Copy the value of the object
-				if( parmType.GetSizeInMemoryDWords() > 2 )
+				// Large types that are trivially copy-constructable
+				// and trivially destructable are passed directly on the stack!
+				if ((parmType.GetTypeInfo()->flags & (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_COPY_CONSTRUCTOR)) == 0)
 				{
-					argsType[argIndex] = x64INTARG;
-					argsType[argIndex+1] = x64INTARG;
-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
-					argIndex += 2;
+					int bytesToCopy = parmType.GetSizeInMemoryBytes();
+					memcpy(&memArgs[memQWordsUsed], *(asQWORD**)stack_pointer, bytesToCopy);
+
+					memQWordsUsed += ((bytesToCopy + 7) & (~7)) / 8;
 				}
 				else
 				{
-					argsType[argIndex] = x64INTARG;
-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
-					argIndex++;
+					// Copy the address of the object
+					if (intArgsUsed < MAX_CALL_INT_REGISTERS)
+					{
+						*(asQWORD*)&intArgs[intArgsUsed] = *(asQWORD*)stack_pointer;
+						intArgsUsed += 1;
+					}
+					else
+					{
+						*(asQWORD*)&memArgs[memQWordsUsed] = *(asQWORD*)stack_pointer;
+						memQWordsUsed += 1;
+					}
 				}
+
+				stack_pointer += 2;
 			}
-			else if( (parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLFLOATS) ||
-			         (parmType.GetTypeInfo()->flags & asOBJ_APP_FLOAT) )
+			else if ((parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLINTS) ||
+				(parmType.GetTypeInfo()->flags & asOBJ_APP_PRIMITIVE))
 			{
-				// Copy the value of the object
-				if( parmType.GetSizeInMemoryDWords() > 2 )
+
+				int dwordSize = parmType.GetSizeInMemoryDWords();
+
+				asQWORD* parmObj = *(asQWORD**)stack_pointer;
+				stack_pointer += 2;
+
+				bool bSpaceInRegisters = false;
+				if (dwordSize <= 2)
+					bSpaceInRegisters = intArgsUsed < MAX_CALL_INT_REGISTERS;
+				else
+					bSpaceInRegisters = (intArgsUsed+1) < MAX_CALL_INT_REGISTERS;
+
+				if (bSpaceInRegisters)
 				{
-					argsType[argIndex] = x64FLOATARG;
-					argsType[argIndex+1] = x64FLOATARG;
-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
-					argIndex += 2;
+					if (dwordSize >= 2)
+					{
+						*(asQWORD*)&intArgs[intArgsUsed] = parmObj[0];
+						intArgsUsed += 1;
+
+						if (dwordSize == 4)
+						{
+							*(asQWORD*)&intArgs[intArgsUsed] = parmObj[1];
+							intArgsUsed += 1;
+						}
+						else if (dwordSize == 3)
+						{
+							*(((int*)&intArgs[intArgsUsed]) + 1) = 0;
+							*(int*)&intArgs[intArgsUsed] = *(int*)&parmObj[1];
+							intArgsUsed += 1;
+						}
+					}
+					else
+					{
+						*(((int*)&intArgs[intArgsUsed]) + 1) = 0;
+						*(int*)&intArgs[intArgsUsed] = *(int*)&parmObj[0];
+						intArgsUsed += 1;
+					}
 				}
 				else
 				{
-					argsType[argIndex] = x64FLOATARG;
-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
-					argIndex++;
+					int bytesToCopy = parmType.GetSizeInMemoryBytes();
+					memcpy(&memArgs[memQWordsUsed], parmObj, bytesToCopy);
+
+					memQWordsUsed += ((bytesToCopy + 7) & (~7)) / 8;
 				}
 			}
-			stack_pointer += 2;
+			else if ((parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLFLOATS) ||
+				(parmType.GetTypeInfo()->flags & asOBJ_APP_FLOAT))
+			{
+				int dwordSize = parmType.GetSizeInMemoryDWords();
+
+				asQWORD* parmObj = *(asQWORD**)stack_pointer;
+				stack_pointer += 2;
+
+				bool bSpaceInRegisters = false;
+				if (dwordSize <= 2)
+					bSpaceInRegisters = floatArgsUsed < MAX_CALL_SSE_REGISTERS;
+				else
+					bSpaceInRegisters = (floatArgsUsed+1) < MAX_CALL_SSE_REGISTERS;
+
+				if (bSpaceInRegisters)
+				{
+					if (dwordSize >= 2)
+					{
+						*(double*)&floatArgs[floatArgsUsed] = *(double*)&parmObj[0];
+						floatArgsUsed += 1;
+
+						if (dwordSize == 4)
+						{
+							*(double*)&floatArgs[floatArgsUsed] = *(double*)&parmObj[1];
+							floatArgsUsed += 1;
+						}
+						else if (dwordSize == 3)
+						{
+							*(((int*)&floatArgs[floatArgsUsed])+1) = 0;
+							*(float*)&floatArgs[floatArgsUsed] = *(float*)&parmObj[1];
+							floatArgsUsed += 1;
+						}
+					}
+					else
+					{
+						*(((int*)&floatArgs[floatArgsUsed])+1) = 0;
+						*(float*)&floatArgs[floatArgsUsed] = *(float*)&parmObj[0];
+						floatArgsUsed += 1;
+					}
+				}
+				else
+				{
+					int bytesToCopy = parmType.GetSizeInMemoryBytes();
+					memcpy(&memArgs[memQWordsUsed], parmObj, bytesToCopy);
+
+					memQWordsUsed += ((bytesToCopy + 7) & (~7)) / 8;
+				}
+			}
 		}
 	}
 
@@ -397,71 +544,24 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	if( param_post )
 	{
 #ifdef AS_NO_THISCALL_FUNCTOR_METHOD
-		paramBuffer[argIndex] = (asPWORD)obj;
+		asPWORD postValue = (asPWORD)obj;
 #else
-		paramBuffer[argIndex] = (asPWORD)(param_post > 1 ? secondObject : obj);
+		asPWORD postValue = (asPWORD)(param_post > 1 ? secondObject : obj);
 #endif
-		argsType[argIndex] = x64INTARG;
-		argIndex++;
-	}
 
-	totalArgumentCount = argIndex;
-
-	/*
-	 * Q: WTF is going on here !?
-	 *
-	 * A: The idea is to pre-arange the parameters so that X64_CallFunction() can do
-	 * it's little magic which must work regardless of how the compiler decides to
-	 * allocate registers. Basically:
-	 * - the first MAX_CALL_INT_REGISTERS entries in tempBuff will
-	 *   contain the values/types of the x64INTARG parameters - that is the ones who
-	 *   go into the registers. If the function has less then MAX_CALL_INT_REGISTERS
-	 *   integer parameters then the last entries will be set to 0
-	 * - the next MAX_CALL_SSE_REGISTERS entries will contain the float/double arguments
-	 *   that go into the floating point registers. If the function has less than
-	 *   MAX_CALL_SSE_REGISTERS floating point parameters then the last entries will
-	 *   be set to 0
-	 * - index MAX_CALL_INT_REGISTERS + MAX_CALL_SSE_REGISTERS marks the start of the
-	 *   parameters which will get passed on the stack. These are added to the array
-	 *   in reverse order so that X64_CallFunction() can simply push them to the stack
-	 *   without the need to perform further tests
-	 */
-	asQWORD tempBuff[X64_CALLSTACK_SIZE] = { 0 };
-	asBYTE  argsSet[X64_CALLSTACK_SIZE]  = { 0 };
-	int     used_int_regs   = 0;
-	int     used_sse_regs   = 0;
-	int     used_stack_args = 0;
-	int     idx             = 0;
-	for ( n = 0; ( n < totalArgumentCount ) && ( used_int_regs < MAX_CALL_INT_REGISTERS ); n++ ) 
-	{
-		if ( argsType[n] == x64INTARG ) 
+		if (intArgsUsed < MAX_CALL_INT_REGISTERS)
 		{
-			argsSet[n] = 1;
-			tempBuff[idx++] = paramBuffer[n];
-			used_int_regs++;
+			*(asQWORD*)&intArgs[intArgsUsed] = postValue;
+			intArgsUsed += 1;
 		}
-	}
-	idx = MAX_CALL_INT_REGISTERS;
-	for ( n = 0; ( n < totalArgumentCount ) && ( used_sse_regs < MAX_CALL_SSE_REGISTERS ); n++ ) 
-	{
-		if ( argsType[n] == x64FLOATARG ) 
+		else
 		{
-			argsSet[n] = 1;
-			tempBuff[idx++] = paramBuffer[n];
-			used_sse_regs++;
-		}
-	}
-	idx = MAX_CALL_INT_REGISTERS + MAX_CALL_SSE_REGISTERS;
-	for ( n = totalArgumentCount - 1; n >= 0; n-- ) 
-	{
-		if ( !argsSet[n] ) 
-		{
-			tempBuff[idx++] = paramBuffer[n];
-			used_stack_args++;
+			*(asQWORD*)&memArgs[memQWordsUsed] = postValue;
+			memQWordsUsed += 1;
 		}
 	}
 
-	retQW = X64_CallFunction( tempBuff, used_stack_args, func, retQW2, sysFunc->hostReturnFloat );
+	retQW = X64_CallFunction( (asQWORD*)fullBuffer, memQWordsUsed, func, retQW2, sysFunc->hostReturnFloat );
 
 	return retQW;
 }

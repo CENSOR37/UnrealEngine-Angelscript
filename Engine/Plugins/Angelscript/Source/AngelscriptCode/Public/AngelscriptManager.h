@@ -55,6 +55,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bSimulateCooked;
 	static bool bTestErrors;
 	static bool bIsHotReloading;
+	static bool bGeneratePrecompiledData;
 
 	void Initialize();
 
@@ -285,7 +286,6 @@ public:
 	FAngelScriptCompileDone OnCompileDone;
 
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
-	bool bGeneratePrecompiledData = false;
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
 	bool bScriptDevelopmentMode = false;
@@ -649,10 +649,12 @@ struct FAngelscriptEnumDesc
 {
 	/* Name of the enum that was compiled. */
 	FString EnumName;
+	FString Documentation;
 
 	/* Enum values to add to the enum. */
 	TArray<FName> ValueNames;
 	TArray<int32> EnumValues;
+	TArray<TPair<FString,FString>> EnumDocumentation;
 
 	/* Actual generated UEnum for this. */
 	UEnum* Enum = nullptr;

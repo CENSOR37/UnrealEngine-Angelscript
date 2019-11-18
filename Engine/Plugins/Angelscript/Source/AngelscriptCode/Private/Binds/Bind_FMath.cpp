@@ -1,4 +1,5 @@
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 #include "Kismet/KismetMathLibrary.h"
 
@@ -20,6 +21,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("FVector2D RandPointInCircle(float Radius)",
 		FUNCPR_TRIVIAL(FVector2D, FMath::RandPointInCircle, (float)));
+	SCRIPT_BIND_DOCUMENTATION("Get a random point on a unit circle, evenly spread across the circumference.");
 
 	FAngelscriptBinds::BindGlobalFunction("FVector GetReflectionVector(const FVector& Direction, const FVector& SurfaceNormal)", FUNC_TRIVIAL(FMath::GetReflectionVector));
 	FAngelscriptBinds::BindGlobalFunction("float MakePulsatingValue( const double InCurrentTime, const float InPulsesPerSecond, const float InPhase = 0.0f )", FUNC_TRIVIAL(FMath::MakePulsatingValue));

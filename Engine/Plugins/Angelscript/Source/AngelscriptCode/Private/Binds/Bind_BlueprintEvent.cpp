@@ -529,6 +529,14 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 
 	GBlueprintEventsByScriptName.FindOrAdd(CastChecked<UClass>(Function->GetOuter())).Add(Signature.ScriptName, Function);
 
+#if AS_CAN_GENERATE_JIT
+#if AS_USE_BIND_DB
+	SCRIPT_NATIVE_UFUNCTION(Function, FPackageName::ObjectPathToObjectName(DBBind.UnrealPath));
+#else
+	SCRIPT_NATIVE_UFUNCTION(Function, Function->GetName());
+#endif
+#endif
+
 #if !AS_USE_BIND_DB
 	Signature.WriteToDB(DBBind);
 #endif

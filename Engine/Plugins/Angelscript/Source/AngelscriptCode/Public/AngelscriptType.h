@@ -259,6 +259,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		FString CppGenericType;
 		FString OverrideFuncCastType;
 		bool bIsPrimitive = false;
+		bool bDisallowNativeNest = false;
+		bool bNativeCannotBeGeneric = false;
 	};
 
 	// Lookup of C++ types for static jit purposes

@@ -8,6 +8,8 @@
 
 #include "Helper_FunctionSignature.h"
 
+extern void RegisterBlueprintEventByScriptName(UClass* Class, const FString& ScriptName, UFunction* Function);
+
 // Bind a native function to angelscript, provided all
 // argument and return types are known as FAngelscriptTypes.
 static const FName NAME_Function_DeprecatedFunction("DeprecatedFunction");

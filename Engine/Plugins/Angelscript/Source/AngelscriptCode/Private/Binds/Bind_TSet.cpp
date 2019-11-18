@@ -374,7 +374,7 @@ struct FAngelscriptSetType : public FAngelscriptType
 		if (!Usage.SubTypes[0].GetCppForm(CppInner))
 			return false;
 
-		if (CppInner.CppType.Len() != 0)
+		if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
 		{
 			OutCppForm.CppType = FString::Printf(TEXT("TSet<%s>"), *CppInner.CppType);
 			OutCppForm.CppHeader = CppInner.CppHeader;

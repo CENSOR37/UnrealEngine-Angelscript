@@ -222,7 +222,13 @@ FAngelscriptBinds::FEnumBind::FEnumBind(FBindString Name)
 	auto& Manager = FAngelscriptManager::Get();
 	auto* PrevNamespace = Manager.Engine->GetDefaultNamespace();
 
-	Manager.Engine->RegisterEnum(Name.ToCString());
+	TypeId = Manager.Engine->RegisterEnum(Name.ToCString());
+}
+
+asITypeInfo* FAngelscriptBinds::FEnumBind::GetTypeInfo()
+{
+	auto& Manager = FAngelscriptManager::Get();
+	return Manager.Engine->GetTypeInfoById(TypeId);
 }
 
 void FAngelscriptBinds::FEnumBind::FEnumElement::operator=(int32 Value)

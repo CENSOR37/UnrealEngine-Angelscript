@@ -469,12 +469,31 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
-		FString ClassHeaderPath = FAngelscriptBindDatabase::GetHeaderForClass(Class);
-		if (ClassHeaderPath.Len() != 0)
+		if (Class == UObject::StaticClass())
 		{
-			OutCppForm.CppType = ClassName + TEXT("*");
-			if (!ClassHeaderPath.Contains(TEXT("NoExportTypes.h")))
-				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			OutCppForm.CppType = TEXT("UObject*");
+		}
+		else if (Class == UClass::StaticClass())
+		{
+			OutCppForm.CppType = TEXT("UClass*");
+		}
+		else if (Class == UDelegateFunction::StaticClass())
+		{
+			OutCppForm.CppType = TEXT("UDelegateFunction*");
+		}
+		else if (Class == UFunction::StaticClass())
+		{
+			OutCppForm.CppType = TEXT("UFunction*");
+		}
+		else if (Class != nullptr)
+		{
+			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Class);
+			if (ClassHeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = ClassName + TEXT("*");
+				if (!ClassHeaderPath.Contains(TEXT("NoExportTypes.h")))
+					OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			}
 		}
 
 		OutCppForm.CppGenericType = TEXT("UObject*");

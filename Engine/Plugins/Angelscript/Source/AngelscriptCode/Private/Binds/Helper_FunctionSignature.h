@@ -188,7 +188,8 @@ struct FAngelscriptFunctionSignature
 			// If our class is marked as a 'script mixin', and our argument matches, bind it as a member
 			bool bFoundMixin = false;
 			const FString& MixinClasses = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
-			if (MixinClasses.Len() != 0 && ArgumentTypes.Num() > 0)
+			if (MixinClasses.Len() != 0 && ArgumentTypes.Num() > 0
+				&& (ArgumentTypes[0].IsObjectPointer() || ArgumentTypes[0].bIsReference))
 			{
 				TArray<FString> MixinList;
 				MixinClasses.ParseIntoArray(MixinList, TEXT(" "));

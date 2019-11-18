@@ -45,6 +45,7 @@ static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
 bool FAngelscriptManager::bTestErrors = false;
 bool FAngelscriptManager::bIsHotReloading = false;
+bool FAngelscriptManager::bGeneratePrecompiledData = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 thread_local FAngelscriptContextPool GAngelscriptContextPool;
@@ -186,7 +187,7 @@ void FAngelscriptManager::Initialize()
 #if AS_USE_BIND_DB
 	{
 		FAngelscriptScopeTimer Timer(TEXT("load bind database"));
-		FAngelscriptBindDatabase::Get().Load(GetScriptRootDirectory() / TEXT("Binds.Cache"));
+		FAngelscriptBindDatabase::Get().Load(GetScriptRootDirectory() / TEXT("Binds.Cache"), bGeneratePrecompiledData);
 	}
 #endif
 

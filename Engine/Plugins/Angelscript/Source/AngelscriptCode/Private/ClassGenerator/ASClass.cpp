@@ -646,6 +646,16 @@ FString UASClass::GetSourceFilePath() const
 	return Module->Code[0].AbsoluteFilename;
 }
 
+bool UASClass::IsDeveloperOnly() const
+{
+	auto& Manager = FAngelscriptManager::Get();
+	auto Module = Manager.GetModule(((asITypeInfo*)ScriptTypePtr)->GetModule());
+	if (!Module.IsValid())
+		return false;
+	return Module->ModuleName.StartsWith(TEXT("Dev."))
+		|| Module->ModuleName.StartsWith(TEXT("Editor."));
+}
+
 FString UASFunction::GetSourceFilePath() const
 {
 	if (ScriptFunction == nullptr)

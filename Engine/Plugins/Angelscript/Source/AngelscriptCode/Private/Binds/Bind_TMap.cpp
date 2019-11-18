@@ -628,7 +628,8 @@ struct FAngelscriptMapType : public FAngelscriptType
 		if (!Usage.SubTypes[1].GetCppForm(CppInnerValue))
 			return false;
 
-		if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0)
+		if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0
+			&& !CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)
 		{
 			OutCppForm.CppType = FString::Printf(TEXT("TMap<%s,%s>"), *CppInnerKey.CppType, *CppInnerValue.CppType);
 			OutCppForm.CppHeader = CppInnerKey.CppHeader + TEXT("\n") + CppInnerValue.CppHeader;

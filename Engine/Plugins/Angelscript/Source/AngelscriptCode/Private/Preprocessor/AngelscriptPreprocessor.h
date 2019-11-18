@@ -28,7 +28,8 @@ private:
 	{
 		Property,
 		Function,
-		Class
+		Class,
+		EnumValue
 	};
 
 	struct FMacro
@@ -68,6 +69,7 @@ private:
 		Global,
 		Class,
 		Struct,
+		Enum,
 	};
 
 	struct FChunk
@@ -172,6 +174,7 @@ private:
 
 	void DetectClasses(FFile& File);
 	void DetectClasses(FFile& File, FChunk& Chunk);
+	void DetectEnum(FFile& File, FChunk& Chunk);
 
 	void ReplaceWithBlank(FChunk& Chunk, int32 StartPos, int32 EndPos);
 	void ReplaceInChunk(FChunk& Chunk, int32 StartPos, int32 EndPos, const FString& Replacement);

@@ -289,6 +289,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	public:
 		FEnumBind(FBindString Name);
 		FBindString EnumName;
+		int32 TypeId;
+
+		asITypeInfo* GetTypeInfo();
 
 		struct ANGELSCRIPTCODE_API FEnumElement
 		{
@@ -363,6 +366,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	bool HasSetter(const FString& PropertyName);
 
 	static asIScriptFunction* GetPreviousBind();
+	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }
 
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);

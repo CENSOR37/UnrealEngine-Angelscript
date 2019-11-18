@@ -56,6 +56,7 @@ public:
 	virtual int32 GetContainerSize() const override { return ContainerSize; }
 
 	FString GetSourceFilePath() const;
+	bool IsDeveloperOnly() const;
 
 	static void* AllocScriptObject(class asITypeInfo* ScriptType, size_t Size);
 	static void FinishConstructObject(class asIScriptObject* ScriptObject, class asITypeInfo* ScriptType);

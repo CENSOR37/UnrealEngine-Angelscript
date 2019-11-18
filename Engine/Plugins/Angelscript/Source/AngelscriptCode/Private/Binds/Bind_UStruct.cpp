@@ -11,10 +11,16 @@
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "EndAngelscriptHeaders.h"
+
+
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
 
 static const FName NAME_Struct_Tooltip("ToolTip");
+static const FName NAME_Struct_MetaDebuggable("ScriptDebuggable");
 
 struct FUStructType : FAngelscriptType
 {
@@ -365,7 +371,13 @@ struct FUStructType : FAngelscriptType
 		for (TFieldIterator<UProperty> It(UsedStruct); It; ++It)
 		{
 			UProperty* Property = *It;
-			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
+#if WITH_EDITOR
+			bool bMetaDebuggable = Property->HasMetaData(NAME_Struct_MetaDebuggable);
+#else
+			bool bMetaDebuggable = false;
+#endif
+
+			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit) && !bMetaDebuggable)
 				continue;
 
 			// Can't bind static arrays. SAD!
@@ -380,6 +392,8 @@ struct FUStructType : FAngelscriptType
 			if (PropUsage.GetDebuggerValue(Property->ContainerPtrToValuePtr<void>(NativeValue), DbgValue, Property))
 			{
 				DbgValue.Name = Property->GetName();
+				if (bMetaDebuggable)
+					DbgValue.Name = TEXT("[") + DbgValue.Name + TEXT("]");
 				FoundProperties.Add(DbgValue.Name);
 				Scope.Values.Add(MoveTemp(DbgValue));
 				bHasMembers = true;
@@ -435,6 +449,7 @@ struct FUStructType : FAngelscriptType
 						{
 							VarValue.Name = VarName;
 							Scope.Values.Add(MoveTemp(VarValue));
+							bHasMembers = true;
 						}
 						FoundProperties.Add(VarName);
 					}
@@ -453,10 +468,19 @@ struct FUStructType : FAngelscriptType
 		for (TFieldIterator<UProperty> It(UsedStruct); It; ++It)
 		{
 			UProperty* Property = *It;
-			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
+#if WITH_EDITOR
+			bool bMetaDebuggable = Property->HasMetaData(NAME_Struct_MetaDebuggable);
+#else
+			bool bMetaDebuggable = false;
+#endif
+			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit) && !bMetaDebuggable)
 				continue;
 
-			if (Property->GetName() != Member)
+			FString PropertyName = Property->GetName();
+			if (bMetaDebuggable)
+				PropertyName = TEXT("[") + PropertyName + TEXT("]");
+
+			if (PropertyName != Member)
 				continue;
 
 			if (Property->ArrayDim != 1)
@@ -509,16 +533,37 @@ struct FUStructType : FAngelscriptType
 
 		return false;
 	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		if (Struct == nullptr)
+			return false;
+
+		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Struct);
+		if (HeaderPath.Len() != 0)
+		{
+			OutCppForm.CppType = StructName;
+			if (!HeaderPath.Contains(TEXT("NoExportTypes.h")))
+				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
+		}
+
+		return true;
+	}
 };
 
 static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeName, UScriptStruct* Struct)
 {
 	auto* Ops = Struct->GetCppStructOps();
 
+#if AS_CAN_GENERATE_JIT
+	const ANSICHAR* AnsiTypeName = FScriptFunctionNativeForm::AllocateAnsiTypeName(TypeName);
+#endif
+
 	// Bind constructor
 	if (Ops->HasNoopConstructor())
 	{
 		Binds.Constructor("void f()", [](void* Ptr) {});
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 	}
 	else if (Ops->HasZeroConstructor())
 	{
@@ -527,6 +572,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			FMemory::Memzero(Ptr, Ops->GetSize());
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 	}
 	else
 	{
@@ -535,6 +581,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			Ops->Construct(Ptr);
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 	}
 
 	// Bind destructor
@@ -545,10 +592,12 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			Ops->Destruct(Ptr);
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
 	}
 	else
 	{
 		Binds.Destructor("void f()", [](void* Ptr) {});
+		SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
 	}
 
 	// Bind copy operations
@@ -561,6 +610,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 			FMemory::Memcpy(Destination, Source, Ops->GetSize());
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 
 		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
 		{
@@ -568,6 +618,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			FMemory::Memcpy(Destination, Source, Ops->GetSize());
 			return Destination;
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
 	}
 	else if (Ops->HasCopy())
 	{
@@ -578,6 +629,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
 				Ops->Copy(Destination, Source, 1);
 			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 		else if (Ops->HasZeroConstructor())
 		{
@@ -587,6 +639,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 				FMemory::Memzero(Destination, Ops->GetSize());
 				Ops->Copy(Destination, Source, 1);
 			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 		else
 		{
@@ -596,6 +649,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 				Ops->Construct(Destination);
 				Ops->Copy(Destination, Source, 1);
 			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 
 		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
@@ -604,6 +658,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			Ops->Copy(Destination, Source, 1);
 			return Destination;
 		}, Ops);
+		SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
 	}
 }
 

@@ -43,12 +43,24 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 		for (auto& Bind : Classes)
 		{
 			UClass* Class = FindObject<UClass>(nullptr, *Bind.UnrealPath);
-			if (Class == nullptr)
-				continue;
+			FString HeaderPath;
+			if (FSourceCodeNavigation::FindClassHeaderPath(Class, HeaderPath) && IFileManager::Get().FileSize(*HeaderPath) != INDEX_NONE)
+				Headers.Add(FAngelscriptClassHeader{Bind.UnrealPath, HeaderPath});
+		}
 
-			FString ClassHeaderPath;
-			if (FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath) && IFileManager::Get().FileSize(*ClassHeaderPath) != INDEX_NONE)
-				Headers.Add(FAngelscriptClassHeader{Bind.UnrealPath, ClassHeaderPath});
+		for (auto& Bind : Structs)
+		{
+			UScriptStruct* Struct = FindObject<UScriptStruct>(nullptr, *Bind.UnrealPath);
+			FString HeaderPath;
+			if (FSourceCodeNavigation::FindClassHeaderPath(Struct, HeaderPath) && IFileManager::Get().FileSize(*HeaderPath) != INDEX_NONE)
+				Headers.Add(FAngelscriptClassHeader{Bind.UnrealPath, HeaderPath});
+		}
+
+		for (UEnum* Enum : BoundEnums)
+		{
+			FString HeaderPath;
+			if (FSourceCodeNavigation::FindClassHeaderPath(Enum, HeaderPath) && IFileManager::Get().FileSize(*HeaderPath) != INDEX_NONE)
+				Headers.Add(FAngelscriptClassHeader{Enum->GetPathName(), HeaderPath});
 		}
 
 		Writer << Headers;
@@ -58,7 +70,7 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 #endif
 }
 
-void FAngelscriptBindDatabase::Load(const FString& Path)
+void FAngelscriptBindDatabase::Load(const FString& Path, bool bGeneratingPrecompiledData)
 {
 	{
 		TArray<uint8> Data;
@@ -69,6 +81,7 @@ void FAngelscriptBindDatabase::Load(const FString& Path)
 	}
 
 #if AS_CAN_GENERATE_JIT
+	if (bGeneratingPrecompiledData)
 	{
 		TArray<uint8> HeaderData;
 		FFileHelper::LoadFileToArray(HeaderData, *(Path + TEXT(".Headers")));
@@ -80,24 +93,23 @@ void FAngelscriptBindDatabase::Load(const FString& Path)
 
 		for (const auto& Header : Headers)
 		{
-			UClass* Class = FindObject<UClass>(nullptr, *Header.UnrealPath);
-			if (Class == nullptr)
+			UObject* Field = FindObject<UObject>(nullptr, *Header.UnrealPath);
+			if (Field == nullptr)
 				continue;
-
-			HeaderLinks.Add(Class, Header.Header);
+			HeaderLinks.Add(Field, Header.Header);
 		}
 	}
 #endif
 }
 
-FString FAngelscriptBindDatabase::GetHeaderForClass(UClass* Class)
+FString FAngelscriptBindDatabase::GetSourceHeader(UField* Field)
 {
 #if WITH_EDITOR
-	FString ClassHeaderPath;
-	if (FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath) && IFileManager::Get().FileSize(*ClassHeaderPath) != INDEX_NONE)
-		return ClassHeaderPath;
+	FString HeaderPath;
+	if (FSourceCodeNavigation::FindClassHeaderPath(Field, HeaderPath) && IFileManager::Get().FileSize(*HeaderPath) != INDEX_NONE)
+		return HeaderPath;
 #else
-	FString* Found = FAngelscriptBindDatabase::Get().HeaderLinks.Find(Class);
+	FString* Found = FAngelscriptBindDatabase::Get().HeaderLinks.Find(Field);
 	if (Found != nullptr)
 		return *Found;
 #endif

@@ -435,6 +435,7 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 
 	// Calculate the size needed for the parameters
 	internal->paramSize = func->GetSpaceNeededForArguments();
+	internal->maxNativeStackSize = 0;
 
 	// Verify if the function takes any objects by value
 	asUINT n;
@@ -443,6 +444,9 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 	{
 		if( func->parameterTypes[n].IsObject() && !func->parameterTypes[n].IsObjectHandle() && !func->parameterTypes[n].IsReference() )
 		{
+			int alignedSize = func->parameterTypes[n].GetSizeInMemoryBytes();
+			internal->maxNativeStackSize += (alignedSize + 7) & (~7);
+
 			internal->takesObjByVal = true;
 
 			// Can't pass objects by value unless the application type is informed
@@ -474,7 +478,7 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
 
 				asCString str;
-				str.Format("Native struct %s of size %d is passed by value, but doesn't have a calling convention tag. Please add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or PS4 will break.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
+				str.Format("Native struct %s of size %d is passed by value, but doesn't have a calling convention tag. Please either add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or declare an empty destructor to force memory passing.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
 					func->parameterTypes[n].GetSizeInMemoryDWords());
 
 				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
@@ -489,11 +493,14 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
 
 				asCString str;
-				str.Format("Native struct %s is passed by value, but doesn't have a calling convention tag. Please add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or PS4 will break.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf());
+				str.Format("Native struct %s is passed by value, but doesn't have a calling convention tag. Please either add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or declare an empty destructor to force memory passing.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf());
 				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, str.AddressOf());
 			}
 #endif
-			break;
+		}
+		else
+		{
+			internal->maxNativeStackSize += 8;
 		}
 	}
 

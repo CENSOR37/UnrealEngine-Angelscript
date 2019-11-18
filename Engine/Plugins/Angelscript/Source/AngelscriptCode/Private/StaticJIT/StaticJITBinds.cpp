@@ -3,6 +3,7 @@
 #if AS_CAN_GENERATE_JIT
 #include "StaticJIT/AngelscriptStaticJIT.h"
 #include "AngelscriptBinds.h"
+#include "AngelscriptManager.h"
 #include "UObject/Class.h"
 #include "Templates/Casts.h"
 #include "Misc/App.h"
@@ -93,6 +94,8 @@ struct FScriptNativeConstructor : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeConstructor(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, const ANSICHAR* CustomForm)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeConstructor(Name, bTrivial, CustomForm));
 }
 
@@ -135,6 +138,8 @@ struct FScriptNativeDestructor : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeDestructor(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDestructor(Name, bTrivial));
 }
 
@@ -176,6 +181,8 @@ struct FScriptNativeAssignment : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeAssignment(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeAssignment(Name, bTrivial));
 }
 
@@ -271,6 +278,8 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeUObjectCast(FAngelscriptBinds& Binds, const FString& TargetType, bool bGuaranteed)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUObjectCast(TargetType, bGuaranteed));
 }
 
@@ -307,6 +316,8 @@ struct FScriptNativeMethod : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeMethod(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeMethod(Name, bTrivial));
 }
 
@@ -338,6 +349,8 @@ struct FScriptNativeFunction : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindNativeFunction(const ANSICHAR* Name, bool bTrivial)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeFunction(Name, bTrivial));
 }
 
@@ -357,7 +370,7 @@ struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 		if (Function->HasAnyFunctionFlags(FUNC_Static))
 		{
 			UClass* InClass = CastChecked<UClass>(Function->GetOuter());
-			FString Header = FAngelscriptBindDatabase::GetHeaderForClass(InClass);
+			FString Header = FAngelscriptBindDatabase::GetSourceHeader(InClass);
 			if (Header.Len() == 0)
 				return false;
 		}
@@ -387,7 +400,7 @@ struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 		if (Function->HasAnyFunctionFlags(FUNC_Static))
 		{
 			UClass* InClass = CastChecked<UClass>(Function->GetOuter());
-			Call.Header = FAngelscriptBindDatabase::GetHeaderForClass(InClass);
+			Call.Header = FAngelscriptBindDatabase::GetSourceHeader(InClass);
 			if (Call.Header.Len() != 0)
 				Call.Header = FString::Printf(TEXT("#include \"%s\""), *Call.Header);
 
@@ -415,6 +428,8 @@ struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindUFunction(class UFunction* Function, const FString& Name)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUFunction(Function, Name));
 }
 
@@ -453,6 +468,8 @@ struct FScriptNativeTArrayNum : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindTArrayNum(FAngelscriptBinds& Binds)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayNum());
 }
 
@@ -502,6 +519,8 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindTArrayIndex(FAngelscriptBinds& Binds)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIndex());
 }
 
@@ -555,7 +574,67 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 
 void FScriptFunctionNativeForm::BindTArrayIteratorProceed(FAngelscriptBinds& Binds)
 {
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorProceed());
+}
+
+struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
+{
+	FScriptNativeTArrayIteratorCreate()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction() const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ReturnValueAddress.Len() != 0);
+		check(Context.ArgumentValues.Num() == 0);
+		check(Context.ObjectType.Usage.SubTypes.Num() == 1);
+
+		int32 Stride = Context.ObjectType.Usage.SubTypes[0].GetValueSize();
+		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
+
+		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ReturnValueAddress);
+		JITContext.Line("It->Array = (FScriptArray*){0};", Context.ObjectAddress);
+		JITContext.Line("It->Stride = {0};", Stride);
+		JITContext.Line("It->Index = 0;");
+		JITContext.Line("It->bCanProceed = ((FScriptArray*){0})->Num() > 0;", Context.ObjectAddress);
+
+		FNativeFunctionCall Call;
+		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
+		Call.bHandledReturnValue = true;
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindTArrayIteratorCreate(FAngelscriptBinds& Binds)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorCreate());
+}
+
+const ANSICHAR* FScriptFunctionNativeForm::AllocateAnsiTypeName(const FString& TypeName)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return nullptr;
+
+	auto* Buffer = new TArray<ANSICHAR>();
+	*Buffer = StringToArray<ANSICHAR, TCHAR>(&TypeName[0], TypeName.Len());
+	Buffer->Add('\0');
+	return Buffer->GetData();
 }
 
 #endif // AS_CAN_GENERATE_JIT

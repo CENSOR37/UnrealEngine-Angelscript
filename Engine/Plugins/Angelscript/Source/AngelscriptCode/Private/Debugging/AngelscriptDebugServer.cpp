@@ -673,6 +673,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		FuncDesc->SetStringField(TEXT("name"), Name);
 		FuncDesc->SetStringField(TEXT("return"), ReturnType);
 
+		if (ScriptFunction->GetObjectType() != nullptr && ScriptFunction->IsReadOnly())
+			FuncDesc->SetBoolField(TEXT("const"), true);
+
 		const FString& Doc = FAngelscriptDocs::GetUnrealDocumentation(ScriptFunction->GetId());
 		if (Doc.Len() != 0)
 			FuncDesc->SetStringField(TEXT("doc"), Doc);
@@ -719,6 +722,15 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		}
 
 		FuncDesc->SetArrayField(TEXT("args"), ArgDesc);
+
+		UFunction* UnrealFunction = FAngelscriptDocs::LookupAngelscriptFunction(ScriptFunction->GetId());
+		if (UnrealFunction != nullptr)
+		{
+			if (UnrealFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent))
+			{
+				FuncDesc->SetBoolField(TEXT("event"), true);
+			}
+		}
 
 		if (!bParamsValid)
 			return nullptr;
@@ -797,6 +809,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			{
 				FuncDesc->SetStringField(TEXT("name"), TypeName);
 				FuncDesc->SetStringField(TEXT("return"), TypeName);
+				FuncDesc->SetBoolField(TEXT("isConstructor"), true);
 				Constructors.Add(MakeShared<FJsonValueObject>(FuncDesc));
 			}
 		}
@@ -859,7 +872,8 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	{
 		TArray<asIScriptFunction*> Functions;
 		TArray<int32> Variables;
-		TArray<FString> Enums;
+		TArray<TPair<FString,FString>> Enums;
+		FString Doc;
 	};
 	TMap<FString, FNS> NSFunctions;
 
@@ -884,13 +898,29 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	{
 		auto* EnumType = ScriptEngine->GetEnumByIndex(EnumIndex);
 		auto& NS = NSFunctions.FindOrAdd(ANSI_TO_TCHAR(EnumType->GetName()));
+		UEnum* UnrealEnum = (UEnum*)EnumType->GetUserData();
 
 		for (int32 i = 0, Count = EnumType->GetEnumValueCount(); i < Count; ++i)
 		{
 			int32 Value;
 			const char* ValueName = EnumType->GetEnumValueByIndex(i, &Value);
-			NS.Enums.Add(ANSI_TO_TCHAR(ValueName));
+
+			FString Doc;
+
+#if WITH_EDITOR
+			if (UnrealEnum != nullptr)
+			{
+				int32 ValueIndex = UnrealEnum->GetIndexByValue(Value);
+				Doc = UnrealEnum->GetMetaData(TEXT("ToolTip"), ValueIndex);
+			}
+#endif
+
+			NS.Enums.Add(TPair<FString,FString>(ANSI_TO_TCHAR(ValueName), Doc));
 		}
+
+		const FString& TypeDoc = FAngelscriptDocs::GetUnrealDocumentationForType(EnumType->GetTypeId());
+		if (TypeDoc.Len() != 0)
+			NS.Doc = TypeDoc;
 	}
 
 	for (auto& NS : NSFunctions)
@@ -941,14 +971,21 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			Properties->SetArrayField(ANSI_TO_TCHAR(Name), PropDesc);
 		}
 
-		for (FString& EnumValue : NS.Value.Enums)
+		for (TPair<FString,FString>& EnumValue : NS.Value.Enums)
 		{
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
 			PropDesc.Add(MakeShared<FJsonValueString>(NS.Key));
+			if (EnumValue.Value.Len() != 0)
+				PropDesc.Add(MakeShared<FJsonValueString>(EnumValue.Value));
 			UnsentCount += 1;
 
-			Properties->SetArrayField(EnumValue, PropDesc);
+			Properties->SetArrayField(EnumValue.Key, PropDesc);
 		}
+
+		if (NS.Value.Enums.Num() != 0)
+			NSDesc->SetBoolField(TEXT("isEnum"), true);
+		if (NS.Value.Doc.Len() != 0)
+			NSDesc->SetStringField(TEXT("doc"), NS.Value.Doc);
 
 		NSDesc->SetObjectField(TEXT("properties"), Properties);
 		NSDesc->SetArrayField(TEXT("methods"), Methods);

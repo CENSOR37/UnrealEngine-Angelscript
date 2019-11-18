@@ -1086,9 +1086,16 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 	for (int32 i = 0; i < EnumCount; ++i)
 	{
 		asITypeInfo* EnumType = ScriptModule->GetEnumByIndex(i);
+		FString EnumName = ANSI_TO_TCHAR(EnumType->GetName());
 
-		auto EnumDesc = MakeShared<FAngelscriptEnumDesc>();
-		EnumDesc->EnumName = ANSI_TO_TCHAR(EnumType->GetName());
+		// The preprocessor might have already created an enum for this
+		auto EnumDesc = ModuleData.NewModule->GetEnum(EnumName);
+		if (!EnumDesc.IsValid())
+		{
+			EnumDesc = MakeShared<FAngelscriptEnumDesc>();
+			EnumDesc->EnumName = MoveTemp(EnumName);
+		}
+
 		EnumDesc->ScriptType = EnumType;
 
 		FEnumData EnumData;
@@ -1115,7 +1122,7 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 			}
 		}
 
-		ModuleData.NewModule->Enums.Add(EnumDesc);
+		ModuleData.NewModule->Enums.Add(EnumDesc.ToSharedRef());
 		ModuleData.Enums.Add(EnumData);
 
 		check(!DataRefByNewScriptType.Contains(EnumType));
@@ -1185,6 +1192,16 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
 				EnumData.bNeedReload = true;
 			}
+
+#if WITH_EDITOR
+			if (EnumData.NewEnum->Documentation != EnumData.OldEnum->Documentation
+				|| EnumData.NewEnum->EnumDocumentation != EnumData.OldEnum->EnumDocumentation)
+			{
+				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+				EnumData.bNeedReload = true;
+			}
+#endif
 		}
 
 		// Check if we've added the enum
@@ -2564,7 +2581,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 	NewClass->ContainerSize = PropertiesSize;
 
-#if AS_CAN_HOTRELOAD
+#if AS_CAN_HOTRELOAD && (WITH_EDITOR || (!UE_BUILD_TEST && !UE_BUILD_SHIPPING))
 	// Add some slack for new properties later
 	PropertiesSize += 128;
 #endif
@@ -2673,6 +2690,22 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 		for (auto& Elem : Values)
 			Enum->DisplayNameMap.Add(Elem.Key, FText::FromName(Elem.Key));
 	}
+
+#if WITH_EDITOR
+	if (EnumDesc->Documentation.Len() != 0)
+	{
+		// Add documentation about the enum itself
+		Enum->SetMetaData(TEXT("ToolTip"), *EnumDesc->Documentation);
+	}
+
+	// Add documentation for all the enum values
+	for (auto& Pair : EnumDesc->EnumDocumentation)
+	{
+		int32 ValueIndex = Enum->GetIndexByNameString(Pair.Key);
+		if (ValueIndex != -1)
+			Enum->SetMetaData(TEXT("ToolTip"), *Pair.Value, ValueIndex);
+	}
+#endif
 
 	// Set the enum on the script type
 	EnumDesc->ScriptType->SetUserData(Enum);

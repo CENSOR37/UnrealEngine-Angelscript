@@ -1,6 +1,7 @@
 #include "AngelscriptBinds/Bind_TArray.h"
 
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 
 #include "Helper_Reification.h"
@@ -441,7 +442,7 @@ bool FAngelscriptArrayType::GetCppForm(const FAngelscriptTypeUsage& Usage, FCppF
 	if (!Usage.SubTypes[0].GetCppForm(CppInner))
 		return false;
 
-	if (CppInner.CppType.Len() != 0)
+	if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
 	{
 		OutCppForm.CppType = FString::Printf(TEXT("TArray<%s>"), *CppInner.CppType);
 		OutCppForm.CppHeader = CppInner.CppHeader;
@@ -665,6 +666,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		{
 			for (int32 i = 0; i < SourceNum; ++i)
 			{
+				if (Ops->bNeedConstruct)
+				{
+					Ops->Type.ConstructValue(Ops->Get(DestinationArray, DestNum + i));
+				}
+
 				Ops->Type.CopyValue(
 					Ops->Get(SourceArray, i),
 					Ops->Get(DestinationArray, DestNum + i));
@@ -858,6 +864,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 		return -1;
 	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Find the first index that contains an element with the given value.\n"
+		"If no element matches the value, it will return -1.");
+
 
 	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
@@ -1027,19 +1037,26 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	TArrayIterator_.Constructor("void f(int&in Type, TArray<T>& Array)", [](FArrayIterator& Iterator, asITypeInfo* TemplateType, FScriptArray& Array)
 	{
 		void* UserData = TemplateType->GetUserData();
-		if (UserData == nullptr)
-		{
-			int32 SubTypeId = TemplateType->GetSubTypeId(0);
-			auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
-
-			UserData = (void*)(SIZE_T)Type.GetValueSize();
-			TemplateType->SetUserData(UserData);
-		}
+		check(UserData);
 
 		Iterator.Array = &Array;
 		Iterator.Stride = (int32)(SIZE_T)UserData;
 		Iterator.Index = 0;
 		Iterator.bCanProceed = Array.Num() > 0;
+	});
+
+	TArrayIterator_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
+	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	{
+		*bSkipGC = true;
+
+		int32 SubTypeId = TemplateType->GetSubTypeId(0);
+		auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
+
+		void* UserData = (void*)(SIZE_T)Type.GetValueSize();
+		TemplateType->SetUserData(UserData);
+
+		return true;
 	});
 
 	TArrayIterator_.Constructor("void f(int&in Type, const TArrayIterator<T>& Other)",
@@ -1085,6 +1102,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		It.bCanProceed = Array.Num() > 0;
 		return It;
 	});
+	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });
 
 FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)

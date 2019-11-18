@@ -433,6 +433,8 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File)
 			DetectClasses(File, Chunk);
 		else if (Chunk.Type == EChunkType::Struct)
 			DetectClasses(File, Chunk);
+		else if (Chunk.Type == EChunkType::Enum)
+			DetectEnum(File, Chunk);
 	}
 }
 
@@ -536,6 +538,31 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		File.GeneratedCode.Add(FString::Printf(TEXT("UClass %s; namespace %s { UClass StaticClass() { return %s; } }"),
 			*ClassVar, *ClassDesc->ClassName, *ClassVar));
 	}
+}
+
+void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
+{
+	static const FRegexPattern EnumPattern(TEXT("(enum)\\s+([A-Za-z0-9_]+)"));
+
+	FRegexMatcher MatchEnum(EnumPattern, Chunk.Content);
+	if (!ensureMsgf(MatchEnum.FindNext(), TEXT("Enum code chunk did not include a valid enum declaration???")))
+		return;
+
+
+	TSharedRef<FAngelscriptEnumDesc> EnumDesc = MakeShared<FAngelscriptEnumDesc>();
+	EnumDesc->EnumName = MatchEnum.GetCaptureGroup(2);
+	EnumDesc->Documentation = FormatCommentForToolTip(Chunk.Comment);
+
+	for (FMacro& Macro : Chunk.Macros)
+	{
+		if (Macro.Type != EMacroType::EnumValue)
+			continue;
+
+		EnumDesc->EnumDocumentation.Add(TPair<FString, FString>(
+			Macro.Name, FormatCommentForToolTip(Macro.Comment)));
+	}
+
+	File.Module->Enums.Add(EnumDesc);
 }
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsClass(FFile& File)
@@ -2051,6 +2078,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	int32 PrevCommentEnd = -1;
 	int32 NameLiteralStart = -1;
 	int32 LineNumber = 1;
+	int32 LastEnumValue = -1;
 
 	TArray<FString> NamespaceStack;
 	auto IsTopLevelScope = [&]() -> bool
@@ -2132,6 +2160,35 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		PendingMacros.Add(ParsingMacro);
 		ParsingMacro = FMacro();
 		bIsParsingMacro = false;
+	};
+
+	auto ParseEnumValue = [&]()
+	{
+		// Don't need to parse anything if we don't have a comment, since that's all we're using this for
+		if (PrevCommentStart == -1)
+			return;
+
+		// Read the preceding enum value name
+		int32 EndOfWord = ChunkEnd-1;
+		while (EndOfWord > 0 && (File.RawCode[EndOfWord] == ' ' || File.RawCode[EndOfWord] == '\t' || File.RawCode[EndOfWord] == '\n'))
+		{
+			// We found a comma, so we've already documented this enum
+			if (File.RawCode[EndOfWord] == ',')
+				return;
+			EndOfWord -= 1;
+		}
+		int32 StartOfWord = EndOfWord;
+		while (StartOfWord > 0 && File.RawCode[StartOfWord] != ' ' && File.RawCode[StartOfWord] != '\t' && File.RawCode[StartOfWord] != '\n')
+			StartOfWord -= 1;
+
+		FMacro Macro;
+		Macro.Type = EMacroType::EnumValue;
+		Macro.Comment = File.RawCode.Mid(PrevCommentStart, PrevCommentEnd-PrevCommentStart);
+		Macro.Name = File.RawCode.Mid(StartOfWord+1, EndOfWord - StartOfWord);
+
+		PrevCommentStart = -1;
+
+		PendingMacros.Add(Macro);
 	};
 
 	while (ChunkEnd < RawSize)
@@ -2371,6 +2428,32 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					if(BracketPos < DelegateEnd && !bInvalidDelegate)
 						File.Delegates.Add(Delegate);
 				}
+
+				if ((RawSize - ChunkEnd) >= 5
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("enum "), 5) == 0)
+				{
+					SubmitChunk();
+
+					// Record the comment that we should add to this chunk
+					if (PrevCommentStart != -1)
+					{
+						ChunkComment = File.RawCode.Mid(PrevCommentStart, PrevCommentEnd-PrevCommentStart);
+						PrevCommentStart = -1;
+					}
+
+					// Class chunk has started
+					ChunkType = EChunkType::Enum;
+					ChunkLine = LineNumber;
+					ClassExitScope = ScopeCount;
+				}
+			}
+		break;
+		case ',':
+			if (ChunkType == EChunkType::Enum
+				&& !bInComment
+				&& !bInString)
+			{
+				ParseEnumValue();
 			}
 		break;
 		case 'n':
@@ -2460,6 +2543,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case '}':
 			if (bInString || bInComment)
 				break;
+			if (ChunkType == EChunkType::Enum)
+				ParseEnumValue();
 			if (IsTopLevelScope() && NamespaceStack.Num() != 0)
 				NamespaceStack.Pop();
 			PrevCommentStart = -1;
@@ -2467,7 +2552,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			if (ScopeCount < 0)
 				ScopeCount = 0;
 			if (ScopeCount == ClassExitScope
-				&& (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct))
+				&& (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct || ChunkType == EChunkType::Enum))
 			{
 				// Include closing brace in chunk
 				ChunkEnd += 1;

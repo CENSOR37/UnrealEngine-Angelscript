@@ -40,6 +40,9 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindTArrayNum(FAngelscriptBinds& Binds);
 	static void BindTArrayIndex(FAngelscriptBinds& Binds);
 	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
+	static void BindTArrayIteratorCreate(FAngelscriptBinds& Binds);
+
+	static const ANSICHAR* AllocateAnsiTypeName(const FString& TypeName);
 };
 
 #define SCRIPT_NATIVE_CONSTRUCTOR(Binds, Name) FScriptFunctionNativeForm::BindNativeConstructor(Binds, Name, false);
@@ -54,6 +57,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_NUM(Binds) FScriptFunctionNativeForm::BindTArrayNum(Binds)
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) FScriptFunctionNativeForm::BindTArrayIndex(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) FScriptFunctionNativeForm::BindTArrayIteratorCreate(Binds)
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -69,5 +73,6 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_NUM(Binds) 
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) 
 
 #endif // AS_CAN_GENERATE_JIT

@@ -27,7 +27,8 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 	}
 
 	FScriptDelegateType()
-		: Function(nullptr)
+		: Name(TEXT("_FScriptDelegate"))
+		, Function(nullptr)
 	{}
 
 	FORCEINLINE UDelegateFunction* GetSignature(const FAngelscriptTypeUsage& Usage) const
@@ -137,6 +138,16 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 	bool DefaultValue_AngelscriptFallback(const FAngelscriptTypeUsage& Usage, FString& OutAngelscriptValue) const
 	{
 		OutAngelscriptValue = Name + TEXT("()");
+		return true;
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		if (Function == nullptr)
+			return false;
+
+		OutCppForm.CppType = Name;
+		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
 };
@@ -321,7 +332,8 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 	}
 
 	FMulticastScriptDelegateType()
-		: Function(nullptr)
+		: Name(TEXT("_FMulticastScriptDelegate"))
+		, Function(nullptr)
 	{}
 
 	FORCEINLINE UDelegateFunction* GetSignature(const FAngelscriptTypeUsage& Usage) const
@@ -432,6 +444,16 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 	bool DefaultValue_AngelscriptFallback(const FAngelscriptTypeUsage& Usage, FString& OutAngelscriptValue) const
 	{
 		OutAngelscriptValue = Name + TEXT("()");
+		return true;
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		if (Function == nullptr)
+			return false;
+
+		OutCppForm.CppType = Name;
+		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
 };
@@ -753,8 +775,13 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate declarations"));
 
-	FAngelscriptType::SetScriptDelegate(MakeShared<FScriptDelegateType>());
-	FAngelscriptType::SetScriptMulticastDelegate(MakeShared<FMulticastScriptDelegateType>());
+	auto DelegateInternal = MakeShared<FScriptDelegateType>();
+	FAngelscriptType::SetScriptDelegate(DelegateInternal);
+	FAngelscriptType::Register(DelegateInternal);
+
+	auto MulticastInternal = MakeShared<FMulticastScriptDelegateType>();
+	FAngelscriptType::SetScriptMulticastDelegate(MulticastInternal);
+	FAngelscriptType::Register(MulticastInternal);
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{

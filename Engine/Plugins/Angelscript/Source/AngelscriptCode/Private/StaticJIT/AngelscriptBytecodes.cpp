@@ -152,6 +152,8 @@ struct FScriptSystemCall
 		case ICC_THISCALL_RETURNINMEM:
 		case ICC_VIRTUAL_THISCALL:
 		case ICC_VIRTUAL_THISCALL_RETURNINMEM:
+		case ICC_GENERIC_METHOD:
+		case ICC_GENERIC_METHOD_RETURNINMEM:
 			return true;
 		default:
 			return false;
@@ -323,7 +325,19 @@ struct FScriptSystemCall
 				else if (ScriptParam.IsObject() && !ScriptParam.IsObjectHandle())
 					bRefToValueOnStack = true;
 
-				if (ScriptParam.GetTokenType() == ttQuestion)
+				if (ScriptParam.IsEnumType())
+				{
+					check(!bRefToValueOnStack);
+
+					NativeContext.ArgumentValues.Add(
+						FString::Printf(
+							TEXT("(%s)(*(uint8*)%s)"),
+							*ArgumentTypes[i].GetNativeForm(),
+							*Context.StackAddress_At(StackOffset)
+						)
+					);
+				}
+				else if (ScriptParam.GetTokenType() == ttQuestion)
 				{
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
@@ -536,6 +550,10 @@ struct FScriptSystemCall
 		else
 			Context.Line("  asFUNCTION_t RawFuncPtr = ScriptFunc->sysFuncIntf->func;");
 
+		// We still add native headers, since some of our generic forms
+		// might actually be native forms!
+		AddNativeHeaders(Context);
+
 		// Determine type for return value
 		bool bHaveReturnValue = ReturnType.HasGenericForm();
 		FString ReturnGenericForm = ReturnType.GetGenericForm();
@@ -565,7 +583,9 @@ struct FScriptSystemCall
 					PtrType += TEXT(",");
 				ArgCount += 1;
 
-				PtrType += ArgumentTypes[i].GetFuncCastForm();
+				FString ArgForm = ArgumentTypes[i].GetFuncCastForm();
+				ensure(ArgForm.Len() != 0);
+				PtrType += ArgForm;
 
 				if (ScriptFunction->parameterTypes[i].GetTokenType() == ttQuestion)
 					PtrType += TEXT(",int");
@@ -776,6 +796,7 @@ struct FScriptSystemCall
 			for (int32 i = 0; i < CleanCount; ++i)
 			{
 				auto& Clean = SysFunc->cleanArgs[i];
+
 				if (Clean.op == 0)
 				{
 					Context.Line("{");
@@ -787,25 +808,56 @@ struct FScriptSystemCall
 					Context.Line("  }");
 					Context.Line("}");
 				}
-				else if (Clean.op == 1)
-				{
-					Context.Line("{");
-					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
-					Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
-					Context.Line("}");
-				}
-				else if (Clean.op == 3)
-				{
-					Context.Line("#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL");
-					Context.Line("{");
-					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
-					Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
-					Context.Line("}");
-					Context.Line("#endif");
-				}
 				else
 				{
-					check(false);
+					check(Clean.op == 1 || Clean.op == 3);
+
+					if (Clean.op == 3)
+						Context.Line("#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL");
+
+					Context.Line("{");
+
+					asIScriptFunction* ScriptDestruct = ScriptFunction->GetEngine()->GetFunctionById(Clean.ot->beh.destruct);
+					auto DestructNativeForm = FScriptFunctionNativeForm::GetNativeForm(ScriptDestruct);
+
+					FResolvedNativeType DestructNativeType;
+					DestructNativeType.Usage = FAngelscriptTypeUsage::FromTypeId(Clean.ot->GetTypeId());
+
+					if (DestructNativeType.Usage.IsValid())
+						DestructNativeType.Usage.GetCppForm(DestructNativeType.CppForm);
+
+					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
+
+					bool bDidNativeCall = false;
+					if (DestructNativeForm != nullptr && DestructNativeType.HasNativeForm())
+					{
+						FNativeFunctionContext DestructContext;
+						DestructContext.ObjectAddress = TEXT("addr");
+						DestructContext.ObjectType = DestructNativeType;
+
+						if (DestructNativeForm->CanCallNative(DestructContext))
+						{
+							FNativeFunctionCall Call = DestructNativeForm->GenerateCall(DestructContext);
+							Context.Line("{0};", Call.CallCode);
+
+							if (Call.Header.Len() != 0)
+								Context.AddHeader(Call.Header);
+							if (DestructNativeType.CppForm.CppHeader.Len() != 0)
+								Context.AddHeader(DestructNativeType.CppForm.CppHeader);
+
+							bDidNativeCall = true;
+						}
+					}
+
+					if (!bDidNativeCall)
+					{
+						Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
+					}
+
+					Context.Line("}");
+
+					if (Clean.op == 3)
+						Context.Line("#endif");
 				}
 			}
 		}
@@ -849,6 +901,13 @@ struct FScriptSystemCall
 				if (!ObjectType.HasNativeForm())
 					bHaveNativeFunction = false;
 			}
+
+			if (!ObjectType.HasGenericForm())
+			{
+				// The object pointer itself is *always* a pointer,
+				// so we can safely force a void* generic type to it
+				ObjectType.CppForm.CppGenericType = TEXT("void*");
+			}
 		}
 
 		NativeForm = FScriptFunctionNativeForm::GetNativeForm(ScriptFunction);
@@ -887,7 +946,8 @@ struct FScriptSystemCall
 		}
 		else if (ScriptFunction->returnType.IsValid() && ScriptFunction->returnType.GetTokenType() != ttVoid)
 		{
-			bAllTypesHaveGenerics = false;
+			if (!ReturnType.Usage.bIsReference)
+				bAllTypesHaveGenerics = false;
 			bAllTypesHaveNatives = false;
 		}
 
@@ -909,6 +969,12 @@ struct FScriptSystemCall
 			else if(ScriptFunction->parameterTypes[0].IsObjectHandle())
 			{
 				ArgType.CppForm.CppGenericType = TEXT("void*");
+				bAllTypesHaveNatives = false;
+			}
+			else
+			{
+				if (!ArgType.Usage.bIsReference)
+					bAllTypesHaveGenerics = false;
 				bAllTypesHaveNatives = false;
 			}
 		}
@@ -1654,6 +1720,10 @@ IMPL_BYTECODE(asBC_PshVPtr)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.PushPtr(false, "*(asPWORD*){0}", Context.VArg(0));
+		// If we're pushing the this pointer, that can never be null,
+		// so inform the C++ compiler of this fact.
+		if (asBC_SWORDARG0(Context.BC) == 0)
+			Context.AssumeTopOfStackNonNull();
 		return true;
 	}
 };
@@ -2535,6 +2605,8 @@ IMPL_BYTECODE(asBC_PGA)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.PushPtr(true, "{0}", Context.BCValue_Ptr());
+		// Address of a global variable cannot be null
+		Context.AssumeTopOfStackNonNull();
 		return true;
 	}
 };

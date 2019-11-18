@@ -128,15 +128,16 @@ public:
 	}
 	
 	void Save(const FString& Filename);
-	void Load(const FString& Filename);
+	void Load(const FString& Filename, bool bGeneratingPrecompiledData);
 	void Clear();
 
 	TArray<FAngelscriptStructBind> Structs;
 	TArray<FAngelscriptClassBind> Classes;
+	TArray<UEnum*> BoundEnums;
 
-	TMap<UClass*, FString> HeaderLinks;
+	TMap<UObject*, FString> HeaderLinks;
 
-	static FString GetHeaderForClass(UClass* Class);
+	static FString GetSourceHeader(UField* Field);
 
 private:
 	void Serialize(FArchive& Archive);

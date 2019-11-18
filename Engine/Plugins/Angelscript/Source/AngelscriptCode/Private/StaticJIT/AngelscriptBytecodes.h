@@ -73,10 +73,8 @@ struct FResolvedNativeType
 			return true;
 		else if (CppForm.CppGenericType.Len() != 0)
 			return true;
-		else if (CppForm.CppHeader.Len() == 0 && CppForm.CppType.Len() != 0)
-			{
+		else if (CppForm.CppType.Len() != 0 && !CppForm.bNativeCannotBeGeneric)
 			return true;
-			}
 		else
 			return false;
 	}
@@ -87,10 +85,11 @@ struct FResolvedNativeType
 			return TEXT("void*");
 		else if (CppForm.CppGenericType.Len() != 0)
 			return CppForm.CppGenericType;
-		else if (CppForm.CppHeader.Len() == 0)
+		else if (CppForm.CppType.Len() != 0 && !CppForm.bNativeCannotBeGeneric)
 			return CppForm.CppType;
 		else
 			return TEXT("");
+
 	}
 
 	FString GetFuncCastForm() const

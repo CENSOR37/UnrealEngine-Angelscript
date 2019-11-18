@@ -1,7 +1,9 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptType.h"
 #include "AngelscriptDebugValue.h"
+#include "AngelscriptBindDatabase.h"
 
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
@@ -208,18 +210,24 @@ struct FEnumType : FAngelscriptType
 		if (Enum == nullptr)
 			return false;
 
-		int32 EnumSize = 0;
 		if (Enum->GetCppForm() == UEnum::ECppForm::EnumClass)
-			EnumSize = 1;
-		else if (Usage.TypeIndex != 0)
-			EnumSize = Usage.TypeIndex;
+			OutCppForm.CppGenericType = TEXT("uint8");
+		else
+			OutCppForm.bDisallowNativeNest = true;
 
-		if (EnumSize == 0)
-			return false;
+		if (!Usage.bIsReference)
+		{
+			FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Enum);
+			if (HeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = Enum->GetName();
+				if (Enum->GetCppForm() == UEnum::ECppForm::Namespaced)
+					OutCppForm.CppType += TEXT("::Type");
 
-		OutCppForm.CppGenericType = TEXT("uint8");
-		if (EnumSize == 4)
-			OutCppForm.OverrideFuncCastType = TEXT("int32");
+				if (!HeaderPath.Contains(TEXT("NoExportTypes.h")))
+					OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
+			}
+		}
 
 		return true;
 	}
@@ -247,6 +255,8 @@ bool ShouldBindEngineType(UEnum* Enum)
 
 FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, []
 {
+	auto& BindDB = FAngelscriptBindDatabase::Get();
+
 	// Register each BlueprintType UEnum
 	for (UEnum* Enum : TObjectRange<UEnum>())
 	{
@@ -268,6 +278,15 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 
 		// We need to create a type for it so we can use it
 		FAngelscriptType::Register(MakeShared<FEnumType>(Enum));
+		BindDB.BoundEnums.Add(Enum);
+
+#if WITH_EDITOR
+		// Store documentation for the enum
+		const FString& Doc = Enum->GetMetaData(TEXT("ToolTip"));
+		if (Doc.Len() != 0)
+			FAngelscriptDocs::AddUnrealDocumentationForType(EnumBind.TypeId, Doc);
+		EnumBind.GetTypeInfo()->SetUserData(Enum);
+#endif
 	}
 
 	// Register a type finder into the type system that

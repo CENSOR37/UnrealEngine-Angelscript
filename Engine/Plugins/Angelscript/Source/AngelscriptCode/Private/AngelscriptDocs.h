@@ -3,8 +3,10 @@
 
 #if WITH_EDITOR
 #define AS_DOC(FunctionId, Documentation) FAngelscriptDocs::AddUnrealDocumentation(FunctionId, Documentation);
+#define SCRIPT_BIND_DOCUMENTATION(Documentation) FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), TEXT(Documentation), TEXT(""), nullptr);
 #else
 #define AS_DOC(...) 
+#define SCRIPT_BIND_DOCUMENTATION(...)
 #endif
 
 class asIScriptEngine;
