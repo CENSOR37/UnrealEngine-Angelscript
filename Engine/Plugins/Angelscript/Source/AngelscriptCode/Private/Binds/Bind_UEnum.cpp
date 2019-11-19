@@ -285,7 +285,8 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 		const FString& Doc = Enum->GetMetaData(TEXT("ToolTip"));
 		if (Doc.Len() != 0)
 			FAngelscriptDocs::AddUnrealDocumentationForType(EnumBind.TypeId, Doc);
-		EnumBind.GetTypeInfo()->SetUserData(Enum);
+		if (auto* EnumScriptType = EnumBind.GetTypeInfo())
+			EnumScriptType->SetUserData(Enum);
 #endif
 	}
 
