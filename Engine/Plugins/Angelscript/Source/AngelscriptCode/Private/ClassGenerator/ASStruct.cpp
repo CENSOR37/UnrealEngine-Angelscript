@@ -10,6 +10,7 @@
 #include "as_scriptengine.h"
 #include "as_scriptobject.h"
 #include "as_objecttype.h"
+#include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
 struct FASStructOps : UASStruct::ICppStructOps
