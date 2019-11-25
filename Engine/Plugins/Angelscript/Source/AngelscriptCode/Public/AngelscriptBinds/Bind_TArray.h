@@ -46,6 +46,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	bool bNeedConstruct;
 	bool bNeedDestruct;
 	bool bNeedCopy;
+	bool bIsObjectPointer;
 
 	FORCEINLINE void* Get(FScriptArray& Arr, int32 Index)
 	{

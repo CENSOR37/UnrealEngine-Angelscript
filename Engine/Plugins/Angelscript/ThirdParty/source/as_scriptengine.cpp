@@ -5791,6 +5791,7 @@ asCFuncdefType *asCScriptEngine::FindMatchingFuncdef(asCScriptFunction *func, as
 			// be available when saving the bytecode
 			funcDef->module = module;
 			module->funcDefs.PushLast(funcDef); // the refCount was already accounted for in the constructor
+			module->allLocalTypes.Add(funcDef);
 		}
 
 		// Observe, if the funcdef is created without informing a module a reference will be stored in the
@@ -5805,6 +5806,7 @@ asCFuncdefType *asCScriptEngine::FindMatchingFuncdef(asCScriptFunction *func, as
 		if (!module->funcDefs.Exists(funcDef))
 		{
 			module->funcDefs.PushLast(funcDef);
+			module->allLocalTypes.Add(funcDef);
 			funcDef->AddRefInternal();
 		}
 		else

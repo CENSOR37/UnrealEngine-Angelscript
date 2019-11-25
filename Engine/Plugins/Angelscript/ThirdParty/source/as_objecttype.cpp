@@ -124,15 +124,15 @@ void asCObjectType::DestroyInternal()
 	}
 	childFuncDefs.SetLength(0);
 
-	if( derivedFrom )
-		derivedFrom->ReleaseInternal();
-	derivedFrom = 0;
-
 	ReleaseAllProperties();
 
 	ReleaseAllFunctions();
 
 	CleanUserData();
+
+	if( derivedFrom )
+		derivedFrom->ReleaseInternal();
+	derivedFrom = 0;
 
 	// Remove the type from the engine
 	if( typeId != -1 )
@@ -149,20 +149,8 @@ void asCObjectType::CopySystemType(asITypeInfo* SystemType)
 	for (int i = 0, Count = Other->properties.GetLength(); i < Count; ++i)
 	{
 		auto* Prop = Other->properties[i];
-		asCObjectProperty* NewProp = asNEW(asCObjectProperty);
-
-		NewProp->name = Prop->name;
-		NewProp->type = Prop->type;
-		NewProp->byteOffset = Prop->byteOffset;
-		NewProp->accessMask = Prop->accessMask;
-		NewProp->isPrivate = Prop->isPrivate;
-		NewProp->isProtected = Prop->isProtected;
-		NewProp->isInherited = Prop->isInherited;
-
-		properties.PushLast(NewProp);
-		propertyTable.Add(NewProp);
-		if (NewProp->type.GetTypeInfo())
-			NewProp->type.GetTypeInfo()->AddRefInternal();
+		properties.PushLast(Prop);
+		propertyTable.Add(Prop);
 	}
 
 	for (int i = 0, Count = Other->methods.GetLength(); i < Count; ++i)
@@ -394,7 +382,15 @@ bool asCObjectType::IsPropertyInherited(asUINT index) const
 		return false;
 
 	asCObjectProperty *prop = properties[index];
-	return prop->isInherited;
+	int propOffset = prop->byteOffset;
+
+	if (derivedFrom != nullptr && propOffset < derivedFrom->size)
+		return true;
+
+	if (shadowType != nullptr && propOffset < basePropertyOffset)
+		return true;
+
+	return false;
 }
 
 // interface
@@ -538,7 +534,7 @@ asIScriptFunction *asCObjectType::GetBehaviourByIndex(asUINT index, asEBehaviour
 }
 
 // internal
-asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited, bool isShadowed)
+asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, const asCDataType &dt, bool isPrivate, bool isProtected)
 {
 	asASSERT( flags & asOBJ_SCRIPT_OBJECT );
 	asASSERT( dt.CanBeInstantiated() );
@@ -556,8 +552,6 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	prop->type        = dt;
 	prop->isPrivate   = isPrivate;
 	prop->isProtected = isProtected;
-	prop->isInherited = isInherited;
-	prop->isShadowed = isShadowed;
 
 	int propSize;
 	if( dt.IsObject() )
@@ -600,9 +594,10 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	size += propSize;
 
 	properties.PushLast(prop);
+	localProperties.PushLast(prop);
 	propertyTable.Add(prop);
 
-	if (!prop->isShadowed)
+	if (prop->byteOffset >= basePropertyOffset)
 	{
 		if( prop->type.IsObject() )
 		{
@@ -642,34 +637,35 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 // internal
 void asCObjectType::ReleaseAllProperties()
 {
-	for( asUINT n = 0; n < properties.GetLength(); n++ )
+	for( asUINT n = 0; n < localProperties.GetLength(); n++ )
 	{
-		if( properties[n] ) 
+		if( localProperties[n] ) 
 		{
 			if( flags & asOBJ_SCRIPT_OBJECT )
 			{
 				// Release the config group for script classes that are being destroyed
-				asCConfigGroup *group = engine->FindConfigGroupForTypeInfo(properties[n]->type.GetTypeInfo());
+				asCConfigGroup *group = engine->FindConfigGroupForTypeInfo(localProperties[n]->type.GetTypeInfo());
 				if( group != 0 ) group->Release();
 
 				// Release references to objects types
-				asCTypeInfo *type = properties[n]->type.GetTypeInfo();
+				asCTypeInfo *type = localProperties[n]->type.GetTypeInfo();
 				if( type )
 					type->ReleaseInternal();
 			}
 			else
 			{
 				// Release template instance types (ref increased by RegisterObjectProperty)
-				asCTypeInfo *type = properties[n]->type.GetTypeInfo();
+				asCTypeInfo *type = localProperties[n]->type.GetTypeInfo();
 				if( type )
 					type->ReleaseInternal();
 			}
 
-			asDELETE(properties[n],asCObjectProperty);
+			asDELETE(localProperties[n],asCObjectProperty);
 		}
 	}
 
 	properties.SetLength(0);
+	localProperties.SetLength(0);
 	propertyTable.EraseAll();
 }
 

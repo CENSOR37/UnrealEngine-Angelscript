@@ -809,23 +809,27 @@ asIScriptFunction *asCModule::GetFunctionByName(const char *in_name) const
 	while( ns )
 	{
 		{
-		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, in_name);
-		if( idxs.GetLength() != 1 )
-			return 0;
-
-		const asIScriptFunction *func = globalFunctions.Get(idxs[0]);
-		if( func )
-			return const_cast<asIScriptFunction*>(func);
-		}
-
-		{
-			const asCArray<unsigned int> &idxs = importedGlobalFunctions.GetIndexes(ns, in_name);
+			const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, in_name);
 			if( idxs.GetLength() != 1 )
 				return 0;
 
-			const asIScriptFunction *func = importedGlobalFunctions.Get(idxs[0]);
+			const asIScriptFunction *func = globalFunctions.Get(idxs[0]);
 			if( func )
 				return const_cast<asIScriptFunction*>(func);
+		}
+
+		for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+		{
+			auto* importModule = importedModules[i];
+			{
+				const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, in_name);
+				if( idxs.GetLength() != 1 )
+					return 0;
+
+				const asIScriptFunction *func = importModule->globalFunctions.Get(idxs[0]);
+				if( func )
+					return const_cast<asIScriptFunction*>(func);
+			}
 		}
 
 		// Recursively search parent namespaces
@@ -912,6 +916,21 @@ asIScriptFunction *asCModule::GetFunctionByDecl(const char *decl) const
 	// Use the defaultNamespace implicitly unless an explicit namespace has been provided
 	asSNameSpace *ns = func.nameSpace == engine->nameSpaces[0] ? defaultNamespace : func.nameSpace;
 
+	if (auto* FoundFunction = GetFunctionByDecl(ns, func))
+		return FoundFunction;
+
+	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+	{
+		auto* importModule = importedModules[i];
+		if (auto* FoundFunction = importModule->GetFunctionByDecl(ns, func))
+			return FoundFunction;
+	}
+
+	return 0;
+}
+
+asIScriptFunction *asCModule::GetFunctionByDecl(asSNameSpace* ns, asCScriptFunction& func) const
+{
 	// Search script functions for matching interface
 	while( ns )
 	{
@@ -950,47 +969,12 @@ asIScriptFunction *asCModule::GetFunctionByDecl(const char *decl) const
 		if( f )
 			return f;
 		}
-
-		{
-			const asCArray<unsigned int> &idxs = importedGlobalFunctions.GetIndexes(ns, func.name);
-			for( unsigned int n = 0; n < idxs.GetLength(); n++ )
-			{
-				const asCScriptFunction *funcPtr = importedGlobalFunctions.Get(idxs[n]);
-				if( funcPtr->objectType == 0 &&
-					func.returnType                 == funcPtr->returnType &&
-					func.parameterTypes.GetLength() == funcPtr->parameterTypes.GetLength()
-					)
-				{
-					bool match = true;
-					for( asUINT p = 0; p < func.parameterTypes.GetLength(); ++p )
-					{
-						if( func.parameterTypes[p] != funcPtr->parameterTypes[p] )
-						{
-							match = false;
-							break;
-						}
-					}
-
-					if( match )
-		{
-						if( f == 0 )
-							f = const_cast<asCScriptFunction*>(funcPtr);
-						else
-							// Multiple functions
-							return 0;
-					}
-				}
-			}
-
-			if( f )
-				return f;
-		}
 		
-			// Search for matching functions in the parent namespace
-			ns = engine->GetParentNameSpace(ns);
-		}
+		// Search for matching functions in the parent namespace
+		ns = engine->GetParentNameSpace(ns);
+	}
 
-	return 0;
+	return nullptr;
 }
 
 // interface
@@ -1532,130 +1516,27 @@ int asCModule::UnbindAllImportedFunctions()
 }
 
 //interface
-void asCModule::ImportType(asITypeInfo *ti)
+void asCModule::ImportModule(asIScriptModule* in_module)
 {
-	asCTypeInfo *type = reinterpret_cast<asCTypeInfo*>(ti);
-
-	//TODO: Check for name conflicts
-
-	if( (type->flags & (asOBJ_VALUE | asOBJ_REF | asOBJ_LIST_PATTERN)) && !(type->flags & asOBJ_FUNCDEF) )
+	asCModule* module = (asCModule*)in_module;
+	if (module != nullptr)
 	{
-		asCObjectType *objType = reinterpret_cast<asCObjectType*>(type);
-		if( importedClassTypes.IndexOf(objType) == -1 )
+		// Add outer module to import list
+		if (importedModules.IndexOf(module) == -1)
+			importedModules.PushLast(module);
+
+		// Flatten list of imports
+		for (int i = 0, Count = module->importedModules.GetLength(); i < Count; ++i)
 		{
-			objType->AddRef();
-			importedClassTypes.PushLast(objType);
+			auto* subImport = module->importedModules[i];
+			if (importedModules.IndexOf(subImport) == -1)
+				importedModules.PushLast(subImport);
 		}
-	}
-	else if( type->flags & asOBJ_ENUM )
-	{
-		asCEnumType *enumType = reinterpret_cast<asCEnumType*>(type);
-		if( importedEnumTypes.IndexOf(enumType) == -1 )
-		{
-			enumType->AddRef();
-			importedEnumTypes.PushLast(enumType);
-		}
-	}
-	else if( type->flags & asOBJ_TYPEDEF )
-	{
-		asCTypedefType *defType = reinterpret_cast<asCTypedefType*>(type);
-		if( importedTypeDefs.IndexOf(defType) == -1 )
-		{
-			defType->AddRef();
-			importedTypeDefs.PushLast(defType);
-		}
-	}
-	else if( type->flags & asOBJ_FUNCDEF )
-	{
-		asCFuncdefType *defType = reinterpret_cast<asCFuncdefType*>(type);
-		if( importedFuncDefs.IndexOf(defType) == -1 )
-		{
-			defType->AddRef();
-			importedFuncDefs.PushLast(reinterpret_cast<asCFuncdefType*>(type));
-		}
-	}
-}
-
-void asCModule::ImportGlobalFunction(asIScriptFunction *function) {
-	asCScriptFunction *f = static_cast<asCScriptFunction*>(function);
-	if( f->objectType )
-	{
-		printf("Failed to import function %s\n", f->GetName());
-		//TODO: Send an error, this is not a global function
-		return;
-	}
-
-	//If we already have this function, just ignore it. We might have imported it along multiple paths
-	if( importedGlobalFunctions.GetIndex(f) != -1 )
-		return;
-
-	f->AddRef();
-	importedGlobalFunctions.Put(f);
-}
-
-void asCModule::ImportGlobalVariable(asIScriptModule *module, asUINT index) {
-	//TODO: Check for name conflicts
-	asCGlobalProperty* prop = 0;
-	asCModule *other = static_cast<asCModule*>(module);
-	if( index < other->scriptGlobals.GetSize() )
-	{
-		prop = other->scriptGlobals.Get(index);
-	}
-	else
-	{
-		index -= other->scriptGlobals.GetSize();
-		if( index < other->importedGlobals.GetSize() )
-			prop = other->importedGlobals.Get(index);
-	}
-
-	if(prop) {
-		if( importedGlobals.GetIndex(prop) != -1 )
-			return;
-
-		prop->AddRef();
-		importedGlobals.Put(prop);
 	}
 }
 
 void asCModule::ClearImports()
 {
-	asUINT n;
-	for( n = 0; n < importedClassTypes.GetLength(); n++ )
-	{
-		asCObjectType *type = importedClassTypes[n];
-		type->Release();
-	}
-	importedClassTypes.SetLength(0);
-	for( n = 0; n < importedEnumTypes.GetLength(); n++ )
-	{
-		asCEnumType *type = importedEnumTypes[n];
-		type->Release();
-	}
-	importedEnumTypes.SetLength(0);
-	for( n = 0; n < importedTypeDefs.GetLength(); n++ )
-	{
-		asCTypedefType *type = importedTypeDefs[n];
-		type->Release();
-	}
-	importedTypeDefs.SetLength(0);
-	for( n = 0; n < importedFuncDefs.GetLength(); n++ )
-	{
-		asCFuncdefType *type = importedFuncDefs[n];
-		type->Release();
-	}
-	importedFuncDefs.SetLength(0);
-	for( n = 0; n < importedGlobalFunctions.GetSize(); n++ )
-	{
-		asCScriptFunction *type = importedGlobalFunctions.Get(n);
-		type->Release();
-	}
-	importedGlobalFunctions.Clear();
-	for( n = 0; n < importedGlobals.GetSize(); n++ )
-	{
-		asCGlobalProperty *type = importedGlobals.Get(n);
-		type->Release();
-	}
-	importedGlobals.Clear();
 }
 
 // internal
@@ -1663,49 +1544,39 @@ asCTypeInfo *asCModule::GetType(const char *type, asSNameSpace *ns)
 {
 	asUINT n;
 
-	// TODO: optimize: Improve linear search
-	for (n = 0; n < classTypes.GetLength(); n++)
-		if (classTypes[n]->name == type &&
-			classTypes[n]->nameSpace == ns)
-			return classTypes[n];
+	asCTypeInfo* FoundType = nullptr;
+	allLocalTypes.FindAllUntil(type, [&](asCTypeInfo* Type) -> bool
+	{
+		if (Type->nameSpace == ns || ns == nullptr)
+		{
+			FoundType = Type;
+			return true;
+		}
+		return false;
+	});
 
-	for (n = 0; n < enumTypes.GetLength(); n++)
-		if (enumTypes[n]->name == type &&
-			enumTypes[n]->nameSpace == ns)
-			return enumTypes[n];
+	if (FoundType != nullptr)
+		return FoundType;
 
-	for (n = 0; n < typeDefs.GetLength(); n++)
-		if (typeDefs[n]->name == type &&
-			typeDefs[n]->nameSpace == ns)
-			return typeDefs[n];
+	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+	{
+		auto* importModule = importedModules[i];
 
-	for (n = 0; n < funcDefs.GetLength(); n++)
-		if (funcDefs[n]->name == type &&
-			funcDefs[n]->nameSpace == ns)
-			return funcDefs[n];
+		importModule->allLocalTypes.FindAllUntil(type, [&](asCTypeInfo* Type) -> bool
+		{
+			if (Type->nameSpace == ns || ns == nullptr)
+			{
+				FoundType = Type;
+				return true;
+			}
+			return false;
+		});
 
-	//Search for imported types
-	for (n = 0; n < importedClassTypes.GetLength(); n++)
-		if (importedClassTypes[n]->name == type &&
-			importedClassTypes[n]->nameSpace == ns)
-			return importedClassTypes[n];
+		if (FoundType != nullptr)
+			return FoundType;
+	}
 
-	for (n = 0; n < importedEnumTypes.GetLength(); n++)
-		if (importedEnumTypes[n]->name == type &&
-			importedEnumTypes[n]->nameSpace == ns)
-			return importedEnumTypes[n];
-
-	for (n = 0; n < importedTypeDefs.GetLength(); n++)
-		if (importedTypeDefs[n]->name == type &&
-			importedTypeDefs[n]->nameSpace == ns)
-			return importedTypeDefs[n];
-
-	for (n = 0; n < importedFuncDefs.GetLength(); n++)
-		if (importedFuncDefs[n]->name == type &&
-			importedFuncDefs[n]->nameSpace == ns)
-			return importedFuncDefs[n];
-
-	return 0;
+	return nullptr;
 }
 
 // internal
@@ -1718,11 +1589,6 @@ asCObjectType *asCModule::GetObjectType(const char *type, asSNameSpace *ns)
 		if( classTypes[n]->name == type &&
 			classTypes[n]->nameSpace == ns )
 			return classTypes[n];
-
-	for( n = 0; n < importedClassTypes.GetLength(); n++ )
-		if( importedClassTypes[n]->name == type &&
-			importedClassTypes[n]->nameSpace == ns )
-			return importedClassTypes[n];
 
 	return 0;
 }
@@ -1989,6 +1855,7 @@ int asCModule::AddFuncDef(const asCString &funcName, asSNameSpace *ns, asCObject
 
 	asCFuncdefType *fdt = asNEW(asCFuncdefType)(engine, func);
 	funcDefs.PushLast(fdt); // The constructor set the refcount to 1
+	allLocalTypes.Add(fdt);
 
 	engine->funcDefs.PushLast(fdt); // doesn't increase refcount
 	func->id = engine->GetNextScriptFunctionId();
@@ -2010,6 +1877,50 @@ asDWORD asCModule::SetAccessMask(asDWORD mask)
 	asDWORD old = accessMask;
 	accessMask = mask;
 	return old;
+}
+
+asCGlobalProperty* asCModule::GetGlobalProperty(asSNameSpace* ns, const char* prop)
+{
+	auto* globProp = scriptGlobals.GetFirst(ns, prop);
+	if( globProp )
+		return globProp;
+
+	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+	{
+		auto* importModule = importedModules[i];
+		auto* importProp = importModule->scriptGlobals.GetFirst(ns, prop);
+		if( importProp )
+			return importProp;
+	}
+
+	return nullptr;
+}
+
+void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs)
+{
+	// Get the script declared global functions
+	{
+		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, name);
+		for (asUINT n = 0, Count = idxs.GetLength(); n < Count; n++)
+		{
+			const asCScriptFunction *f = globalFunctions.Get(idxs[n]);
+			asASSERT(f->objectType == 0);
+			outFuncs.PushLast(f->id);
+		}
+	}
+
+	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+	{
+		auto* importModule = importedModules[i];
+
+		const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, name);
+		for( asUINT n = 0, IdxCount = idxs.GetLength(); n < IdxCount; n++ )
+		{
+			const asCScriptFunction *f = importModule->globalFunctions.Get(idxs[n]);
+			asASSERT( f->objectType == 0 );
+			outFuncs.PushLast(f->id);
+		}
+	}
 }
 
 END_AS_NAMESPACE

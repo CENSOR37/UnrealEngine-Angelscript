@@ -878,9 +878,7 @@ public:
 	virtual void *GetUserData(asPWORD type = 0) const = 0;
 
 	// Cross-module imports
-	virtual void ImportType(asITypeInfo* type) = 0;
-	virtual void ImportGlobalFunction(asIScriptFunction* function) = 0;
-	virtual void ImportGlobalVariable(asIScriptModule* module, asUINT index) = 0;
+	virtual void ImportModule(asIScriptModule* module) = 0;
 	virtual void ClearImports() = 0;
 
 protected:

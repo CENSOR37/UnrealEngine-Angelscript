@@ -2038,7 +2038,7 @@ void asCReader::ReadObjectProperty(asCObjectType *ot)
 	// TODO: shared: If the type is shared and pre-existing, we should just
 	//               validate that the loaded methods match the original
 	if( !existingShared.MoveTo(0, ot) )
-		ot->AddPropertyToClass(name, dt, isPrivate, isProtected, isInherited, false);
+		ot->AddPropertyToClass(name, dt, isPrivate, isProtected);
 }
 
 void asCReader::ReadDataType(asCDataType *dt)
@@ -4464,7 +4464,6 @@ void asCWriter::WriteObjectProperty(asCObjectProperty* prop)
 	int flags = 0;
 	if( prop->isPrivate ) flags |= 1;
 	if( prop->isProtected ) flags |= 2;
-	if( prop->isInherited ) flags |= 4;
 	WriteEncodedInt64(flags);
 }
 

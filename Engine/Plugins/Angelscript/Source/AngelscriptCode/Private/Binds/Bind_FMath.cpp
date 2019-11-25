@@ -26,12 +26,12 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FVector GetReflectionVector(const FVector& Direction, const FVector& SurfaceNormal)", FUNC_TRIVIAL(FMath::GetReflectionVector));
 	FAngelscriptBinds::BindGlobalFunction("float MakePulsatingValue( const double InCurrentTime, const float InPulsesPerSecond, const float InPhase = 0.0f )", FUNC_TRIVIAL(FMath::MakePulsatingValue));
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(float TestValue, float MinValue, float MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<float>));
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(int32 TestValue, int32 MinValue, int32 MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<int32>));
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(double TestValue, double MinValue, double MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<double>));
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(float TestValue, float MinValue, float MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<float>));
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(int32 TestValue, int32 MinValue, int32 MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<int32>));
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(double TestValue, double MiValue, double MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<double>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float& TestValue, const float&  MinValue, const float&  MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<float>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const int32& TestValue, const int32& MinValue, const int32& MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<int32>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const double& TestValue, const double& MinValue, const double& MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<double>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float& TestValue, const float& MinValue, const float& MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<float>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const int32& TestValue, const int32& MinValue, const int32& MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<int32>));
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const double& TestValue, const double& MinValue, const double& MaxValue)", FUNC_TRIVIAL(FMath::IsWithinInclusive<double>));
 
 	FAngelscriptBinds::BindGlobalFunction("bool IsNearlyEqual(float A, float B, float ErrorTolerance = SMALL_NUMBER)",
 		FUNCPR_TRIVIAL(bool, FMath::IsNearlyEqual, (float, float, float)));

@@ -434,9 +434,17 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 	const bool bCompilingStruct = (outFunc->objectType->GetFlags() & asOBJ_VALUE) != 0;
 
 	// Initialize each member in the order they were declared
+	int ParentOffset = 0;
+	if (outFunc->objectType->derivedFrom != nullptr)
+		ParentOffset = outFunc->objectType->derivedFrom->size;
+	else if (outFunc->objectType->shadowType != nullptr)
+		ParentOffset = outFunc->objectType->basePropertyOffset;
+
 	for( asUINT n = 0; n < outFunc->objectType->properties.GetLength(); n++ )
 	{
 		asCObjectProperty *prop = outFunc->objectType->properties[n];
+		if (prop->byteOffset < ParentOffset)
+			continue;
 
 		// Check if the property has an initialization expression
 		asCScriptNode *declNode = 0;
@@ -9530,16 +9538,23 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 		if( !found )
 		{
+			asCObjectType* inType = nullptr;
 			asCDataType dt;
-			if( objType )
+			if (objType)
+			{
 				dt = asCDataType::CreateType(objType, false);
+				inType = objType;
+			}
 			else
+			{
 				dt = asCDataType::CreateType(outFunc->objectType, false);
+				inType = outFunc->objectType;
+			}
 			asCObjectProperty *prop = builder->GetObjectProperty(dt, name.AddressOf());
 			if( prop )
 			{
 				// Is the property access allowed?
-				if( prop->isPrivate && prop->isInherited )
+				if( prop->isPrivate && inType->derivedFrom != nullptr && prop->byteOffset < inType->derivedFrom->size)
 				{
 					if( engine->ep.privatePropAsProtected )
 					{

@@ -682,6 +682,18 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		else if (ClassData.OldClass->Struct != nullptr)
 			PrevStruct = ClassData.OldClass->Struct;
 	}
+#if AS_CAN_HOTRELOAD
+	else if (FAngelscriptManager::Get().bIsInitialCompileFinished)
+	{
+		// It's possible we're replacing a class that was previously removed
+		UASClass* ReplacedClass = FindObject<UASClass>(FAngelscriptManager::GetPackage(), *UnrealName);
+		if (ReplacedClass != nullptr)
+		{
+			if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+				ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+		}
+	}
+#endif
 
 	if (PrevStruct != nullptr)
 	{
@@ -1094,6 +1106,7 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 		{
 			EnumDesc = MakeShared<FAngelscriptEnumDesc>();
 			EnumDesc->EnumName = MoveTemp(EnumName);
+			ModuleData.NewModule->Enums.Add(EnumDesc.ToSharedRef());
 		}
 
 		EnumDesc->ScriptType = EnumType;
@@ -1122,7 +1135,6 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 			}
 		}
 
-		ModuleData.NewModule->Enums.Add(EnumDesc.ToSharedRef());
 		ModuleData.Enums.Add(EnumData);
 
 		check(!DataRefByNewScriptType.Contains(EnumType));
@@ -1709,8 +1721,14 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 					if (ClassData.OldClass.IsValid())
 						OldStruct = (UScriptStruct*)ClassData.OldClass->Struct;
+					else
+						OldStruct = (UScriptStruct*)ClassData.ReplacedStruct;
+
 					if (ClassData.NewClass.IsValid())
+					{
 						NewStruct = (UScriptStruct*)ClassData.NewClass->Struct;
+						check(ClassData.ReplacedStruct == nullptr || OldStruct == (UScriptStruct*)ClassData.ReplacedStruct);
+					}
 
 					if((OldStruct != nullptr || NewStruct != nullptr) && OldStruct != NewStruct)
 						OnStructReload.Broadcast(OldStruct, NewStruct);
@@ -1722,8 +1740,14 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 					if (ClassData.OldClass.IsValid())
 						OldClass = ClassData.OldClass->Class;
+					else
+						OldClass = ClassData.ReplacedClass;
+
 					if (ClassData.NewClass.IsValid())
+					{
 						NewClass = ClassData.NewClass->Class;
+						check(ClassData.ReplacedClass == nullptr || OldClass == ClassData.ReplacedClass);
+					}
 
 					if((OldClass != nullptr || NewClass != nullptr) && OldClass != NewClass)
 						OnClassReload.Broadcast(OldClass, NewClass);

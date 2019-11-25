@@ -198,12 +198,6 @@ void asCBuilder::Reset()
 	numErrors = 0;
 	numWarnings = 0;
 	engine->preMessage.isSet = false;
-
-#ifndef AS_NO_COMPILER
-	// Clear the cache of known types
-	hasCachedKnownTypes = false;
-	knownTypes.EraseAll();
-#endif
 }
 
 #ifndef AS_NO_COMPILER
@@ -1112,14 +1106,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	// Check previously compiled global variables
 	if( module )
 	{
-		globProp = module->scriptGlobals.GetFirst(ns, prop);
-		if( globProp )
-		{
-			if( outProp ) *outProp = globProp;
-			return true;
-		}
-
-		globProp = module->importedGlobals.GetFirst(ns, prop);
+		globProp = module->GetGlobalProperty(ns, prop);
 		if( globProp )
 		{
 			if( outProp ) *outProp = globProp;
@@ -2006,6 +1993,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 				decl->isExistingShared = true;
 				decl->typeInfo         = st;
 				module->classTypes.PushLast(st);
+				module->allLocalTypes.Add(st);
 				st->AddRefInternal();
 				break;
 			}
@@ -2086,6 +2074,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		st->nameSpace = ns;
 		st->module = module;
 		module->classTypes.PushLast(st);
+		module->allLocalTypes.Add(st);
 		if (isShared)
 		{
 			engine->sharedScriptTypes.PushLast(st);
@@ -2205,6 +2194,7 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 				decl->isExistingShared = true;
 				decl->typeInfo = st;
 				module->classTypes.PushLast(st);
+				module->allLocalTypes.Add(st);
 				st->AddRefInternal();
 
 				// Remember if the interface was declared as external so the saved bytecode can be flagged accordingly
@@ -2239,6 +2229,7 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 	st->nameSpace = ns;
 	st->module = module;
 	module->classTypes.PushLast(st);
+	module->allLocalTypes.Add(st);
 	if( isShared )
 	{
 		engine->sharedScriptTypes.PushLast(st);
@@ -3064,6 +3055,11 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 		// Add all properties and methods from the base class
 		if( !decl->isExistingShared )
 		{
+			if (ot->derivedFrom != nullptr)
+				ot->size = ot->derivedFrom->size;
+			else
+				ot->size = ot->basePropertyOffset;
+
 			for (asCObjectType* baseType : { (asCObjectType*)ot->shadowType, ot->derivedFrom })
 			{
 				bool isShadowType = baseType == ot->shadowType;
@@ -3080,36 +3076,15 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 				// TODO: Need to check for name conflict with new class methods
 
 				// Copy properties from base class to derived class
-				int origSize = ot->size;
-				for( asUINT p = 0; p < baseType->properties.GetLength(); p++ )
+				if (!isShadowType || ot->derivedFrom == nullptr)
 				{
-					// Don't re-add properties we already have
-					bool found = false;
-					for (asUINT bp = 0; bp < ot->properties.GetLength(); bp++)
+					int origSize = ot->size;
+					for (asUINT p = 0; p < baseType->properties.GetLength(); p++)
 					{
-						if (ot->properties[bp]->name == baseType->properties[p]->name)
-						{
-							found = true;
-							break;
-						}
+						ot->properties.PushLast(baseType->properties[p]);
+						ot->propertyTable.Add(baseType->properties[p]);
 					}
-
-					if (found)
-						continue;
-
-					asCObjectProperty *prop = AddPropertyToClass(decl, baseType->properties[p]->name, baseType->properties[p]->type, baseType->properties[p]->isPrivate, baseType->properties[p]->isProtected, true, isShadowType);
-
-					if (isShadowType)
-					{
-						prop->byteOffset = baseType->properties[p]->byteOffset;
-					}
-
-					// The properties must maintain the same offset
-					asASSERT(prop && prop->byteOffset == baseType->properties[p]->byteOffset); UNUSED_VAR(prop);
 				}
-
-				if (isShadowType)
-					ot->size = origSize;
 
 				// Copy methods from base class to derived class
 				for( asUINT m = 0; m < baseType->methods.GetLength(); m++ )
@@ -3370,7 +3345,7 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 					}
 
 					CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
-					AddPropertyToClass(decl, name, dt, isPrivate, isProtected, false, false, file, nd);
+					AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
 				}
 				else
 				{
@@ -3958,7 +3933,7 @@ void asCBuilder::IncludePropertiesFromMixins(sClassDeclaration *decl)
 								if( r < 0 )
 									WriteInfo(TXT_WHILE_INCLUDING_MIXIN, decl->script, node);
 
-								AddPropertyToClass(decl, name, dt, isPrivate, isProtected, false, false, file, n2);
+								AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, n2);
 							}
 							else
 							{
@@ -4033,12 +4008,10 @@ int asCBuilder::CreateVirtualFunction(asCScriptFunction *func, int idx)
 	return vf->id;
 }
 
-asCObjectProperty *asCBuilder::AddPropertyToClass(sClassDeclaration *decl, const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited, bool isShadowed, asCScriptCode *file, asCScriptNode *node)
+asCObjectProperty *asCBuilder::AddPropertyToClass(sClassDeclaration *decl, const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, asCScriptCode *file, asCScriptNode *node)
 {
 	if( node )
 	{
-		asASSERT(!isInherited);
-
 		// Check if the property is allowed
 		if( !dt.CanBeInstantiated() )
 		{
@@ -4069,15 +4042,9 @@ asCObjectProperty *asCBuilder::AddPropertyToClass(sClassDeclaration *decl, const
 		sPropertyInitializer p(name, declNode, initNode, file);
 		decl->propInits.PushLast(p);
 	}
-	else
-	{
-		// If the declaration node is not given, then
-		// this property is inherited from a base class
-		asASSERT(isInherited);
-	}
 
 	// Add the property to the object type
-	return CastToObjectType(decl->typeInfo)->AddPropertyToClass(name, dt, isPrivate, isProtected, isInherited, isShadowed);
+	return CastToObjectType(decl->typeInfo)->AddPropertyToClass(name, dt, isPrivate, isProtected);
 }
 
 bool asCBuilder::DoesMethodExist(asCObjectType *objType, int methodId, asUINT *methodIndex)
@@ -4249,6 +4216,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 			st->module    = module;
 		}
 		module->enumTypes.PushLast(st);
+		module->allLocalTypes.Add(st);
 
 		if( !existingSharedType && isShared )
 		{
@@ -4415,6 +4383,7 @@ int asCBuilder::RegisterTypedef(asCScriptNode *node, asCScriptCode *file, asSNam
 		st->module          = module;
 
 		module->typeDefs.PushLast(st);
+		module->allLocalTypes.Add(st);
 
 		// Store the location of this declaration for reference in name collisions
 		sClassDeclaration *decl = asNEW(sClassDeclaration);
@@ -5319,26 +5288,7 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 {
 	asUINT n;
 
-	// Get the script declared global functions
-	{
-	const asCArray<unsigned int> &idxs = module->globalFunctions.GetIndexes(ns, name);
-	for( n = 0; n < idxs.GetLength(); n++ )
-	{
-		const asCScriptFunction *f = module->globalFunctions.Get(idxs[n]);
-		asASSERT( f->objectType == 0 );
-		funcs.PushLast(f->id);
-	}
-	}
-
-	{
-		const asCArray<unsigned int> &idxs = module->importedGlobalFunctions.GetIndexes(ns, name);
-		for( n = 0; n < idxs.GetLength(); n++ )
-		{
-			const asCScriptFunction *f = module->importedGlobalFunctions.Get(idxs[n]);
-			asASSERT( f->objectType == 0 );
-			funcs.PushLast(f->id);
-		}
-	}
+	module->FindGlobalFunctions(name, ns, funcs);
 
 	// Add the imported functions
 	// TODO: optimize: Linear search: This is probably not that critial. Also bindInformation will probably be removed in near future
@@ -6175,61 +6125,11 @@ asCObjectType *asCBuilder::GetObjectType(const char *type, asSNameSpace *ns)
 // with the given name. The namespace is ignored in this verification.
 bool asCBuilder::DoesTypeExist(const asCString &type)
 {
-	asUINT n;
-
-	// This function is only used when parsing expressions for building bytecode
-	// and this is only done after all types are known. For this reason the types
-	// can be safely cached in a map for quick lookup. Once the builder is released
-	// the cache will also be destroyed thus avoiding unnecessary memory consumption.
-	if( !hasCachedKnownTypes )
+	if (module)
 	{
-		// Only do this once
-		hasCachedKnownTypes = true;
-
-		if (module)
-		{
-			// Add script classes and interfaces
-			for (n = 0; n < module->classTypes.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->classTypes[n]->name))
-					knownTypes.Insert(module->classTypes[n]->name, true);
-
-			// Add script enums
-			for (n = 0; n < module->enumTypes.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->enumTypes[n]->name))
-					knownTypes.Insert(module->enumTypes[n]->name, true);
-
-			// Add script typedefs
-			for (n = 0; n < module->typeDefs.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->typeDefs[n]->name))
-					knownTypes.Insert(module->typeDefs[n]->name, true);
-
-			// Add script funcdefs
-			for (n = 0; n < module->funcDefs.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->funcDefs[n]->name))
-					knownTypes.Insert(module->funcDefs[n]->name, true);
-
-			//Add anything that was imported
-			for (n = 0; n < module->importedClassTypes.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->importedClassTypes[n]->name))
-					knownTypes.Insert(module->importedClassTypes[n]->name, true);
-		
-			for (n = 0; n < module->importedEnumTypes.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->importedEnumTypes[n]->name))
-					knownTypes.Insert(module->importedEnumTypes[n]->name, true);
-		
-			for (n = 0; n < module->importedTypeDefs.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->importedTypeDefs[n]->name))
-					knownTypes.Insert(module->importedTypeDefs[n]->name, true);
-		
-			for (n = 0; n < module->importedFuncDefs.GetLength(); n++)
-				if (!knownTypes.MoveTo(0, module->importedFuncDefs[n]->name))
-					knownTypes.Insert(module->importedFuncDefs[n]->name, true);
-		}
+		if (module->GetType(type.AddressOf(), nullptr) != nullptr)
+			return true;
 	}
-
-	// Check if the type is known
-	if (knownTypes.MoveTo(0, type))
-		return true;
 	if (engine->allRegisteredTypesByName.Contains(type.AddressOf()))
 		return true;
 	return false;
@@ -6367,23 +6267,6 @@ int asCBuilder::GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outV
 	for( t = 0; t < module->enumTypes.GetLength(); t++ )
 	{
 		asCEnumType *et = module->enumTypes[t];
-		if( ns != et->nameSpace ) continue;
-
-		if( GetEnumValueFromType(et, name, outDt, outValue) )
-		{
-			if( !found )
-				found = true;
-			else
-			{
-				// Found more than one value in different enum types
-				return 2;
-			}
-		}
-	}
-
-	for( t = 0; t < module->importedEnumTypes.GetLength(); t++ )
-	{
-		asCEnumType *et = module->importedEnumTypes[t];
 		if( ns != et->nameSpace ) continue;
 
 		if( GetEnumValueFromType(et, name, outDt, outValue) )

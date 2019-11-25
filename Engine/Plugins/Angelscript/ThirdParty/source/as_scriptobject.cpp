@@ -696,7 +696,7 @@ asCScriptObject& asCScriptObject::PerformCopy(asCScriptObject* OtherObject, asCO
 			for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
 			{
 				asCObjectProperty *prop = objType->properties[n];
-				if (prop->isShadowed)
+				if (prop->byteOffset < objType->basePropertyOffset)
 					continue;
 				if( prop->type.IsObject() )
 				{

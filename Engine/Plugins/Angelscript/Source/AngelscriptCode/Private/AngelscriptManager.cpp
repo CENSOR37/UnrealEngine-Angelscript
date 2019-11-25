@@ -497,15 +497,19 @@ void FAngelscriptManager::InitialCompile()
 		// Use preprocessor to read script files from disk
 		FAngelscriptPreprocessor Preprocessor(RootDir);
 
-		/* Add all files from the script root recursively.*/
-		FindAllScriptFilenames(Filenames);
-
-		RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
-		for (FString& Filename : Filenames)
 		{
-			FString RelativePath = Filename;
-			FPaths::MakePathRelativeTo(RelativePath, *RootDir);
-			Preprocessor.AddFile(RelativePath);
+			FAngelscriptScopeTimer Timer(TEXT("load script files from disk"));
+
+			/* Add all files from the script root recursively.*/
+			FindAllScriptFilenames(Filenames);
+
+			RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
+			for (FString& Filename : Filenames)
+			{
+				FString RelativePath = Filename;
+				FPaths::MakePathRelativeTo(RelativePath, *RootDir);
+				Preprocessor.AddFile(RelativePath);
+			}
 		}
 
 		bSuccess = Preprocessor.Preprocess();
@@ -890,6 +894,8 @@ FAngelscriptManager::FGlobalFunction* FAngelscriptManager::FindGlobalFunction(FN
 
 void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<FAngelscriptModuleDesc>>& DiscardedModules)
 {
+	FAngelscriptScopeTimer PostTimer(TEXT("new module swap-in"));
+
 	for (auto Module : Modules)
 	{
 		// Mark old modules as outdated
@@ -995,6 +1001,8 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	bool bWasFullyHandled = true;
 	bool bHadCompileErrors = false;
 
+	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> CompilingModulesByName;
+
 	// Set up captures for diagnostic messages
 	ResetDiagnostics();
 	for (auto Module : Modules)
@@ -1004,6 +1012,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			auto& Diag = Diagnostics.FindOrAdd(Section.AbsoluteFilename);
 			Diag.Filename = Section.AbsoluteFilename;
 		}
+
+		// Add it to a lookup table so imports can do fast lookups later
+		CompilingModulesByName.Add(Module->ModuleName, Module);
 	}
 
 	// Always compile every module in the list
@@ -1028,15 +1039,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			for (FString& ImportName : Module->ImportedModules)
 			{
 				TSharedPtr<FAngelscriptModuleDesc> FoundModule;
-				bool bFound = false;
-				for (auto OtherModule : Modules)
-				{
-					if (OtherModule->ModuleName == ImportName)
-					{
-						FoundModule = OtherModule;
-						break;
-					}
-				}
+				auto* CompilingModule = CompilingModulesByName.Find(ImportName);
+				if (CompilingModule != nullptr)
+					FoundModule = *CompilingModule;
 				if (!FoundModule.IsValid())
 				{
 					auto* ExistingModule = ActiveModules.Find(ImportName);
@@ -1366,35 +1371,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 void FAngelscriptManager::ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModuleIntf)
 {
 	asCModule* FromModule = (asCModule*)FromModuleIntf;
-
-	// Import all types from the other module
-	for (int32 TypeIndex = 0, TypeCount = FromModule->GetObjectTypeCount(); TypeIndex < TypeCount; ++TypeIndex)
-		IntoModule->ImportType(FromModule->GetObjectTypeByIndex(TypeIndex));
-
-	for (int32 TypeIndex = 0, TypeCount = (int32)FromModule->importedClassTypes.GetLength(); TypeIndex < TypeCount; ++TypeIndex)
-		IntoModule->ImportType(FromModule->importedClassTypes[TypeIndex]);
-
-	// Import all enums from the other module
-	for (int32 EnumIndex = 0, EnumCount = FromModule->GetEnumCount(); EnumIndex < EnumCount; ++EnumIndex)
-		IntoModule->ImportType(FromModule->GetEnumByIndex(EnumIndex));
-
-	for (int32 EnumIndex = 0, EnumCount = (int32)FromModule->importedEnumTypes.GetLength(); EnumIndex < EnumCount; ++EnumIndex)
-		IntoModule->ImportType(FromModule->importedEnumTypes[EnumIndex]);
-
-	// Import all global functions from the other module
-	for (int32 FunctionIndex = 0, FunctionCount = FromModule->GetFunctionCount(); FunctionIndex < FunctionCount; ++FunctionIndex)
-		IntoModule->ImportGlobalFunction(FromModule->GetFunctionByIndex(FunctionIndex));
-
-	for (int32 FunctionIndex = 0, FunctionCount = (int32)FromModule->importedGlobalFunctions.GetSize(); FunctionIndex < FunctionCount; ++FunctionIndex)
-		IntoModule->ImportGlobalFunction(FromModule->importedGlobalFunctions.Get(FunctionIndex));
-
-	// Import all global variables from the other module
-	int32 GlobalCount = FromModule->GetGlobalVarCount();
-	for (int32 VarIndex = 0; VarIndex < GlobalCount; ++VarIndex)
-		IntoModule->ImportGlobalVariable(FromModule, VarIndex);
-
-	for (int32 VarIndex = 0, VarCount = (int32)FromModule->importedGlobals.GetSize(); VarIndex < VarCount; ++VarIndex)
-		IntoModule->ImportGlobalVariable(FromModule, VarIndex + GlobalCount);
+	IntoModule->ImportModule(FromModule);
 }
 
 void FAngelscriptManager::ResolveAllDeclaredImports()

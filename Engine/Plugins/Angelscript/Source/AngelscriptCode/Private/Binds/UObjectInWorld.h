@@ -17,4 +17,10 @@ public:
 
 	UFUNCTION(ScriptCallable)
 	void SetWorldContext(UObject* WorldContext);
+
+	UFUNCTION(ScriptCallable)
+	void DestroyObject()
+	{
+		MarkPendingKill();
+	}
 };

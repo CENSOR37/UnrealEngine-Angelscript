@@ -163,9 +163,7 @@ public:
 	virtual void *SetUserData(void *data, asPWORD type);
 	virtual void *GetUserData(asPWORD type) const;
 
-	virtual void ImportType(asITypeInfo* type);
-	virtual void ImportGlobalFunction(asIScriptFunction* function);
-	virtual void ImportGlobalVariable(asIScriptModule* module, asUINT index);
+	virtual void ImportModule(asIScriptModule* module);
 	virtual void ClearImports();
 
 //-----------------------------------------------
@@ -221,7 +219,6 @@ public:
 	// This array holds global functions declared in the module. These references are not counted,
 	// as the same pointer is always present in the scriptFunctions array too.
 	asCSymbolTable<asCScriptFunction> globalFunctions; // doesn't increase ref count
-	asCSymbolTable<asCScriptFunction> importedGlobalFunctions; // increases ref count
 	// This array holds imported functions in the module.
 	asCArray<sBindInfo *>             bindInformations; // increases ref count
 	// This array holds template instance types created for the module's object types
@@ -229,26 +226,29 @@ public:
 
 	// This array holds the global variables declared in the script
 	asCSymbolTable<asCGlobalProperty> scriptGlobals; // increases ref count
-	asCSymbolTable<asCGlobalProperty> importedGlobals; // increases ref count
 	bool                              isGlobalVarInitialized;
+
+	asCMapByName<asCTypeInfo*>    allLocalTypes;
+	asCArray<asCModule*> importedModules;
 
 	// This array holds class and interface types
 	asCArray<asCObjectType*>       classTypes; // increases ref count
-	asCArray<asCObjectType*>       importedClassTypes; // increases ref count
 	// This array holds enum types
 	asCArray<asCEnumType*>         enumTypes; // increases ref count
-	asCArray<asCEnumType*>       importedEnumTypes; // increases ref count
 	// This array holds typedefs
 	asCArray<asCTypedefType*>      typeDefs; // increases ref count
-	asCArray<asCTypedefType*>       importedTypeDefs; // increases ref count
 	// This array holds the funcdefs declared in the module
 	asCArray<asCFuncdefType*>      funcDefs; // increases ref count
-	asCArray<asCFuncdefType*>       importedFuncDefs; // increases ref count
 
 	// This array holds types that have been explicitly declared with 'external'
 	asCArray<asCTypeInfo*>       externalTypes; // doesn't increase ref count
 	// This array holds functions that have been explicitly declared with 'external'
 	asCArray<asCScriptFunction*> externalFunctions; // doesn't increase ref count
+
+	asIScriptFunction *GetFunctionByDecl(asSNameSpace* ns, asCScriptFunction& func) const;
+	asCGlobalProperty* GetGlobalProperty(asSNameSpace* ns, const char* prop);
+
+	void FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs);
 };
 
 END_AS_NAMESPACE

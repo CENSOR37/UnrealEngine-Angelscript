@@ -135,11 +135,13 @@ public:
 
 	bool IsInterface() const;
 
-	asCObjectProperty *AddPropertyToClass(const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited, bool isShadowed);
+	asCObjectProperty *AddPropertyToClass(const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected);
 	void ReleaseAllProperties();
 
+	asCArray<asCObjectProperty*> localProperties;
 	asCArray<asCObjectProperty*> properties;
 	asCMapByName<asCObjectProperty*> propertyTable;
+
 	asCArray<asCObjectProperty*> destructProperties;
 	asCArray<int> methods;
 	asCMapByName<asCScriptFunction*> methodTable;

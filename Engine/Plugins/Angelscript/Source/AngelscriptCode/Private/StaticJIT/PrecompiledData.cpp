@@ -526,12 +526,17 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 
 	int32 PropCount = Type->properties.GetLength();
 	Properties.Reset();
+
+	int32 WritePropertyOffset = 0;
+	if (Type->derivedFrom != nullptr)
+		WritePropertyOffset = Type->derivedFrom->size;
+	else if (Type->shadowType != nullptr)
+		WritePropertyOffset = Type->basePropertyOffset;
+
 	for (int32 i = 0; i < PropCount; ++i)
 	{
 		asCObjectProperty* Property = Type->properties[i];
-		if (Property->isInherited)
-			continue;
-		if (Property->isShadowed)
+		if (Property->byteOffset < WritePropertyOffset)
 			continue;
 
 		if (Context.ClassDesc.IsValid())
@@ -666,29 +671,26 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 
 static inline bool ShouldDestructProperty(asCObjectProperty* prop)
 {
-	if (!prop->isShadowed)
+	if (prop->type.IsObject())
 	{
-		if (prop->type.IsObject())
+		// Destroy the object
+		asCObjectType *propType = (asCObjectType*)(prop->type.GetTypeInfo());
+		if (prop->type.IsReference() || propType->flags & asOBJ_REF)
 		{
-			// Destroy the object
-			asCObjectType *propType = (asCObjectType*)(prop->type.GetTypeInfo());
-			if (prop->type.IsReference() || propType->flags & asOBJ_REF)
-			{
-			}
-			else if (propType->flags & asOBJ_SCRIPT_OBJECT)
-			{
-				return true;
-			}
-			else
-			{
-				if (propType->beh.destruct)
-					return true;
-			}
 		}
-		else if (prop->type.IsFuncdef())
+		else if (propType->flags & asOBJ_SCRIPT_OBJECT)
 		{
 			return true;
 		}
+		else
+		{
+			if (propType->beh.destruct)
+				return true;
+		}
+	}
+	else if (prop->type.IsFuncdef())
+	{
+		return true;
 	}
 	return false;
 }
@@ -711,6 +713,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 
 	Type->module = Module;
 	Module->classTypes.PushLast(Type);
+	Module->allLocalTypes.Add(Type);
 
 	return Type;
 }
@@ -719,20 +722,23 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 {
 	auto* Module = (asCModule*)Type->GetModule();
 
+	Type->derivedFrom = (asCObjectType*)Context.GetTypeInfo(DerivedFrom);
+	Type->shadowType = Context.GetTypeInfo(ShadowType);
+
 	int32 PropCount = Properties.Num();
 	Type->properties.SetLength(0);
 	for (int32 i = 0; i < PropCount; ++i)
 	{
 		asCObjectProperty* Property = Properties[i].Create(Context);
+		Type->localProperties.PushLast(Property);
 		Type->properties.PushLast(Property);
+		Type->propertyTable.Add(Property);
+
 		if (auto* TypeInfo = Property->type.GetTypeInfo())
 			TypeInfo->AddRefInternal();
 		if (ShouldDestructProperty(Property))
 			Type->destructProperties.PushLast(Property);
 	}
-
-	Type->derivedFrom = (asCObjectType*)Context.GetTypeInfo(DerivedFrom);
-	Type->shadowType = Context.GetTypeInfo(ShadowType);
 
 	// Create all functions
 	bool bIsStruct = (Type->flags & asOBJ_VALUE) != 0;
@@ -874,15 +880,16 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 	// Init properties from baseclass
 	if (Type->derivedFrom != nullptr)
 	{
-		for (int32 i = 0, Count = Type->derivedFrom->properties.GetLength(); i < Count; ++i)
+		auto& properties = ((asCObjectType*)Type->derivedFrom)->properties;
+		int32 ShadowOffset = Type->basePropertyOffset;
+		for (int32 i = 0, Count = properties.GetLength(); i < Count; ++i)
 		{
-			asCObjectProperty* Property = asNEW(asCObjectProperty)(*Type->derivedFrom->properties[i]);
-			if (Property->isShadowed)
+			asCObjectProperty* Property = properties[i];
+			if (Property->byteOffset < ShadowOffset)
 				continue;
 
 			Type->properties.PushLast(Property);
-			if (auto* TypeInfo = Property->type.GetTypeInfo())
-				TypeInfo->AddRefInternal();
+			Type->propertyTable.Add(Property);
 			if (ShouldDestructProperty(Property))
 				Type->destructProperties.PushLast(Property);
 		}
@@ -894,12 +901,9 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 		auto& properties = ((asCObjectType*)Type->shadowType)->properties;
 		for (int32 i = 0, Count = properties.GetLength(); i < Count; ++i)
 		{
-			asCObjectProperty* Property = asNEW(asCObjectProperty)(*properties[i]);
-			Property->isShadowed = true;
-
+			asCObjectProperty* Property = properties[i];
 			Type->properties.PushLast(Property);
-			if (auto* TypeInfo = Property->type.GetTypeInfo())
-				TypeInfo->AddRefInternal();
+			Type->propertyTable.Add(Property);
 		}
 	}
 
@@ -1064,6 +1068,7 @@ asCEnumType* FAngelscriptPrecompiledEnum::Create(FAngelscriptPrecompiledData& Co
 	Type->nameSpace = Context.GetNamespace(Namespace);
 
 	Module->enumTypes.PushLast(Type);
+	Module->allLocalTypes.Add(Type);
 
 	int32 ValueCount = EnumNames.Num();
 	Type->enumValues.SetLength(ValueCount);
