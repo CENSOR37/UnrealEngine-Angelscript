@@ -1779,14 +1779,12 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 	{
 		if (ReinstancingJob.OldToNew.Key)
 		{
+			check(ReinstancingJob.OldToNew.Key != ReinstancingJob.OldToNew.Value);
 			InOutOldToNewClassMap.Add(ReinstancingJob.OldToNew.Key, ReinstancingJob.OldToNew.Value);
 		}
-			
-		if(ReinstancingJob.Reinstancer.IsValid())
-		{
-			UBlueprint* CompiledBlueprint = UBlueprint::GetBlueprintFromClass(ReinstancingJob.OldToNew.Value);
-			ReinstancingJob.Reinstancer->UpdateBytecodeReferences();
-		}
+// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
+		// -- removed, code put below
+// END AS FIX
 	}
 	
 	// Now we can update templates and archetypes - note that we don't look for direct references to archetypes - doing
@@ -1810,6 +1808,14 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 	// so use GetDefaultObject(true):
 	for (const FReinstancingJob& ReinstancingJob : Reinstancers)
 	{
+// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
+		if(ReinstancingJob.Reinstancer.IsValid())
+		{
+			UBlueprint* CompiledBlueprint = UBlueprint::GetBlueprintFromClass(ReinstancingJob.OldToNew.Value);
+			ReinstancingJob.Reinstancer->UpdateBytecodeReferences();
+		}
+// END AS FIX
+
 		UObject* OldCDO = nullptr;
 		if (ReinstancingJob.OldToNew.Key)
 		{
