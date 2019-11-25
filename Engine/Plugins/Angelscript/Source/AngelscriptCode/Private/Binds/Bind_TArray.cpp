@@ -837,7 +837,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	{
 		auto* Ops = GetOperations();
 
-		if (Ops->bNeedDestruct || Ops->bNeedConstruct)
+		if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
 		{
 			FAngelscriptManager::Throw("SetNumZeroed is not valid for arrays of non-primitive types.");
 			return;
@@ -1137,6 +1137,7 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 			Ops->NumBytesPerElement = Type.GetValueSize();
 			Ops->Type = Type;
 			Ops->bNeedConstruct = Type.NeedConstruct();
+			Ops->bIsObjectPointer = Type.IsObjectPointer();
 			Ops->bNeedDestruct = Type.NeedDestruct();
 			Ops->bNeedCopy = Type.NeedCopy();
 		}
