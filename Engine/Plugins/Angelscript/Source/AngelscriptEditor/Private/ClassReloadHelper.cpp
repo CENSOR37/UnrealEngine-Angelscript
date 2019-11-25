@@ -1,4 +1,5 @@
 #include "ClassReloadHelper.h"
+#include "AngelscriptManager.h"
 
 #include "Serialization/ArchiveReplaceObjectRef.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -9,6 +10,10 @@
 
 void FClassReloadHelper::FReloadState::PerformReinstance()
 {
+	// We never go into the reinstance path in an initial compile, there's no point
+	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
+		return;
+
 	TArray<UBlueprint*> DependencyBPs;
 	TArray<UK2Node*> AllNodes;
 
