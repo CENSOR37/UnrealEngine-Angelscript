@@ -144,6 +144,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	}
 
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModule(asIScriptModule* Module);
+	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByFilename(const FString& Filename);
 
 	TSharedPtr<struct FAngelscriptClassDesc> GetClass(const FString& ClassName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 	TSharedPtr<struct FAngelscriptEnumDesc> GetEnum(const FString& EnumName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);

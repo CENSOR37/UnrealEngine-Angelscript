@@ -947,6 +947,18 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScri
 	return Functions->ModuleDesc;
 }
 
+TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilename(const FString& Filename)
+{
+	FString RootDir = GetScriptRootDirectory();
+	RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
+
+	FString ModuleName = Filename;
+	FPaths::MakePathRelativeTo(ModuleName, *RootDir);
+	ModuleName = ModuleName.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
+
+	return GetModule(ModuleName);
+}
+
 void FAngelscriptManager::UpdateGlobalFunctionCache(TSharedRef<FAngelscriptModuleDesc> Module)
 {
 	if (Module->ScriptModule == nullptr)

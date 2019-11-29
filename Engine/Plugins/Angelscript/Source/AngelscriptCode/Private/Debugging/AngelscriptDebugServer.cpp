@@ -11,6 +11,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 #include "as_scriptfunction.h"
+#include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
@@ -397,16 +398,88 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		FAngelscriptBreakpoint BP;
 		*Datagram << BP;
 
+		FString OriginalFilename = BP.Filename;
 		BP.Filename = CanonizeFilename(BP.Filename);
 
 		TSharedPtr<FFileBreakpoints>& Active = Breakpoints.FindOrAdd(BP.Filename);
 		if (!Active.IsValid())
 			Active = MakeShared<FFileBreakpoints>();
 
-		if (!Active->Lines.Contains(BP.LineNumber))
+		int32 WantedLine = BP.LineNumber;
+		int32 CodeLine = -1;
+
+		// Find the next code line in the specified file
+		auto& Manager = FAngelscriptManager::Get();
+		auto ModuleDesc = Manager.GetModuleByFilename(BP.Filename);
+		asCModule* FoundModule = (asCModule*)ModuleDesc->ScriptModule;
+		if (FoundModule != nullptr)
 		{
-			Active->Lines.Add(BP.LineNumber);
-			BreakpointCount += 1;
+			int32 BestLine = -1;
+
+			// Find the script function that is closest after this line
+			for (int32 i = 0, Count = FoundModule->scriptFunctions.GetLength(); i < Count; ++i)
+			{
+				asCScriptFunction* Func = FoundModule->scriptFunctions[i];
+				int32 LineInFunc = Func->FindNextLineWithCode(WantedLine);
+				if (LineInFunc == -1)
+					continue;
+				if (LineInFunc < WantedLine)
+					continue;
+
+				if (BestLine == -1 || (LineInFunc - WantedLine) < (BestLine - WantedLine))
+					BestLine = LineInFunc;
+			}
+
+			if (BestLine != -1)
+			{
+				CodeLine = BestLine;
+			}
+			else
+			{
+				// If we can't delete the breakpoint fallback to setting it anyway
+				if (BP.Id != -1)
+					CodeLine = -1;
+				else
+					CodeLine = WantedLine;
+			}
+		}
+		else
+		{
+			// Fall back to trying the breakpoint at the exact line
+			CodeLine = WantedLine;
+		}
+
+		// Add the breakpoint
+		if (CodeLine != -1)
+		{
+			if (!Active->Lines.Contains(CodeLine))
+			{
+				Active->Lines.Add(CodeLine);
+				BreakpointCount += 1;
+			}
+
+			if (CodeLine != WantedLine && BP.Id != -1)
+			{
+				// We changed the code line that this breakpoint is on so
+				// send a changed event back
+				FAngelscriptBreakpoint ChangedBP;
+				ChangedBP.Filename = OriginalFilename;
+				ChangedBP.LineNumber = CodeLine;
+				ChangedBP.Id = BP.Id;
+				SendMessageToClient(Client, EDebugMessageType::SetBreakpoint, ChangedBP);
+			}
+		}
+		else
+		{
+			// Code line already had a breakpoint or is impossible to find, send a breakpoint removal message back
+			if (BP.Id != -1)
+			{
+				FAngelscriptBreakpoint ChangedBP;
+				ChangedBP.Filename = OriginalFilename;
+				ChangedBP.LineNumber = -1;
+				ChangedBP.Id = BP.Id;
+				SendMessageToClient(Client, EDebugMessageType::SetBreakpoint, ChangedBP);
+			}
 		}
 	}
 	else if (MessageType == EDebugMessageType::EngineBreak)
