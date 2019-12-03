@@ -31,7 +31,7 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 		// Throw an exception if we've already created a component with this name before, or things will go wrong
 		for (UActorComponent* Comp : InActor->GetComponents())
 		{
-			if (Comp->GetFName() == WithName)
+			if (Comp != nullptr && Comp->GetFName() == WithName)
 			{
 				FAngelscriptManager::Throw("Cannot create component: component with this name already exists.");
 				return nullptr;
@@ -99,6 +99,8 @@ FORCEINLINE static UActorComponent* ASGetComponent(AActor* OnActor, UClass* Comp
 	{
 		for (UActorComponent* Comp : OnActor->GetComponents())
 		{
+			if (Comp == nullptr)
+				continue;
 			if (Comp->GetFName() != WithName)
 				continue;
 			if (Comp->IsA(ComponentClass))
@@ -147,6 +149,8 @@ FORCEINLINE static void ASGetAllComponents(AActor* OnActor, UClass* ComponentCla
 
 	for (UActorComponent* Comp : OnActor->GetComponents())
 	{
+		if (Comp == nullptr)
+			continue;
 		if (Comp->IsA(ComponentClass))
 			OutComponents.Add(Comp);
 	}
@@ -240,6 +244,8 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 					{
 						for (UActorComponent* Comp : OnActor->GetComponents())
 						{
+							if (Comp == nullptr)
+								continue;
 							if (Comp->GetFName() != WithName)
 								continue;
 							if (Comp->IsA(ComponentClass))
@@ -266,6 +272,8 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 					UClass* ComponentClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 					for (UActorComponent* Comp : OnActor->GetComponents())
 					{
+						if (Comp == nullptr)
+							continue;
 						if (Comp->IsA(ComponentClass))
 							OutComponents.Add(Comp);
 					}
@@ -296,6 +304,8 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 					{
 						for (UActorComponent* Comp : OnActor->GetComponents())
 						{
+							if (Comp == nullptr)
+								continue;
 							if (Comp->GetFName() != WithName)
 								continue;
 							if (Comp->IsA(ComponentClass))
