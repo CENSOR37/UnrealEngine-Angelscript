@@ -54,6 +54,8 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
 void LogAngelscriptException(asIScriptContext* Context);
 void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
 
+bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
+
 void* AngelscriptMalloc(size_t Size, size_t Alignment);
 void AngelscriptFree(void* Address);
 
@@ -507,7 +509,7 @@ void FAngelscriptManager::InitialCompile()
 			for (FString& Filename : Filenames)
 			{
 				FString RelativePath = Filename;
-				FPaths::MakePathRelativeTo(RelativePath, *RootDir);
+				MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
 				Preprocessor.AddFile(RelativePath);
 			}
 		}
@@ -543,7 +545,7 @@ void FAngelscriptManager::InitialCompile()
 		for (const FString& Filename : Filenames)
 		{
 			FString RelativePath = Filename;
-			FPaths::MakePathRelativeTo(RelativePath, *RootDir);
+			MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
 
 			PreviouslyFailedReloadFiles.Add(RelativePath);
 		}
@@ -835,7 +837,7 @@ void FAngelscriptManager::CheckForFileChanges()
 	for (FString& Filename : Filenames)
 	{
 		FString RelativePath = Filename;
-		FPaths::MakePathRelativeTo(RelativePath, *RootDir);
+		MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
 
 		FDateTime FileTime = FileManager.GetTimeStamp(*Filename);
 
@@ -945,6 +947,18 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScri
 	if (Functions == nullptr)
 		return nullptr;
 	return Functions->ModuleDesc;
+}
+
+TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilename(const FString& Filename)
+{
+	FString RootDir = GetScriptRootDirectory();
+	RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
+
+	FString ModuleName = Filename;
+	MakePathRelativeTo_IgnoreCase(ModuleName, *RootDir);
+	ModuleName = ModuleName.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
+
+	return GetModule(ModuleName);
 }
 
 void FAngelscriptManager::UpdateGlobalFunctionCache(TSharedRef<FAngelscriptModuleDesc> Module)
@@ -2203,3 +2217,54 @@ FAngelscriptScopeTimer::~FAngelscriptScopeTimer()
 	UE_LOG(Angelscript, Log, TEXT("%s took %.3f ms"), *Name, (EndTime - StartTime) * 1000);
 }
 #endif
+
+// Copied from FPaths::MakePathRelativeTo, but with a case-insensitive equals
+bool MakePathRelativeTo_IgnoreCase( FString& InPath, const TCHAR* InRelativeTo )
+{
+	FString Target = FPaths::ConvertRelativePathToFull(InPath);
+	FString Source = FPaths::ConvertRelativePathToFull(InRelativeTo);
+	
+	Source = FPaths::GetPath(Source);
+	Source.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
+	Target.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
+
+	TArray<FString> TargetArray;
+	Target.ParseIntoArray(TargetArray, TEXT("/"), true);
+	TArray<FString> SourceArray;
+	Source.ParseIntoArray(SourceArray, TEXT("/"), true);
+
+	if (TargetArray.Num() && SourceArray.Num())
+	{
+		// Check for being on different drives
+		if ((TargetArray[0][1] == TEXT(':')) && (SourceArray[0][1] == TEXT(':')))
+		{
+			if (FChar::ToUpper(TargetArray[0][0]) != FChar::ToUpper(SourceArray[0][0]))
+			{
+				// The Target and Source are on different drives... No relative path available.
+				return false;
+			}
+		}
+	}
+
+	while (TargetArray.Num() && SourceArray.Num() && TargetArray[0].Equals(SourceArray[0], ESearchCase::IgnoreCase))
+	{
+		TargetArray.RemoveAt(0);
+		SourceArray.RemoveAt(0);
+	}
+	FString Result;
+	for (int32 Index = 0; Index < SourceArray.Num(); Index++)
+	{
+		Result += TEXT("../");
+	}
+	for (int32 Index = 0; Index < TargetArray.Num(); Index++)
+	{
+		Result += TargetArray[Index];
+		if (Index + 1 < TargetArray.Num())
+		{
+			Result += TEXT("/");
+		}
+	}
+	
+	InPath = Result;
+	return true;
+}

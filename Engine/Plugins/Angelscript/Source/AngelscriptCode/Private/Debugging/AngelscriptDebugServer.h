@@ -159,11 +159,16 @@ struct FAngelscriptBreakpoint : FDebugMessage
 {
 	FString Filename;
 	int32 LineNumber;
+	int32 Id = -1;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptBreakpoint& BP)
 	{
 		Ar << BP.Filename;
 		Ar << BP.LineNumber;
+		if (Ar.IsSaving() || !Ar.AtEnd())
+			Ar << BP.Id;
+		else
+			BP.Id = -1;
 		return Ar;
 	}
 };
