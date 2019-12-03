@@ -1640,6 +1640,7 @@ static FName PP_NAME_NotBlueprintable("NotBlueprintable");
 static FName PP_NAME_Blueprintable("Blueprintable");
 static FName PP_NAME_Abstract("Abstract");
 static FName PP_NAME_Config("Config");
+static FName PP_NAME_Interp("Interp");
 
 void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1876,6 +1877,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_Config)
 		{
 			PropDesc->bConfig = true;
+		}
+		else if (Spec.Name == PP_NAME_Interp)
+		{
+			PropDesc->bInterp = true;
 		}
 		else if (Spec.Name == PP_NAME_DefaultComponent)
 		{

@@ -495,6 +495,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 		bReplicated = PropertyDesc->bReplicated;
 		bRepNotify = PropertyDesc->bRepNotify;
 		bConfig = PropertyDesc->bConfig;
+		bInterp = PropertyDesc->bInterp;
 		ReplicationCondition = (int32)PropertyDesc->ReplicationCondition;
 	}
 	else
@@ -2159,6 +2160,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 					PropertyDesc->bRepNotify = Property.bRepNotify;
 				}
 				PropertyDesc->bConfig = Property.bConfig;
+				PropertyDesc->bInterp = Property.bInterp;
 
 				ClassDesc->Properties.Add(PropertyDesc.ToSharedRef());
 			}
