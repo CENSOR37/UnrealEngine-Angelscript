@@ -396,6 +396,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether this is a config property read from ini files. */
 	bool bConfig = false;
 
+	/* Whether the property is exposed for Matinee or Sequencer to modify. */
+	bool bInterp = false;
+
 	/* Angelscript internal data for the property. */
 	int32 ScriptPropertyIndex = -1;
 	SIZE_T ScriptPropertyOffset = 0;
@@ -414,6 +417,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bInstancedReference == bInstancedReference
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
+			&& Other.bInterp == bInterp
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition
 			&& Other.bRepNotify == bRepNotify
