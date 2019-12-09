@@ -68,6 +68,11 @@ struct FMapOperations
 		return Map.GetData(Index, Layout);
 	}
 
+	FORCEINLINE void* GetValueFromPair(void* Pair)
+	{
+		return (void*)((SIZE_T)Pair + (SIZE_T)Layout.ValueOffset);
+	}
+
 	FORCEINLINE void* GetKey(FScriptMap& Map, int32 Index)
 	{
 		return (void*)((SIZE_T)Map.GetData(Index, Layout));
@@ -219,6 +224,110 @@ struct FMapOperations
 				return NextIndex;
 		}
 		return -1;
+	}
+
+	bool AnyEqual(FScriptMap& Map, int32 Index, int32 Num, void* PairToCompare)
+	{
+		for (; Num; --Num)
+		{
+			while (!Map.IsValidIndex(Index))
+				++Index;
+
+			if (KeyType.IsValueEqual(GetPair(Map, Index), PairToCompare)
+				&& ValueType.IsValueEqual(GetValue(Map, Index), GetValueFromPair(PairToCompare)))
+				return true;
+
+			++Index;
+		}
+
+		return false;
+	}
+
+	bool RangesContainSameAmountsOfVal(FScriptMap& MapA, int32 IndexA, FScriptMap& MapB, int32 IndexB, int32 Num, void* PairToCompare)
+	{
+		int32 CountA = 0;
+		int32 CountB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return CountA == CountB;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* PairA = GetPair(MapA, IndexA);
+			void* PairB = GetPair(MapB, IndexB);
+
+			if (PairA == PairToCompare || (KeyType.IsValueEqual(PairA, PairToCompare)
+					&& ValueType.IsValueEqual(GetValueFromPair(PairA), GetValueFromPair(PairToCompare))))
+				++CountA;
+
+			if (PairB == PairToCompare || (KeyType.IsValueEqual(PairB, PairToCompare)
+					&& ValueType.IsValueEqual(GetValueFromPair(PairB), GetValueFromPair(PairToCompare))))
+				++CountB;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+	}
+
+	bool IsPermutation(FScriptMap& MapA, FScriptMap& MapB)
+	{
+		int32 Num = MapA.Num();
+		if (Num != MapB.Num())
+			return false;
+
+		// Skip over common initial sequence
+		int32 IndexA = 0;
+		int32 IndexB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return true;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* PairA = GetPair(MapA, IndexA);
+			void* PairB = GetPair(MapB, IndexB);
+
+			if (!KeyType.IsValueEqual(PairA, PairB))
+				break;
+
+			if (!ValueType.IsValueEqual(GetValueFromPair(PairA), GetValueFromPair(PairB)))
+				break;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+
+		int32 FirstIndexA = IndexA;
+		int32 FirstIndexB = IndexB;
+		int32 FirstNum    = Num;
+		for (;;)
+		{
+			void* PairA = GetPair(MapA, IndexA);
+			if (!AnyEqual(MapA, FirstIndexA, FirstNum - Num, PairA) && !RangesContainSameAmountsOfVal(MapA, IndexA, MapB, IndexB, Num, PairA))
+				return false;
+
+			--Num;
+			if (Num == 0)
+				return true;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+		}
 	}
 };
 
@@ -644,6 +753,23 @@ struct FAngelscriptMapType : public FAngelscriptType
 		}
 
 		return true;
+	}
+
+	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() == 2 && Usage.SubTypes[0].CanCompare() && Usage.SubTypes[1].CanCompare();
+	}
+
+	bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+
+		FScriptMap& SourceMap = *(FScriptMap*)SourcePtr;
+		FScriptMap& DestMap = *(FScriptMap*)DestinationPtr;
+
+		FMapOperations Ops(KeyType, ValueType);
+		return Ops.IsPermutation(SourceMap, DestMap);
 	}
 };
 
