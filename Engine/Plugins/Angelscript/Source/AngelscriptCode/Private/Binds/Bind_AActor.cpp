@@ -272,6 +272,18 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		Actor->FinishSpawning(SpawnTransform);
 	});
 
+	FAngelscriptBinds::BindGlobalFunction(
+		"void FinishSpawningActor(AActor Actor, const FTransform& SpawnTransform)",
+		[](AActor* Actor, const FTransform& SpawnTransform)
+	{
+		if (Actor->HasActorBegunPlay())
+		{
+			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
+			return;
+		}
+		Actor->FinishSpawning(SpawnTransform);
+	});
+
 	// SpawnPersistentActor is a special case for player-tied things that should always stick around
 	FAngelscriptBinds::BindGlobalFunction(
 	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None)",
