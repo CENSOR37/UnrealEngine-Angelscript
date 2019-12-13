@@ -4,7 +4,7 @@
 #include "AssetRegistryModule.h"
 #include "EditorUtilityBlueprint.h"
 #include "Misc/PackageName.h"
-#include "Toolkits/AssetEditorManager.h"
+
 #include "BlueprintEditorModule.h"
 #include "GlobalEditorUtilityBase.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -20,6 +20,7 @@
 #include "UObject/PropertyPortFlags.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "ScopedTransaction.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "BlutilityMenuExtensions"
 
