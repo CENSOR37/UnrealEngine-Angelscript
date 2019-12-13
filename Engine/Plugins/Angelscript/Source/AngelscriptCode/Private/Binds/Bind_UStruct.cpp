@@ -202,6 +202,18 @@ struct FUStructType : FAngelscriptType
 		return Ops == nullptr || !Ops->IsPlainOldData();
 	}
 
+	bool CanHashValue(const FAngelscriptTypeUsage& Usage) const override
+	{
+		auto* Ops = GetOps(Usage);
+		return Ops != nullptr && Ops->HasGetTypeHash();
+	}
+
+	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
+	{
+		auto* Ops = GetOps(Usage);
+		return Ops->GetStructTypeHash(Address);
+	}
+
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
 	{
 		UScriptStruct* UsedStruct = GetStruct(Usage);
@@ -778,6 +790,31 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 	if (!(Struct->StructFlags & STRUCT_Native))
 		return false;
 
+	// Don't bind any base types we've already bound manually
+	if ((Struct->StructFlags & STRUCT_NoExport))
+	{
+		if (Struct == TBaseStructure<FVector>::Get())
+			return false;
+		if (Struct == TBaseStructure<FQuat>::Get())
+			return false;
+		if (Struct == TBaseStructure<FTransform>::Get())
+			return false;
+		if (Struct == TBaseStructure<FRotator>::Get())
+			return false;
+		if (Struct == TBaseStructure<FBox>::Get())
+			return false;
+		if (Struct == TBaseStructure<FLinearColor>::Get())
+			return false;
+		if (Struct == TBaseStructure<FVector2D>::Get())
+			return false;
+		if (Struct == TBaseStructure<FVector4>::Get())
+			return false;
+		if (Struct == TBaseStructure<FIntVector>::Get())
+			return false;
+		if (Struct == TBaseStructure<FRandomStream>::Get())
+			return false;
+	}
+
 	// BlueprintType always gets bound
 	if (Struct->GetBoolMetaData(NAME_STRUCT_BlueprintType))
 		return true;
@@ -950,13 +987,23 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/MeshDescription.VertexID"));
 	PassAsInt(TEXT("/Script/MeshDescription.PolygonGroupID"));
 	PassAsInt(TEXT("/Script/MeshDescription.VertexInstanceID"));
-	PassAsInt(TEXT("/Script/MeshDescription.MeshTriangle"));
+	PassAsInt(TEXT("/Script/MeshDescription.TriangleID"));
 	PassAsInt(TEXT("/Script/Paper2D.PaperTileInfo"));
 	PassAsInt(TEXT("/Script/AugmentedReality.ARVideoFormat"));
+	PassAsInt(TEXT("/Script/ToolMenus.ToolMenuOwner"));
+	PassAsInt(TEXT("/Script/CoreUObject.Color"));
+	PassAsInt(TEXT("/Script/CoreUObject.FrameNumber"));
+	PassAsInt(TEXT("/Script/CoreUObject.IntPoint"));
+	PassAsInt(TEXT("/Script/CoreUObject.Guid"));
+	PassAsInt(TEXT("/Script/CoreUObject.PrimaryAssetType"));
+	PassAsInt(TEXT("/Script/CoreUObject.DateTime"));
+	PassAsInt(TEXT("/Script/CoreUObject.Timespan"));
 
 	PassAsFloat(TEXT("/Script/Slate.Anchors"));
 	PassAsFloat(TEXT("/Script/SlateCore.Margin"));
+	PassAsFloat(TEXT("/Script/CoreUObject.Plane"));
 
 	PassAsMemory(TEXT("/Script/MovieSceneCapture.FrameMetrics"));
+	PassAsInt(TEXT("/Script/MovieScene.OptionalMovieSceneBlendType"));
 }
 #endif // AS_USE_BIND_DB

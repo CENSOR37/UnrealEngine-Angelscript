@@ -3854,6 +3854,7 @@ void FAngelscriptClassGenerator::InitDefaultActorObject(FModuleData& ModuleData,
 	FTickFunction* ParentTickFunction = &ClassDesc->Class->GetSuperClass()->GetDefaultObject<AActor>()->PrimaryActorTick;
 	
 	TickFunction->bCanEverTick = ParentTickFunction->bCanEverTick;
+	TickFunction->bStartWithTickEnabled = ParentTickFunction->bStartWithTickEnabled;
 	if (!TickFunction->bCanEverTick)
 	{
 		// If the class has a ReceiveTick or a Tick function, it can tick
@@ -3863,25 +3864,13 @@ void FAngelscriptClassGenerator::InitDefaultActorObject(FModuleData& ModuleData,
 
 		if (TickDesc.IsValid())
 		{
-			// We can't change PostConstructLinkNext on the tick property, because
-			// the tick property is the one from UActorComponent, so changing it
-			// will fuck up other classes than the one we're trying to edit.
-			// If we ever need more PostConstructLinks here, we need to make sure
-			// the tick property is always the last one in the linked list so we don't
-			// break anything.
-			UProperty* TickProperty = ClassDesc->Class->FindPropertyByName(FName("PrimaryActorTick"));
-			if (TickProperty != nullptr
-				&& ensure(TickProperty->PostConstructLinkNext == nullptr)
-				&& ensure(ClassDesc->Class->PostConstructLink == nullptr))
-			{
-				ClassDesc->Class->PostConstructLink = TickProperty;
-			}
-
 			TickFunction->bCanEverTick = true;
+			TickFunction->bStartWithTickEnabled = true;
 		}
 	}
 
 	((UASClass*)ClassDesc->Class)->bCanEverTick = TickFunction->bCanEverTick;
+	((UASClass*)ClassDesc->Class)->bStartWithTickEnabled = TickFunction->bStartWithTickEnabled;
 }
 
 void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
@@ -3893,6 +3882,7 @@ void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscr
 	FTickFunction* ParentTickFunction = &ClassDesc->Class->GetSuperClass()->GetDefaultObject<UActorComponent>()->PrimaryComponentTick;
 
 	TickFunction->bCanEverTick = ParentTickFunction->bCanEverTick;
+	TickFunction->bStartWithTickEnabled = ParentTickFunction->bStartWithTickEnabled;
 	if (!TickFunction->bCanEverTick)
 	{
 		// If the class has a ReceiveTick or a Tick function, it can tick
@@ -3902,25 +3892,13 @@ void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscr
 
 		if (TickDesc.IsValid())
 		{
-			// We can't change PostConstructLinkNext on the tick property, because
-			// the tick property is the one from UActorComponent, so changing it
-			// will fuck up other classes than the one we're trying to edit.
-			// If we ever need more PostConstructLinks here, we need to make sure
-			// the tick property is always the last one in the linked list so we don't
-			// break anything.
-			UProperty* TickProperty = ClassDesc->Class->FindPropertyByName(FName("PrimaryComponentTick"));
-			if (TickProperty != nullptr
-				&& /*ensure*/(TickProperty->PostConstructLinkNext == nullptr)
-				&& /*ensure*/(ClassDesc->Class->PostConstructLink == nullptr))
-			{
-				ClassDesc->Class->PostConstructLink = TickProperty;
-			}
-
 			TickFunction->bCanEverTick = true;
+			TickFunction->bStartWithTickEnabled = true;
 		}
 	}
 
 	((UASClass*)ClassDesc->Class)->bCanEverTick = TickFunction->bCanEverTick;
+	((UASClass*)ClassDesc->Class)->bStartWithTickEnabled = TickFunction->bStartWithTickEnabled;
 }
 
 bool FAngelscriptClassGenerator::WantsFullReload(TSharedRef<FAngelscriptModuleDesc> Module)

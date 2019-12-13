@@ -212,7 +212,7 @@ public:
 
 	/** Set the text font and signal the primitives to be rebuilt */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Components|Text3D")
-	void SetFont(UFont* const InFont);
+	void SetFont(UFont* InFont);
 
 	/** Set the 3d bevel value */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Components|Text3D")

@@ -245,7 +245,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 		return false;
 	}
 
-	uint32 GetTypeHash(const void* Src) override
+	uint32 GetStructTypeHash(const void* Src) override
 	{
 		return 0;
 	}

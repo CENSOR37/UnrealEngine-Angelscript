@@ -86,7 +86,10 @@ FAngelscriptBinds FAngelscriptBinds::ValueClass(FBindString Name, FBindFlags Fla
 	}
 
 	if (Flags.Alignment != -1)
+	{
+		check(Binds.ScriptType->alignment == 8 || Binds.ScriptType->alignment == Flags.Alignment);
 		Binds.ScriptType->alignment = Flags.Alignment;
+	}
 	return Binds;
 }
 
@@ -95,7 +98,19 @@ FAngelscriptBinds::FAngelscriptBinds(FBindString Name, int32 Flags, int32 Size)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int TypeId = Manager.Engine->RegisterObjectType(ClassName.ToCString(), Size, Flags);
-	ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+
+	if (TypeId == asALREADY_REGISTERED)
+	{
+		ScriptType = Manager.Engine->GetTypeInfoByName(ClassName.ToCString());
+		check(ScriptType != nullptr);
+		check(ScriptType->GetSize() == Size);
+	}
+	else
+	{
+		ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+	}
+
+	ensure(ScriptType != nullptr || ((Flags & asOBJ_TEMPLATE) != 0));
 }
 
 FAngelscriptBinds::FAngelscriptBinds(FBindString Name)

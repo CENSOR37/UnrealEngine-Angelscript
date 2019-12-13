@@ -3644,6 +3644,11 @@ template<> struct TBaseStructure<FBox>
 	COREUOBJECT_API static UScriptStruct* Get();
 };	
 
+template<> struct TBaseStructure<FIntVector>
+{
+	COREUOBJECT_API static UScriptStruct* Get();
+};	
+
 // END HAZE-FIX
 //////////////////////////////////////////////////////////////////////////
 

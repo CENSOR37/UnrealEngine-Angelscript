@@ -37,8 +37,6 @@ namespace UnrealBuildTool.Rules
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/source");
 
-			PublicLibraryPaths.Add(PluginPath + "/ThirdParty/lib");
-
 			if (Target.Platform == UnrealTargetPlatform.PS4)
 			{
 				PublicDefinitions.Add("AS_PS4=1");
@@ -54,8 +52,8 @@ namespace UnrealBuildTool.Rules
 			}
 			else
 			{
-				PublicAdditionalLibraries.Add("angelscript64.lib");
-				//PublicAdditionalLibraries.Add("angelscript64d.lib");
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript64.lib");
+				//PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript64d.lib");
 			}
 
 			/* Make sure we have a macro for debuggame */

@@ -921,7 +921,9 @@ void AActor::ProcessEvent(UFunction* Function, void* Parameters)
 	{
 		// Apply UObject::ProcessEvent's early outs before doing any other work
 		// If the process event delegate is bound, we need to allow the process to play out
-		if ((Function->FunctionFlags & FUNC_Native) == 0 && (Function->Script.Num() == 0))
+// AS FIX (LV): Angelscript functions
+		if ((Function->FunctionFlags & (FUNC_Native | FUNC_RuntimeGenerated)) == 0 && (Function->Script.Num() == 0))
+// END AS FIX
 		{
 			return;
 		}

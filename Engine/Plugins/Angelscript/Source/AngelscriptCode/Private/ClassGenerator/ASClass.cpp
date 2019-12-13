@@ -570,6 +570,7 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);
 	Actor->PrimaryActorTick.bCanEverTick = Class->bCanEverTick;
+	Actor->PrimaryActorTick.bStartWithTickEnabled = Class->bStartWithTickEnabled;
 
 	// Construct the C++ part of the angelscript scriptobject
 	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && ScriptType != nullptr)
@@ -597,6 +598,7 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);
 	Component->PrimaryComponentTick.bCanEverTick = Class->bCanEverTick;
+	Component->PrimaryComponentTick.bStartWithTickEnabled = Class->bStartWithTickEnabled;
 
 	// Construct the C++ part of the angelscript scriptobject
 	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && ScriptType != nullptr)

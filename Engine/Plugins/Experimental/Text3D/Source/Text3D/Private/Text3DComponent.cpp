@@ -563,7 +563,7 @@ void UText3DComponent::SetExtrude(const float Value)
 	}
 }
 
-void UText3DComponent::SetFont(UFont* const InFont)
+void UText3DComponent::SetFont(UFont* InFont)
 {
 	if (Font != InFont)
 	{

@@ -46,7 +46,12 @@ FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
-	FQuat_.Method("FQuat& opAssign(const FQuat& Other)", METHOD_TRIVIAL(FQuat, operator=));
+	FQuat_.Method("FQuat& opAssign(const FQuat& Other)", [](FQuat* Object, const FQuat& Other) -> FQuat& {
+		*Object = Other;
+		return *Object;
+	});
+	SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(FQuat_, "FQuat");
+
 	FQuat_.Method("FQuat opAdd(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator+));
 	FQuat_.Method("FQuat opSub(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator-));
 	FQuat_.Method("FQuat opAddAssign(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator+=));

@@ -31,7 +31,12 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
 	UObject_.Method("FString GetName() const", METHODPR_TRIVIAL(FString, UObject, GetName, () const));
-	UObject_.Method("FString GetFullName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetFullName, (const UObject*) const));
+
+	UObject_.Method("FString GetFullName(UObject StopOuter = nullptr) const", [](UObject* Object, UObject* StopOuter) -> FString
+	{
+		return Object->GetFullName(StopOuter);
+	});
+
 	UObject_.Method("FString GetPathName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
 
 	UObject_.Method("bool IsA(UClass Class) const", METHODPR_TRIVIAL(bool, UObject, IsA, (const UClass*) const));

@@ -62,6 +62,7 @@ void FAngelscriptType::Register(TSharedRef<FAngelscriptType> Type)
 	{
 		UE_LOG(Angelscript, Error, TEXT("Angelscript type %s already exists!"), *AngelscriptName);
 		ensure(false);
+		return;
 	}
 
 	UClass* Class = Type->GetClass(FAngelscriptTypeUsage::DefaultUsage);
