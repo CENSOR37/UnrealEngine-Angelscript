@@ -416,7 +416,7 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 
 		bool bCreatingCDO = false;
 
-		const bool bRequiresInit = Object->GetClass()->HasAnyClassFlags(CLASS_Config);
+		const bool bRequiresInit = Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>();
 
 		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
 		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);

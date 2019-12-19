@@ -996,6 +996,7 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/CoreUObject.IntPoint"));
 	PassAsInt(TEXT("/Script/CoreUObject.Guid"));
 	PassAsInt(TEXT("/Script/CoreUObject.PrimaryAssetType"));
+	PassAsInt(TEXT("/Script/CoreUObject.PrimaryAssetId"));
 	PassAsInt(TEXT("/Script/CoreUObject.DateTime"));
 	PassAsInt(TEXT("/Script/CoreUObject.Timespan"));
 

@@ -15,17 +15,17 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 
 	USceneComponent_.Method("FVector GetRelativeLocation()", [](USceneComponent* Component)
 	{
-		return Component->RelativeLocation;
+		return Component->GetRelativeLocation();
 	});
 
 	USceneComponent_.Method("FRotator GetRelativeRotation()", [](USceneComponent* Component)
 	{
-		return Component->RelativeRotation;
+		return Component->GetRelativeRotation();
 	});
 
 	USceneComponent_.Method("FVector GetRelativeScale3D()", [](USceneComponent* Component)
 	{
-		return Component->RelativeScale3D;
+		return Component->GetRelativeScale3D();
 	});
 
 	USceneComponent_.Method("void SetRelativeLocation(const FVector& NewLocation)",

@@ -149,7 +149,19 @@ struct FEnumType : FAngelscriptType
 		if (!OutValue.Contains(TEXT("::")))
 		{
 			FString EnumName = Enum != nullptr ? Enum->GetName() : ANSI_TO_TCHAR(Usage.ScriptClass->GetName());
-			OutValue = FString::Printf(TEXT("%s::%s"), *EnumName, *OutValue);
+			if (OutValue.Len() == 0)
+			{
+				if (Enum == nullptr)
+					return false;
+
+				// Unreal can send us an empty value if this is the 0 value for the enum
+				OutValue = Enum->GetNameStringByValue(0);
+				OutValue = FString::Printf(TEXT("%s::%s"), *EnumName, *OutValue);
+			}
+			else
+			{
+				OutValue = FString::Printf(TEXT("%s::%s"), *EnumName, *OutValue);
+			}
 		}
 		return true;
 	}

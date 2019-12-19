@@ -550,6 +550,7 @@ void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
 
 
 	TSharedRef<FAngelscriptEnumDesc> EnumDesc = MakeShared<FAngelscriptEnumDesc>();
+	EnumDesc->LineNumber = Chunk.FileLineNumber;
 	EnumDesc->EnumName = MatchEnum.GetCaptureGroup(2);
 	EnumDesc->Documentation = FormatCommentForToolTip(Chunk.Comment);
 
@@ -630,7 +631,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 	}
 
 	// Add some auto-generated static functions for the class type
-	if (Chunk.Type == EChunkType::Class)
+	if (Chunk.Type == EChunkType::Class && ClassDesc->CodeSuperClass != nullptr)
 	{
 		FString GeneratedStatics;
 		GeneratedStatics += FString::Printf(TEXT("namespace %s {"), *ClassDesc->ClassName);
@@ -1544,13 +1545,18 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 	FString Arguments = ExtractArgumentList(Chunk, Macro, ArgumentNames, ArgumentTypes);
 	FString ReturnType = ExtractReturnType(Chunk, Macro);
 
+	// Remove any visibility specifiers we may have in front of the return type
+	FString ReturnTypeWithVisibility = ReturnType;
+	ReturnType.RemoveFromStart(TEXT("private "));
+	ReturnType.RemoveFromStart(TEXT("protected "));
+
 	bool bHaveReturn = ReturnType != TEXT("void");
 	bool bIsStatic = FunctionDesc->bIsStatic;
 
 	// Generate the actual function code for the wrapper
 	FString Code;
 	Code += FString::Printf(TEXT("%s %s(%s) %s {"),
-		*ReturnType, *FunctionDesc->FunctionName, *Arguments,
+		*ReturnTypeWithVisibility, *FunctionDesc->FunctionName, *Arguments,
 		bIsStatic ? TEXT("") : TEXT("final")
 		);
 

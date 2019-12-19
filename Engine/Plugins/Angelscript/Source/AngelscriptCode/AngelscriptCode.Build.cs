@@ -40,11 +40,11 @@ namespace UnrealBuildTool.Rules
 			if (Target.Platform == UnrealTargetPlatform.PS4)
 			{
 				PublicDefinitions.Add("AS_PS4=1");
-				PublicAdditionalLibraries.Add("angelscript-ps4");
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript-ps4.a");
 			}
 			else if (Target.Platform == UnrealTargetPlatform.XboxOne)
 			{
-				PublicAdditionalLibraries.Add("angelscript-xb1.lib");
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript-xb1.lib");
 			}
 			else if (Target.Platform == UnrealTargetPlatform.Linux)
 			{
