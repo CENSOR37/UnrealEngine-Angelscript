@@ -195,6 +195,10 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueClamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNC_TRIVIAL(FMath::GetMappedRangeValueClamped));
 	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueUnclamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNC_TRIVIAL(FMath::GetMappedRangeValueUnclamped));
 
+	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise1D(float X)", FUNC_TRIVIAL(FMath::PerlinNoise1D));
+	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise2D(const FVector2D& Location)", FUNC_TRIVIAL(FMath::PerlinNoise2D));
+	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise3D(const FVector& Location)", FUNC_TRIVIAL(FMath::PerlinNoise3D));
+
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float EaseIn(const float& A, const float& B, float Alpha, float Exp)", [](const float& A, const float& B, float Alpha, float Exp)
 	{
