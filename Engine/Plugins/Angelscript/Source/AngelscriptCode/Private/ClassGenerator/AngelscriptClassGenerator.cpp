@@ -277,7 +277,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			if (!PropertyType.IsValid())
 			{
 				// Emit an error, this type is not valid for usage as UProperty
-				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ClassData.NewClass->LineNumber, FString::Printf(
+				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
 					TEXT("Property %s in class %s to reload has an invalid type to be a UPROPERTY()."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
 				ModuleData.ReloadReq = EReloadRequirement::Error;
 				break;
@@ -286,25 +286,37 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			PropertyDesc->PropertyType = PropertyType;
 			PropertyDesc->ScriptPropertyIndex = ScriptIndex;
 			PropertyDesc->ScriptPropertyOffset = (SIZE_T)PropertyOffset;
+
+			if (PropertyDesc->Meta.Contains(NAME_Actor_DefaultComponent))
+			{
+#if WITH_EDITOR
+				// If the property is a default component and a subobject of that type exists in the code parent, error
+				UClass* CodeSuperClass = ClassData.NewClass->CodeSuperClass;
+				UObject* CodeCDO = CodeSuperClass->GetDefaultObject();
+				if (CodeCDO->GetDefaultSubobjectByName(*PropertyDesc->PropertyName) != nullptr)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
+						TEXT("Component with name %s in class %s already exists in parent class."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+
+				// Default component properties can only be subclasses of UActorComponent
+				UClass* PropertyCodeSuper = ResolveCodeSuperForProperty(PropertyType);
+				if (PropertyCodeSuper == nullptr || !PropertyCodeSuper->IsChildOf(UActorComponent::StaticClass()))
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
+						TEXT("DefaultComponent with name %s and type %s in class %s does not derive from UActorComponent."),
+						*PropertyDesc->PropertyName, *PropertyType.GetAngelscriptDeclaration(), *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+#endif
+			}
 		}
 		else
 		{
-			FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ClassData.NewClass->LineNumber, FString::Printf(
+			FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
 				TEXT("Could not find property %s in class %s to be a UPROPERTY()."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
 			ClassData.ReloadReq = EReloadRequirement::Error;
-		}
-
-		// If the property is a default component and a subobject of that type exists in the code parent, error
-		if (PropertyDesc->Meta.Contains(NAME_Actor_DefaultComponent))
-		{
-			UClass* CodeSuperClass = ClassData.NewClass->CodeSuperClass;
-			UObject* CodeCDO = CodeSuperClass->GetDefaultObject();
-			if (CodeCDO->GetDefaultSubobjectByName(*PropertyDesc->PropertyName) != nullptr)
-			{
-				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ClassData.NewClass->LineNumber, FString::Printf(
-					TEXT("Component with name %s in class %s already exists in parent class."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
-				ClassData.ReloadReq = EReloadRequirement::Error;
-			}
 		}
 	}
 
@@ -719,21 +731,30 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					if (PropertyDesc->PropertyType != OldPropertyDesc->PropertyType)
 					{
 						if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+						{
 							ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+							ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+						}
 					}
 
 					// If the definition has changed, we must do a full reload
 					if (!PropertyDesc->IsDefinitionEquivalent(*OldPropertyDesc))
 					{
 						if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+						{
 							ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+							ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+						}
 					}
 
 					// If the metadata changed suggest a full reload
 					if (!PropertyDesc->Meta.OrderIndependentCompareEqual(OldPropertyDesc->Meta))
 					{
 						if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+						{
 							ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+							ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+						}
 					}
 				}
 			}
@@ -742,7 +763,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			if (!bFound)
 			{
 				if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+				{
 					ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+					ClassData.ReloadReqLines.AddUnique(OldPropertyDesc->LineNumber);
+				}
 			}
 		}
 
@@ -770,12 +794,18 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					// If the property was required to be added, we need to do a full
 					// reload and can't just suggest one.
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+						ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+					}
 				}
 				else
 				{
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+						ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+					}
 				}
 			}
 			else
@@ -787,7 +817,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					if (PreviousProperty->ScriptPropertyOffset != PropertyDesc->ScriptPropertyOffset)
 					{
 						if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+						{
 							ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+							ClassData.ReloadReqLines.AddUnique(PropertyDesc->LineNumber);
+						}
 					}
 				}
 			}
@@ -801,7 +834,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			{
 				// Method was removed, need full reload
 				if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+				{
 					ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+					ClassData.ReloadReqLines.AddUnique(OldFunctionDesc->LineNumber);
+				}
 			}
 			else
 			{
@@ -809,7 +845,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				{
 					// Method changed signature, need full reload
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+						ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+					}
 				}
 				else
 				{
@@ -825,7 +864,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						{
 							// We should suggest a full reload to propagate this change
 							if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+							{
 								ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+								ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+							}
 						}
 					}
 				}
@@ -834,14 +876,20 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				if (!OldFunctionDesc->IsDefinitionEquivalent(*NewFunctionDesc))
 				{
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+						ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+					}
 				}
 
 				// If the metadata changed suggest a full reload
 				if (!NewFunctionDesc->Meta.OrderIndependentCompareEqual(OldFunctionDesc->Meta))
 				{
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+						ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+					}
 				}
 			}
 		}
@@ -854,14 +902,20 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			{
 				// We added a new function, we should suggest a full reload but not require it
 				if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+				{
 					ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+					ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+				}
 
 				// Unless this is a BlueprintEvent, which requires a full reload to be added
 				// since the event thunk calls back into the blueprint vm to handle the virtualness
 				if (NewFunctionDesc->bBlueprintEvent)
 				{
 					if (ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+					{
 						ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+						ClassData.ReloadReqLines.AddUnique(NewFunctionDesc->LineNumber);
+					}
 				}
 			}
 		}
@@ -1072,14 +1126,20 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 		{
 			// Signature changed, need full reload
 			if (DelegateData.ReloadReq < EReloadRequirement::FullReloadRequired)
+			{
 				DelegateData.ReloadReq = EReloadRequirement::FullReloadRequired;
+				DelegateData.ReloadReqLines.AddUnique(DelegateDesc->LineNumber);
+			}
 		}
 	}
 	else
 	{
 		// New delegate, suggest a full reload
 		if (DelegateData.ReloadReq < EReloadRequirement::FullReloadRequired)
+		{
 			DelegateData.ReloadReq = EReloadRequirement::FullReloadRequired;
+			DelegateData.ReloadReqLines.AddUnique(DelegateDesc->LineNumber);
+		}
 	}
 }
 
@@ -1107,6 +1167,10 @@ void FAngelscriptClassGenerator::InitEnums(FModuleData& ModuleData)
 			EnumDesc = MakeShared<FAngelscriptEnumDesc>();
 			EnumDesc->EnumName = MoveTemp(EnumName);
 			ModuleData.NewModule->Enums.Add(EnumDesc.ToSharedRef());
+
+#if WITH_EDITOR
+			EnumDesc->LineNumber = ((asCTypeInfo*)EnumType)->declaredAt & 0xFFFFF;
+#endif
 		}
 
 		EnumDesc->ScriptType = EnumType;
@@ -1201,7 +1265,10 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 				|| EnumData.NewEnum->EnumValues != EnumData.NewEnum->EnumValues)
 			{
 				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+				{
 					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+					ModuleData.ReloadReqLines.AddUnique(EnumDesc->LineNumber);
+				}
 				EnumData.bNeedReload = true;
 			}
 
@@ -1210,7 +1277,10 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 				|| EnumData.NewEnum->EnumDocumentation != EnumData.OldEnum->EnumDocumentation)
 			{
 				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+				{
 					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+					ModuleData.ReloadReqLines.AddUnique(EnumDesc->LineNumber);
+				}
 				EnumData.bNeedReload = true;
 			}
 #endif
@@ -1220,7 +1290,10 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 		if (!EnumData.OldEnum.IsValid() || EnumData.OldEnum->Enum == nullptr)
 		{
 			if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+			{
 				ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+				ModuleData.ReloadReqLines.AddUnique(EnumDesc->LineNumber);
+			}
 			EnumData.bNeedReload = true;
 		}
 	}
@@ -1302,7 +1375,17 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 
 		// The delegate that requires the highest reload type should determine it
 		if (DelegateData.ReloadReq > ModuleData.ReloadReq)
+		{
 			ModuleData.ReloadReq = DelegateData.ReloadReq;
+#if WITH_EDITOR
+			ModuleData.ReloadReqLines.AddUnique(DelegateData.NewDelegate->LineNumber);
+#endif
+		}
+
+#if WITH_EDITOR
+		for (int32 ReloadLine : DelegateData.ReloadReqLines)
+			ModuleData.ReloadReqLines.AddUnique(ReloadLine);
+#endif
 	}
 
 	// Analyze each class in the module
@@ -1312,7 +1395,17 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 
 		// The class that requires the highest reload type should determine it
 		if (ClassData.ReloadReq > ModuleData.ReloadReq)
+		{
 			ModuleData.ReloadReq = ClassData.ReloadReq;
+#if WITH_EDITOR
+			ModuleData.ReloadReqLines.AddUnique(ClassData.NewClass->LineNumber);
+#endif
+		}
+
+#if WITH_EDITOR
+		for (int32 ReloadLine : ClassData.ReloadReqLines)
+			ModuleData.ReloadReqLines.AddUnique(ReloadLine);
+#endif
 	}
 
 	// Make sure enums from the file are analyzed
@@ -2208,6 +2301,30 @@ bool FAngelscriptClassGenerator::GetDataFor(class asITypeInfo* ScriptType, FModu
 	}
 
 	return false;
+}
+
+UClass* FAngelscriptClassGenerator::ResolveCodeSuperForProperty(const FAngelscriptTypeUsage& Usage)
+{
+	UClass* ClassOfProperty = Usage.GetClass();
+	if (ClassOfProperty != nullptr)
+	{
+		while (ClassOfProperty != nullptr && ClassOfProperty->bIsScriptClass)
+			ClassOfProperty = ClassOfProperty->GetSuperClass();
+		return ClassOfProperty;
+	}
+
+	if (Usage.ScriptClass != nullptr)
+	{
+		FModuleData* ModuleData = nullptr;
+		FClassData* ClassData = nullptr;
+		FDelegateData* DelegateData = nullptr;
+		GetDataFor(Usage.ScriptClass, ModuleData, ClassData, DelegateData);
+
+		if (ClassData != nullptr)
+			return ClassData->NewClass->CodeSuperClass;
+	}
+
+	return nullptr;
 }
 
 void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FClassData& ClassData)
@@ -3899,6 +4016,15 @@ void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscr
 
 	((UASClass*)ClassDesc->Class)->bCanEverTick = TickFunction->bCanEverTick;
 	((UASClass*)ClassDesc->Class)->bStartWithTickEnabled = TickFunction->bStartWithTickEnabled;
+}
+
+void FAngelscriptClassGenerator::GetFullReloadLines(TSharedRef<FAngelscriptModuleDesc> Module, TArray<int32>& OutLines)
+{
+	for (auto& ModuleData : Modules)
+	{
+		if (ModuleData.NewModule == Module)
+			OutLines.Append(ModuleData.ReloadReqLines);
+	}
 }
 
 bool FAngelscriptClassGenerator::WantsFullReload(TSharedRef<FAngelscriptModuleDesc> Module)

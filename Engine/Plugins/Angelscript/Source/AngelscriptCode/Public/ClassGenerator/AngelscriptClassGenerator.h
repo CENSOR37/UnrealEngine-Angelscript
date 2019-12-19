@@ -36,6 +36,7 @@ struct FAngelscriptClassGenerator
 	void PerformFullReload();
 	void PerformSoftReload();
 
+	void GetFullReloadLines(TSharedRef<FAngelscriptModuleDesc> Module, TArray<int32>& OutLines);
 	bool WantsFullReload(TSharedRef<FAngelscriptModuleDesc> Module);
 	bool NeedsFullReload(TSharedRef<FAngelscriptModuleDesc> Module);
 
@@ -51,6 +52,7 @@ private:
 		UASClass* ReplacedClass = nullptr;
 		UStruct* ReplacedStruct = nullptr;
 		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
+		TArray<int32> ReloadReqLines;
 	};
 
 	struct FEnumData
@@ -69,6 +71,7 @@ private:
 		bool bAnalyzed = false;
 		bool bPropagated = false;
 		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
+		TArray<int32> ReloadReqLines;
 	};
 
 	struct FModuleData
@@ -80,6 +83,7 @@ private:
 		TArray<FClassData> Classes;
 		TArray<FDelegateData> Delegates;
 		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
+		TArray<int32> ReloadReqLines;
 
 		TArray<TSharedPtr<FAngelscriptClassDesc>> RemovedClasses;
 	};
@@ -140,6 +144,8 @@ private:
 
 	bool GetDataFor(int TypeId, FModuleData*& OutModule, FClassData*& OutClass, FDelegateData*& OutDelegate);
 	bool GetDataFor(class asITypeInfo* Type, FModuleData*& OutModule, FClassData*& OutClass, FDelegateData*& OutDelegate);
+
+	UClass* ResolveCodeSuperForProperty(const FAngelscriptTypeUsage& Usage);
 
 	void EnsureClassObjectsFullyConstructed(FModuleData& Module, FClassData& Class);
 

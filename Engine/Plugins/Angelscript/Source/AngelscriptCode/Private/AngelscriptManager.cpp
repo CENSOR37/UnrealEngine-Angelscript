@@ -1171,7 +1171,12 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				for (auto Module : Modules)
 				{
 					if (ClassGenerator.WantsFullReload(Module))
-						ScriptCompileError(Module, 1, Msg, false);
+					{
+						TArray<int32> Lines;
+						ClassGenerator.GetFullReloadLines(Module, Lines);
+						for (int32 ReloadLine : Lines)
+							ScriptCompileError(Module, ReloadLine, Msg, false);
+					}
 				}
 #endif
 				bWasFullyHandled = false;
@@ -1195,7 +1200,12 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				for (auto Module : Modules)
 				{
 					if (ClassGenerator.NeedsFullReload(Module))
-						ScriptCompileError(Module, 1, Msg, true);
+					{
+						TArray<int32> Lines;
+						ClassGenerator.GetFullReloadLines(Module, Lines);
+						for (int32 ReloadLine : Lines)
+							ScriptCompileError(Module, ReloadLine, Msg, true);
+					}
 				}
 				bShouldSwapInModules = false;
 				bFullReloadRequired = true;
