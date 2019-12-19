@@ -344,6 +344,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	// Get the actual UClass* that corresponds to this. Will be nullptr if invalid or not an object handle.
 	UClass* GetClass() const;
 
+	// get the UStruct that this angelscript type implements as a direct member.
+	// Not all FAngelscriptTypes will be associated with a UStruct.
+	FORCEINLINE UStruct* GetUnrealStruct() const { return Type.IsValid() ? Type->GetUnrealStruct(*this) : nullptr; }
+
 	// Whether this supports created a UProperty for the type
 	FORCEINLINE bool CanCreateProperty() const { return Type.IsValid() && Type->CanCreateProperty(*this); }
 
