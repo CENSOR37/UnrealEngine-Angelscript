@@ -4278,16 +4278,27 @@ void FKismetCompilerContext::CompileFunctions(EInternalCompilerFlags InternalFla
 
 			PropagateValuesToCDO(NewCDO, OldCDO);
 
+// AS FIX(LV): Custom property list must be updated before PostCDOCompiled, since that can create instances of the object
+			// Note: The old->new CDO copy is deferred when regenerating, so we skip this step in that case.
+			if (!Blueprint->HasAnyFlags(RF_BeingRegenerated))
+			{
+				// Update the custom property list used in post construction logic to include native class properties for which the Blueprint CDO differs from the native CDO.
+				TargetClass->UpdateCustomPropertyListForPostConstruction();
+			}
+
 			// Perform any fixup or caching based on the new CDO.
 			PostCDOCompiled();
 		}
-
-		// Note: The old->new CDO copy is deferred when regenerating, so we skip this step in that case.
-		if (!Blueprint->HasAnyFlags(RF_BeingRegenerated))
+		else
 		{
-			// Update the custom property list used in post construction logic to include native class properties for which the Blueprint CDO differs from the native CDO.
-			TargetClass->UpdateCustomPropertyListForPostConstruction();
+			// Note: The old->new CDO copy is deferred when regenerating, so we skip this step in that case.
+			if (!Blueprint->HasAnyFlags(RF_BeingRegenerated))
+			{
+				// Update the custom property list used in post construction logic to include native class properties for which the Blueprint CDO differs from the native CDO.
+				TargetClass->UpdateCustomPropertyListForPostConstruction();
+			}
 		}
+// END AS FIX
 	}
 
 	// Fill out the function bodies, either with function bodies, or simple stubs if this is skeleton generation
