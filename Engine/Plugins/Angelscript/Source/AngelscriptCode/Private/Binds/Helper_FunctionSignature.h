@@ -126,6 +126,7 @@ struct FAngelscriptFunctionSignature
 			bool bChangedName = false;
 			bChangedName |= ScriptName.RemoveFromStart(TEXT("K2_"));
 			bChangedName |= ScriptName.RemoveFromStart(TEXT("BP_"));
+			bChangedName |= ScriptName.RemoveFromStart(TEXT("AS_"));
 
 			if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent))
 			{
