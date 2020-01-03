@@ -399,6 +399,8 @@ void UASClass::EnsureObjectFullyConstructed(UObject* Object)
 #endif
 }
 
+static FName META_NAME_SkipConstructorOptimization("SkipConstructorOptimization");
+
 static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class, const FObjectInitializer& Initializer)
 {
 #if WITH_EDITOR
@@ -416,7 +418,8 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 
 		bool bCreatingCDO = false;
 
-		const bool bRequiresInit = Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>();
+		const bool bForceInit = Class->ClassDesc->Meta.Contains(META_NAME_SkipConstructorOptimization);
+		const bool bRequiresInit = (bForceInit || Object->GetClass()->HasAnyClassFlags(CLASS_Config)) && !Object->IsA<AActor>();
 
 		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
 		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);
