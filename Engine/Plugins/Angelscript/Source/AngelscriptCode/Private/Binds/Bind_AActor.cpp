@@ -266,10 +266,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
 			return;
 		}
-		// Calling FinishSpawning on an Actor that has non-identity scale would result in multiplying the Actor's scale by itself, which is undesirable
-		FTransform SpawnTransform = Actor->GetActorTransform();
-		SpawnTransform.SetScale3D(FVector::OneVector);
-		Actor->FinishSpawning(SpawnTransform);
+		Actor->FinishSpawning(Actor->GetActorTransform());
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
