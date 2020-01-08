@@ -17,6 +17,9 @@
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
+int32 AngelScriptOptimizeEditorCDOConstruction = 1;
+static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
+
 UObject* UASClass::OverrideConstructingObject = nullptr;
 
 UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
@@ -404,6 +407,7 @@ static FName META_NAME_SkipConstructorOptimization("SkipConstructorOptimization"
 static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class, const FObjectInitializer& Initializer)
 {
 #if WITH_EDITOR
+	if(AngelScriptOptimizeEditorCDOConstruction == 1)
 	{
 		/* 
 			The stuff below is a pretty weird hack for improving editor startup performance.
@@ -419,7 +423,7 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 		bool bCreatingCDO = false;
 
 		const bool bForceInit = Object->GetClass()->HasMetaData(META_NAME_SkipConstructorOptimization);
-		const bool bRequiresInit = (bForceInit || Object->GetClass()->HasAnyClassFlags(CLASS_Config)) && !Object->IsA<AActor>();
+		const bool bRequiresInit = bForceInit || (Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>());
 
 		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
 		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);
