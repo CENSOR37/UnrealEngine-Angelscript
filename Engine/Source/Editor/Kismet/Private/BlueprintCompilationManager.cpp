@@ -1765,8 +1765,17 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 	}
 	Options.ObjectsThatShouldUseOldStuff = &OldObjects;
 	Options.InstancesThatShouldUseOldClass = &OldObjects;
+
 // AS FIX(LV): Allow replacing class references during ReparentHierarchies
-	Options.bReplaceClassReferences = true;
+	bool bAllClassesAreScript = true;
+	for (const TPair<UClass*, UClass*>& OldToNewClass : OldToNewClasses)
+	{
+		if (!OldToNewClass.Key->bIsScriptClass)
+			bAllClassesAreScript = false;
+	}
+
+	if (bAllClassesAreScript)
+		Options.bReplaceClassReferences = true;
 // END AS FIX
 
 	FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass( OldClassToNewClassDerivedTypes, Options );
