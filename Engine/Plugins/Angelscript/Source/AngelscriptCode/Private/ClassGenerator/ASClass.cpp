@@ -17,7 +17,8 @@
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
-static TAutoConsoleVariable<int32> CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), 1, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."));
+int32 AngelScriptOptimizeEditorCDOConstruction = 1;
+static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
 
 UObject* UASClass::OverrideConstructingObject = nullptr;
 
@@ -406,7 +407,7 @@ static FName META_NAME_SkipConstructorOptimization("SkipConstructorOptimization"
 static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class, const FObjectInitializer& Initializer)
 {
 #if WITH_EDITOR
-	if(CVarAngelScriptOptimizeEditorCDOConstruction.GetValueOnGameThread() == 1)
+	if(AngelScriptOptimizeEditorCDOConstruction == 1)
 	{
 		/* 
 			The stuff below is a pretty weird hack for improving editor startup performance.
