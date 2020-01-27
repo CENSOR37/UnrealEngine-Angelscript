@@ -2210,7 +2210,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		if (Char == '#')
 		{
 			if ((RawSize - ChunkEnd) >= 4
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
+				&& !bInComment)
 			{
 				FString PreProc = ReadIdentifier(File, ChunkEnd+4);
 				bool bValue = ParsePreProc(File, LineNumber, PreProc);
@@ -2220,7 +2221,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 			}
 			else if ((RawSize - ChunkEnd) >= 5
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#else"), 5) == 0)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#else"), 5) == 0
+				&& !bInComment)
 			{
 				KillRawLine(File, ChunkEnd);
 
@@ -2235,7 +2237,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				}
 			}
 			else if ((RawSize - ChunkEnd) >= 6
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#endif"), 6) == 0)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#endif"), 6) == 0
+				&& !bInComment)
 			{
 				KillRawLine(File, ChunkEnd);
 
