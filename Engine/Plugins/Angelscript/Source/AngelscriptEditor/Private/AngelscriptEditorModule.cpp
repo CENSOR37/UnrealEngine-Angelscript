@@ -3,6 +3,7 @@
 
 #include "AngelscriptManager.h"
 
+#include "HAL/FileManager.h"
 #include "Modules/ModuleManager.h"
 #include "IDirectoryWatcher.h"
 #include "DirectoryWatcherModule.h"
@@ -47,9 +48,14 @@ void FAngelscriptEditorModule::StartupModule()
 
 	if (ensure(DirectoryWatcher != nullptr))
 	{
+		FString RootPath = FAngelscriptManager::MakeScriptRootDirectoryPath();
+		auto& FileManager = IFileManager::Get();
+		if (!FileManager.DirectoryExists(*RootPath))
+			FileManager.MakeDirectory(*RootPath, true);
+
 		FDelegateHandle WatchHandle;
 		DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
-			FAngelscriptManager::MakeScriptRootDirectoryPath(),
+			*RootPath,
 			IDirectoryWatcher::FDirectoryChanged::CreateStatic(&OnScriptFileChanges),
 			WatchHandle);
 	}
