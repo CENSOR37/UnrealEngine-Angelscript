@@ -139,8 +139,17 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float Fractional(float Value)", FUNC_TRIVIAL(FMath::Fractional));
 	FAngelscriptBinds::BindGlobalFunction("float Frac(float Value)", FUNC_TRIVIAL(FMath::Frac));
 
-	FAngelscriptBinds::BindGlobalFunction("float Modf(float InValue, float& OutIntPart)", FUNCPR_TRIVIAL(float, FMath::Modf, (const float, float*)));
-	FAngelscriptBinds::BindGlobalFunction("double Modf(double InValue, double& OutIntPart)", FUNCPR_TRIVIAL(double, FMath::Modf, (const double, double*)));
+	FAngelscriptBinds::BindGlobalFunction("float Modf(float InValue, float& OutIntPart)",
+	[](float InValue, float& OutIntPart) -> float
+	{
+		return FMath::Modf(InValue, &OutIntPart);
+	});
+
+	FAngelscriptBinds::BindGlobalFunction("double Modf(double InValue, double& OutIntPart)",
+	[](double InValue, double& OutIntPart) -> double
+	{
+		return FMath::Modf(InValue, &OutIntPart);
+	});
 
 	FAngelscriptBinds::BindGlobalFunction("float Exp(float Value)", FUNC_TRIVIAL(FMath::Exp));
 	FAngelscriptBinds::BindGlobalFunction("float Exp2(float Value)", FUNC_TRIVIAL(FMath::Exp2));
