@@ -1,18 +1,32 @@
 #pragma once
 #include "CoreMinimal.h"
 
-#include "AngelscriptInclude.h"
+#include "AngelscriptType.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "AngelscriptInclude.h"
 #include "as_string.h"
+#include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
 #include "StaticJIT/StaticJITConfig.h"
 
 struct FJITDatabase
 {
-	TMap<FGuid, TArray<asJITFunction>> Functions;
-	TMap<asIScriptFunction*, asIScriptFunction*> TemplateStubMap;
+	struct FJITFunctions
+	{
+		asJITFunction VMEntry;
+		asJITFunction_ParmsEntry ParmsEntry;
+		asJITFunction_Raw RawFunction;
+	};
+
+	TMap<FGuid, FJITFunctions> Functions;
+	TArray<void**> FunctionLookups;
+	TArray<void**> GlobalVarLookups;
+	TArray<void**> TypeInfoLookups;
+	TArray<void**> PropertyOffsetLookups;
+
+	static void Clear();
 	static FJITDatabase& Get();
 };
 
@@ -21,14 +35,19 @@ struct FJITFile
 {
 	FString Filename;
 	FString JITPrefix;
+	FString ModuleName;
 	TArray<FString> Content;
 	TSet<FString> Headers;
+	TMap<void*, FString> ExternalDeclarations;
+	TSet<asCScriptFunction*> ExternFunctions;
 };
 
 struct FStaticJITContext
 {
 	FGuid FunctionGuid;
-	asIScriptFunction* ScriptFunction = nullptr;
+	FString FunctionName;
+	FString FunctionDecl;
+	asCScriptFunction* ScriptFunction = nullptr;
 	asDWORD* BC_FunctionStart = nullptr;
 	asDWORD* BC_EntryStart = nullptr;
 	asDWORD* BC_End = nullptr;
@@ -39,14 +58,32 @@ struct FStaticJITContext
 	bool bHasEnteredJIT = false;
 	asITypeInfo* LastPushedTypeInfo = nullptr;
 
+	struct FVariableAsLocal
+	{
+		FAngelscriptTypeUsage Type;
+		FString LiteralType;
+		FString LocalName;
+		bool bIsPointer = false;
+		bool bIsReference = false;
+		bool bIsValue = false;
+		bool bIsConstant = false;
+	};
+
+	TMap<int32, FVariableAsLocal> LocalVariables;
+	TSet<FString> LocalNamesUsed;
+
+	FString LiteralObjectType;
+	bool bHasThisPointer = false;
+
+	FString LiteralReturnType;
+	bool bReturnIsPointer = false;
+	bool bReturnIsReference = false;
+	bool bReturnIsValue = false;
+	bool bReturnOnStack = false;
+
 	enum class EEntryType : uint8
 	{
 		Line,
-		InitRegs,
-		InitState,
-		SyncRegs,
-		Jump,
-		ResyncRegs,
 	};
 
 	struct FEntryContent
@@ -54,6 +91,7 @@ struct FStaticJITContext
 		FString Line;
 		asDWORD* BC;
 		int32 Id;
+		int32 StackPosition;
 		EEntryType Type;
 	};
 
@@ -61,18 +99,24 @@ struct FStaticJITContext
 	TArray<FEntryContent> FunctionContent;
 	FString FunctionFoot;
 
-	struct FLabel
+	struct FInstruction
 	{
-		int32 LabelId;
-		int32 AbsBCLocation;
-		FString LabelName;
-		bool bValid = false;
+		asDWORD* BC;
+		struct FAngelscriptBytecode* Bytecode;
+		FString Label;
+		bool bMarked = false;
+		int32 StackOffsetBeforeInstr = 0;
+		bool bJumpPartOfSwitch = false;
+		bool bIsConditionalJump = false;
+		TArray<int32> JumpTargets;
+		TArray<int32> ReceivedJumps;
 	};
+	TArray<FInstruction> Instructions;
+	int32 CurrentInstructionIndex = -1;
+	bool IsPartOfSwitch();
 	
-	TArray<FLabel> FunctionLabels;
-	TMap<int32, int32> FunctionLabelAbsBCToLabelId;
-	FLabel& AddLabel(int32 RelativeBCOffset);
-	FLabel& GetLabel(int32 RelativeBCOffset);
+	void AddLabel(int32 RelativeBCOffset, bool bConditional = true);
+	FInstruction& GetLabelInstruction(int32 RelativeBCOffset);
 
 	void NewInstruction();
 
@@ -85,81 +129,81 @@ struct FStaticJITContext
 	asEBCInstr GetInstr();
 	int32 GetInstrSize();
 
-	void ReturnToAngelscriptVM();
-
 	void GenerateNewFunction(asIScriptFunction* ScriptFunction, int32 JITEntryCount);
 	void WriteOutFunction();
-
-	void SyncRegs(int32 BCOffset = 0);
-	void SyncForSuspend();
-	void SyncForReturn();
-	void SyncForSystemCall();
-	void SyncAfterSystemCall();
-	void SyncForException();
-	void SyncForEngineCall();
-	void SyncForScriptCall(int32 BCOffset);
-	void SyncAfterScriptCall();
 
 	bool bInLocalState = false;
 	int32 LocalVariableCount = 0;
 	FString AllocateLocalVariable(const ANSICHAR* Type);
 
-	void CloseLocalState();
-
 	void AddHeader(const FString& Header);
 
+	void DebugLineNumber();
+
 	// * Retrieve values from bytecode instructions
-	FString BCValue_Ptr();
-	FString BCValue_DWord(int32 Offset = 0);
 	FString BCConstant_QWord();
 	FString BCConstant_DWord(int32 Offset = 0);
 
+	FString ReferenceFunction(asCScriptFunction* Function);
+	FString ReferenceTypeInfo(asITypeInfo* TypeInfo);
+	FString ReferenceTypeId(asDWORD TypeId);
+	FString ReferenceGlobalVariable(void* GlobalPtr);
+	FString ReferencePropertyOffset(short Offset, int TypeId);
+
 	// * Local variable management
 	FString VArg(int32 ArgumentIndex);
+	int32 VArg_Offset(int32 ArgumentIndex);
+	bool VArg_IsConstant(int32 ArgumentIndex);
+
 	FString VAddress(short VariableOffset);
 
 	// * Stack management
-	struct FStackLocal
+	struct FStackExpression
 	{
 		int32 DWords;
-		FString VarName;
-		bool bIsStatic;
+		FString Expression;
+		int32 OffsetOnStack;
+		int32 VarOffsetLiteral = 0;
+		bool bIsVarLiteral = false;
+		bool bGuaranteeNonNull = false;
 	};
 
-	TArray<FStackLocal> LocalStack;
+	TArray<FStackExpression> FloatingStackExpressions;
+	int32 LocalStackOffset = 0;
 	int32 LocalStackSize = 0;
 
-	void SyncStackLocals(bool bClearLocalStack);
-
-	void AssumeTopOfStackNonNull();
-
-	void Push(bool bIsStatic, int32 DWords, const TCHAR* Value);
+	FStackExpression& PushStatic(int32 DWords);
+	void Push(int32 DWords, const FString& Expression, bool bAssumeNonNull = false);
 	void Pop(int32 DWords);
+	void PopMultiple(int32 TotalDWords);
+
+	bool IsStackOffsetMaterialized(int32 Offset);
+	FStackExpression& GetStaticAtStackOffset(int32 Offset);
 
 	template<typename... Args>
-	void PushPtr(bool bIsStatic, const ANSICHAR* Fmt, Args... InArgs)
+	void PushPtr(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Push(bIsStatic, 2, *Format(Fmt, InArgs...));
-	}
-
-	template<typename... Args>
-	void PushQWord(bool bIsStatic, const ANSICHAR* Fmt, Args... InArgs)
-	{
-		Push(bIsStatic, 2, *Format(Fmt, InArgs...));
+		Push(2, *Format(Fmt, InArgs...));
 	}
 
 	template<typename... Args>
-	void PushDWord(bool bIsStatic, const ANSICHAR* Fmt, Args... InArgs)
+	void PushQWord(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Push(bIsStatic, 1, *Format(Fmt, InArgs...));
+		Push(2, *Format(Fmt, InArgs...));
 	}
 
-	void PopPtr()
+	template<typename... Args>
+	void PushDWord(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Pop(2);
+		Push(1, *Format(Fmt, InArgs...));
 	}
 
-	FString StackAddress_At(int32 DWordOffset);
+	void MaterializeStackAtOffset(int32 Offset);
+	void MaterializeWholeStack();
+
+	FString StackAddress_At(int32 Offset);
+	FString StackValue_At(int32 Offset, int32 DWordSize);
+	bool IsStackValueNonNull(int32 Offset);
 
 	// * Entry State Vars
 	struct FStateVar
@@ -218,31 +262,55 @@ struct FStaticJITContext
 	}
 
 	// * Jumps
-	void Jump(FLabel& ToLabel);
+	void Jump(FInstruction& TargetInstruction);
+
+	class asCScriptEngine* GetEngine();
 };
 #endif
 
 struct FAngelscriptStaticJIT : public asIJITCompiler
 {
-	asIScriptFunction* GetSystemFactoryForTemplateStub(asIScriptFunction* Function);
-
 	// Interface for asIJITCompiler
 	int CompileFunction(asIScriptFunction* ScriptFunction, asJITFunction* OutJITFunction) override;
     void ReleaseJITFunction(asJITFunction JITFunction) override;
 
+	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
+
 #if AS_CAN_GENERATE_JIT
 	bool bGenerateOutputCode = false;
+	bool bAllowDevirtualize = true;
+	bool bAllowComprehensiveJIT = true;
+
 	TMap<asIScriptModule*, TSharedPtr<FJITFile>> JITFiles;
 	TSet<FString> UsedUniqueNames;
+	class asCScriptEngine* Engine = nullptr;
+
+	struct FGenerateFunction
+	{
+		FString FunctionSymbolName;
+		FString FunctionDeclaration;
+	};
+
+	TMap<asCScriptFunction*, FGenerateFunction> FunctionsToGenerate;
+	TMap<asCScriptFunction*, TArray<asCScriptFunction*>> FunctionImplementationMap;
+
+	asCScriptFunction* DevirtualizeFunction(asCScriptFunction* VirtualFunction);
+	bool IsFunctionAlwaysJIT(asCScriptFunction* VirtualFunction);
+
+	TMap<void*, FString> ExternalReferenceNames;
 
 	FJITFile& GetFile(asIScriptModule* Module);
 	FString GetUniqueFunctionName(FJITFile& File, asIScriptFunction* Function, int32 EntryCount);
 	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, int32 BCCount);
 	FString GetUniqueModuleName(FJITFile& File, asIScriptModule* Module);
+	FString GetUniqueSymbolName(const FString& SymbolName);
 
-	void GenerateCppCode(asIScriptFunction* ScriptFunction);
+	void GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate);
 	void WriteOutputCode();
 
 	void SanitizeSymbolName(FString& InOutSymbol);
+
+	void DetectScriptType(asCObjectType* ObjectType);
+	void AnalyzeScriptFunction(asCScriptFunction* Function, FGenerateFunction& Generate);
 #endif
 };

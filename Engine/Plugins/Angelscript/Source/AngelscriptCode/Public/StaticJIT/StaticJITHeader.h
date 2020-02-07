@@ -1,11 +1,13 @@
 #pragma once
 #include "CoreMinimal.h"
-#include "AngelscriptInclude.h"
+
 #include <cmath>
 
 #include "Kismet/KismetMathLibrary.h"
+#include "AngelscriptManager.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "AngelscriptInclude.h"
 #include "as_scriptfunction.h"
 #include "as_callfunc.h"
 #include "as_typeinfo.h"
@@ -14,10 +16,15 @@
 #include "as_scriptobject.h"
 #include "EndAngelscriptHeaders.h"
 
+#define AS_JIT_DEBUG_CALLSTACKS (!UE_BUILD_SHIPPING)
+
 #ifdef _MSC_VER
 // Disable some warnings we dgaf about in static jit
+#pragma warning(disable : 4101)
 #pragma warning(disable : 4102)
 #pragma warning(disable : 4191)
+#pragma warning(disable : 4996)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 #endif
 
 enum class EJITException : uint8
@@ -31,17 +38,55 @@ enum class EJITException : uint8
 
 struct ANGELSCRIPTCODE_API FStaticJITFunction
 {
-	FStaticJITFunction(const FGuid& FunctionGuid, int32 JitEntry, asJITFunction Function);
+	FStaticJITFunction(const FGuid& FunctionGuid,
+		asJITFunction VMEntry,
+		asJITFunction_ParmsEntry ParmsEntry,
+		asJITFunction_Raw RawFunction
+	);
 
-	static void ScriptCallLineCallback(asSVMRegisters* Registers);
-	static void ScriptFinishConstruct(asSVMRegisters* Registers, asIScriptObject* Object, asITypeInfo* TypeInfo);
-	static void SetException(asSVMRegisters* Registers, EJITException Exception);
+	static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
+	static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asDWORD* l_sp, asQWORD* valueRegister, asPWORD* objectRegister);
+	static void SetException(FScriptExecution& Execution, EJITException Exception);
+};
 
-	FORCEINLINE static bool ScriptCallSystem(asSVMRegisters* Registers, asCScriptFunction* Function, asDWORD*& l_sp)
+struct FJitRef_Function
+{
+	void* Pointer;
+	FJitRef_Function(uint64 FunctionRef);
+	FORCEINLINE asCScriptFunction* Get() const { return (asCScriptFunction*)Pointer;  }
+};
+
+struct FJitRef_Type
+{
+	void* Pointer;
+	FJitRef_Type(uint64 TypeRef);
+	FORCEINLINE asCTypeInfo* Get() const { return (asCTypeInfo*)Pointer;  }
+};
+
+struct FJitRef_GlobalVar
+{
+	void* Pointer;
+	FJitRef_GlobalVar(uint64 GlobalRef);
+	FORCEINLINE void* Get() const { return Pointer;  }
+};
+
+struct FJitRef_PropertyOffset
+{
+	void* Pointer;
+
+	FJitRef_PropertyOffset(uint64 PropertyRef);
+	FORCEINLINE short Get() const { return (short&)Pointer;  }
+};
+
+struct FUnknownValueType
+{
+	union
 	{
-		l_sp += CallSystemFunction(Function->id, (asCContext*)Registers->ctx);
-		return ((asCContext*)Registers->ctx)->m_status == asEXECUTION_ACTIVE;
-	}
+		float FloatValue;
+		asDWORD DWordValue;
+		asBYTE ByteValue;
+		void* PtrValue;
+	};
 };
 
 struct FScopeInformSystemFunction
@@ -49,9 +94,9 @@ struct FScopeInformSystemFunction
 	asIScriptFunction* PrevActiveFunction;
 	asCThreadLocalData* TLD;
 
-	FORCEINLINE FScopeInformSystemFunction(asIScriptFunction* ScriptFunc)
+	FORCEINLINE FScopeInformSystemFunction(FScriptExecution& Execution, asIScriptFunction* ScriptFunc)
 	{
-		TLD = asCThreadManager::GetLocalData();
+		TLD = Execution.tld;
 		PrevActiveFunction = TLD->activeFunction;
 		TLD->activeFunction = ScriptFunc;
 	}
@@ -61,6 +106,33 @@ struct FScopeInformSystemFunction
 		TLD->activeFunction = PrevActiveFunction;
 	}
 };
+
+struct FScopeJITDebugCallstack
+{
+	const char* Filename;
+	const char* FunctionName;
+	void* ThisObject;
+	int32 LineNumber;
+	FScopeJITDebugCallstack* PrevFrame;
+	FScriptExecution& Execution;
+
+	FORCEINLINE FScopeJITDebugCallstack(FScriptExecution& InExecution, const char* InFilename, const char* InFunctionName, int32 InLineNumber, void* InThisObject)
+		: Execution(InExecution)
+	{
+		Filename = InFilename;
+		FunctionName = InFunctionName;
+		LineNumber = InLineNumber;
+		PrevFrame = (FScopeJITDebugCallstack*)Execution.debugCallStack;
+		Execution.debugCallStack = this;
+		ThisObject = InThisObject;
+	}
+
+	FORCEINLINE ~FScopeJITDebugCallstack()
+	{
+		Execution.debugCallStack = PrevFrame;
+	}
+};
+
 
 template<typename T>
 struct TAutoDereference
@@ -86,76 +158,46 @@ struct TAutoDereference
 	}
 };
 
+template<typename OutT, typename InT>
+FORCEINLINE OutT value_as(InT InValue)
+{
+	return (OutT&)(InValue);
+}
+
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
-#define INIT_REGS() \
-	auto l_bc_entry = Registers->programPointer;\
-	auto l_sp = Registers->stackPointer;\
-	auto l_fp = Registers->stackFramePointer;
+#define SCRIPT_ENGINE (Execution.engine)
+#define SCRIPT_TLD (Execution.tld)
 
-#define SKIP_JIT_ENTRY_INSTR() 
-
-#define RETURN_REGS(bc_offset) \
-	Registers->programPointer = l_bc_entry + bc_offset;\
-	Registers->stackPointer = l_sp;
-
-#define RECOPY_REGS() \
-	l_sp = Registers->stackPointer;\
-	l_fp = Registers->stackFramePointer;
-
-#define RETURN_FP()\
-	Registers->stackFramePointer = l_fp;
-
-#define INIT_VALUE_REGISTER()\
-	auto l_valueRegister = Registers->valueRegister;
-
-#define RETURN_VALUE_REGISTER()\
-	Registers->valueRegister = l_valueRegister;
-
-#define RECOPY_VALUE_REGISTER()\
-	l_valueRegister = Registers->valueRegister;
-
-#define INIT_OBJECT_REGISTER()\
-	auto l_objectRegister = Registers->objectRegister;\
-	auto l_objectType = Registers->objectType;
-
-#define RETURN_OBJECT_REGISTER()\
-	Registers->objectRegister = l_objectRegister;\
-	Registers->objectType = l_objectType;
-
-#define RECOPY_OBJECT_REGISTER()\
-	l_objectRegister = Registers->objectRegister;\
-	l_objectType = Registers->objectType;
-
-#define V_ADDRESS(frame_offset) (l_fp - frame_offset)
-
-#define SCRIPT_CONTEXT ((asCContext*)Registers->ctx)
-#define SCRIPT_ENGINE (((asCContext*)Registers->ctx)->m_engine)
-
-#define SCRIPT_LINECALLBACK() \
-	FStaticJITFunction::ScriptCallLineCallback(Registers);
-
-#define SCRIPT_CALL_SYSTEM(Function) FStaticJITFunction::ScriptCallSystem(Registers, Function, l_sp)
-
-#define SCRIPT_COMPILE_SUSPENDS (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
+#if AS_JIT_DEBUG_CALLSTACKS
+#define SCRIPT_DEBUG_CALLSTACK_FRAME(FunctionName, LineNumber) FScopeJITDebugCallstack DebugCallstack(Execution, SCRIPT_DEBUG_FILENAME, FunctionName, LineNumber, nullptr);
+#define SCRIPT_DEBUG_CALLSTACK_FRAME_UOBJECT(FunctionName, LineNumber) FScopeJITDebugCallstack DebugCallstack(Execution, SCRIPT_DEBUG_FILENAME, FunctionName, LineNumber, l_This);
+#define SCRIPT_DEBUG_CALLSTACK_LINE(InLineNumber) DebugCallstack.LineNumber = InLineNumber;
+#else
+#define SCRIPT_DEBUG_CALLSTACK_FRAME(FunctionName, LineNumber) 
+#define SCRIPT_DEBUG_CALLSTACK_LINE(LineNumber) 
+#endif
 
 #define SCRIPT_NULL_POINTER_EXCEPTION() \
-	FStaticJITFunction::SetException(Registers, EJITException::NullPointer);
+	FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
+
+#define SCRIPT_CALL_NATIVE(Function, StackPosition) \
+	FStaticJITFunction::ScriptCallNative(Execution, Function, &l_stack[StackPosition], &l_valueRegister, &l_objectRegister);
 
 #define SCRIPT_FINISH_CONSTRUCT(Object, TypeInfo) \
-	FStaticJITFunction::ScriptFinishConstruct(Registers, Object, TypeInfo);
+	FStaticJITFunction::ScriptFinishConstruct(Execution, Object, TypeInfo);
 
 #define SCRIPT_DIV0_EXCEPTION() \
-	FStaticJITFunction::SetException(Registers, EJITException::Div0);
+	FStaticJITFunction::SetException(Execution, EJITException::Div0);
 
 #define SCRIPT_OVERFLOW_EXCEPTION() \
-	FStaticJITFunction::SetException(Registers, EJITException::Overflow);
+	FStaticJITFunction::SetException(Execution, EJITException::Overflow);
 
 #define SCRIPT_UNBOUND_EXCEPTION() \
-	FStaticJITFunction::SetException(Registers, EJITException::UnboundFunction);
+	FStaticJITFunction::SetException(Execution, EJITException::UnboundFunction);
 
 #define SCRIPT_OUT_OF_BOUNDS_EXCEPTION() \
-	FStaticJITFunction::SetException(Registers, EJITException::OutOfBounds);
+	FStaticJITFunction::SetException(Execution, EJITException::OutOfBounds);
 
 #if PLATFORM_WINDOWS || PLATFORM_XBOXONE
 #define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);
@@ -164,6 +206,3 @@ struct TAutoDereference
 #else
 #define SCRIPT_ASSUME_NOT_NULL(V) 
 #endif
-
-//#define SCRIPT_DROPPED_TO_VM() ensure(false);
-#define SCRIPT_DROPPED_TO_VM() 

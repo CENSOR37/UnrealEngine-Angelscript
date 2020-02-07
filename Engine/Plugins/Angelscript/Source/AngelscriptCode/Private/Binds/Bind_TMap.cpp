@@ -790,9 +790,8 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<K,V>";
 
 	auto TMap_ = FAngelscriptBinds::ValueClass<FScriptMap>("TMap<class K, class V>", Flags);
-	TMap_.Constructor("void f(int&in Type)", [](FScriptMap* Address, asITypeInfo* TemplateType)
+	TMap_.Constructor("void f()", [](FScriptMap* Address)
 	{
-		ValidateMapOperations(TemplateType);
 		new(Address) FScriptMap();
 	});
 
@@ -976,8 +975,8 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<K,V>";
 
 	auto TMapIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapIterator<class K, class V>", ItFlags);
-	TMapIterator_.Constructor("void f(int&in Type, const TMapIterator<K,V>& Other)",
-	[](FMapIterator& Iterator, asITypeInfo* TemplateType, const FMapIterator& Other)
+	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)",
+	[](FMapIterator& Iterator, const FMapIterator& Other)
 	{
 		Iterator = Other;
 	});
@@ -1013,7 +1012,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return Iterator.Ops->GetValue(*Iterator.Map, Iterator.Index);
 	});
 
-	TMapIterator_.Method("void SetValue(V& NewValue)", [](FMapIterator& Iterator, void* NewValue)
+	TMapIterator_.Method("void SetValue(const V& NewValue)", [](FMapIterator& Iterator, void* NewValue)
 	{
 		if (!Iterator.Map->IsValidIndex(Iterator.Index))
 		{

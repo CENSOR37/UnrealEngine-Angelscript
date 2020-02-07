@@ -430,11 +430,10 @@ asCFuncdefType::asCFuncdefType(asCScriptEngine *en, asCScriptFunction *func) : a
 	name        = func->name;
 	nameSpace   = func->nameSpace;
 	module      = func->module;
-	accessMask  = func->accessMask;
 	funcdef     = func; // reference already counted by the asCScriptFunction constructor
 	parentClass = 0;
 
-	func->funcdefType = this;
+	//func->funcdefType = this;
 }
 
 asCFuncdefType::~asCFuncdefType()

@@ -258,7 +258,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 			}
 
 			// UActorComponent::GetAll(Actor, TArray<UActorComponent>& )
-			{
+			/*{
 				FString FuncDecl = FString::Printf(TEXT("void GetAll(AActor Actor, TArray<%s>& OutComponents)"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, TArray<UActorComponent*>& OutComponents)
@@ -278,7 +278,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 							OutComponents.Add(Comp);
 					}
 				}, Class);
-			}
+			}*/
 
 			// UActorComponent::GetOrCreate(Actor)
 			{

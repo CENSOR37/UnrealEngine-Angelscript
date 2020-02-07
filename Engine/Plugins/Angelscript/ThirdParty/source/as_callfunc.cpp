@@ -587,7 +587,7 @@ int CallSystemFunction(int id, asCContext *context)
 // Return value:
 //
 // The function should return the value that is returned in registers.
-asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
+asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
 
 
 int CallSystemFunction(int id, asCContext *context)
@@ -744,7 +744,7 @@ int CallSystemFunction(int id, asCContext *context)
 
 	bool cppException = false;
 #ifdef AS_NO_EXCEPTIONS
-	retQW = CallSystemFunctionNative(context, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
+	retQW = CallSystemFunctionNative(context->m_engine, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
 #else
 	// This try/catch block is to catch potential exception that may
 	// be thrown by the registered function. The implementation of the
@@ -753,7 +753,7 @@ int CallSystemFunction(int id, asCContext *context)
 	// executed in case of an exception.
 	try
 	{
-		retQW = CallSystemFunctionNative(context, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
+		retQW = CallSystemFunctionNative(context->m_engine, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
 	}
 	catch(...)
 	{

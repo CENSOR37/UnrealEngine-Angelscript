@@ -460,6 +460,7 @@ struct FUStructType : FAngelscriptType
 						if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, VarValue))
 						{
 							VarValue.Name = VarName;
+							VarValue.Name += TEXT("$");
 							Scope.Values.Add(MoveTemp(VarValue));
 							bHasMembers = true;
 						}
@@ -476,6 +477,35 @@ struct FUStructType : FAngelscriptType
 	{
 		void* NativeValue = (void*)&Usage.ResolvePrimitive<int>(Address);
 		auto* UsedStruct = GetStruct(Usage);
+
+		auto* ScriptType = GetScriptType(Usage);
+		if (Member.EndsWith(TEXT("()")) && ScriptType != nullptr)
+		{
+			FString FunctionName = Member.Mid(0, Member.Len() - 2);
+			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
+			if (ScriptFunction != nullptr)
+			{
+				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value))
+				{
+					Value.Name = Member;
+					return true;
+				}
+			}
+		}
+
+		if (Member.EndsWith(TEXT("$")) && ScriptType != nullptr)
+		{
+			FString FunctionName = TEXT("Get") + Member.Mid(0, Member.Len() - 1);
+			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
+			if (ScriptFunction != nullptr)
+			{
+				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value))
+				{
+					Value.Name = Member;
+					return true;
+				}
+			}
+		}
 
 		for (TFieldIterator<UProperty> It(UsedStruct); It; ++It)
 		{
@@ -506,7 +536,6 @@ struct FUStructType : FAngelscriptType
 				return true;
 		}
 
-		auto* ScriptType = GetScriptType(Usage);
 		if (ScriptType != nullptr)
 		{
 			int32 PropCount = ScriptType->GetPropertyCount();

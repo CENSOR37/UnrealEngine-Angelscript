@@ -1,5 +1,4 @@
 #include "AngelscriptStaticJIT.h"
-
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -15,6 +14,16 @@
 #include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
+
+void FJITDatabase::Clear()
+{
+	auto& Database = FJITDatabase::Get();
+	Database.Functions.Empty();
+	Database.FunctionLookups.Empty();
+	Database.GlobalVarLookups.Empty();
+	Database.TypeInfoLookups.Empty();
+	Database.PropertyOffsetLookups.Empty();
+}
 
 FJITDatabase& FJITDatabase::Get()
 {
@@ -41,118 +50,19 @@ asCString GetScriptClassName(asITypeInfo* Type)
 	return Str;
 }
 
-asIScriptFunction* FAngelscriptStaticJIT::GetSystemFactoryForTemplateStub(asIScriptFunction* Function)
-{
-	asCScriptFunction* Func = (asCScriptFunction*)Function;
-	asCObjectType* InstType = Func->objectType;
-	if (InstType == nullptr)
-		return nullptr;
-	asCObjectType* TemplType = InstType->templateBaseType;
-	if (TemplType == nullptr)
-		return nullptr;
-
-	int32 FuncId = Func->id;
-	for (int32 i = 0, Count = InstType->beh.constructors.GetLength(); i < Count; ++i)
-	{
-		if (InstType->beh.constructors[i] == FuncId)
-			return Func->engine->scriptFunctions[TemplType->beh.constructors[i]];
-	}
-
-	for (int32 i = 0, Count = InstType->beh.factories.GetLength(); i < Count; ++i)
-	{
-		if (InstType->beh.factories[i] == FuncId)
-			return Func->engine->scriptFunctions[TemplType->beh.constructors[i]];
-	}
-
-	ensure(false);
-	return nullptr;
-}
-
 int FAngelscriptStaticJIT::CompileFunction(asIScriptFunction* ScriptFunction, asJITFunction* OutJITFunction)
 {
 #if AS_CAN_GENERATE_JIT
 	// In generate mode, output the C++ that represents the script function
 	if (bGenerateOutputCode)
 	{
-		GenerateCppCode(ScriptFunction);
+		FunctionsToGenerate.Add((asCScriptFunction*)ScriptFunction, FGenerateFunction());
 		*OutJITFunction = nullptr;
 		return 1;
 	}
 #endif
 
-	*OutJITFunction = nullptr;
-
-	// See if we can find a pre-registered jit entry function for this
-	asCScriptFunction* Func = (asCScriptFunction*)ScriptFunction;
-	asCModule* Module = (asCModule*)Func->module;
-	asCObjectType* Class = Func->objectType;
-
-	FGuid FunctionGuid;
-
-	auto* PrecompiledData = FAngelscriptManager::Get().PrecompiledData;
-	if (PrecompiledData == nullptr)
-		return 1;
-
-	// If we're compiling a temprate factory stub, look up the GUID
-	// for the actual system factory function instead, and reference that function.
-	if (auto* TemplateSystemFactory = GetSystemFactoryForTemplateStub(ScriptFunction))
-	{
-		if (!PrecompiledData->GetGuidForFunction(TemplateSystemFactory, FunctionGuid))
-		{
-			ensure(false);
-			return 1;
-		}
-	}
-	else
-	{
-		if (!PrecompiledData->GetGuidForFunction(Func, FunctionGuid))
-			return 1;
-	}
-
-	auto& JITDatabase = FJITDatabase::Get();
-	const TArray<asJITFunction>* EntryArray = JITDatabase.Functions.Find(FunctionGuid);
-	if (EntryArray == nullptr)
-		return 1;
-
-	// Loop through all JIT entries and assign them
-	*OutJITFunction = nullptr;
-
-	asUINT BytecodeLength;
-	asDWORD* BC = ScriptFunction->GetByteCode(&BytecodeLength);
-	asDWORD* BC_End = BC + BytecodeLength;
-
-	int32 JitEntryCount = 0;
-	while (BC < BC_End)
-	{
-		// Check if this is a Jit Entry
-		asEBCInstr Instr = (asEBCInstr)*(asBYTE*)BC;
-		if (Instr == asBC_JitEntry)
-		{
-			if (EntryArray->Num() > JitEntryCount)
-			{
-				auto FunctionPtr = (*EntryArray)[JitEntryCount];
-				if (FunctionPtr != nullptr)
-				{
-					// Jit entry found!
-					asBC_PTRARG(BC) = (asPWORD)FunctionPtr;
-
-					if (JitEntryCount == 0)
-					{
-						// The first becomes the jit function directly
-						*OutJITFunction = FunctionPtr;
-					}
-				}
-			}
-
-			JitEntryCount += 1;
-		}
-
-		// Advance bytecode pointer
-		int32 InstrSize = asBCTypeSize[asBCInfo[Instr].type];
-		BC += InstrSize;
-	}
-
-	// Succesfully found pre-compiled c++ functions for this script function!
+	check(false);
 	return 0;
 }
 
@@ -195,13 +105,15 @@ FJITFile& FAngelscriptStaticJIT::GetFile(asIScriptModule* Module)
 		if (Module != nullptr)
 		{
 			FString ModuleSymbol = GetUniqueModuleName(*File, Module);
-			File->Filename = FString::Printf(TEXT("%s.as.jit.cpp"), *ModuleSymbol);
-			File->JITPrefix = TEXT("__AS_JIT__") + ModuleSymbol + TEXT("__");
+			File->Filename = FString::Printf(TEXT("%s.as.jit.hpp"), *ModuleSymbol);
+			File->JITPrefix = TEXT("AS_") + ModuleSymbol + TEXT("__");
+			File->ModuleName = ANSI_TO_TCHAR(Module->GetName());
 		}
 		else
 		{
-			File->Filename = TEXT("__no_module__.as.jit.cpp");
-			File->JITPrefix = TEXT("__AS_JIT__NO_MODULE__");
+			File->Filename = TEXT("__no_module__.as.jit.hpp");
+			File->JITPrefix = TEXT("AS_NA__");
+			File->ModuleName = TEXT("NO_MODULE");
 		}
 
 		JITFiles.Add(Module, File);
@@ -220,16 +132,14 @@ FString FAngelscriptStaticJIT::GetUniqueFunctionName(FJITFile& File, asIScriptFu
 	auto* ObjectType = ScriptFunction->GetObjectType();
 	if (ObjectType != nullptr)
 	{
-		BaseName = TEXT("__AS_JIT__");
+		BaseName = TEXT("AS_");
 		BaseName += ANSI_TO_TCHAR(ObjectType->GetName());
 		BaseName += TEXT("__");
 		BaseName += ANSI_TO_TCHAR(ScriptFunction->GetName());
-		BaseName += FString::Printf(TEXT("_%d"), EntryCount);
 	}
 	else
 	{
 		BaseName = File.JITPrefix + ANSI_TO_TCHAR(ScriptFunction->GetName());
-		BaseName += FString::Printf(TEXT("_%d"), EntryCount);
 	}
 
 	SanitizeSymbolName(BaseName);
@@ -309,6 +219,25 @@ FString FAngelscriptStaticJIT::GetUniqueModuleName(FJITFile& File, asIScriptModu
 	return Name;
 }
 
+FString FAngelscriptStaticJIT::GetUniqueSymbolName(const FString& InBaseName)
+{
+	FString BaseName = InBaseName;
+	SanitizeSymbolName(BaseName);
+
+	FString Name;
+	int Num = 0;
+	do
+	{
+		Name = BaseName;
+		if (Num != 0)
+			Name += FString::Printf(TEXT("__%d"), Num);
+		Num++;
+	} while (UsedUniqueNames.Contains(Name));
+
+	UsedUniqueNames.Add(Name);
+	return Name;
+}
+
 void FStaticJITContext::AdvanceBC(int32 AdvanceAmount)
 {
 	BC += AdvanceAmount;
@@ -334,71 +263,17 @@ int32 FStaticJITContext::GetInstrSize()
 
 void FStaticJITContext::Line(const TCHAR* Content)
 {
-	FunctionContent.Add(FEntryContent{ Content, nullptr, 0, EEntryType::Line });
+	FunctionContent.Add(FEntryContent{ Content, BC, 0, LocalStackOffset, EEntryType::Line });
 }
 
 void FStaticJITContext::Entry(EEntryType Type)
 {
-	FunctionContent.Add(FEntryContent{ TEXT(""), nullptr, 0, Type });
+	FunctionContent.Add(FEntryContent{ TEXT(""), nullptr, 0, LocalStackOffset, Type });
 }
 
 int32 FStaticJITContext::GetBCOffset()
 {
 	return (int32)(BC - BC_EntryStart);
-}
-
-void FStaticJITContext::SyncRegs(int32 BCOffset)
-{
-	Entry(EEntryType::SyncRegs);
-	Line("RETURN_REGS({0});", (GetBCOffset() + BCOffset));
-}
-
-void FStaticJITContext::SyncForSuspend()
-{
-	SyncRegs();
-}
-
-void FStaticJITContext::SyncForReturn()
-{
-	SyncStackLocals(false);
-	SyncRegs();
-}
-
-void FStaticJITContext::SyncForSystemCall()
-{
-	CloseLocalState();
-	SyncRegs();
-}
-
-void FStaticJITContext::SyncAfterSystemCall()
-{
-	Entry(EEntryType::ResyncRegs);
-}
-
-void FStaticJITContext::SyncForScriptCall(int32 BCOffset)
-{
-	CloseLocalState();
-	SyncRegs(BCOffset);
-}
-
-void FStaticJITContext::SyncAfterScriptCall()
-{
-	Line("RECOPY_REGS();");
-	Entry(EEntryType::ResyncRegs);
-}
-
-void FStaticJITContext::SyncForException()
-{
-	if (LocalStackSize != 0)
-		Line("l_sp -= {0};", LocalStackSize);
-	// We skip syncing stack values, the exception isn't going to
-	// do anything with them anyway. (We hope)
-	SyncRegs();
-}
-
-void FStaticJITContext::SyncForEngineCall()
-{
-	SyncRegs();
 }
 
 FString FStaticJITContext::AllocateLocalVariable(const ANSICHAR* Type)
@@ -414,25 +289,18 @@ FString FStaticJITContext::AllocateLocalVariable(const ANSICHAR* Type)
 	return Name;
 }
 
-void FStaticJITContext::CloseLocalState()
-{
-	if (!bInLocalState)
-		return;
-	
-	bInLocalState = false;
-	SyncStackLocals(true);
-	Line("}");
-}
-
 void FStaticJITContext::AddHeader(const FString& Header)
 {
 	File->Headers.Add(Header);
 }
 
-void FStaticJITContext::ReturnToAngelscriptVM()
+void FStaticJITContext::DebugLineNumber()
 {
-	SyncForReturn();
-	Line("return false;");
+	int32 LineNumber = ScriptFunction->GetLineNumber(
+		(BC - BC_FunctionStart), nullptr
+	) & 0xFFFFF;
+
+	Line("SCRIPT_DEBUG_CALLSTACK_LINE({0});", LineNumber);
 }
 
 void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction, int32 JITEntryCount)
@@ -440,100 +308,640 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 	// Init the state for this entry
 	BC_EntryStart = BC;
 	UsageFlags = 0;
-	ScriptFunction = InScriptFunction;
+	ScriptFunction = (asCScriptFunction*)InScriptFunction;
 
 	// Generate the surrounding code for the new function
 	check(FunctionHead.Len() == 0);
 	check(FunctionFoot.Len() == 0);
 	check(FunctionContent.Num() == 0);
+	check(BC == BC_FunctionStart); // We no longer support sharded JIT functions
 
-	for (auto& Label : FunctionLabels)
-		Label.bValid = false;
+	// Populate the parameters with their offsets
+	FString VMEntryOutArgs;
+	FString VMEntryFooter;
+	FString ParmsEntryOutArgs;
+	FString ParmsEntryFooter;
+	FString CppEntryInArgs;
 
-	FString FunctionName = JIT->GetUniqueFunctionName(*File, ScriptFunction, JITEntryCount);
+	bool bParmsEntryValid = true;
 
 	// Generate the actual C++ code for the main function
-	FunctionHead += FString::Printf(TEXT("static bool %s(asSVMRegisters* Registers)\n{\n"), *FunctionName);
 	FunctionHead += FString::Printf(TEXT("// == JitEntry at BC %d ==\n"), (asDWORD)(BC - BC_FunctionStart));
+	FunctionHead += FString::Printf(TEXT("%s(\"%s\", %d);\n"),
+		(ScriptFunction->objectType != nullptr && (ScriptFunction->objectType->GetFlags() & asOBJ_REF) != 0)
+			? TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME_UOBJECT")
+			: TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME"),
+		ANSI_TO_TCHAR(ScriptFunction->GetDeclarationStr(true, true, false, true, false).AddressOf()),
+		ScriptFunction->GetLineNumber(0, nullptr));
 
-	Entry(EEntryType::InitRegs);
-	Entry(EEntryType::InitState);
+	// Create the local stack space
+	if (LocalStackSize > 0)
+		FunctionHead += FString::Printf(TEXT("asDWORD l_stack[%d];\n"), LocalStackSize);
 
-	FunctionFoot += TEXT("\n}\n");
+	FunctionHead += TEXT("asQWORD l_valueRegister = 0;\n");
+	FunctionHead += TEXT("asPWORD l_objectRegister = 0;\n");
+
+	// Populate the object pointer if we have it
+	if (ScriptFunction->objectType != nullptr)
+	{
+		FAngelscriptTypeUsage ObjectType = FAngelscriptTypeUsage::FromTypeId(ScriptFunction->objectType->GetTypeId());
+		FString LiteralType;
+
+		if (ObjectType.IsValid())
+		{
+			FAngelscriptType::FCppForm CppForm;
+			ObjectType.GetCppForm(CppForm);
+
+			if (CppForm.CppHeader.Len() != 0)
+				AddHeader(CppForm.CppHeader);
+
+			if (CppForm.CppType.Len() != 0)
+				LiteralType = CppForm.CppType;
+			else if (CppForm.CppGenericType.Len() != 0)
+				LiteralType = CppForm.CppGenericType;
+		}
+
+		if (LiteralType.Len() == 0)
+			LiteralType = TEXT("void*");
+		else if (!LiteralType.EndsWith(TEXT("*")))
+			LiteralType += TEXT("*");
+
+		CppEntryInArgs += FString::Printf(TEXT(", %s l_This"), *LiteralType);
+		VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)l_fp"), *LiteralType);
+		ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)Object"), *LiteralType);
+
+		LiteralObjectType = LiteralType;
+		bHasThisPointer = true;
+	}
+
+	// Populate the parameters with their offsets
+	int32 ParmsOffset = 0;
+	for (int i = 0, Count = ScriptFunction->parameterTypes.GetLength(); i < Count; ++i)
+	{
+		int32 Offset = -ScriptFunction->parameterOffsets[i];
+		auto DataType = ScriptFunction->parameterTypes[i];
+
+		int32 ParmAlign, ParmSize;
+		if (ScriptFunction->parameterTypes[i].IsObject())
+		{
+			if (ScriptFunction->parameterTypes[i].IsReferenceType())
+			{
+				ParmAlign = 8;
+				ParmSize = 8;
+			}
+			else
+			{
+				ParmAlign = ScriptFunction->parameterTypes[i].GetTypeInfo()->alignment;
+				ParmSize = ScriptFunction->parameterTypes[i].GetTypeInfo()->size;
+			}
+		}
+		else
+		{
+			ParmAlign = ScriptFunction->parameterTypes[i].GetAlignment();
+			ParmSize = ScriptFunction->parameterTypes[i].GetSizeInMemoryBytes();
+		}
+
+		ParmsOffset = Align(ParmsOffset, ParmAlign);
+
+		FVariableAsLocal Param;
+		Param.LocalName = ANSI_TO_TCHAR(ScriptFunction->parameterNames[i].AddressOf());
+		Param.LocalName = TEXT("p_") + Param.LocalName;
+		Param.bIsConstant = true;
+
+		Param.Type = FAngelscriptTypeUsage::FromParam(ScriptFunction, i);
+
+		if (Param.Type.IsValid())
+		{
+			FAngelscriptType::FCppForm CppForm;
+			Param.Type.GetCppForm(CppForm);
+
+			if (CppForm.CppHeader.Len() != 0)
+				AddHeader(CppForm.CppHeader);
+
+			if (CppForm.CppType.Len() != 0)
+				Param.LiteralType = CppForm.CppType;
+			else if (CppForm.CppGenericType.Len() != 0)
+				Param.LiteralType = CppForm.CppGenericType;
+		}
+
+		if (DataType.IsReference() && DataType.IsReferenceType())
+		{
+			if (Param.LiteralType.Len() == 0)
+				Param.LiteralType = TEXT("UObject*");
+
+			Param.bIsPointer = true;
+			Param.bIsReference = true;
+
+			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
+			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *Param.LiteralType, -Offset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+		}
+		else if (DataType.IsReferenceType())
+		{
+			if (Param.LiteralType.Len() == 0)
+				Param.LiteralType = TEXT("UObject*");
+
+			Param.bIsPointer = true;
+
+			CppEntryInArgs += FString::Printf(TEXT(", %s %s"), *Param.LiteralType, *Param.LocalName);
+			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(l_fp + %d)"), *Param.LiteralType, -Offset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+		}
+		else if (DataType.IsObject() || DataType.IsReference())
+		{
+			if (Param.LiteralType.Len() == 0)
+				Param.LiteralType = TEXT("FUnknownValueType");
+
+			Param.bIsReference = true;
+
+			if (DataType.GetSizeInMemoryBytes() < 4 && !DataType.IsObject())
+			{
+				Param.LiteralType = TEXT("asDWORD");
+
+				// We can't take a reference to a sub-dword primitive from parms,
+				// because angelscript expands it to a dword and unreal does not
+				bParmsEntryValid = false;
+			}
+			else
+			{
+				ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+			}
+
+			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
+			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *Param.LiteralType, -Offset);
+		}
+		else
+		{
+			FString VMType;
+			switch (DataType.GetSizeInMemoryDWords())
+			{
+			case 1: VMType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
+			case 2: VMType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+			default: check(false); break;
+			}
+
+			if (Param.LiteralType.Len() == 0)
+			{
+				switch (DataType.GetSizeInMemoryBytes())
+				{
+				case 1: Param.LiteralType = TEXT("asBYTE"); break;
+				case 2: Param.LiteralType = TEXT("asWORD"); break;
+				case 4: Param.LiteralType = TEXT("asDWORD"); break;
+				case 8: Param.LiteralType = TEXT("asQWORD"); break;
+				default: check(false); break;
+				}
+			}
+
+			Param.bIsValue = true;
+
+			CppEntryInArgs += FString::Printf(TEXT(", %s %s"), *VMType, *Param.LocalName);
+			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(l_fp + %d)"), *VMType, -Offset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)*(%s*)((SIZE_T)Parms + %d)"), *VMType, *Param.LiteralType, ParmsOffset);
+		}
+
+		LocalVariables.Add(Offset, Param);
+		ParmsOffset += ParmSize;
+	}
+
+	// Populate the return pointer if we have it
+	if (ScriptFunction->returnType.GetTokenType() != ttVoid)
+	{
+		FAngelscriptTypeUsage ReturnType = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
+		FString LiteralType;
+
+		int32 VMOffset = (ScriptFunction->objectType != nullptr) ? 2 : 0;
+		int32 ParmAlign, ParmSize;
+		if (ScriptFunction->returnType.IsObject())
+		{
+			if (ScriptFunction->returnType.IsReferenceType())
+			{
+				ParmAlign = 8;
+				ParmSize = 8;
+			}
+			else
+			{
+				ParmAlign = ScriptFunction->returnType.GetTypeInfo()->alignment;
+				ParmSize = ScriptFunction->returnType.GetTypeInfo()->size;
+			}
+		}
+		else
+		{
+			ParmAlign = ScriptFunction->returnType.GetAlignment();
+			ParmSize = ScriptFunction->returnType.GetSizeInMemoryBytes();
+		}
+
+		ParmsOffset = Align(ParmsOffset, ParmAlign);
+
+		if (ReturnType.IsValid())
+		{
+			FAngelscriptType::FCppForm CppForm;
+			ReturnType.GetCppForm(CppForm);
+
+			if (CppForm.CppHeader.Len() != 0)
+				AddHeader(CppForm.CppHeader);
+
+			if (CppForm.CppType.Len() != 0)
+				LiteralType = CppForm.CppType;
+			else if (CppForm.CppGenericType.Len() != 0)
+				LiteralType = CppForm.CppGenericType;
+		}
+
+		if (ScriptFunction->returnType.IsReference() && ScriptFunction->returnType.IsReferenceType())
+		{
+			bReturnIsReference = true;
+			bReturnIsPointer = true;
+
+			if (LiteralType.Len() == 0)
+				LiteralType = TEXT("UObject*");
+
+			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
+			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+
+			LiteralType += TEXT("*");
+		}
+		else if (ScriptFunction->returnType.IsReferenceType())
+		{
+			bReturnIsPointer = true;
+
+			if (LiteralType.Len() == 0)
+				LiteralType = TEXT("UObject*");
+
+			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
+			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+		}
+		else if (ScriptFunction->returnType.IsReference())
+		{
+			bReturnIsReference = true;
+
+			if (LiteralType.Len() == 0)
+				LiteralType = TEXT("FUnknownValueType");
+
+			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
+			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+
+			LiteralType += TEXT("*");
+		}
+		else if (ScriptFunction->returnType.IsObject())
+		{
+			bReturnIsReference = true;
+			bReturnOnStack = true;
+
+			check(ScriptFunction->DoesReturnOnStack());
+			if (LiteralType.Len() == 0)
+				LiteralType = TEXT("FUnknownValueType");
+
+			CppEntryInArgs = FString::Printf(TEXT(", %s* l_ReturnValue"), *LiteralType) + CppEntryInArgs;
+			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *LiteralType, VMOffset) + VMEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+
+			LiteralType += TEXT("*");
+		}
+		else
+		{
+			if (LiteralType.Len() == 0)
+			{
+				switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
+				{
+				case 1: LiteralType = TEXT("asBYTE"); break;
+				case 2: LiteralType = TEXT("asWORD"); break;
+				case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
+				case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+				default: check(false); break;
+				}
+			}
+
+			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
+			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+
+			bReturnIsValue = true;
+		}
+
+		LiteralReturnType = LiteralType;
+	}
+
+	// Populate the names for named variables
+	TArray<bool> VariablesRepresented;
+	int32 VariableSpace = ScriptFunction->scriptData->variableSpace;
+	VariablesRepresented.AddZeroed(VariableSpace);
+	
+	auto MarkOffset = [&](int32 Offset, int32 Size)
+	{
+		for (int i = 0; i < Size; ++i)
+		{
+			check(!VariablesRepresented[VariableSpace - Offset + i]);
+			VariablesRepresented[VariableSpace - Offset + i] = true;
+		}
+	};
+
+	auto IsOffsetMarked = [&](int32 Offset)
+	{
+		return VariablesRepresented[VariableSpace - Offset];
+	};
+
+	auto RepresentStackVariable = [&](int32 Offset, const asCDataType& DataType, const asCString& VarName, bool bForceQWord = false)
+	{
+		if (LocalVariables.Contains(Offset))
+			return;
+		if (Offset <= 0)
+			return;
+
+		FVariableAsLocal LocalVar;
+
+		if (VarName.GetLength() == 0)
+		{
+			LocalVar.LocalName = FString::Printf(TEXT("v_TEMP_%d"), Offset);
+		}
+		else
+		{
+			LocalVar.LocalName = ANSI_TO_TCHAR(VarName.AddressOf());
+			LocalVar.LocalName = TEXT("v_") + LocalVar.LocalName;
+		}
+
+		LocalVar.Type = FAngelscriptTypeUsage::FromDataType(DataType);
+
+		if (LocalNamesUsed.Contains(LocalVar.LocalName))
+		{
+			FString BaseName = LocalVar.LocalName;
+			int32 NameIndex = 0;
+
+			do
+			{
+				NameIndex += 1;
+				LocalVar.LocalName = FString::Printf(TEXT("%s_%d"), *BaseName, NameIndex);
+			} while (LocalNamesUsed.Contains(LocalVar.LocalName));
+		}
+		LocalNamesUsed.Add(LocalVar.LocalName);
+		check(!IsOffsetMarked(Offset));
+
+		if (LocalVar.Type.IsValid())
+		{
+			FAngelscriptType::FCppForm CppForm;
+			LocalVar.Type.GetCppForm(CppForm);
+
+			if (CppForm.CppHeader.Len() != 0)
+				AddHeader(CppForm.CppHeader);
+
+			if (CppForm.CppType.Len() != 0)
+				LocalVar.LiteralType = CppForm.CppType;
+			else if (CppForm.CppGenericType.Len() != 0)
+				LocalVar.LiteralType = CppForm.CppGenericType;
+		}
+
+		if (DataType.IsReference() && DataType.IsReferenceType())
+		{
+			if (LocalVar.LiteralType.Len() == 0)
+				LocalVar.LiteralType = TEXT("UObject*");
+
+			LocalVar.bIsPointer = true;
+			LocalVar.bIsReference = true;
+
+			FunctionHead += FString::Printf(TEXT("%s* %s = nullptr;\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+
+			MarkOffset(Offset, 2);
+
+			LocalVar.LiteralType += TEXT("*");
+		}
+		else if (DataType.IsReferenceType())
+		{
+			if (LocalVar.LiteralType.Len() == 0)
+				LocalVar.LiteralType = TEXT("UObject*");
+
+			LocalVar.bIsPointer = true;
+			FunctionHead += FString::Printf(TEXT("%s %s = nullptr;\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+
+			MarkOffset(Offset, 2);
+		}
+		else if (DataType.IsReference())
+		{
+			if (LocalVar.LiteralType.Len() == 0)
+				LocalVar.LiteralType = TEXT("FUnknownValueType");
+
+			LocalVar.bIsReference = true;
+			FunctionHead += FString::Printf(TEXT("%s* %s = nullptr;\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+			LocalVar.LiteralType += TEXT("*");
+
+			MarkOffset(Offset, 2);
+		}
+		else if (DataType.IsObject())
+		{
+			if (LocalVar.LiteralType.Len() == 0)
+				LocalVar.LiteralType = TEXT("FUnknownValueType");
+
+			LocalVar.bIsReference = true;
+
+			int32 Align = DataType.GetAlignment();
+			if (Align > 4)
+				FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
+
+			FunctionHead += FString::Printf(TEXT("asDWORD MEM_%s[%d];\n"),
+				*LocalVar.LocalName, DataType.GetSizeInMemoryDWords());
+
+			MarkOffset(Offset, DataType.GetSizeInMemoryDWords());
+
+			FunctionHead += FString::Printf(TEXT("%s& %s = (%s&)MEM_%s[0];\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, *LocalVar.LocalName);
+
+			LocalVar.LiteralType += TEXT("&");
+		}
+		else
+		{
+			FString VMType;
+			if (bForceQWord)
+			{
+				LocalVar.LiteralType = TEXT("asQWORD");
+			}
+			else switch (DataType.GetSizeInMemoryDWords())
+			{
+			case 1: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
+			case 2: LocalVar.LiteralType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+			default: check(false); break;
+			}
+
+			MarkOffset(Offset, DataType.GetSizeInMemoryDWords());
+
+			LocalVar.bIsValue = true;
+			FunctionHead += FString::Printf(TEXT("%s %s = {};\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+		}
+
+		LocalVariables.Add(Offset, LocalVar);
+	};
+
+	// Create variables for any explicitly declared variables in the function
+	for (int i = 0, Count = ScriptFunction->scriptData->variables.GetLength(); i < Count; ++i)
+	{
+		asSScriptVariable* Var = ScriptFunction->scriptData->variables[i];
+
+		int32 Offset = Var->stackOffset;
+		auto DataType = Var->type;
+
+		RepresentStackVariable(Offset, DataType, Var->name);
+	}
+
+	// Create variables for any implicitly declared variables in the function
+	for (int i = 0, Count = ScriptFunction->scriptData->objVariableTypes.GetLength(); i < Count; ++i)
+	{
+		int32 Offset = ScriptFunction->scriptData->objVariablePos[i];
+		asCDataType DataType;
+
+		auto* VarType = ScriptFunction->scriptData->objVariableTypes[i];
+		if ( VarType != nullptr )
+		{
+			// Don't know why this is here but it's in the equivalent code in the angelscript library so I assume it's needed for something
+			int idx = ScriptFunction->scriptData->objVariablePos.IndexOf(ScriptFunction->scriptData->objVariablePos[i]);
+
+			bool isOnHeap = asUINT(idx) < ScriptFunction->scriptData->objVariablesOnHeap ? true : false;
+
+			DataType = asCDataType::CreateType(VarType, false);
+			if (isOnHeap)
+			{
+				if (VarType->GetFlags() & asOBJ_VALUE)
+					DataType.MakeReference(true);
+				else
+					DataType.MakeHandle(true);
+			}
+		}
+		else
+		{
+			DataType = asCDataType::CreatePrimitive(ttUInt64, false);
+		}
+
+		RepresentStackVariable(Offset, DataType, asCString());
+	}
+
+	// Create temporary variables for anything that wasn't listed in our variables count
+	for (int32 i = 0, Count = VariablesRepresented.Num(); i < Count; ++i)
+	{
+		if (VariablesRepresented[i])
+			continue;
+
+		asCDataType DataType = asCDataType::CreatePrimitive(ttUInt, false);
+		int32 Offset = VariableSpace - i;
+
+		RepresentStackVariable(
+			Offset,
+			DataType,
+			asCString(),
+			true);
+	}
+
+	FunctionHead = FString::Printf(TEXT("bool %s(FScriptExecution& Execution%s)\n{\n"), *FunctionName, *CppEntryInArgs) + FunctionHead;
+	FunctionDecl = FString::Printf(TEXT("bool %s(FScriptExecution& Execution%s)"), *FunctionName, *CppEntryInArgs);
+
+	// Generate the stub entries
+	FunctionFoot += TEXT("}\n");
+	FunctionFoot += FString::Printf(TEXT("static bool %s_VMEntry(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *FunctionName);
+	FunctionFoot += FString::Printf(TEXT("\tbool bSuccess = %s(Execution%s);\n"), *FunctionName, *VMEntryOutArgs);
+	FunctionFoot += VMEntryFooter;
+	FunctionFoot += TEXT("\treturn bSuccess;\n");
+	FunctionFoot += TEXT("}\n");
+
+	FString ParmsFunc = TEXT("nullptr");
+	if (bParmsEntryValid)
+	{
+		FunctionFoot += FString::Printf(TEXT("static void %s_ParmsEntry(FScriptExecution& Execution, void* Object, void* Parms)\n{\n"), *FunctionName);
+		FunctionFoot += FString::Printf(TEXT("\t%s(Execution%s);\n"), *FunctionName, *ParmsEntryOutArgs);
+		FunctionFoot += ParmsEntryFooter;
+		FunctionFoot += TEXT("}\n");
+
+		ParmsFunc = FString::Printf(TEXT("&%s_ParmsEntry"), *FunctionName);
+	}
 
 	// Make sure we're registering the function to the JIT
-	FunctionFoot += FString::Printf(TEXT("FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), %d, &%s);\n\n"),
+	FunctionFoot += FString::Printf(TEXT("FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
 		*FunctionName,
 		FunctionGuid.A,
 		FunctionGuid.B,
 		FunctionGuid.C,
 		FunctionGuid.D,
-		JITEntryCount,
+		*FunctionName,
+		*ParmsFunc,
 		*FunctionName);
 }
 
 void FStaticJITContext::NewInstruction()
 {
-	int32 AbsBC = (int32)(BC - BC_FunctionStart);
-	int32* LabelId = FunctionLabelAbsBCToLabelId.Find(AbsBC);
-	if (LabelId != nullptr)
+	auto& Instr = Instructions[CurrentInstructionIndex];
+	if (Instr.Label.Len() != 0)
 	{
-		FLabel& Label = FunctionLabels[*LabelId];
-		Label.bValid = true;
-
-		CloseLocalState();
-		Line("{0}:", Label.LabelName);
+		MaterializeWholeStack();
+		LocalStackOffset = Instr.StackOffsetBeforeInstr;
+		Line("{0}:", Instr.Label);
+	}
+	else if (!Instr.bJumpPartOfSwitch)
+	{
+		check(Instr.bMarked);
+		check(Instr.StackOffsetBeforeInstr == LocalStackOffset);
 	}
 }
 
-FStaticJITContext::FLabel& FStaticJITContext::AddLabel(int32 RelativeBCOffset)
+bool FStaticJITContext::IsPartOfSwitch()
 {
-	int32 CurrentAbsBC = (int32)(BC - BC_FunctionStart);
-	int32 TargetAbsBC = CurrentAbsBC + RelativeBCOffset;
+	return Instructions[CurrentInstructionIndex].bJumpPartOfSwitch;
+}
 
-	for (auto& ExistingLabel : FunctionLabels)
+void FStaticJITContext::AddLabel(int32 RelativeBCOffset, bool bConditional)
+{
+	asDWORD* TargetBC = BC + RelativeBCOffset;
+	for (int32 i = 0, Count = Instructions.Num(); i < Count; ++i)
 	{
-		if (ExistingLabel.AbsBCLocation == TargetAbsBC)
+		auto& TargetInstr = Instructions[i];
+		if (TargetInstr.BC == TargetBC)
 		{
-			return ExistingLabel;
+			Instructions[CurrentInstructionIndex].JumpTargets.Add(i);
+			Instructions[CurrentInstructionIndex].bIsConditionalJump = bConditional;
+			TargetInstr.ReceivedJumps.Add(CurrentInstructionIndex);
+
+			if (TargetInstr.Label.Len() == 0)
+			{
+				TargetInstr.Label = JIT->GetUniqueLabelName(
+					*File, ScriptFunction,
+					(int)(TargetBC - BC_FunctionStart));
+			}
+			return;
 		}
 	}
 
-	FLabel& NewLabel = FunctionLabels.Emplace_GetRef();
-	NewLabel.LabelId = FunctionLabels.Num() - 1;
-	NewLabel.AbsBCLocation = TargetAbsBC;
-	NewLabel.LabelName = JIT->GetUniqueLabelName(*File, ScriptFunction, TargetAbsBC);
-	NewLabel.bValid = false;
-
-	FunctionLabelAbsBCToLabelId.Add(TargetAbsBC, NewLabel.LabelId);
-	return NewLabel;
+	checkf(false, TEXT("Couldn't find instruction to jump to for label."));
 }
 
-FStaticJITContext::FLabel& FStaticJITContext::GetLabel(int32 RelativeBCOffset)
+FStaticJITContext::FInstruction& FStaticJITContext::GetLabelInstruction(int32 RelativeBCOffset)
 {
-	int32 CurrentAbsBC = (int32)(BC - BC_FunctionStart);
-	int32 TargetAbsBC = CurrentAbsBC + RelativeBCOffset;
-
-	for (auto& ExistingLabel : FunctionLabels)
+	auto& CurrentInstr = Instructions[CurrentInstructionIndex];
+	asDWORD* TargetBC = BC + RelativeBCOffset;
+	for (int32 i = 0, Count = CurrentInstr.JumpTargets.Num(); i < Count; ++i)
 	{
-		if (ExistingLabel.AbsBCLocation == TargetAbsBC)
+		auto& TargetInstr = Instructions[CurrentInstr.JumpTargets[i]];
+		if (TargetInstr.BC == TargetBC)
 		{
-			return ExistingLabel;
+			return TargetInstr;
 		}
 	}
 
 	check(false);
-	return FunctionLabels[0];
+	return Instructions[0];
 }
 
-void FStaticJITContext::Jump(FLabel& Label)
+void FStaticJITContext::Jump(FInstruction& TargetInstruction)
 {
-	FunctionContent.Add({TEXT(""), BC, Label.LabelId, EEntryType::Jump});
+	check(FloatingStackExpressions.Num() == 0);
+	check(LocalStackOffset == TargetInstruction.StackOffsetBeforeInstr);
+	Line("goto {0};", TargetInstruction.Label);
 }
 
 void FStaticJITContext::WriteOutFunction()
 {
 	File->Content.Add(FunctionHead);
+
+	for (auto& StateVar : StateVars)
+		File->Content.Add(FString::Printf(TEXT("%s %s;\n"), *StateVar.Type, *StateVar.Name));
 
 	TArray<FEntryContent> ActualContent = MoveTemp(FunctionContent);
 	FunctionContent.Empty();
@@ -541,70 +949,13 @@ void FStaticJITContext::WriteOutFunction()
 	int32 Index = 0;
 	int32 Count = ActualContent.Num();
 
-	asDWORD* SavedBC;
-	auto StartSubGenerateAt = [&](asDWORD* SubBC)
-	{
-		SavedBC = BC;
-		BC = SubBC;
-	};
-
-	auto FinishSubGenerate = [&]()
-	{
-		Count += FunctionContent.Num();
-		ActualContent.Insert(MoveTemp(FunctionContent), Index+1);
-		FunctionContent.Empty();
-		BC = SavedBC;
-	};
-
 	for (; Index < Count; ++Index)
 	{
 		const FEntryContent& Entry = ActualContent[Index];
 		switch(Entry.Type)
 		{
-		case EEntryType::InitRegs:
-			File->Content.Add(TEXT("INIT_REGS();\n"));
-			if((UsageFlags & BU_l_valueRegister) != 0)
-				File->Content.Add(TEXT("INIT_VALUE_REGISTER();\n"));
-			if((UsageFlags & BU_l_objectRegister) != 0)
-				File->Content.Add(TEXT("INIT_OBJECT_REGISTER();\n"));
-		break;
-		case EEntryType::InitState:
-			for (FStateVar& Var : StateVars)
-				File->Content.Add(FString::Printf(TEXT("%s %s;\n"), *Var.Type, *Var.Name));
-		break;
-		case EEntryType::SyncRegs:
-			if((UsageFlags & BU_l_fp_write) != 0)
-				File->Content.Add(TEXT("RETURN_FP();\n"));
-			if((UsageFlags & BU_l_valueRegister) != 0)
-				File->Content.Add(TEXT("RETURN_VALUE_REGISTER();\n"));
-			if((UsageFlags & BU_l_objectRegister) != 0)
-				File->Content.Add(TEXT("RETURN_OBJECT_REGISTER();\n"));
-		break;
-		case EEntryType::ResyncRegs:
-			if((UsageFlags & BU_l_valueRegister) != 0)
-				File->Content.Add(TEXT("RECOPY_VALUE_REGISTER();\n"));
-			if((UsageFlags & BU_l_objectRegister) != 0)
-				File->Content.Add(TEXT("RECOPY_OBJECT_REGISTER();\n"));
-		break;
 		case EEntryType::Line:
 			File->Content.Add(Entry.Line + TEXT("\n"));
-		break;
-		case EEntryType::Jump:
-		{
-			FLabel& Label = FunctionLabels[Entry.Id];
-			if (Label.bValid)
-			{
-				File->Content.Add(FString::Printf(TEXT("goto %s;\n"), *Label.LabelName));
-			}
-			else
-			{
-				// Label wasn't in this entry, return to the angelscript VM to handle the jump instead
-				StartSubGenerateAt(Entry.BC);
-				Line("// Jump outside of Entry, returning to VM");
-				ReturnToAngelscriptVM();
-				FinishSubGenerate();
-			}
-		}
 		break;
 		}
 	}
@@ -617,16 +968,6 @@ void FStaticJITContext::WriteOutFunction()
 	StateVars.Empty();
 }
 
-FString FStaticJITContext::BCValue_Ptr()
-{
-	return Format("*(asPWORD*)(l_bc_entry + {0})", GetBCOffset() + 1);
-}
-
-FString FStaticJITContext::BCValue_DWord(int32 Offset)
-{
-	return Format("*(asDWORD*)(l_bc_entry + {0})", GetBCOffset() + 1 + Offset);
-}
-
 FString FStaticJITContext::BCConstant_QWord()
 {
 	return FString::Printf(TEXT("(asQWORD)0x%llxu"), asBC_PTRARG(BC));
@@ -635,6 +976,229 @@ FString FStaticJITContext::BCConstant_QWord()
 FString FStaticJITContext::BCConstant_DWord(int32 Offset)
 {
 	return FString::Printf(TEXT("(asDWORD)0x%xu"), asBC_DWORDARG(BC + Offset));
+}
+
+inline FString GetSymbolNameForObjectType(asCTypeInfo* TypeInfo)
+{
+	int32 SubTypes = TypeInfo->GetSubTypeCount();
+	if (SubTypes == 0)
+		return ANSI_TO_TCHAR(TypeInfo->name.AddressOf());
+
+	FString SymbolName = ANSI_TO_TCHAR(TypeInfo->name.AddressOf());
+	for (int32 i = 0; i < SubTypes; ++i)
+	{
+		SymbolName += TEXT("_");
+		SymbolName += ANSI_TO_TCHAR(
+			TypeInfo->GetEngine()->GetTypeDeclaration(
+				TypeInfo->GetSubTypeId(i), false
+			)
+		);
+	}
+	return SymbolName;
+}
+
+FString FStaticJITContext::ReferenceFunction(asCScriptFunction* Function)
+{
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(Function);
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(Function))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				Function,
+				FString::Printf(
+					TEXT("extern FJitRef_Function %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return FString::Printf(TEXT("%s.Get()"), **ExistingName);
+	}
+	else
+	{
+		// Create a new reference for this function
+		FString SymbolName;
+		if (Function->objectType != nullptr)
+		{
+			SymbolName = FString::Printf(
+				TEXT("FREF_%s__%s"),
+				*GetSymbolNameForObjectType(Function->objectType),
+				ANSI_TO_TCHAR(Function->name.AddressOf())
+			);
+		}
+		else
+		{
+			SymbolName = FString::Printf(
+				TEXT("FREF_%s"),
+				ANSI_TO_TCHAR(Function->name.AddressOf())
+			);
+		}
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		// Add reference to precompiled data
+		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_Function %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(Function, Decl);
+		JIT->ExternalReferenceNames.Add(Function, SymbolName);
+
+		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
+	}
+}
+
+FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
+{
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(TypeInfo);
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(TypeInfo))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				TypeInfo,
+				FString::Printf(
+					TEXT("extern FJitRef_Type %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return FString::Printf(TEXT("%s.Get()"), **ExistingName);
+	}
+	else
+	{
+		// Create a new reference for this function
+		FString SymbolName = FString::Printf(
+			TEXT("TREF_%s"),
+			*GetSymbolNameForObjectType((asCTypeInfo*)TypeInfo)
+		);
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		// Add reference to precompiled data
+		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(TypeInfo, Decl);
+		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
+
+		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
+	}
+}
+
+FString FStaticJITContext::ReferenceTypeId(asDWORD TypeId)
+{
+	if (TypeId <= asTYPEID_DOUBLE)
+		return FString::Printf(TEXT("0x%x"), TypeId);
+
+	auto* TypeInfo = GetEngine()->GetTypeInfoById(TypeId);
+
+	asDWORD ExtraFlags = ((asDWORD)TypeId) & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);
+	if (ExtraFlags != 0)
+	{
+		return FString::Printf(TEXT("(%s->typeId | 0x%x)"),
+			*ReferenceTypeInfo(TypeInfo),
+			ExtraFlags);
+	}
+	else
+	{
+		return FString::Printf(TEXT("%s->typeId"),
+			*ReferenceTypeInfo(TypeInfo));
+	}
+}
+
+FString FStaticJITContext::ReferenceGlobalVariable(void* GlobalVar)
+{
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(GlobalVar);
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(GlobalVar))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				GlobalVar,
+				FString::Printf(
+					TEXT("extern FJitRef_GlobalVar %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return FString::Printf(TEXT("%s.Get()"), **ExistingName);
+	}
+	else
+	{
+		// Add reference to precompiled data
+		FString VarName;
+		auto Ref = JIT->PrecompiledData->ReferenceGlobalVariable(GlobalVar, &VarName);
+
+		if (VarName.Len() == 0)
+			VarName = FString::Printf(TEXT("%x"), GlobalVar);
+
+		// Create a new reference for this function
+		FString SymbolName = FString::Printf(
+			TEXT("GREF_%s"),
+			*VarName
+		);
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_GlobalVar %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(GlobalVar, Decl);
+		JIT->ExternalReferenceNames.Add(GlobalVar, SymbolName);
+
+		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
+	}
+}
+
+FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
+{
+	asCObjectProperty* Property = nullptr;
+	asCObjectType* InType = nullptr;
+	auto Ref = JIT->PrecompiledData->ReferenceProperty(Offset, TypeId, &Property, &InType);
+	void* PropertyId = (void*)Ref.OldReference;
+
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(PropertyId);
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(PropertyId))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				PropertyId,
+				FString::Printf(
+					TEXT("extern FJitRef_PropertyOffset %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return FString::Printf(TEXT("%s.Get()"), **ExistingName);
+	}
+	else
+	{
+		// Create a new reference for this function
+		FString SymbolName = FString::Printf(
+			TEXT("PREF_%s_%s"),
+			*GetSymbolNameForObjectType(InType),
+			ANSI_TO_TCHAR(Property->name.AddressOf())
+		);
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_PropertyOffset %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(PropertyId, Decl);
+		JIT->ExternalReferenceNames.Add(PropertyId, SymbolName);
+
+		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
+	}
 }
 
 FString FStaticJITContext::VArg(int32 ArgumentIndex)
@@ -658,92 +1222,252 @@ FString FStaticJITContext::VArg(int32 ArgumentIndex)
 	}
 }
 
-FString FStaticJITContext::VAddress(short VariableOffset)
+int32 FStaticJITContext::VArg_Offset(int32 ArgumentIndex)
 {
-	return FString::Printf(TEXT("V_ADDRESS(%d)"), VariableOffset);
-}
-
-void FStaticJITContext::SyncStackLocals(bool bClearLocalStack)
-{
-	if (LocalStack.Num() != 0)
+	if (ArgumentIndex == 0)
 	{
-		Line("// Sync Locals to Stack");
-		Line("l_sp -= {0};", LocalStackSize);
-
-		int32 Offset = 0;
-		for(int32 i = LocalStack.Num() - 1; i >= 0; --i)
-		{
-			FStackLocal& Local = LocalStack[i];
-
-			if (Local.DWords == 1)
-				Line("*(asDWORD*)(l_sp + {0}) = (asDWORD)({1});", Offset, Local.VarName);
-			else if(Local.DWords == 2)
-				Line("*(asQWORD*)(l_sp + {0}) = (asQWORD)({1});", Offset, Local.VarName);
-
-			Offset += Local.DWords;
-		}
-
-		if (bClearLocalStack)
-		{
-			LocalStack.Empty();
-			LocalStackSize = 0;
-		}
+		return asBC_SWORDARG0(BC);
+	}
+	else if (ArgumentIndex == 1)
+	{
+		return asBC_SWORDARG1(BC);
+	}
+	else if (ArgumentIndex == 2)
+	{
+		return asBC_SWORDARG2(BC);
+	}
+	else
+	{
+		check(false);
+		return 0;
 	}
 }
 
-void FStaticJITContext::Push(bool bIsStatic, int32 DWords, const TCHAR* Value)
+bool FStaticJITContext::VArg_IsConstant(int32 ArgumentIndex)
 {
-	LocalStackSize += DWords;
+	int32 VariableOffset = VArg_Offset(ArgumentIndex);
+	if (ScriptFunction->objectType != nullptr)
+	{
+		if (VariableOffset == 0)
+			return true;
+	}
 
-	const ANSICHAR* Type = (DWords == 1 ? "asDWORD" : "asQWORD");
-	FString LocalVar = AllocateLocalVariable(Type);
-	Line("{0} = ({1})({2});", LocalVar, Type, Value);
-	LocalStack.Add(FStackLocal{ DWords, LocalVar, bIsStatic });
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+			return Elem.Value.bIsConstant;
+	}
+
+	return false;
 }
 
-void FStaticJITContext::AssumeTopOfStackNonNull()
+FString FStaticJITContext::VAddress(short VariableOffset)
 {
-	if (LocalStack.Num() == 0)
-		return;
-	Line("SCRIPT_ASSUME_NOT_NULL({0})", LocalStack.Last().VarName);
+	if (ScriptFunction->objectType != nullptr)
+	{
+		if (VariableOffset == 0)
+			return TEXT("(&l_This)");
+	}
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+			return FString::Printf(TEXT("(&%s)"), *Elem.Value.LocalName);
+	}
+
+	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)
+		&& ScriptFunction->returnType.GetTokenType() != ttVoid
+		&& ScriptFunction->DoesReturnOnStack())
+	{
+		check(bReturnOnStack);
+		return TEXT("(&l_ReturnValue)");
+	}
+
+	check(false);
+	return TEXT("void");
+}
+
+FStaticJITContext::FStackExpression& FStaticJITContext::PushStatic(int32 DWords)
+{
+	LocalStackOffset -= DWords;
+	check(LocalStackOffset >= 0);
+
+	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
+	Expr.DWords = DWords;
+	Expr.OffsetOnStack = LocalStackOffset;
+	return Expr;
+}
+
+void FStaticJITContext::Push(int32 DWords, const FString& Expression, bool bAssumeNonNull)
+{
+	LocalStackOffset -= DWords;
+	check(LocalStackOffset >= 0);
+
+	const ANSICHAR* Type = (DWords == 1 ? "asDWORD" : "asQWORD");
+	Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, LocalStackOffset, Expression);
 }
 
 void FStaticJITContext::Pop(int32 DWords)
 {
-	while (DWords > 0 && LocalStackSize > 0)
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
 	{
-		int32 PopDWords = LocalStack.Last().DWords;
-		check(DWords >= PopDWords);
-		LocalStackSize -= PopDWords;
-		DWords -= PopDWords;
-		LocalStack.Pop(false);
+		if (FloatingStackExpressions[i].OffsetOnStack == LocalStackOffset)
+		{
+			check(FloatingStackExpressions[i].DWords == DWords);
+			FloatingStackExpressions.RemoveAt(i);
+			break;
+		}
 	}
 
-	if (DWords > 0) 
-		Line("l_sp += {0};", DWords);
+	LocalStackOffset += DWords;
+	check(LocalStackOffset <= LocalStackSize);
+}
+
+void FStaticJITContext::PopMultiple(int32 TotalDWords)
+{
+	LocalStackOffset += TotalDWords;
+	check(LocalStackOffset <= LocalStackSize);
+
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack < LocalStackOffset)
+			FloatingStackExpressions.RemoveAt(i);
+		else
+			check(Expr.OffsetOnStack >= LocalStackOffset);
+	}
+}
+
+void FStaticJITContext::MaterializeStackAtOffset(int32 Offset)
+{
+	int32 FindOffset = LocalStackOffset + Offset;
+	check(FindOffset >= 0);
+	check(FindOffset < LocalStackSize);
+
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack == FindOffset)
+		{
+			const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
+			Line("// Materialize stack {0}", Expr.OffsetOnStack);
+			Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack, Expr.Expression);
+
+			if (Expr.bGuaranteeNonNull)
+			{
+				check(Expr.DWords == 2);
+				Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack);
+			}
+
+			FloatingStackExpressions.RemoveAt(i);
+			break;
+		}
+	}
+}
+
+bool FStaticJITContext::IsStackOffsetMaterialized(int32 Offset)
+{
+	int32 FindOffset = LocalStackOffset + Offset;
+	check(FindOffset >= 0);
+	check(FindOffset < LocalStackSize);
+
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack == FindOffset)
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+FStaticJITContext::FStackExpression& FStaticJITContext::GetStaticAtStackOffset(int32 Offset)
+{
+	int32 FindOffset = LocalStackOffset + Offset;
+	check(FindOffset >= 0);
+	check(FindOffset < LocalStackSize);
+
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack == FindOffset)
+		{
+			return Expr;
+		}
+	}
+
+	check(false);
+	return FloatingStackExpressions.Last();
+}
+
+void FStaticJITContext::MaterializeWholeStack()
+{
+	if (FloatingStackExpressions.Num() == 0)
+		return;
+
+	Line("// Materialize whole stack");
+	for (int32 i = 0, Count = FloatingStackExpressions.Num(); i < Count; ++i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
+		Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack, Expr.Expression);
+
+		if (Expr.bGuaranteeNonNull)
+		{
+			check(Expr.DWords == 2);
+			Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack);
+		}
+	}
+
+	FloatingStackExpressions.Empty();
 }
 
 FString FStaticJITContext::StackAddress_At(int32 DWordOffset)
 {
-	if (DWordOffset < LocalStackSize)
+	check(IsStackOffsetMaterialized(DWordOffset));
+	return FString::Printf(TEXT("&l_stack[%d]"), LocalStackOffset + DWordOffset);
+}
+
+FString FStaticJITContext::StackValue_At(int32 DWordOffset, int32 DWordSize)
+{
+	int32 FindOffset = LocalStackOffset + DWordOffset;
+	check(FindOffset >= 0);
+	check(FindOffset < LocalStackSize);
+
+	for (int32 i = 0, Count = FloatingStackExpressions.Num(); i < Count; ++i)
 	{
-		for(int32 i = LocalStack.Num() - 1; i >= 0; --i)
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack == FindOffset)
 		{
-			FStackLocal& Local = LocalStack[i];
-			if (DWordOffset == 0)
-				return Format("(&{0})", Local.VarName);
-
-			DWordOffset -= Local.DWords;
-			check(DWordOffset >= 0); // Something went wrong, we're getting an offset that isn't aligned to a variable
+			check(DWordSize == Expr.DWords);
+			return FString::Printf(TEXT("(%s)"), *Expr.Expression);
 		}
+	}
 
-		check(false); // Why not on stack?
-		return TEXT("");
-	}
+	if (DWordSize == 1)
+		return FString::Printf(TEXT("(l_stack[%d])"), FindOffset);
 	else
+		return FString::Printf(TEXT("((asQWORD&)l_stack[%d])"), FindOffset);
+}
+
+bool FStaticJITContext::IsStackValueNonNull(int32 DWordOffset)
+{
+	int32 FindOffset = LocalStackOffset + DWordOffset;
+	check(FindOffset >= 0);
+	check(FindOffset < LocalStackSize);
+
+	for (int32 i = 0, Count = FloatingStackExpressions.Num(); i < Count; ++i)
 	{
-		return Format("(l_sp + {0})", (DWordOffset - LocalStackSize));
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.OffsetOnStack == FindOffset)
+		{
+			return Expr.bGuaranteeNonNull;
+		}
 	}
+
+	return false;
 }
 
 void FStaticJITContext::AddStateVar(const FString& InType, const FString& InName)
@@ -760,9 +1484,13 @@ void FStaticJITContext::AddStateVar(const FString& InType, const FString& InName
 	StateVars.Add({InType, InName});
 }
 
-void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
+class asCScriptEngine* FStaticJITContext::GetEngine()
 {
-	auto* PrecompiledData = FAngelscriptManager::Get().PrecompiledData;
+	return ScriptFunction->engine;
+}
+
+void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate)
+{
 	if (PrecompiledData == nullptr)
 	{
 		ensure(false);
@@ -770,25 +1498,6 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 	}
 
 	FGuid Guid = PrecompiledData->CreateFunctionGuid(ScriptFunction);
-
-	// If we're generating for a template factory stub, only generate
-	// once, and then record that we did in our precompiled data.
-	if (auto* TemplateSystemFactory = GetSystemFactoryForTemplateStub(ScriptFunction))
-	{
-		FJITDatabase& DB = FJITDatabase::Get();
-		asIScriptFunction** GenFunction = DB.TemplateStubMap.Find(TemplateSystemFactory);
-		if (GenFunction != nullptr)
-		{
-			// Don't generate this stub, we already have another matching one
-			return;
-		}
-
-		// Continue generating for this function, and mark it for 
-		// use as a template stub.
-		DB.TemplateStubMap.Add(TemplateSystemFactory, ScriptFunction);
-		PrecompiledData->StoreTemplateFactoryGuid(TemplateSystemFactory, Guid);
-	}
-
 	FJITFile& File = GetFile(ScriptFunction->GetModule());
 
 	FString Code;
@@ -797,27 +1506,110 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 
 	FStaticJITContext Context;
 	Context.FunctionGuid = Guid;
-	Context.ScriptFunction = ScriptFunction;
+	Context.ScriptFunction = (asCScriptFunction*)ScriptFunction;
 	Context.File = &File;
+	Context.FunctionName = Generate.FunctionSymbolName;
 	Context.JIT = this;
 	Context.BC = ScriptFunction->GetByteCode(&BytecodeLength);
 	Context.BC_FunctionStart = Context.BC;
 	Context.BC_End = Context.BC + BytecodeLength;
 
+	// Lookup all instructions in the bytecode
 	while (Context.BC < Context.BC_End)
 	{
 		asEBCInstr Instr = Context.GetInstr();
 		FAngelscriptBytecode& Bytecode = FAngelscriptBytecode::GetBytecode(Instr);
-		Bytecode.PrePass(Context);
+
+		FStaticJITContext::FInstruction& NewInstr = Context.Instructions.Emplace_GetRef();
+		NewInstr.BC = Context.BC;
+		NewInstr.Bytecode = &Bytecode;
+
 		Context.AdvanceBC();
+	}
+
+	// Run the pre-pass to add labels where needed
+	for (int32 i = 0, Count = Context.Instructions.Num(); i < Count; ++i)
+	{
+		Context.CurrentInstructionIndex = i;
+		Context.BC = Context.Instructions[i].BC;
+		Context.Instructions[i].Bytecode->PrePass(Context);
+	}
+
+	// Handle stack offsets for all labels
+	Context.LocalStackSize = (Context.ScriptFunction->scriptData->stackNeeded - Context.ScriptFunction->scriptData->variableSpace);
+	Context.LocalStackOffset = Context.LocalStackSize;
+
+	if (Context.Instructions.Num() != 0)
+	{
+		TArray<int32> PathsToCheck;
+		PathsToCheck.Add(0);
+		Context.Instructions[0].StackOffsetBeforeInstr = Context.LocalStackSize;
+		Context.Instructions[0].bMarked = true;
+
+		while (PathsToCheck.Num() > 0)
+		{
+			int32 CurPath = PathsToCheck[0];
+			PathsToCheck.RemoveAt(0);
+
+			FStaticJITContext::FInstruction& StartInstr = Context.Instructions[CurPath];
+			check(StartInstr.bMarked);
+
+			int32 StackOffset = StartInstr.StackOffsetBeforeInstr;
+			StartInstr.bMarked = false;
+
+			while (CurPath < Context.Instructions.Num())
+			{
+				FStaticJITContext::FInstruction& Instr = Context.Instructions[CurPath];
+				if (Instr.bMarked)
+				{
+					check(Instr.StackOffsetBeforeInstr == StackOffset);
+					break;
+				}
+
+				Instr.StackOffsetBeforeInstr = StackOffset;
+				Instr.bMarked = true;
+
+				Context.CurrentInstructionIndex = CurPath;
+				Context.BC = Instr.BC;
+
+				StackOffset -= Instr.Bytecode->GetStackSizeChange(Context);
+				check(StackOffset >= 0);
+				check(StackOffset <= Context.LocalStackSize);
+
+				if (Instr.JumpTargets.Num() != 0)
+				{
+					for (int32 JumpIndex : Instr.JumpTargets)
+					{
+						auto& JumpInstr = Context.Instructions[JumpIndex];
+						if (JumpInstr.bMarked)
+						{
+							check(JumpInstr.StackOffsetBeforeInstr == StackOffset);
+							continue;
+						}
+
+						JumpInstr.bMarked = true;
+						JumpInstr.StackOffsetBeforeInstr = StackOffset;
+						PathsToCheck.Add(JumpIndex);
+					}
+
+					if (!Instr.bIsConditionalJump)
+						break;
+				}
+
+				CurPath += 1;
+			}
+		}
 	}
 
 	// Reset the context after the pre-pass
 	Context.BC = Context.BC_FunctionStart;
 
 	int32 JitEntryCount = 0;
-	while (Context.BC < Context.BC_End)
+	for (int32 i = 0, Count = Context.Instructions.Num(); i < Count; ++i)
 	{
+		Context.CurrentInstructionIndex = i;
+		Context.BC = Context.Instructions[i].BC;
+
 		asEBCInstr Instr = Context.GetInstr();
 		if (!Context.bHasEnteredJIT)
 		{
@@ -825,15 +1617,13 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 			{
 				// Start a new function 
 				Context.GenerateNewFunction(ScriptFunction, JitEntryCount);
+				Generate.FunctionDeclaration = Context.FunctionDecl;
 				Context.bHasEnteredJIT = true;
-				Context.AdvanceBC();
 				JitEntryCount += 1;
 				continue;
 			}
 			else
 			{
-				// Skip past this bytecode
-				Context.AdvanceBC();
 				continue;
 			}
 		}
@@ -848,36 +1638,126 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction)
 		Context.UsageFlags |= Bytecode.GetUsageFlags(Context);
 
 		Bytecode.WriteDebugComment(Context);
-		if (Bytecode.Implement(Context))
-		{
-			// Increment bytecode pointer past this instruction, we implemented it
-			Context.AdvanceBC();
-		}
-		else
-		{
-			// Bytecode wasn't implemented, return back to the angelscript VM
-			Context.CloseLocalState();
-
-			const ANSICHAR* InstrName = asBCInfo[Instr].name;
-			Context.Line("// UNSUPPORTED: {0}", ANSI_TO_TCHAR(InstrName));
-
-			Context.ReturnToAngelscriptVM();
-			Context.bHasEnteredJIT = false;
-			Context.WriteOutFunction();
-		}
+		bool bImplemented = Bytecode.Implement(Context);
+		check(bImplemented);
 	}
 
 	// Return to the AS VM for the last time at the end of the function
 	if (Context.bHasEnteredJIT)
-	{
-		Context.CloseLocalState();
-		Context.ReturnToAngelscriptVM();
 		Context.WriteOutFunction();
+	check(JitEntryCount > 0);
+}
+
+void FAngelscriptStaticJIT::DetectScriptType(asCObjectType* ObjectType)
+{
+	// For each virtual method we override from the base type, mark the base type's functions
+	// as not being final anymore.
+	for (int32 i = 0, Count = ObjectType->methods.GetLength(); i < Count; ++i)
+	{
+		auto* VirtualFunction = Engine->scriptFunctions[ObjectType->methods[i]];
+		if (VirtualFunction->funcType != asFUNC_VIRTUAL)
+			continue;
+		
+		auto* RealFunction = ObjectType->virtualFunctionTable[VirtualFunction->vfTableIdx];
+
+		// We inherited the real function from a base class, we don't need to do anything
+		if (RealFunction->objectType != ObjectType)
+			continue;
+
+		FunctionImplementationMap.FindOrAdd(VirtualFunction).AddUnique(RealFunction);
 	}
+}
+
+asCScriptFunction* FAngelscriptStaticJIT::DevirtualizeFunction(asCScriptFunction* VirtualFunction)
+{
+	if (VirtualFunction->funcType == asFUNC_VIRTUAL)
+	{
+		if (bAllowDevirtualize)
+		{
+			// Devirtualize if only one implementation of this function exists
+			TArray<asCScriptFunction*>* Implementations = FunctionImplementationMap.Find(VirtualFunction);
+			if (Implementations != nullptr)
+			{
+				if (Implementations->Num() == 1)
+					return (*Implementations)[0];
+			}
+		}
+	}
+	else if (VirtualFunction->funcType == asFUNC_IMPORTED)
+	{
+		if (bAllowDevirtualize)
+		{
+			// Devirtualize to the function that is bound currently
+			int BoundId = Engine->importedFunctions[(int)VirtualFunction->GetId() & ~FUNC_IMPORTED]->boundFunctionId;
+			if (BoundId != -1)
+				return Engine->scriptFunctions[BoundId];
+		}
+	}
+	else if (VirtualFunction->funcType == asFUNC_SCRIPT)
+	{
+		return VirtualFunction;
+	}
+
+	return nullptr;
+}
+
+bool FAngelscriptStaticJIT::IsFunctionAlwaysJIT(asCScriptFunction* VirtualFunction)
+{
+	if (VirtualFunction->funcType != asFUNC_VIRTUAL)
+		return FunctionsToGenerate.Contains(VirtualFunction);
+
+	if (bAllowComprehensiveJIT)
+	{
+		TArray<asCScriptFunction*>* Implementations = FunctionImplementationMap.Find(VirtualFunction);
+		if (Implementations != nullptr)
+		{
+			for (asCScriptFunction* RealFunction : (*Implementations))
+			{
+				if (!FunctionsToGenerate.Contains(RealFunction))
+					return false;
+			}
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void FAngelscriptStaticJIT::AnalyzeScriptFunction(asCScriptFunction* ScriptFunction, FGenerateFunction& Generate)
+{
+	FJITFile& File = GetFile(ScriptFunction->GetModule());
+	Generate.FunctionSymbolName = GetUniqueFunctionName(File, ScriptFunction, 0);
 }
 
 void FAngelscriptStaticJIT::WriteOutputCode()
 {
+	Engine = (asCScriptEngine*)FAngelscriptManager::Get().Engine;
+	bAllowDevirtualize = FParse::Param(FCommandLine::Get(), TEXT("as-jit-assume-identical-script"));
+	bAllowComprehensiveJIT = FParse::Param(FCommandLine::Get(), TEXT("as-jit-assume-identical-script"));
+
+	// Detect all script types in the engine
+	for (int32 i = 0, Count = Engine->scriptModules.GetLength(); i < Count; ++i)
+	{
+		auto* Module = Engine->scriptModules[i];
+		if (Module == nullptr)
+			continue;
+		for (int32 j = 0, jCount = Module->classTypes.GetLength(); j < jCount; ++j)
+		{
+			asCObjectType* objType = Module->classTypes[j];
+			if (objType == nullptr)
+				continue;
+			DetectScriptType(objType);
+		}
+	}
+
+	// Pre-Analyze the functions we're going to generate
+	for (auto& Elem : FunctionsToGenerate)
+		AnalyzeScriptFunction(Elem.Key, Elem.Value);
+
+	// Run all scriptfunctions through the generate process
+	for (auto& Elem : FunctionsToGenerate)
+		GenerateCppCode(Elem.Key, Elem.Value);
+
 	FString GenDir = FPaths::RootDir() / TEXT("AS_JITTED_CODE");
 
 	// Delete and recreate the folder so we don't keep any old code
@@ -889,35 +1769,107 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 
 	TSet<FString> CurrentFiles;
 
+	int32 CombinedFileIndex = 0;
+	int32 LinesInCombinedFile = 0;
+
+	TArray<FString> FilesToCombine;
+
 	// Write each file we have generate code for
+	int32 FileCount = JITFiles.Num();
+	int32 FileIndex = 0;
 	for(auto ModuleElem : JITFiles)
 	{
 		FJITFile& File = *ModuleElem.Value;
 		FString FullFilename = GenDir / File.Filename;
-		CurrentFiles.Add(File.Filename);
 
 		FString FullContent = STANDARD_HEADER;
 		for (const FString& Content : File.Headers)
 			FullContent.Append(Content+"\n");
+		FullContent += TEXT("\n");
 		FullContent += STANDARD_INCLUDES;
+		FullContent += TEXT("\n");
+		for (auto& Elem : File.ExternalDeclarations)
+		{
+			FullContent.Append(Elem.Value + "\n");
+		}
+		FullContent += TEXT("\n");
+		for (auto* ExternFunc : File.ExternFunctions)
+		{
+			FGenerateFunction& GenerateData = FunctionsToGenerate.FindChecked(ExternFunc);
+			check(GenerateData.FunctionDeclaration.Len() != 0);
+			FullContent.Append(FString::Printf(TEXT("extern %s;\n"), *GenerateData.FunctionDeclaration));
+		}
+		FullContent.Append(TEXT("\n\n"));
+
+		FString FilenameSymbol = GetUniqueSymbolName(TEXT("MODULENAME_") + File.ModuleName);
+		FullContent.Append(FString::Printf(
+			TEXT("#if AS_JIT_DEBUG_CALLSTACKS\n")
+			TEXT("#undef SCRIPT_DEBUG_FILENAME\n")
+			TEXT("static const char* %s = \"%s\";\n")
+			TEXT("#define SCRIPT_DEBUG_FILENAME %s\n")
+			TEXT("#endif\n"),
+			*FilenameSymbol,
+			*File.ModuleName,
+			*FilenameSymbol
+		));
+
 		FullContent.Append(TEXT("\n\n"));
 		for (const FString& Content : File.Content)
 			FullContent.Append(Content);
 		FullContent += STANDARD_FOOTER;
 
-		// Don't write the file if nothing in it has changed,
-		// helps to improve iteration times
-		bool bWriteOutFile = true;
-
-		FString ExistingFile;
-		if (FFileHelper::LoadFileToString(ExistingFile, *FullFilename))
 		{
-			if (ExistingFile == FullContent)
-				bWriteOutFile = false;
+			// Don't write the file if nothing in it has changed,
+			// helps to improve iteration times
+			bool bWriteOutFile = true;
+			CurrentFiles.Add(File.Filename);
+
+			FString ExistingFile;
+			if (FFileHelper::LoadFileToString(ExistingFile, *FullFilename))
+			{
+				if (ExistingFile == FullContent)
+					bWriteOutFile = false;
+			}
+
+			if (bWriteOutFile)
+				FFileHelper::SaveStringToFile(FullContent, *FullFilename);
 		}
 
-		if (bWriteOutFile)
-			FFileHelper::SaveStringToFile(FullContent, *FullFilename);
+		// Output combined unity build files
+		FilesToCombine.Add(File.Filename);
+
+		{
+			LinesInCombinedFile += File.Content.Num();
+
+			if (LinesInCombinedFile > 200000 || FileIndex == (FileCount-1))
+			{
+				FString CombinedFilename = FString::Printf(TEXT("AngelscriptJitCode_%d.jit.cpp"), CombinedFileIndex);
+				FString CombinedPath = GenDir / CombinedFilename;
+				CurrentFiles.Add(CombinedFilename);
+
+				FString CombinedContent;
+				for (const FString& FileToInclude : FilesToCombine)
+					CombinedContent += FString::Printf(TEXT("#include \"%s\"\n"), *FileToInclude);
+
+				bool bWriteOutFile = true;
+
+				FString ExistingContent;
+				if (FFileHelper::LoadFileToString(ExistingContent, *CombinedPath))
+				{
+					if (ExistingContent == CombinedContent)
+						bWriteOutFile = false;
+				}
+
+				if (bWriteOutFile)
+					FFileHelper::SaveStringToFile(CombinedContent, *CombinedPath);
+
+				LinesInCombinedFile = 0;
+				CombinedFileIndex += 1;
+				FilesToCombine.Reset();
+			}
+		}
+
+		FileIndex += 1;
 	}
 
 	// Delete files we no longer want to have
@@ -946,4 +1898,5 @@ void FAngelscriptStaticJIT::SanitizeSymbolName(FString& InOutSymbol)
 		InOutSymbol[i] = '_';
 	}
 }
+
 #endif // AS_CAN_GENERATE_JIT

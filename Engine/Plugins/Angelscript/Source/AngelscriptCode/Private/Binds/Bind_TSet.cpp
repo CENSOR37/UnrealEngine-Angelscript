@@ -518,9 +518,8 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<T>";
 
 	auto TSet_ = FAngelscriptBinds::ValueClass<FScriptSet>("TSet<class T>", Flags);
-	TSet_.Constructor("void f(int&in Type)", [](FScriptSet* Address, asITypeInfo* TemplateType)
+	TSet_.Constructor("void f()", [](FScriptSet* Address)
 	{
-		ValidateSetOperations(TemplateType);
 		new(Address) FScriptSet();
 	});
 
@@ -639,8 +638,8 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<T>";
 
 	auto TSetIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetIterator<class T>", ItFlags);
-	TSetIterator_.Constructor("void f(int&in Type, const TSetIterator<T>& Other)",
-	[](FSetIterator& Iterator, asITypeInfo* TemplateType, const FSetIterator& Other)
+	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)",
+	[](FSetIterator& Iterator, const FSetIterator& Other)
 	{
 		Iterator = Other;
 	});

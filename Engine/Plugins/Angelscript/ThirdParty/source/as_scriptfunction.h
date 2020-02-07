@@ -153,6 +153,7 @@ public:
 	const char          *GetConfigGroup() const;
 	asDWORD              GetAccessMask() const;
 	void                *GetAuxiliary() const;
+	bool IsNoOp() const;
 
 	// Function signature
 	asITypeInfo         *GetObjectType() const;
@@ -229,7 +230,7 @@ public:
 
 	int       GetSpaceNeededForArguments();
 	int       GetSpaceNeededForReturnValue();
-	asCString GetDeclarationStr(bool includeObjectName = true, bool includeNamespace = false, bool includeParamNames = false, bool forDisplay = false) const;
+	asCString GetDeclarationStr(bool includeObjectName = true, bool includeNamespace = false, bool includeParamNames = false, bool forDisplay = false, bool includeDefaultValues = true) const;
 	int       GetLineNumber(int programPosition, int *sectionIdx);
 	void      ComputeSignatureId();
 	bool      IsSignatureEqual(const asCScriptFunction *func) const;
@@ -265,48 +266,47 @@ public:
 	void EnumReferences(asIScriptEngine *engine);
 	void ReleaseAllHandles(asIScriptEngine *engine);
 
+	void CalculateParameterOffsets();
+
 public:
 	//-----------------------------------
 	// Properties
 
 	mutable asCAtomic            externalRefCount; // Used for external referneces
 	        asCAtomic            internalRefCount; // Used for internal references
-	mutable bool                 gcFlag;
 	asCScriptEngine             *engine;
 	asCModule                   *module;
 
 	// Function signature
-	asCString                    name;
+	asCString                      name;
 	asCDataType                  returnType;
 	asCArray<asCDataType>        parameterTypes;
 	asCArray<asCString>          parameterNames;
 	asCArray<asETypeModifiers>   inOutFlags;
 	asCArray<asCString *>        defaultArgs;
-	asSFunctionTraits            traits;
 	asCObjectType               *objectType;
-	int                          signatureId;
+	void* userData;
 
-	int                          hiddenArgumentIndex = -1;
+	asCArray<int>				 parameterOffsets;
 	asCString                    hiddenArgumentDefault;
-
-	int                          id;
-
-	asEFuncType                  funcType;
-	asDWORD                      accessMask;
 
 	// Namespace will be null for funcdefs that are declared as child funcdefs
 	// of a class. In this case the namespace shall be taken from the parentClass
 	// in the funcdefType
 	asSNameSpace                *nameSpace;
 
-	asCFuncdefType              *funcdefType; // Doesn't increase refCount
-
 	// Used by asFUNC_DELEGATE
-	void              *objForDelegate;
-	asCScriptFunction *funcForDelegate;
+	static asCFuncdefType              *funcdefType; // Doesn't increase refCount
+	static void              *objForDelegate;
+	static asCScriptFunction *funcForDelegate;
 
 	// Used by list factory behaviour
-	asSListPatternNode *listPattern;
+	static asSListPatternNode *listPattern;
+
+	// JIT compiled code of this function
+	asJITFunction                   jitFunction = 0;
+	asJITFunction_ParmsEntry        jitFunction_ParmsEntry = 0;
+	asJITFunction_Raw               jitFunction_Raw = 0;
 
 	// Used by asFUNC_SCRIPT
 	struct ScriptFunctionData
@@ -332,9 +332,6 @@ public:
 		// The stack needed to execute the function
 		int                             stackNeeded;
 
-		// JIT compiled code of this function
-		asJITFunction                   jitFunction;
-
 		// Holds debug information on explicitly declared variables
 		asCArray<asSScriptVariable*>    variables;
 		// Store position, line number pairs for debug information
@@ -348,17 +345,26 @@ public:
 	};
 	ScriptFunctionData          *scriptData;
 
-	// Stub functions and delegates don't own the object and parameters
-	bool                         dontCleanUpOnException;
-
-	// Used by asFUNC_VIRTUAL
-	int                          vfTableIdx;
-
 	// Used by asFUNC_SYSTEM
 	asSSystemFunctionInterface  *sysFuncIntf;
 
-public:
-	void* userData;
+	// Used by asFUNC_VIRTUAL
+	int                          vfTableIdx;
+	int                          signatureId;
+
+	int spaceNeededForArguments = 0;
+	int totalSpaceBeforeFunction = 0;
+	int                          hiddenArgumentIndex = -1;
+
+	int                          id;
+	asEFuncType                  funcType;
+	asSFunctionTraits            traits;
+
+	// Stub functions and delegates don't own the object and parameters
+	mutable bool                 gcFlag;
+	bool                         dontCleanUpOnException : 1;
+	bool                         isInUse : 1;
+
 };
 
 const char * const DELEGATE_FACTORY = "$dlgte";

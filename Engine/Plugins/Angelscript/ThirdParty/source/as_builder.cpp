@@ -297,6 +297,8 @@ int asCBuilder::Build()
 	// will be resolved, so they can be accessed properly in the functions
 	CompileGlobalVariables();
 
+	CreateDefaultDestructors();
+
 	// Finally the global functions and class methods
 	CompileFunctions();
 
@@ -857,6 +859,85 @@ void asCBuilder::RegisterNonTypesFromScript(asCScriptNode *node, asCScriptCode *
 	}
 }
 
+void asCBuilder::CreateDefaultDestructors()
+{
+	struct FCheckConstructor
+	{
+		static void ConditionalAddDefaultDestructor(asCBuilder* builder, asCObjectType* objType)
+		{
+			if (objType->beh.destruct != 0)
+				return;
+
+			sClassDeclaration* classDecl = nullptr;
+			for (asUINT n = 0; n < builder->classDeclarations.GetLength(); n++)
+			{
+				if (builder->classDeclarations[n]->typeInfo == objType)
+				{
+					classDecl = builder->classDeclarations[n];
+					break;
+				}
+			}
+
+			if (classDecl == nullptr)
+			{
+				// Class is from a different module, we should have
+				// already processed it before.
+				return;
+			}
+
+			if (classDecl->evaluatedDestructor)
+				return;
+
+			classDecl->evaluatedDestructor = true;
+
+			bool bNeedDestruct = false;
+			if (objType->derivedFrom != nullptr)
+			{
+				ConditionalAddDefaultDestructor(builder, (asCObjectType*)objType->derivedFrom);
+				if (((asCObjectType*)objType->derivedFrom)->beh.destruct != 0)
+					bNeedDestruct = true;
+			}
+
+			// Initialize each member in the order they were declared
+			int ParentOffset = 0;
+			if (objType->derivedFrom != nullptr)
+				ParentOffset = objType->derivedFrom->size;
+			else if (objType->shadowType != nullptr)
+				ParentOffset = objType->basePropertyOffset;
+
+			for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
+			{
+				asCObjectProperty *prop = objType->properties[n];
+				if (prop->byteOffset < ParentOffset)
+					continue;
+
+				if (!prop->type.IsObject() || prop->type.IsReference() || prop->type.IsObjectHandle())
+					continue;
+
+				auto* typeInfo = (asCObjectType*)prop->type.GetTypeInfo();
+				ConditionalAddDefaultDestructor(builder, typeInfo);
+
+				if( typeInfo->beh.destruct != 0 )
+				{
+					bNeedDestruct = true;
+					break;
+				}
+			}
+
+			if (bNeedDestruct)
+			{
+				builder->AddDefaultDestructor(objType, classDecl->script);
+			}
+		}
+	};
+
+	for( asUINT n = 0; n < classDeclarations.GetLength(); n++ )
+	{
+		auto* classDecl = classDeclarations[n];
+		FCheckConstructor::ConditionalAddDefaultDestructor(this, (asCObjectType*)classDecl->typeInfo);
+	}
+}
+
 void asCBuilder::CompileFunctions()
 {
 	// Compile each function
@@ -877,7 +958,7 @@ void asCBuilder::CompileFunctions()
 
 		// Find the class declaration for constructors
 		sClassDeclaration *classDecl = 0;
-		if( current->objType && current->name == current->objType->name )
+		if( current->objType && (current->name == current->objType->name || current->name[0] == '~') )
 		{
 			for( asUINT c = 0; c < classDeclarations.GetLength(); c++ )
 			{
@@ -920,6 +1001,24 @@ void asCBuilder::CompileFunctions()
 			// This is the default constructor that is generated
 			// automatically if not implemented by the user.
 			compiler.CompileDefaultConstructor(this, current->script, node, func, classDecl);
+
+			engine->preMessage.isSet = false;
+		}
+		else if( current->objType && current->name[0] == '~' )
+		{
+			asCScriptNode *node = classDecl->node;
+
+			int r = 0, c = 0;
+			if( node )
+				current->script->ConvertPosToRowCol(node->tokenPos, &r, &c);
+
+			asCString str = func->GetDeclarationStr(true, false, false, true);
+			str.Format(TXT_COMPILING_s, str.AddressOf());
+			WriteInfo(current->script->name, str, r, c, true);
+
+			// This is the default constructor that is generated
+			// automatically if not implemented by the user.
+			compiler.CompileDefaultDestructor(this, current->script, node, func, classDecl);
 
 			engine->preMessage.isSet = false;
 		}
@@ -1061,14 +1160,10 @@ asCObjectProperty *asCBuilder::GetObjectProperty(asCDataType &obj, const char *p
 	auto* objectType = CastToObjectType(obj.GetTypeInfo());
 	asCObjectProperty* foundProp = nullptr;
 
-	objectType->propertyTable.FindAllUntil(prop, [&](asCObjectProperty* checkProp) -> bool
+	objectType->FindPropertyUntil(prop, [&](asCObjectProperty* checkProp) -> bool
 	{
-		if (module->accessMask & checkProp->accessMask)
-		{
-			foundProp = checkProp;
-			return true;
-		}
-		return false;
+		foundProp = checkProp;
+		return true;
 	});
 
 
@@ -1136,14 +1231,8 @@ asCGlobalProperty *asCBuilder::GetGlobalProperty(const char *prop, asSNameSpace 
 			if( isPureConstant ) *isPureConstant = globDesc->isPureConstant;
 			if( constantValue  ) *constantValue  = globDesc->constantValue;
 		}
-		else
 #endif
-		if( isAppProp )
-		{
-			// Don't return the property if the module doesn't have access to it
-			if( !(module->accessMask & globProp->accessMask) )
-				globProp = 0;
-		}
+
 		return globProp;
 	}
 
@@ -1658,6 +1747,7 @@ void asCBuilder::CompleteFuncDef(sFuncDef *funcDef)
 			funcTraits.SetTrait(asTRAIT_SHARED, false);
 		}
 	func->SetShared(funcTraits.GetTrait(asTRAIT_SHARED));
+	func->CalculateParameterOffsets();
 
 	// Check if there is another identical funcdef from another module and if so reuse that instead
 	bool found = false;
@@ -1732,7 +1822,8 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 	{
 		// Verify that the name isn't taken
 		asCString name(&file->code[n->tokenPos], n->tokenLength);
-		CheckNameConflict(name.AddressOf(), n, file, ns);
+		if (name.GetLength() < 2 || name[0] != '_' || name[1] != '_')
+			CheckNameConflict(name.AddressOf(), n, file, ns);
 
 		// Register the global variable
 		sGlobalVariableDescription *gvar = asNEW(sGlobalVariableDescription);
@@ -2085,6 +2176,16 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		// Use the default script class behaviours
 		st->beh = engine->scriptTypeBehaviours.beh;
 
+		if (isStruct)
+		{
+			st->beh.factory = 0;
+			st->beh.factories.SetLength(0);
+		}
+		else
+		{
+			engine->scriptFunctions[st->beh.factory]->AddRefInternal();
+		}
+
 		// TODO: Move this to asCObjectType so that the asCRestore can reuse it
 		//engine->scriptFunctions[st->beh.addref]->AddRefInternal();
 		//engine->scriptFunctions[st->beh.release]->AddRefInternal();
@@ -2094,7 +2195,6 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		//engine->scriptFunctions[st->beh.gcReleaseAllReferences]->AddRefInternal();
 		//engine->scriptFunctions[st->beh.gcSetFlag]->AddRefInternal();
 		engine->scriptFunctions[st->beh.copy]->AddRefInternal();
-		engine->scriptFunctions[st->beh.factory]->AddRefInternal();
 		engine->scriptFunctions[st->beh.construct]->AddRefInternal();
 		// TODO: weak: Should not do this if the class has been declared with noweak
 		//engine->scriptFunctions[st->beh.getWeakRefFlag]->AddRefInternal();
@@ -3060,7 +3160,7 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 			else
 				ot->size = ot->basePropertyOffset;
 
-			for (asCObjectType* baseType : { (asCObjectType*)ot->shadowType, ot->derivedFrom })
+			for (asCObjectType* baseType : { ot->derivedFrom })
 			{
 				bool isShadowType = baseType == ot->shadowType;
 				if (baseType == nullptr)
@@ -3986,6 +4086,9 @@ int asCBuilder::CreateVirtualFunction(asCScriptFunction *func, int idx)
 	vf->name             = func->name;
 	vf->returnType       = func->returnType;
 	vf->parameterTypes   = func->parameterTypes;
+	vf->parameterOffsets = func->parameterOffsets;
+	vf->spaceNeededForArguments = func->spaceNeededForArguments;
+	vf->totalSpaceBeforeFunction = func->totalSpaceBeforeFunction;
 	vf->inOutFlags       = func->inOutFlags;
 	vf->id               = engine->GetNextScriptFunctionId();
 	vf->objectType       = func->objectType;
@@ -4052,7 +4155,7 @@ bool asCBuilder::DoesMethodExist(asCObjectType *objType, int methodId, asUINT *m
 	asCScriptFunction *method = GetFunctionDescription(methodId);
 
 	bool found = false;
-	objType->methodTable.FindAll(method->name.AddressOf(), [&](asCScriptFunction* m)
+	objType->FindMethod(method->name.AddressOf(), [&](asCScriptFunction* m)
 	{
 		if( m->name           != method->name           ) return;
 		if( m->returnType     != method->returnType     ) return;
@@ -4118,18 +4221,65 @@ void asCBuilder::AddDefaultConstructor(asCObjectType *objType, asCScriptCode *fi
 	func->isExistingShared  = false;
 
 	// Add a default factory as well
-	funcId = engine->GetNextScriptFunctionId();
-	if( objType->beh.factory )
-		engine->scriptFunctions[objType->beh.factory]->ReleaseInternal();
-	objType->beh.factory = funcId;
-	objType->beh.factories[0] = funcId;
-	returnType = asCDataType::CreateObjectHandle(objType, false);
-	// TODO: should be the same as the constructor
-	module->AddScriptFunction(file->idx, 0, funcId, objType->name, returnType, parameterTypes, parameterNames, inOutFlags, defaultArgs, false);
-	functions.PushLast(0);
-	asCCompiler compiler(engine);
-	compiler.CompileFactory(this, file, engine->scriptFunctions[funcId]);
+	if ((objType->flags & asOBJ_VALUE) == 0)
+	{
+		funcId = engine->GetNextScriptFunctionId();
+		if (objType->beh.factory)
+			engine->scriptFunctions[objType->beh.factory]->ReleaseInternal();
+		objType->beh.factory = funcId;
+		objType->beh.factories[0] = funcId;
+		returnType = asCDataType::CreateObjectHandle(objType, false);
+		// TODO: should be the same as the constructor
+		module->AddScriptFunction(file->idx, 0, funcId, objType->name, returnType, parameterTypes, parameterNames, inOutFlags, defaultArgs, false);
+		functions.PushLast(0);
+		asCCompiler compiler(engine);
+		compiler.CompileFactory(this, file, engine->scriptFunctions[funcId]);
+		engine->scriptFunctions[funcId]->AddRefInternal();
+	}
+
+	// If the object is shared, then the factory must also be marked as shared
+	if( objType->flags & asOBJ_SHARED )
+		engine->scriptFunctions[funcId]->SetShared(true);
+}
+
+void asCBuilder::AddDefaultDestructor(asCObjectType *objType, asCScriptCode *file)
+{
+	int funcId = engine->GetNextScriptFunctionId();
+
+	asCDataType returnType = asCDataType::CreatePrimitive(ttVoid, false);
+	asCArray<asCDataType> parameterTypes;
+	asCArray<asETypeModifiers> inOutFlags;
+	asCArray<asCString *> defaultArgs;
+	asCArray<asCString> parameterNames;
+
+	// Add the script function
+	// TODO: declaredAt should be set to where the class has been declared
+	asCString funcName = "~";
+	funcName += objType->name;
+
+	module->AddScriptFunction(file->idx, 0, funcId, funcName, returnType, parameterTypes, parameterNames, inOutFlags, defaultArgs, false, objType, false, asSFunctionTraits(), objType->nameSpace);
+
+	// Set it as default constructor
+	objType->beh.destruct = funcId;
 	engine->scriptFunctions[funcId]->AddRefInternal();
+
+	// The bytecode for the default constructor will be generated
+	// only after the potential inheritance has been established
+	sFunctionDescription *func = asNEW(sFunctionDescription);
+	if( func == 0 )
+	{
+		// Out of memory
+		return;
+	}
+
+	functions.PushLast(func);
+
+	func->script            = file;
+	func->node              = 0;
+	func->name              = funcName;
+	func->objType           = objType;
+	func->funcId            = funcId;
+	func->isExistingShared  = false;
 
 	// If the object is shared, then the factory must also be marked as shared
 	if( objType->flags & asOBJ_SHARED )
@@ -4570,7 +4720,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 			// Check for shadowing with any class members
 			if (objType != nullptr)
 			{
-				if (objType->propertyTable.Contains(paramName.AddressOf()))
+				if (objType->GetFirstProperty(paramName.AddressOf()) != nullptr)
 				{
 					asCString str;
 					str.Format("Parameter name '%s' shadows class member.", paramName.AddressOf());
@@ -4579,7 +4729,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 
 				bool foundGetter = false;
 				asCString getName = AS_GET_PREFIX + paramName;
-				objType->methodTable.FindAllUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
+				objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
 				{
 					bool isValidGetter = true;
 					for (int i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
@@ -4734,7 +4884,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 		}
 		else
 		{
-			objType->methodTable.FindAll(name.AddressOf(), [&](asCScriptFunction* func)
+			objType->FindMethod(name.AddressOf(), [&](asCScriptFunction* func)
 			{
 				if(func->IsSignatureExceptNameEqual(returnType, parameterTypes, inOutFlags, objType, funcTraits.GetTrait(asTRAIT_CONST)) )
 				{
@@ -5005,46 +5155,63 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 		engine->scriptFunctions[funcId]->AddRefInternal();
 		if(funcTraits.GetTrait(asTRAIT_CONSTRUCTOR))
 		{
-			int factoryId = engine->GetNextScriptFunctionId();
-			if( parameterTypes.GetLength() == 0 )
+			if ((objType->flags & asOBJ_VALUE) != 0)
 			{
-				// Overload the default constructor
-				engine->scriptFunctions[objType->beh.construct]->ReleaseInternal();
-				objType->beh.construct = funcId;
-				objType->beh.constructors[0] = funcId;
-
-				// Register the default factory as well
-				engine->scriptFunctions[objType->beh.factory]->ReleaseInternal();
-				objType->beh.factory = factoryId;
-				objType->beh.factories[0] = factoryId;
+				if (parameterTypes.GetLength() == 0)
+				{
+					// Overload the default constructor
+					engine->scriptFunctions[objType->beh.construct]->ReleaseInternal();
+					objType->beh.construct = funcId;
+					objType->beh.constructors[0] = funcId;
+				}
+				else
+				{
+					objType->beh.constructors.PushLast(funcId);
+				}
 			}
 			else
 			{
-				objType->beh.constructors.PushLast(funcId);
+				int factoryId = engine->GetNextScriptFunctionId();
+				if (parameterTypes.GetLength() == 0)
+				{
+					// Overload the default constructor
+					engine->scriptFunctions[objType->beh.construct]->ReleaseInternal();
+					objType->beh.construct = funcId;
+					objType->beh.constructors[0] = funcId;
 
-				// Register the factory as well
-				objType->beh.factories.PushLast(factoryId);
+					// Register the default factory as well
+					engine->scriptFunctions[objType->beh.factory]->ReleaseInternal();
+					objType->beh.factory = factoryId;
+					objType->beh.factories[0] = factoryId;
+				}
+				else
+				{
+					objType->beh.constructors.PushLast(funcId);
+
+					// Register the factory as well
+					objType->beh.factories.PushLast(factoryId);
+				}
+
+				// We must copy the default arg strings to avoid deleting the same object multiple times
+				for (asUINT n = 0; n < defaultArgs.GetLength(); n++)
+					if (defaultArgs[n])
+						defaultArgs[n] = asNEW(asCString)(*defaultArgs[n]);
+
+				asCDataType dt = asCDataType::CreateObjectHandle(objType, false);
+				module->AddScriptFunction(file->idx, engine->scriptFunctions[funcId]->scriptData->declaredAt, factoryId, name, dt, parameterTypes, parameterNames, inOutFlags, defaultArgs, false, 0, false, funcTraits);
+
+				// If the object is shared, then the factory must also be marked as shared
+				if (objType->flags & asOBJ_SHARED)
+					engine->scriptFunctions[factoryId]->SetShared(true);
+
+				// Add a dummy function to the builder so that it doesn't mix up the fund Ids
+				functions.PushLast(0);
+
+				// Compile the factory immediately
+				asCCompiler compiler(engine);
+				compiler.CompileFactory(this, file, engine->scriptFunctions[factoryId]);
+				engine->scriptFunctions[factoryId]->AddRefInternal();
 			}
-
-			// We must copy the default arg strings to avoid deleting the same object multiple times
-			for( asUINT n = 0; n < defaultArgs.GetLength(); n++ )
-				if( defaultArgs[n] )
-					defaultArgs[n] = asNEW(asCString)(*defaultArgs[n]);
-
-			asCDataType dt = asCDataType::CreateObjectHandle(objType, false);
-			module->AddScriptFunction(file->idx, engine->scriptFunctions[funcId]->scriptData->declaredAt, factoryId, name, dt, parameterTypes, parameterNames, inOutFlags, defaultArgs, false, 0, false, funcTraits);
-
-			// If the object is shared, then the factory must also be marked as shared
-			if( objType->flags & asOBJ_SHARED )
-				engine->scriptFunctions[factoryId]->SetShared(true);
-
-			// Add a dummy function to the builder so that it doesn't mix up the fund Ids
-			functions.PushLast(0);
-
-			// Compile the factory immediately
-			asCCompiler compiler(engine);
-			compiler.CompileFactory(this, file, engine->scriptFunctions[factoryId]);
-			engine->scriptFunctions[factoryId]->AddRefInternal();
 		}
 		else if(funcTraits.GetTrait(asTRAIT_DESTRUCTOR))
 			objType->beh.destruct = funcId;
@@ -5197,8 +5364,11 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 
 		if( success )
 		{
-			if( !isExistingShared )
-				RegisterScriptFunction(funcNode, file, objType, isInterface, isGlobalFunction, ns, false, false, name, returnType, paramNames, paramTypes, paramModifiers, defaultArgs, funcTraits);
+			if (!isExistingShared)
+			{
+				asCString funcName(name);
+				RegisterScriptFunction(funcNode, file, objType, isInterface, isGlobalFunction, ns, false, false, funcName, returnType, paramNames, paramTypes, paramModifiers, defaultArgs, funcTraits);
+			}
 			else
 			{
 				// Free the funcNode as it won't be used
@@ -5206,7 +5376,7 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 
 				// Should validate that the function really exists in the class/interface
 				bool found = false;
-				objType->methodTable.FindAll(name.AddressOf(), [&](asCScriptFunction* func)
+				objType->FindMethod(name.AddressOf(), [&](asCScriptFunction* func)
 				{
 					if(func->IsSignatureExceptNameEqual(returnType, paramTypes, paramModifiers, objType, funcTraits.GetTrait(asTRAIT_CONST)) )
 					{
@@ -5306,7 +5476,6 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 		asCScriptFunction *f = engine->registeredGlobalFuncs.Get(idxs2[n]);
 
 		// Verify if the module has access to the function
-		if( module->accessMask & f->accessMask )
 		{
 			funcs.PushLast(f->id);
 		}
@@ -5372,10 +5541,9 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 	bool bFoundImplementation = false;
 	if (scope.GetLength() != 0)
 	{
-		objectType->methodTable.FindAll((asCString(name)+ "_Implementation").AddressOf(), [&](asCScriptFunction* func)
+		objectType->FindMethod((asCString(name)+ "_Implementation").AddressOf(), [&](asCScriptFunction* func)
 		{
-			if ((!objIsConst || func->IsReadOnly()) &&
-				(func->accessMask & module->accessMask))
+			if ((!objIsConst || func->IsReadOnly()))
 			{
 				// When the scope is defined the returned methods should be the true methods, not the virtual method stubs
 				if (scope == "")
@@ -5395,10 +5563,9 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 	// Find the methods in the object that match the name
 	if (!bFoundImplementation)
 	{
-		objectType->methodTable.FindAll(name, [&](asCScriptFunction* func)
+		objectType->FindMethod(name, [&](asCScriptFunction* func)
 		{
-			if ((!objIsConst || func->IsReadOnly()) &&
-				(func->accessMask & module->accessMask))
+			if ((!objIsConst || func->IsReadOnly()))
 			{
 				// When the scope is defined the returned methods should be the true methods, not the virtual method stubs
 				if (scope == "")
@@ -5736,7 +5903,7 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 					isImplicitHandle = true;
 
 				// Make sure the module has access to the object type
-				if( !module || (module->accessMask & ti->accessMask) )
+				if( !module || true )
 				{
 					if( asOBJ_TYPEDEF == (ti->flags & asOBJ_TYPEDEF) )
 					{
@@ -6247,10 +6414,6 @@ int asCBuilder::GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outV
 	{
 		asCEnumType *et = engine->registeredEnums[t];
 		if( ns != et->nameSpace ) continue;
-
-		// Don't bother with types the module doesn't have access to
-		if( (et->accessMask & module->accessMask) == 0 )
-			continue;
 
 		if( GetEnumValueFromType(et, name, outDt, outValue) )
 		{

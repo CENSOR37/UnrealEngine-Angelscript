@@ -1713,6 +1713,11 @@ public:
 	 */
 	void Invoke(UObject* Obj, FFrame& Stack, RESULT_DECL);
 
+// AS FIX (LV): Allow calling runtime generated functions directly through UFunction
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
+	virtual void RuntimeCallEvent(UObject* Object, void* Params) { ensureAlways(false); }
+// END AS FIX
+
 	// Constructors.
 	explicit UFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0 );
 	explicit UFunction(UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
@@ -2756,8 +2761,6 @@ public:
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
 	virtual UClass* GetMostUpToDateClass() { return this; }
 	virtual void RuntimeAddReferencedObjects(UObject* InThis, FReferenceCollector& Collector) {}
-	virtual void RuntimeCallFunction(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
-	virtual void RuntimeCallEvent(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
 	virtual void RuntimeConstructObject(UObject* Object) {}
 	virtual void RuntimeDestroyObject(UObject* Object) {}
 

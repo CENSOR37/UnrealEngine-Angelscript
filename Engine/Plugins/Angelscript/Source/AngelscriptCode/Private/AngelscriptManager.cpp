@@ -20,6 +20,7 @@
 
 #include "StaticJIT/PrecompiledData.h"
 #include "StaticJIT/AngelscriptStaticJIT.h"
+#include "StaticJIT/StaticJITHeader.h"
 
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SBorder.h"
@@ -31,13 +32,10 @@
 #include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
-#include "DynamicJIT/jitconfig.h"
-#if AS_ENABLE_DYNAMIC_JIT
-	#include "DynamicJIT/as_jit.h"
-#endif
-
-
 DEFINE_LOG_CATEGORY(Angelscript);
+
+TArray<FName> FAngelscriptManager::StaticNames;
+TMap<FName, int32> FAngelscriptManager::StaticNamesByIndex;
 
 FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
 static FAngelscriptManager* GAngelscriptManager = nullptr;
@@ -48,6 +46,7 @@ bool FAngelscriptManager::bIsHotReloading = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
+class asCThreadLocalData* FAngelscriptManager::GameThreadTLD = nullptr;
 thread_local FAngelscriptContextPool GAngelscriptContextPool;
 
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
@@ -58,6 +57,9 @@ bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
 
 void* AngelscriptMalloc(size_t Size, size_t Alignment);
 void AngelscriptFree(void* Address);
+
+asIScriptContext* AngelscriptRequestContext(asIScriptEngine* Engine, void* Data);
+void AngelscriptReturnContext(asIScriptEngine* Engine, asIScriptContext* Context, void* Data);
 
 bool FAngelscriptManager::IsInitialized()
 {
@@ -143,6 +145,7 @@ void FAngelscriptManager::Initialize()
 #endif
 
 	Engine->SetMessageCallback(asFUNCTION(LogAngelscriptError), 0, asCALL_CDECL);
+	Engine->SetContextCallbacks(&AngelscriptRequestContext, &AngelscriptReturnContext, nullptr);
 
 	FAngelscriptStaticJIT* StaticJIT = nullptr;
 
@@ -153,23 +156,12 @@ void FAngelscriptManager::Initialize()
 	if (bGeneratePrecompiledData)
 		PrecompiledData = new FAngelscriptPrecompiledData(Engine);
 
-#if AS_ENABLE_DYNAMIC_JIT
-	if (FParse::Param(FCommandLine::Get(), TEXT("as-dynamic-jit")))
-	{
-		// The dynamic JIT can be used to speed up angelscript code during development
-		//  It should not be used in cooked games, we use the static JIT for that.
-		Engine->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
-
-		asCJITCompiler* JITCompiler = new asCJITCompiler(JIT_NO_SUSPEND | JIT_SYSCALL_FPU_NORESET);
-		Engine->SetJITCompiler(JITCompiler);
-	}
-	else
-#endif
-	if (bGeneratePrecompiledData || bUsePrecompiledData)
+	if (bGeneratePrecompiledData)
 	{
 		Engine->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
 
 		StaticJIT = new FAngelscriptStaticJIT();
+		StaticJIT->PrecompiledData = PrecompiledData;
 
 #if AS_CAN_GENERATE_JIT
 		StaticJIT->bGenerateOutputCode = bGeneratePrecompiledData;
@@ -182,7 +174,7 @@ void FAngelscriptManager::Initialize()
 	Start the debug server that external tools can connect to.
 	*/
 #if WITH_AS_DEBUGSERVER
-	if (!bGeneratePrecompiledData && FApp::HasProjectName())
+	if ((!bUsePrecompiledData || bScriptDevelopmentMode) && FApp::HasProjectName())
 		DebugServer = new FAngelscriptDebugServer;
 #endif
 
@@ -227,11 +219,23 @@ void FAngelscriptManager::Initialize()
 
 				UE_LOG(Angelscript, Warning, TEXT("Loaded angelscript precompiled data was for a different build configuration. Discarding all precompiled data."));
 			}
-
-			if (PrecompiledData != nullptr)
-				PrecompiledData->ApplyJITToTemplateTypes();
+			else
+			{
+				if (StaticJIT != nullptr)
+					StaticJIT->PrecompiledData = PrecompiledData;
+				if (!bScriptDevelopmentMode)
+					PrecompiledData->bMinimizeMemoryUsage = true;
+			}
 		}
 	}
+	else
+	{
+		StaticNames.Reserve(7000);
+	}
+
+	// Setup thread local data
+	GameThreadTLD = asCThreadManager::GetLocalData();
+	GameThreadTLD->primaryContext = CreateContext();
 
 	// Perform the initial compile of all script files
 	InitialCompile();
@@ -259,8 +263,12 @@ void FAngelscriptManager::Initialize()
 	// Delete any precompiled data we used during initial compile
 	if (PrecompiledData != nullptr)
 	{
+		if (!bScriptDevelopmentMode && !bGeneratePrecompiledData)
+			PrecompiledData->ClearUnneededRuntimeData();
+
 		delete PrecompiledData;
 		PrecompiledData = nullptr;
+		FJITDatabase::Clear();
 	}
 
 	// We may have requested an exit due to compilation
@@ -275,6 +283,11 @@ void FAngelscriptManager::Initialize()
 	bUseHotReloadCheckerThread = bScriptDevelopmentMode && !GIsEditor;
 	if (bUseHotReloadCheckerThread)
 		StartHotReloadThread();
+
+#if AS_PRINT_STATS && AS_PRECOMPILED_STATS
+	if (bUsePrecompiledData)
+		FAngelscriptPrecompiledData::OutputTimingData();
+#endif
 }
 
 void FAngelscriptManager::StartHotReloadThread()
@@ -325,26 +338,75 @@ void FAngelscriptManager::StartHotReloadThread()
 #endif
 }
 
-FAngelscriptContext::FAngelscriptContext(UObject* WorldContext)
+asCContext* FAngelscriptManager::CreateContext()
 {
-	if (WorldContext != nullptr && IsInGameThread())
+	// Create a new context
+	auto* Context = (asCContext*)Engine->CreateContext();
+	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
+#if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
+	Context->SetLineCallback(asFUNCTION(AngelscriptLineCallback), 0, asCALL_CDECL);
+#endif
+	return Context;
+}
+
+asIScriptContext* AngelscriptRequestContext(asIScriptEngine* Engine, void* Data)
+{
+	// Take a context from the thread-local pool if we have one
+	auto& LocalPool = GAngelscriptContextPool;
+	if (LocalPool.FreeContexts.Num() > 0)
 	{
-		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
-		FAngelscriptManager::CurrentWorldContext = WorldContext;
-		bChangedWorldContext = true;
-	}
-	else
-	{
-		bChangedWorldContext = false;
+		auto* Context = LocalPool.FreeContexts.Pop(false);
+		check(Context->GetState() != asEXECUTION_ACTIVE);
+		check(Context->GetState() != asEXECUTION_SUSPENDED);
+		return Context;
 	}
 
-	asCContext* ActiveContext = (asCContext*)asGetActiveContext();
-	if (ActiveContext != nullptr && ActiveContext->GetState() == asEXECUTION_ACTIVE)
+	auto& Manager = FAngelscriptManager::Get();
+	return Manager.CreateContext();
+}
+
+void AngelscriptReturnContext(asIScriptEngine* Engine, asIScriptContext* Context, void* Data)
+{
+	check(Context->GetState() != asEXECUTION_ACTIVE);
+	check(Context->GetState() != asEXECUTION_SUSPENDED);
+
+	// Return context to the thread local context poos
+	auto& LocalPool = GAngelscriptContextPool;
+	if (LocalPool.FreeContexts.Num() < AS_MAX_POOLED_CONTEXTS)
 	{
-		Context = ActiveContext;
-		Context->PushState();
-		bWasNested = true;
+		LocalPool.FreeContexts.Push((asCContext*)Context);
 		return;
+	}
+
+	// Can't add to global pool, just deallocate
+	Context->Release();
+}
+
+FAngelscriptPooledContextBase::FAngelscriptPooledContextBase()
+{
+	Init(asCThreadManager::GetLocalData());
+}
+
+void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
+{
+	asCContext* UseContext = (asCContext*)(tld->activeContext ? tld->activeContext : tld->primaryContext);
+	if (UseContext != nullptr)
+	{
+		auto State = UseContext->m_status;
+		if (State == asEXECUTION_ACTIVE)
+		{
+			Context = UseContext;
+			Context->PushState();
+			bWasNested = true;
+			return;
+		}
+		else if (State == asEXECUTION_FINISHED)
+		{
+			Context = UseContext;
+			bWasNested = false;
+			bFromPool = false;
+			return;
+		}
 	}
 
 	// Take a context from the thread-local pool if we have one
@@ -355,6 +417,7 @@ FAngelscriptContext::FAngelscriptContext(UObject* WorldContext)
 		check(Context->GetState() != asEXECUTION_ACTIVE);
 		check(Context->GetState() != asEXECUTION_SUSPENDED);
 		bWasNested = false;
+		bFromPool = true;
 		return;
 	}
 
@@ -366,37 +429,30 @@ FAngelscriptContext::FAngelscriptContext(UObject* WorldContext)
 		if (Manager.GlobalContextPool.Num() > 0)
 		{
 			Context = Manager.GlobalContextPool.Pop(false);
+			Context->MovedToNewThread();
 			check(Context->GetState() != asEXECUTION_ACTIVE);
 			check(Context->GetState() != asEXECUTION_SUSPENDED);
 			bWasNested = false;
+			bFromPool = true;
 			return;
 		}
 	}
 
 	// Create a new context if none was found
-	Context = (asCContext*)Manager.Engine->CreateContext();
-	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
-#if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
-	Context->SetLineCallback(asFUNCTION(AngelscriptLineCallback), 0, asCALL_CDECL);
-#endif
+	Context = Manager.CreateContext();
 	bWasNested = false;
+	bFromPool = true;
 }
 
-FAngelscriptContext::FAngelscriptContext(FAngelscriptContext&& Other)
+FAngelscriptPooledContextBase::FAngelscriptPooledContextBase(FAngelscriptPooledContextBase&& Other)
 {
 	Context = Other.Context;
 	bWasNested = Other.bWasNested;
 	Other.Context = nullptr;
 }
 
-FAngelscriptContext::~FAngelscriptContext()
+FAngelscriptPooledContextBase::~FAngelscriptPooledContextBase()
 {
-	if (bChangedWorldContext)
-	{
-		check(IsInGameThread());
-		FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
-	}
-
 	if (Context == nullptr)
 		return;
 
@@ -408,6 +464,11 @@ FAngelscriptContext::~FAngelscriptContext()
 
 	check(Context->GetState() != asEXECUTION_ACTIVE);
 	check(Context->GetState() != asEXECUTION_SUSPENDED);
+
+	if (!bFromPool)
+	{
+		return;
+	}
 
 	// Return context to the thread local context poos
 	auto& LocalPool = GAngelscriptContextPool;
@@ -1104,6 +1165,18 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 					bHadCompileErrors = true;
 			}
 		}
+
+		// If we added any precompiled modules, finalize them now
+		if (PrecompiledData != nullptr && bUsePrecompiledData)
+		{
+			PrecompiledData->PrepareToFinalizePrecompiledModules();
+
+			for (auto Module : Modules)
+			{
+				if (Module->bLoadedPrecompiledCode)
+					PrecompiledData->FinalizePrecompiledModule(Module);
+			}
+		}
 	}
 
 	// Check if any function imports would error out later
@@ -1686,9 +1759,16 @@ bool FAngelscriptFunctionDesc::SignatureMatches(TSharedPtr<FAngelscriptFunctionD
 
 void FAngelscriptManager::Throw(const ANSICHAR* Exception)
 {
-	auto* Context = asGetActiveContext();
-	if (Context != nullptr)
-		Context->SetException(Exception);
+	auto* tld = asCThreadManager::GetLocalData();
+	if (tld->activeExecution != nullptr)
+	{
+		tld->activeExecution->bExceptionThrown = true;
+		HandleExceptionFromJIT(Exception);
+	}
+	else if (tld->activeContext != nullptr)
+	{
+		tld->activeContext->SetException(Exception);
+	}
 }
 
 void FAngelscriptManager::ScriptCompileError(const FString& AbsoluteFilename, const FDiagnostic& Diagnostic)
@@ -1791,97 +1871,142 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 	}
 }
 
-void GetStackTrace(asIScriptContext* Context, TArray<FString>& OutTrace)
+void GetStackTrace(TArray<FString>& OutTrace)
 {
-	if (Context == nullptr)
+	auto* tld = asCThreadManager::GetLocalData();
+	asCContext* Context = nullptr;
+
+	struct FStackFrameDescription
 	{
-		OutTrace.Add(TEXT("No Angelscript Context"));
-		return;
+		FString Frame;
+		FString Module;
+		UObject* ThisObject;
+	};
+
+	TArray<FStackFrameDescription, TInlineAllocator<16>> Stack;
+
+	if (tld->activeExecution != nullptr)
+	{
+		FScriptExecution* Execution = tld->activeExecution;
+		while (Execution != nullptr)
+		{
+			auto* DebugStack = (FScopeJITDebugCallstack*)Execution->debugCallStack;
+			while (DebugStack != nullptr)
+			{
+				auto* ThisObject = (UObject*)DebugStack->ThisObject;
+
+				Stack.Add({
+					FString::Printf(TEXT("  %s | Line %d"),
+									ANSI_TO_TCHAR(DebugStack->FunctionName),
+									DebugStack->LineNumber),
+					ANSI_TO_TCHAR(DebugStack->Filename),
+					ThisObject
+				});
+
+				DebugStack = DebugStack->PrevFrame;
+			}
+
+			Context = Execution->prevContext;
+			Execution = Execution->prevExecution;
+		}
+	}
+	else
+	{
+		Context = tld->activeContext;
+		if (Context == nullptr)
+		{
+			OutTrace.Add(TEXT("No Angelscript Context"));
+			return;
+		}
 	}
 
-	int32 FrameCount = FMath::Min((int32)Context->GetCallstackSize(), 64);
-	OutTrace.Reserve(FrameCount + 2);
+	if (Context != nullptr)
+	{
+		int32 FrameCount = FMath::Min((int32)Context->GetCallstackSize(), 64);
+		for (int32 i = 0; i < FrameCount; ++i)
+		{
+			asIScriptFunction* ScriptFunction = Context->GetFunction(i);
+			if (ScriptFunction != nullptr)
+			{
+				int32 Line, Column;
+				Line = Context->GetLineNumber(i, &Column, nullptr);
+
+				FStackFrameDescription& Desc = Stack.Emplace_GetRef();
+				Desc.Frame = FString::Printf(TEXT("  %s | Line %d | Col %d"),
+					ANSI_TO_TCHAR(ScriptFunction->GetDeclaration(true, false, false, true)),
+					Line, Column);
+				Desc.Module = ANSI_TO_TCHAR(ScriptFunction->GetModuleName());
+				Desc.ThisObject = nullptr;
+
+				int ThisTypeId = Context->GetThisTypeId(i);
+				if (ThisTypeId != 0)
+				{
+					auto* ThisType = Context->GetEngine()->GetTypeInfoById(ThisTypeId);
+					if (ThisType != nullptr && (ThisType->GetFlags() & asOBJ_REF) != 0)
+					{
+						// All ref objects are UObjects
+						UObject* ThisPtr = (UObject*)Context->GetThisPointer(i);
+						Desc.ThisObject = ThisPtr;
+					};
+				}
+			}
+		}
+	}
 
 	AActor* PreviousThisActor = nullptr;
-	for (int32 i = FrameCount - 1; i >= 0; --i)
+	OutTrace.Reserve(Stack.Num());
+
+	for (int32 i = Stack.Num() - 1; i >= 0; --i)
 	{
-		asIScriptFunction* ScriptFunction = Context->GetFunction(i);
+		// All ref objects are UObjects
+		UObject* ThisPtr = Stack[i].ThisObject;
+		AActor* ThisActor = nullptr;
 
-		if (ScriptFunction)
+		// Find the actor that contains the object we're in
+		while (ThisPtr != nullptr)
 		{
-			int32 Line, Column;
-			Line = Context->GetLineNumber(i, &Column);
-
-			FString Declaration = ANSI_TO_TCHAR(ScriptFunction->GetDeclaration(true, false, false, true));
-
-			// If this is a function on an actor, show the name and level
-			// of the actor for easier debugging
-			int ThisTypeId = Context->GetThisTypeId(i);
-			if (ThisTypeId != 0)
+			if (Cast<UPackage>(ThisPtr) != nullptr)
 			{
-				auto* ThisType = Context->GetEngine()->GetTypeInfoById(ThisTypeId);
-				if (ThisType != nullptr && (ThisType->GetFlags() & asOBJ_REF) != 0)
+				break;
+			}
+			if (Cast<AActor>(ThisPtr) != nullptr)
+			{
+				ThisActor = CastChecked<AActor>(ThisPtr);
+				break;
+			}
+
+			ThisPtr = ThisPtr->GetOuter();
+		}
+
+		// Display the found actor unless we already displayed it earlier
+		if (ThisActor != nullptr && ThisActor != PreviousThisActor)
+		{
+			FString OuterStr;
+			if (auto* InLevel = ThisActor->GetLevel())
+			{
+				if (auto* LevelWorld = InLevel->GetOuter())
 				{
-					// All ref objects are UObjects
-					UObject* ThisPtr = (UObject*)Context->GetThisPointer(i);
-					AActor* ThisActor = nullptr;
-
-					// Find the actor that contains the object we're in
-					while (ThisPtr != nullptr)
-					{
-						if (Cast<UPackage>(ThisPtr) != nullptr)
-						{
-							break;
-						}
-						if (Cast<AActor>(ThisPtr) != nullptr)
-						{
-							ThisActor = CastChecked<AActor>(ThisPtr);
-							break;
-						}
-
-						ThisPtr = ThisPtr->GetOuter();
-					}
-
-					// Display the found actor unless we already displayed it earlier
-					if (ThisActor != nullptr && ThisActor != PreviousThisActor)
-					{
-						FString OuterStr;
-						if (auto* InLevel = ThisActor->GetLevel())
-						{
-							if (auto* LevelWorld = InLevel->GetOuter())
-							{
-								OuterStr = FString::Printf(TEXT(" in %s"), *LevelWorld->GetName());
-							}
-						}
-
-						OutTrace.Insert(FString::Printf(TEXT("    (Actor: %s%s)"),
-							*ThisActor->GetName(), *OuterStr), 0);
-						PreviousThisActor = ThisActor;
-					}
+					OuterStr = FString::Printf(TEXT(" in %s"), *LevelWorld->GetName());
 				}
 			}
 
-			OutTrace.Insert(FString::Printf(TEXT("  %s | Line %d | Col %d"),
-				*Declaration,
-				Line, Column), 0);
+			OutTrace.Insert(FString::Printf(TEXT("    (Actor: %s%s)"),
+				*ThisActor->GetName(), *OuterStr), 0);
+			PreviousThisActor = ThisActor;
+		}
 
-			// Show the module name on top of the stack
-			if (i == 0)
-			{
-				FString ModuleName = ANSI_TO_TCHAR(ScriptFunction->GetModuleName());
-				OutTrace.Insert(ModuleName, 0);
-			}
-		}
-		else {
-			OutTrace.Insert(TEXT("  <Unknown function>"), 0);
-		}
+		OutTrace.Insert(MoveTemp(Stack[i].Frame), 0);
+
+		// Show the module name on top of the stack
+		if (i == 0)
+			OutTrace.Insert(MoveTemp(Stack[i].Module), 0);
 	}
 }
 
 void LogScriptStack()
 {
 	TArray<FString> Trace;
-	GetStackTrace(asGetActiveContext(), Trace);
+	GetStackTrace(Trace);
 
 	for (FString& Line : Trace)
 		UE_LOG(Angelscript, Warning, TEXT("%s"),*Line);
@@ -1890,22 +2015,21 @@ void LogScriptStack()
 FString GetScriptStack()
 {
 	TArray<FString> Trace;
-	GetStackTrace(asGetActiveContext(), Trace);
+	GetStackTrace(Trace);
 	return FString::Join(Trace, TEXT("\n"));
 }
 
-void LogAngelscriptException(asIScriptContext* Context)
+void LogAngelscriptException(const ANSICHAR* ExceptionString)
 {
 	TGuardValue<bool> LineReentry(GAngelscriptLineReentry, true);
 
-	const ANSICHAR* ExceptionString = Context->GetExceptionString();
 	if (ExceptionString == nullptr)
-		ExceptionString = "None";
+		ExceptionString = "NO EXCEPTION";
 
 	UE_LOG(Angelscript, Error, TEXT("%s"), ANSI_TO_TCHAR(ExceptionString));
 
 	TArray<FString> Trace;
-	GetStackTrace(asGetActiveContext(), Trace);
+	GetStackTrace(Trace);
 
 	for (FString& Line : Trace)
 		UE_LOG(Angelscript, Error, TEXT("%s"),*Line);
@@ -1923,6 +2047,18 @@ void LogAngelscriptException(asIScriptContext* Context)
 			FLinearColor::Red, 30.f);
 	}
 
+#if !WITH_EDITOR && WITH_ANGELSCRIPT_HAZE
+	// In cooked, the first angelscript exception is a devEnsure,
+	// that way we can see them more easily.
+	devEnsure(false, TEXT("Angelscript Exception:\n\n%s"), ANSI_TO_TCHAR(ExceptionString));
+#endif
+}
+
+void LogAngelscriptException(asIScriptContext* Context)
+{
+	const ANSICHAR* ExceptionString = Context->GetExceptionString();
+	LogAngelscriptException(ExceptionString);
+
 #if WITH_AS_DEBUGSERVER
 	if (IsInGameThread())
 	{
@@ -1932,12 +2068,17 @@ void LogAngelscriptException(asIScriptContext* Context)
 #endif
 }
 
+void FAngelscriptManager::HandleExceptionFromJIT(const ANSICHAR* ExceptionString)
+{
+	LogAngelscriptException(ExceptionString);
+}
+
 void FAngelscriptManager::TraceError(const ANSICHAR* Error)
 {
 	UE_LOG(Angelscript, Error, TEXT("%s"), ANSI_TO_TCHAR(Error));
 
 	TArray<FString> Trace;
-	GetStackTrace(asGetActiveContext(), Trace);
+	GetStackTrace(Trace);
 
 	for (FString& Line : Trace)
 		UE_LOG(Angelscript, Error, TEXT("%s"),*Line);
@@ -1956,6 +2097,8 @@ FDebugValuePrototype* GetDebugPrototype(asIScriptFunction* Function)
 	asCScriptFunction* Func = (asCScriptFunction*)Function;
 	if (Func->DebugPrototypePtr != nullptr)
 		return (FDebugValuePrototype*)Func->DebugPrototypePtr;
+	if (Func->scriptData == nullptr)
+		return nullptr;
 
 	FDebugValuePrototype* Proto = new FDebugValuePrototype;
 
@@ -2125,7 +2268,7 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 TArray<FString> FAngelscriptManager::GetAngelscriptCallstack()
 {
 	TArray<FString> Trace;
-	GetStackTrace(asGetActiveContext(), Trace);
+	GetStackTrace(Trace);
 	return Trace;
 }
 
@@ -2136,17 +2279,31 @@ FString FAngelscriptManager::FormatAngelscriptCallstack()
 
 FString FAngelscriptManager::GetAngelscriptExecutionPosition()
 {
-	auto* Context = asGetActiveContext();
-	if (Context == nullptr)
-		return TEXT("");
+	auto* tld = asCThreadManager::GetLocalData();
+	if (tld->activeExecution != nullptr)
+	{
+		auto* DebugStack = (FScopeJITDebugCallstack*)tld->activeExecution->debugCallStack;
+		if (DebugStack == nullptr)
+			return TEXT("");
 
-	if (Context->GetCallstackSize() == 0)
-		return TEXT("");
+		return FString::Printf(TEXT("%s::%d"),
+			ANSI_TO_TCHAR(DebugStack->Filename),
+			DebugStack->LineNumber);
+	}
+	else
+	{
+		auto* Context = asGetActiveContext();
+		if (Context == nullptr)
+			return TEXT("");
 
-	const char* Filename;
-	int32 LineNumber = Context->GetLineNumber(0, nullptr, &Filename);
+		if (Context->GetCallstackSize() == 0)
+			return TEXT("");
 
-	return FString::Printf(TEXT("%s::%d"), ANSI_TO_TCHAR(Filename), LineNumber);
+		const char* Filename;
+		int32 LineNumber = Context->GetLineNumber(0, nullptr, &Filename);
+
+		return FString::Printf(TEXT("%s::%d"), ANSI_TO_TCHAR(Filename), LineNumber);
+	}
 }
 
 UObject* FAngelscriptManager::GetAngelscriptExecutionThisObject()
@@ -2202,15 +2359,26 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 
 DECLARE_MEMORY_STAT(TEXT("Angelscript Memory"), STAT_AngelscriptMemory, STATGROUP_Memory);
 
+//TMap<size_t, TArray<void*>> GMadeAllocations;
+
 void* AngelscriptMalloc(size_t Size, size_t Alignment)
 {
 	INC_MEMORY_STAT_BY(STAT_AngelscriptMemory, Size);
-	return FMemory::Malloc(Size, Alignment);
+	void* Ptr = FMemory::Malloc(Size, Alignment);
+
+	//size_t AllocSize = FMemory::GetAllocSize(Ptr);
+	//GMadeAllocations.FindOrAdd(AllocSize).Add(Ptr);
+
+	return Ptr;
 }
 
 void AngelscriptFree(void* Address)
 {
 	DEC_MEMORY_STAT_BY(STAT_AngelscriptMemory, FMemory::GetAllocSize(Address));
+
+	//size_t AllocSize = FMemory::GetAllocSize(Address);
+	//GMadeAllocations[AllocSize].RemoveSingleSwap(Address);
+
 	FMemory::Free(Address);
 }
 
@@ -2224,7 +2392,32 @@ FAngelscriptScopeTimer::FAngelscriptScopeTimer(const TCHAR* InName)
 FAngelscriptScopeTimer::~FAngelscriptScopeTimer()
 {
 	double EndTime = FPlatformTime::Seconds();
-	UE_LOG(Angelscript, Log, TEXT("%s took %.3f ms"), *Name, (EndTime - StartTime) * 1000);
+	OutputTime(*Name, EndTime - StartTime);
+}
+
+void FAngelscriptScopeTimer::OutputTime(const TCHAR* Name, double Time)
+{
+#if UE_BUILD_TEST
+#if PLATFORM_WINDOWS
+	FString Line = FString::Printf(TEXT("%s took %.3f ms\n"), Name, Time * 1000);
+	OutputDebugStringW(*Line);
+#endif
+#else
+	UE_LOG(Angelscript, Log, TEXT("%s took %.3f ms"), Name, Time * 1000);
+#endif
+}
+#endif
+#if AS_PRINT_STATS && AS_PRECOMPILED_STATS
+FAngelscriptScopeTotalTimer::FAngelscriptScopeTotalTimer(double& TotalTime)
+	: Timer(&TotalTime)
+	, StartTime(FPlatformTime::Seconds())
+{
+}
+
+FAngelscriptScopeTotalTimer::~FAngelscriptScopeTotalTimer()
+{
+	double EndTime = FPlatformTime::Seconds();
+	*Timer += (EndTime - StartTime);
 }
 #endif
 
@@ -2278,3 +2471,4 @@ bool MakePathRelativeTo_IgnoreCase( FString& InPath, const TCHAR* InRelativeTo )
 	InPath = Result;
 	return true;
 }
+

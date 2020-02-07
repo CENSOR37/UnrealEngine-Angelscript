@@ -43,6 +43,7 @@
 #include "as_atomic.h"
 #include "as_array.h"
 #include "as_string.h"
+#include "as_thread.h"
 #include "as_objecttype.h"
 #include "as_callfunc.h"
 
@@ -57,6 +58,8 @@ public:
 	// Memory management
 	int  AddRef() const;
 	int  Release() const;
+
+	void MovedToNewThread();
 
 	// Miscellaneous
 	asIScriptEngine *GetEngine() const;
@@ -97,6 +100,7 @@ public:
 	void   *GetReturnAddress();
 	void   *GetReturnObject();
 	void   *GetAddressOfReturnValue();
+	void   SetReturnIntoValue(void* ReturnValue);
 
 	// Exception handling
 	int                SetException(const char *descr);
@@ -120,7 +124,6 @@ public:
 	bool               IsVarInScope(asUINT varIndex, asUINT stackLevel);
 	int                GetThisTypeId(asUINT stackLevel);
     void              *GetThisPointer(asUINT stackLevel);
-	asIScriptFunction *GetSystemFunction();
     void              *GetStackFrame(asUINT stackLevel);
 
 	// User data
@@ -190,6 +193,7 @@ public:
 	bool      m_isStackMemoryNotAllocated;
 	bool      m_needToCleanupArgs;
 	bool      m_inExceptionHandler;
+	bool      m_returnIsExternal;
 	asCString m_exceptionString;
 	int       m_exceptionFunction;
 	int       m_exceptionSectionIdx;
@@ -214,6 +218,45 @@ public:
 
 	// Registers available to JIT compiler functions
 	asSVMRegisters m_regs;
+};
+
+struct FScriptExecution
+{
+	class asCThreadLocalData* tld;
+	class asCScriptEngine* engine;
+	void* debugCallStack = nullptr;
+	FScriptExecution* prevExecution;
+	class asCContext* prevContext;
+
+	bool bExceptionThrown;
+
+	FScriptExecution(asCContext* ctx, asCScriptFunction* in_function)
+		: tld(ctx->m_regs.tld)
+		, engine(ctx->m_engine)
+		, bExceptionThrown(false)
+	{
+		prevExecution = tld->activeExecution;
+		prevContext = tld->activeContext;
+		tld->activeExecution = this;
+		tld->activeContext = nullptr;
+	}
+
+	FScriptExecution(class asCThreadLocalData* tld, asCScriptFunction* in_function)
+		: tld(tld)
+		, engine(in_function->engine)
+		, bExceptionThrown(false)
+	{
+		prevExecution = tld->activeExecution;
+		prevContext = tld->activeContext;
+		tld->activeExecution = this;
+		tld->activeContext = nullptr;
+	}
+
+	~FScriptExecution()
+	{
+		tld->activeExecution = prevExecution;
+		tld->activeContext = prevContext;
+	}
 };
 
 // TODO: Move these to as_utils.h

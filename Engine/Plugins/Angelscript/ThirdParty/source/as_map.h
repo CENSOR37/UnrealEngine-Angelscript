@@ -92,158 +92,184 @@ protected:
 	int count;
 };
 
+template<typename T>
+struct asStdUserAllocator : public std::allocator<T>
+{
+	typedef size_t size_type;
+	typedef T* pointer;
+	typedef const T* const_pointer;
+
+	template<typename OtherT>
+	struct rebind
+	{
+		typedef asStdUserAllocator<OtherT> other;
+	};
+
+	pointer allocate(size_type n)
+	{
+		return asNEWARRAY(T, n);
+	}
+
+	pointer allocate(size_type n, const void *hint)
+	{
+		return asNEWARRAY(T, n);
+	}
+
+	void deallocate(pointer p)
+	{
+		asDELETEARRAY(p);
+	}
+
+	void deallocate(pointer p, size_type n)
+	{
+		asDELETEARRAY(p);
+	}
+
+	asStdUserAllocator() throw() : std::allocator<T>() {}
+
+	asStdUserAllocator(const asStdUserAllocator& Other) throw() : std::allocator<T>(Other) {}
+
+	template <class U>
+	asStdUserAllocator(const asStdUserAllocator<U>& Other) throw() : std::allocator<T>(Other) {}
+
+	~asStdUserAllocator() throw() {}
+};
+
+template<typename OBJ>
+struct asMapObjectList
+{
+	OBJ Single = nullptr;
+	asCArray<OBJ> List;
+
+	OBJ First()
+	{
+		if (Single != nullptr)
+			return Single;
+		if (List.GetLength() != 0)
+			return List[0];
+		return nullptr;
+	}
+
+	void Add(OBJ value)
+	{
+		if (Single != nullptr)
+		{
+			List.AllocateNoConstruct(2, false);
+			List.PushLast(Single);
+			List.PushLast(value);
+			Single = nullptr;
+		}
+		else
+		{
+			if (List.GetLength() == 0)
+				Single = value;
+			else
+				List.PushLast(value);
+		}
+	}
+
+	void Remove(OBJ value)
+	{
+		if (Single == value)
+		{
+			Single = nullptr;
+		}
+		else
+		{
+			List.RemoveValue(value);
+			if (List.GetLength() == 1)
+			{
+				Single = List[0];
+				List.SetLength(0);
+			}
+		}
+	}
+
+	bool IsEmpty()
+	{
+		return Single != nullptr || List.GetLength() != 0;
+	}
+};
+
 template <class OBJ>
 class asCMapByName
 {
+public:
 	struct NameWrapper
 	{
-		const char* NamePtr;
-
-		inline bool operator<(const NameWrapper& Other) const
-		{
-			return strcmp(NamePtr, Other.NamePtr) < 0;
-		}
+		std::size_t Hash;
 
 		inline bool operator==(const NameWrapper& Other) const
 		{
-			return strcmp(NamePtr, Other.NamePtr) == 0;
+			return Hash == Other.Hash;
 		}
 	};
+
+	using TKey = NameWrapper;
+private:
 
 	struct NameHasher
 	{
-		std::size_t operator()(const NameWrapper& name) const
+		std::size_t operator()(const NameWrapper& wrapper) const
 		{
-			std::size_t hash = 0;
-			for (const char* ptr = name.NamePtr; *ptr != '\0'; ++ptr)
-				hash = (std::size_t)(*ptr) + (hash * 31);
-			return hash;
+			return wrapper.Hash;
 		}
 	};
 
-	struct ObjectList
-	{
-		OBJ Single = nullptr;
-		asCArray<OBJ> List;
-
-		OBJ First()
-		{
-			if (Single != nullptr)
-				return Single;
-			if (List.GetLength() != 0)
-				return List[0];
-			return nullptr;
-		}
-
-		void Add(OBJ value)
-		{
-			if (Single != nullptr)
-			{
-				List.PushLast(Single);
-				List.PushLast(value);
-				Single = nullptr;
-			}
-			else
-			{
-				if (List.GetLength() == 0)
-					Single = value;
-				else
-					List.PushLast(value);
-			}
-		}
-
-		void Remove(OBJ value)
-		{
-			if (Single == value)
-			{
-				Single = nullptr;
-			}
-			else
-			{
-				List.RemoveValue(value);
-				if (List.GetLength() == 1)
-				{
-					Single = List[0];
-					List.SetLength(0);
-				}
-			}
-		}
-
-		bool IsEmpty()
-		{
-			return Single != nullptr || List.GetLength() != 0;
-		}
-	};
-
-	template<typename T>
-	struct UserAllocator : public std::allocator<T>
-	{
-		typedef size_t size_type;
-		typedef T* pointer;
-		typedef const T* const_pointer;
-
-		template<typename OtherT>
-		struct rebind
-		{
-			typedef UserAllocator<OtherT> other;
-		};
-
-		pointer allocate(size_type n)
-		{
-			return asNEWARRAY(T, n);
-		}
-
-		pointer allocate(size_type n, const void *hint)
-		{
-			return asNEWARRAY(T, n);
-		}
-
-		void deallocate(pointer p)
-		{
-			asDELETEARRAY(p);
-		}
-
-		void deallocate(pointer p, size_type n)
-		{
-			asDELETEARRAY(p);
-		}
-
-		UserAllocator() throw() : std::allocator<T>() {}
-
-		UserAllocator(const UserAllocator& Other) throw() : std::allocator<T>(Other) {}
-
-		template <class U>
-		UserAllocator(const UserAllocator<U>& Other) throw() : std::allocator<T>(Other) {}
-
-		~UserAllocator() throw() {}
-	};
-
-	std::unordered_map<NameWrapper, ObjectList,
+	std::unordered_map<NameWrapper, asMapObjectList<OBJ>,
 		NameHasher, std::equal_to<NameWrapper>,
-		UserAllocator<std::pair<const NameWrapper, ObjectList>>
+		asStdUserAllocator<std::pair<const NameWrapper, asMapObjectList<OBJ>>>
 	> InnerMap;
 
-	inline NameWrapper GetKey(OBJ value) const
+	inline bool Matches(OBJ value, const char* name) const
 	{
-		return NameWrapper{ value->GetName() };
+		return value->name == name;
+	}
+
+	inline bool Matches(OBJ value, const char* name, size_t len) const
+	{
+		return value->name.Compare(name, len) == 0;
 	}
 
 public:
 
-	inline int Num() const
+	inline TKey GetKey(OBJ value) const
 	{
-		return InnerMap.size();
+		return GetKey(value->name.AddressOf());
+	}
+
+	inline TKey GetKey(const char* name) const
+	{
+		std::size_t hash = 0;
+		for (const char* ptr = name; *ptr != '\0'; ++ptr)
+			hash = (std::size_t)(*ptr) + (hash * 31);
+		return NameWrapper{ hash };
+	}
+
+	inline TKey GetKey(const char* name, size_t len) const
+	{
+		std::size_t hash = 0;
+		size_t i = 0;
+		for (const char* ptr = name; i < len; ++ptr, ++i)
+			hash = (std::size_t)(*ptr) + (hash * 31);
+		return NameWrapper{ hash };
 	}
 
 	inline void EraseAll()
 	{
-		InnerMap.clear();
+		decltype(InnerMap) Moved = std::move(InnerMap);
+		Moved.clear();
 	}
 
 	inline void Add(OBJ value)
 	{
-		ObjectList& Elem = InnerMap[GetKey(value)];
+		asMapObjectList<OBJ>& Elem = InnerMap[GetKey(value)];
 		Elem.Add(value);
+	}
+
+	inline void Reserve(int Size)
+	{
+		InnerMap.reserve(Size);
 	}
 
 	inline void Remove(OBJ value)
@@ -253,21 +279,9 @@ public:
 			return;
 
 		if (Elem->second.Single == value)
-		{
 			InnerMap.erase(Elem);
-		}
-		else if (Elem->first.NamePtr == value->GetName())
-		{
-			ObjectList List = Elem->second;
-			List.Remove(value);
-
-			InnerMap.erase(Elem);
-			InnerMap[GetKey(List.First())] = List;
-		}
 		else
-		{
 			Elem->second.Remove(value);
-		}
 	}
 
 	inline bool Contains(const char* name) const
@@ -277,50 +291,110 @@ public:
 
 	inline OBJ FindFirst(const char* name) const
 	{
-		auto Elem = InnerMap.find(NameWrapper{ name });
+		return FindFirst(GetKey(name), name);
+	}
+
+	inline OBJ FindFirst(const char* name, size_t len) const
+	{
+		return FindFirst(GetKey(name, len), name, len);
+	}
+
+	inline OBJ FindFirst(TKey Key, const char* name) const
+	{
+		auto Elem = InnerMap.find(Key);
 		if (Elem == InnerMap.end())
 			return nullptr;
 		else if (Elem->second.Single != nullptr)
-			return Elem->second.Single;
+		{
+			if (Matches(Elem->second.Single, name))
+				return Elem->second.Single;
+		}
 		else if (Elem->second.List.GetLength() != 0)
-			return Elem->second.List[0];
-		else
+		{
+			for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
+			{
+				if (Matches(Elem->second.List[i], name))
+					return Elem->second.List[i];
+			}
+		}
+
+		return nullptr;
+	}
+
+	inline OBJ FindFirst(TKey Key, const char* name, size_t len) const
+	{
+		auto Elem = InnerMap.find(Key);
+		if (Elem == InnerMap.end())
 			return nullptr;
+		else if (Elem->second.Single != nullptr)
+		{
+			if (Matches(Elem->second.Single, name, len))
+				return Elem->second.Single;
+		}
+		else if (Elem->second.List.GetLength() != 0)
+		{
+			for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
+			{
+				if (Matches(Elem->second.List[i], name, len))
+					return Elem->second.List[i];
+			}
+		}
+
+		return nullptr;
 	}
 
 	template<typename Functor>
 	inline void FindAll(const char* name, Functor callback) const
 	{
-		auto Elem = InnerMap.find(NameWrapper{ name });
+		FindAll(GetKey(name), name, callback);
+	}
+
+	template<typename Functor>
+	inline void FindAll(TKey Key, const char* name, Functor callback) const
+	{
+		auto Elem = InnerMap.find(Key);
 		if (Elem != InnerMap.end())
 		{
 			if (Elem->second.Single != nullptr)
 			{
-				callback(Elem->second.Single);
+				if (Matches(Elem->second.Single, name))
+					callback(Elem->second.Single);
 			}
 			else for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
 			{
-				callback(Elem->second.List[i]);
+				if (Matches(Elem->second.List[i], name))
+					callback(Elem->second.List[i]);
 			}
 		}
 	}
 
 	template<typename Functor>
-	inline void FindAllUntil(const char* name, Functor callback) const
+	inline bool FindAllUntil(const char* name, Functor callback) const
 	{
-		auto Elem = InnerMap.find(NameWrapper{ name });
+		return FindAllUntil(GetKey(name), name, callback);
+	}
+
+	template<typename Functor>
+	inline bool FindAllUntil(TKey Key, const char* name, Functor callback) const
+	{
+		auto Elem = InnerMap.find(Key);
 		if (Elem != InnerMap.end())
 		{
 			if (Elem->second.Single != nullptr)
 			{
-				callback(Elem->second.Single);
+				if (Matches(Elem->second.Single, name))
+					callback(Elem->second.Single);
 			}
 			else for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
 			{
+				if (!Matches(Elem->second.List[i], name))
+					continue;
 				if (callback(Elem->second.List[i]))
-					break;
+					return true;
 			}
 		}
+
+		return false;
 	}
 
 	template<typename Functor>
@@ -338,7 +412,74 @@ public:
 			}
 		}
 	}
+};
 
+template <class OBJ>
+class asCBucketedMap
+{
+public:
+
+	struct PassthroughHash
+	{
+		std::size_t operator()(const std::size_t& Key) const
+		{
+			return Key;
+		}
+	};
+
+	std::unordered_map<std::size_t, asMapObjectList<OBJ>,
+		PassthroughHash, std::equal_to<std::size_t>,
+		asStdUserAllocator<std::pair<const std::size_t, asMapObjectList<OBJ>>>
+	> InnerMap;
+
+public:
+
+	inline void EraseAll()
+	{
+		InnerMap.clear();
+	}
+
+	inline void AddToBucket(std::size_t Bucket, OBJ value)
+	{
+		asMapObjectList<OBJ>& Elem = InnerMap[Bucket];
+		Elem.Add(value);
+	}
+
+	inline void Reserve(int Size)
+	{
+		InnerMap.reserve(Size);
+	}
+
+	inline void RemoveFromBucket(std::size_t Bucket, OBJ value)
+	{
+		auto Elem = InnerMap.find(Bucket);
+		if (Elem == InnerMap.end())
+			return;
+
+		if (Elem->second.Single == value)
+			InnerMap.erase(Elem);
+		else
+			Elem->second.Remove(value);
+	}
+
+	template<typename Functor>
+	inline bool IterateBucket(std::size_t Bucket, Functor callback) const
+	{
+		auto Elem = InnerMap.find(Bucket);
+		if (Elem != InnerMap.end())
+		{
+			if (Elem->second.Single != nullptr)
+			{
+				return callback(Elem->second.Single);
+			}
+			else for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
+			{
+				if (callback(Elem->second.List[i]))
+					return true;
+			}
+		}
+		return false;
+	}
 };
 
 //---------------------------------------------------------------------------

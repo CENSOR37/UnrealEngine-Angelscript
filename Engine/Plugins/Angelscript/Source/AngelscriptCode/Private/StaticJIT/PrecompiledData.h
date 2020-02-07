@@ -88,6 +88,7 @@ struct FAngelscriptPrecompiledFunction
 	TArray<FStringInArchive, TPrecompiledAllocator<>> ParameterDefaultArgs;
 	int32 FunctionTraits;
 	TArray<int32, TPrecompiledAllocator<>> ByteCode;
+	TArray<int32, TPrecompiledAllocator<>> ByteCodeReferences;
 	int32 VariableSpace = -1;
 	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> ObjVariableTypes;
 	TArray<int32, TPrecompiledAllocator<>> ObjVariablePos;
@@ -119,6 +120,8 @@ struct FAngelscriptPrecompiledFunction
 	bool bDevFunction;
 	bool bIsStatic;
 	bool bIsConstMethod;
+	bool bThreadSafe;
+	bool bIsNoOp;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledFunction& Data)
 	{
@@ -131,6 +134,7 @@ struct FAngelscriptPrecompiledFunction
 		Ar << Data.ParameterDefaultArgs;
 		Ar << Data.FunctionTraits;
 		Ar << Data.ByteCode;
+		Ar << Data.ByteCodeReferences;
 		Ar << Data.VariableSpace;
 		Ar << Data.ObjVariableTypes;
 		Ar << Data.ObjVariablePos;
@@ -163,6 +167,8 @@ struct FAngelscriptPrecompiledFunction
 			Ar << Data.bDevFunction;
 			Ar << Data.bIsStatic;
 			Ar << Data.bIsConstMethod;
+			Ar << Data.bThreadSafe;
+			Ar << Data.bIsNoOp;
 		}
 		return Ar;
 	}
@@ -442,7 +448,7 @@ struct FAngelscriptFunctionReference
 	bool bIsVirtual = false;
 	bool bIsMethod = false;
 	FAngelscriptPrecompiledReference ObjectType;
-	TArray<FAngelscriptPrecompiledDataType> ParameterTypes;
+	TArray<FAngelscriptPrecompiledDataType, TPrecompiledAllocator<>> ParameterTypes;
 	FAngelscriptPrecompiledDataType ReturnType;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptFunctionReference& Data)
@@ -480,6 +486,19 @@ struct FAngelscriptGlobalReference
 	}
 };
 
+struct FAngelscriptPropertyReference
+{
+	FStringInArchive Name;
+	int32 OldTypeId;
+
+	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPropertyReference& Data)
+	{
+		Ar << Data.Name;
+		Ar << Data.OldTypeId;
+		return Ar;
+	}
+};
+
 struct FAngelscriptPrecompiledData
 {
 	// AllocMark must be at the top of this struct, because 
@@ -487,18 +506,36 @@ struct FAngelscriptPrecompiledData
 	// and the topmost member will be destructed *last*.
 	FMemMark AllocMark;
 
+	template<typename ValueType>
+	struct FIntAsPointerKeyFuncs : public TDefaultMapHashableKeyFuncs<int64, ValueType, false>
+	{
+		static FORCEINLINE uint32 GetKeyHash(int64 Key)
+		{
+			return GetTypeHash((void*)Key);
+		}
+	};
+
+	template<typename K, typename V>
+	struct TMapAsPtr : public TMap<K, V, FDefaultSetAllocator, FIntAsPointerKeyFuncs<V>>
+	{};
+
 	// Saved data
 	TMap<FString, FAngelscriptPrecompiledModule> Modules;
-	TMap<int64, FAngelscriptTypeReference> TypeReferences;
+	TMapAsPtr<int64, FAngelscriptTypeReference> TypeReferences;
 	TMap<int, int64> TypeIdReferenceToPointer;
-	TMap<int64, FAngelscriptFunctionReference> FunctionReferences;
+	TMapAsPtr<int64, FAngelscriptFunctionReference> FunctionReferences;
 	TMap<int, int64> FunctionIdReferenceToPointer;
-	TMap<int64, FAngelscriptGlobalReference> GlobalReferences;
+	TMapAsPtr<int64, FAngelscriptGlobalReference> GlobalReferences;
+	TMapAsPtr<int64, FAngelscriptPropertyReference> PropertyReferences;
+	TArray<FStringInArchive> StaticNames;
 	int32 BuildIdentifier = -1;
-	TMap<FGuid, FAngelscriptPrecompiledReference> TemplateFactoryGuids;
 
 	// We keep the original loaded data so we can reference strings inside it
 	TArray<uint8> LoadedData;
+
+	// Minimize memory usage mode reduces the amount of memory we spend on
+	// angelscript data, but removes some debugging information.
+	bool bMinimizeMemoryUsage = false;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledData& Data)
 	{
@@ -509,7 +546,8 @@ struct FAngelscriptPrecompiledData
 		Ar << Data.FunctionReferences;
 		Ar << Data.FunctionIdReferenceToPointer;
 		Ar << Data.GlobalReferences;
-		Ar << Data.TemplateFactoryGuids;
+		Ar << Data.StaticNames;
+		Ar << Data.PropertyReferences;
 		return Ar;
 	}
 
@@ -517,6 +555,7 @@ struct FAngelscriptPrecompiledData
 	~FAngelscriptPrecompiledData();
 
 	void InitFromActiveScript();
+	static void OutputTimingData();
 
 	int32 GetCurrentBuildIdentifier();
 	bool IsValidForCurrentBuild();
@@ -524,10 +563,12 @@ struct FAngelscriptPrecompiledData
 	void Save(const FString& Filename);
 	void Load(const FString& Filename);
 
-	void ApplyJITToTemplateTypes();
-
 	struct asSNameSpace* GetNamespace(const FStringInArchive& Namespace);
 	void AddRefTo(const class asCDataType& DataType);
+
+	void PrepareToFinalizePrecompiledModules();
+	void FinalizePrecompiledModule(TSharedPtr<FAngelscriptModuleDesc> ModuleDesc);
+	void ClearUnneededRuntimeData();
 
 	// Serve loaded data that would normally come from preprocessor
 	TArray<TSharedRef<FAngelscriptModuleDesc>> GetModulesToCompile();
@@ -537,21 +578,22 @@ struct FAngelscriptPrecompiledData
 
 	FGuid CreateFunctionGuid(asIScriptFunction* Function);
 	void MapFunctionGuid(asIScriptFunction* Function, const FGuid& Guid);
-	void StoreTemplateFactoryGuid(asIScriptFunction* Function, const FGuid& Guid);
 
 	bool GetGuidForFunction(asIScriptFunction* Function, FGuid& OutGuid);
 
 	// Context state and reference maps
 	asCScriptEngine* Engine = nullptr;
-	TMap<int64, void*> CachedPointerReferences;
-	TMap<int, void*> CachedFunctionIdReferences;
-	TMap<int, int> CachedTypeIdReferences;
+	TMapAsPtr<int64, void*> CachedPointerReferences;
 
 	int32 ScriptSectionIdx = -1;
+	const FStringInArchive* ScriptRelativeFilename = nullptr;
+
 	TSharedPtr<FAngelscriptModuleDesc> ModuleDesc;
 	TSharedPtr<FAngelscriptClassDesc> ClassDesc;
 	TSharedPtr<FAngelscriptPropertyDesc> PropertyDesc;
 	TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc;
+
+	int32 GetScriptSection();
 
 	// References
 	FAngelscriptPrecompiledReference ReferenceTypeInfo(class asITypeInfo* TypeInfo);
@@ -561,11 +603,16 @@ struct FAngelscriptPrecompiledData
 	int GetTypeId(const FAngelscriptPrecompiledReference& Reference, bool bAddRef = false);
 
 	FAngelscriptPrecompiledReference ReferenceFunction(class asIScriptFunction* Function);
-	class asCScriptFunction* GetFunction(const FAngelscriptPrecompiledReference& Reference, bool bAddRef = false);
+	class asCScriptFunction* GetFunction(const FAngelscriptPrecompiledReference& Reference, bool bAddRef = false, bool bMarkInUse = true);
 
 	FAngelscriptPrecompiledReference ReferenceFunctionId(int FunctionId);
-	int GetFunctionId(const FAngelscriptPrecompiledReference& Reference, bool bAddRef = false);
+	int GetFunctionId(const FAngelscriptPrecompiledReference& Reference, bool bAddRef = false, bool bMarkInUse = true);
 
-	FAngelscriptPrecompiledReference ReferenceGlobalVariable(void* Pointer);
+	FAngelscriptPrecompiledReference ReferenceGlobalVariable(void* Pointer, FString* OutName = nullptr);
 	void* GetGlobalVariable(const FAngelscriptPrecompiledReference& Reference, class asCGlobalProperty** OutProperty = nullptr);
+
+	FAngelscriptPrecompiledReference ReferenceProperty(int Offset, int TypeId, class asCObjectProperty** OutProperty = nullptr, class asCObjectType** OutObjectType = nullptr);
+	int64 GetPropertyReferenceId(int Offset, int TypeId);
+	short GetPropertyOffset(const FAngelscriptPrecompiledReference& Reference);
+	short GetPropertyOffset(int OldOffset, int OldTypeId);
 };

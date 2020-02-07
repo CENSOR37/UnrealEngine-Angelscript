@@ -1818,7 +1818,8 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 			// HAZE FIX(LV): Hack to prevent archetype object instantiation from going haywire
 			for (auto& Elem : InReplacedObjects)
 			{
-				if(!ReplacedObjects.Contains(Elem.Key))
+				UObject** ExistingObject = ReplacedObjects.Find(Elem.Key);
+				if (ExistingObject == nullptr || *ExistingObject == nullptr)
 					ReplacedObjects.Add(Elem.Key, Elem.Value);
 			}
 			// END HAZE FIX
@@ -2019,11 +2020,6 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 		}
 	}
 
-	if(GEditor)
-	{
-		GEditor->OnObjectsReplaced().Remove(OnObjectsReplacedHandle);
-	}
-
 	// Now replace any pointers to the old archetypes/instances with pointers to the new one
 	TArray<UObject*> SourceObjects;
 	OldToNewInstanceMap.GenerateKeyArray(SourceObjects);
@@ -2090,6 +2086,13 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 
 		OldToNewInstanceMap.Append(ObjectRemappingHelper.ReplacedObjects);
 	}
+
+// AS FIX(LV): Don't unbind the replace handler until we're done finalizing actors, otherwise we won't detect component replacements correctly
+	if(GEditor)
+	{
+		GEditor->OnObjectsReplaced().Remove(OnObjectsReplacedHandle);
+	}
+// END AS FIX
 
 	FReplaceReferenceHelper::FindAndReplaceReferences(SourceObjects, ObjectsThatShouldUseOldStuff, ObjectsReplaced, OldToNewInstanceMap, ReinstancedObjectsWeakReferenceMap);
 	

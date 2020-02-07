@@ -15,12 +15,19 @@ struct FNativeFunctionCall
 	bool bHandledReturnValue = false;
 };
 
+enum class EScriptFunctionCallMethod : uint8
+{
+	NativeCall,
+	CustomCall,
+	PointerCall,
+};
+
 struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 {
 	virtual ~FScriptFunctionNativeForm() {}
 	virtual FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const { return FNativeFunctionCall{}; };
 	virtual bool ShouldIgnoreObjectArgument() const { return false; }
-	virtual bool IsTrivialFunction() const { return false; }
+	virtual bool IsTrivialFunction(EScriptFunctionCallMethod Method) const { return false; }
 	virtual bool CanCallNative(const FNativeFunctionContext& Context) const { return true; }
 
 	virtual bool CanCallCustom(const FNativeFunctionContext& Context) const { return false; }

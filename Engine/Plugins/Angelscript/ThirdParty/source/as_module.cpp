@@ -461,6 +461,11 @@ void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
 				if (ot->beh.release)
 					engine->CallObjectMethod(*obj, ot->beh.release);
 			}
+			else if (ot->flags & asOBJ_SCRIPT_OBJECT)
+			{
+				(*(asIScriptObject**)obj)->CallDestructor(ot);
+				engine->CallFree(*obj);
+			}
 			else
 			{
 				if (ot->beh.destruct)
@@ -1290,6 +1295,7 @@ int asCModule::AddScriptFunction(int sectionIdx, int declaredAt, int id, const a
 	// Compute the signature id
 	if( objType )
 		func->ComputeSignatureId();
+	func->CalculateParameterOffsets();
 
 	// Add reference
 	if( isGlobalFunction )
@@ -1360,6 +1366,7 @@ int asCModule::AddImportedFunction(int id, const asCString &funcName, const asCD
 	func->inOutFlags     = inOutFlags;
 	func->defaultArgs    = defaultArgs;
 	func->objectType     = 0;
+	func->CalculateParameterOffsets();
 
 	sBindInfo *info = asNEW(sBindInfo);
 	if( info == 0 )

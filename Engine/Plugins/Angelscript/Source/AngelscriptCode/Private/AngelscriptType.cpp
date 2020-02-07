@@ -11,12 +11,16 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
+#include "as_datatype.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 FAngelscriptTypeUsage FAngelscriptTypeUsage::DefaultUsage;
 
 void* FAngelscriptType::TAG_UserData_Delegate = (void*)(SIZE_T*)0x1;
 void* FAngelscriptType::TAG_UserData_Multicast_Delegate = (void*)(SIZE_T*)0x2;
+
+class asITypeInfo* FAngelscriptType::ArrayTemplateTypeInfo = nullptr;
 
 FString FAngelscriptType::GetBoundClassName(UClass* Class)
 {
@@ -274,6 +278,16 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromReturn(asIScriptFunction* Funct
 	return Type;
 }
 
+FAngelscriptTypeUsage FAngelscriptTypeUsage::FromDataType(const asCDataType& DataType)
+{
+	int32 TypeId = ((asCScriptEngine*)FAngelscriptManager::Get().Engine)->GetTypeIdFromDataType(DataType);
+
+	auto Type = FAngelscriptTypeUsage::FromTypeId(TypeId);
+	Type.bIsReference = DataType.IsReference();
+	Type.bIsConst = DataType.IsReadOnly();
+	return Type;
+}
+
 FAngelscriptTypeUsage FAngelscriptTypeUsage::FromParam(asIScriptFunction* Function, int32 ParamIndex)
 {
 	int TypeId;
@@ -452,6 +466,18 @@ void FAngelscriptType::SetScriptEnum(TSharedPtr<FAngelscriptType> Type)
 	GetScriptEnum() = Type;
 }
 
+TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptFloatType()
+{
+	static TSharedPtr<FAngelscriptType> Type;
+	return Type;
+}
+
+TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptBoolType()
+{
+	static TSharedPtr<FAngelscriptType> Type;
+	return Type;
+}
+
 FString FAngelscriptType::BuildFunctionDeclaration(const FAngelscriptTypeUsage& ReturnType, const FString& FunctionName, const TArray<FAngelscriptTypeUsage>& ArgumentTypes, const TArray<FString>& ArgumentNames, const TArray<FString>& ArgumentDefaults, bool bConstMethod)
 {
 	// Create the angelscript function declaration
@@ -527,7 +553,7 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* ScriptFun
 		return false;
 
 	FAngelscriptTypeUsage ReturnValue = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
-	if (ReturnValue.IsValid() && ReturnValue.CanCopy())
+	if (ReturnValue.IsValid() && ReturnValue.CanCopy() && ReturnValue.CanBeReturned())
 	{
 		FDebuggerValue TempValue;
 		void* ValueAddress = TempValue.AllocateLiteral(ReturnValue);

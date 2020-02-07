@@ -11,6 +11,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 #include "as_scriptfunction.h"
+#include "as_objecttype.h"
 #include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -831,7 +832,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		auto TypeDesc = MakeShared<FJsonObject>();
 		auto Properties = MakeShared<FJsonObject>();
 		TArray<TSharedPtr<FJsonValue>> Methods;
-		TSet<asITypeInfo*> InheritTypes;
 
 		int32 PropertyCount = ScriptType->GetPropertyCount();
 		for (int32 PropertyIndex = 0; PropertyIndex < PropertyCount; ++PropertyIndex)
@@ -896,14 +896,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			}
 		}
 
-		if (InheritTypes.Num() != 0)
-		{
-			TArray<TSharedPtr<FJsonValue>> Inherit;
-			for (auto* Type : InheritTypes)
-				Inherit.Add(MakeShared<FJsonValueString>(ANSI_TO_TCHAR(Type->GetName())));
-			TypeDesc->SetArrayField(TEXT("methods"), Inherit);
-		}
-
 		if (ScriptType->GetSubTypeCount() != 0)
 		{
 			TArray<TSharedPtr<FJsonValue>> SubTypes;
@@ -926,7 +918,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 				if (SuperPtr != nullptr)
 				{
 					FString SuperName = FAngelscriptType::GetBoundClassName(SuperPtr);
-					TypeDesc->SetStringField(TEXT("supertype"), SuperName);
+					TypeDesc->SetStringField(TEXT("inherits"), SuperName);
 				}
 			}
 		}

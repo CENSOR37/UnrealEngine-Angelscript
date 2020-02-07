@@ -142,4 +142,6 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	{
 		Str += ((FName*)Ptr)->ToString();
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("const FName& __STATIC_NAME(int Id)", FUNC_TRIVIAL(FAngelscriptManager::GetStaticName));
 });

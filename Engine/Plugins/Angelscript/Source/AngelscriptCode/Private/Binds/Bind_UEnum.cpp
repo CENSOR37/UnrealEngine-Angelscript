@@ -17,6 +17,11 @@ struct FEnumType : FAngelscriptType
 		: Enum(InEnum)
 	{}
 
+	bool IsPrimitive() const override
+	{
+		return true;
+	}
+
 	FString GetAngelscriptTypeName() const override
 	{
 		if (Enum == nullptr)

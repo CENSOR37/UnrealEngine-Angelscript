@@ -147,9 +147,15 @@ AS_API asIScriptContext *asGetActiveContext()
 	// a script ended up calling asGetActiveContext from the other instance that had
 	// never been initialized.
 
-	if( tld == 0 || tld->activeContexts.GetLength() == 0 )
-		return 0;
-	return tld->activeContexts[tld->activeContexts.GetLength()-1];
+	return tld->activeContext;
+}
+
+AS_API asIScriptContext *asGetUsableContext()
+{
+	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
+	if (tld->activeContext != nullptr)
+		return tld->activeContext;
+	return tld->primaryContext;
 }
 
 AS_API asIScriptFunction *asGetActiveFunction()
@@ -170,34 +176,30 @@ AS_API asIScriptFunction *asGetActiveFunction()
 	if (tld->activeFunction != nullptr)
 		return tld->activeFunction;
 
-	if (tld->activeContexts.GetLength() != 0)
-	{
-		auto* context = (asCContext*)tld->activeContexts[tld->activeContexts.GetLength()-1];
-		return context->m_callingSystemFunction;
-	}
-
 	return nullptr;
 }
 
-// internal
-asCThreadLocalData *asPushActiveContext(asIScriptContext *ctx)
+struct FScopeSetActiveContext
 {
-	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
-	asASSERT( tld );
-	if( tld == 0 )
-		return 0;
-	tld->activeContexts.PushLast(ctx);
-	return tld;
-}
+	asCThreadLocalData* tld;
+	FScriptExecution* prevExecution;
+	asCContext* prevContext;
 
-// internal
-void asPopActiveContext(asCThreadLocalData *tld, asIScriptContext *ctx)
-{
-	UNUSED_VAR(ctx);
-	asASSERT(tld && tld->activeContexts[tld->activeContexts.GetLength() - 1] == ctx);
-	if (tld)
-		tld->activeContexts.PopLast();
-}
+	FScopeSetActiveContext(asCThreadLocalData* InTld, asCContext* NewContext)
+		: tld(InTld)
+		, prevExecution(InTld->activeExecution)
+		, prevContext(InTld->activeContext)
+	{
+		InTld->activeContext = NewContext;
+		InTld->activeExecution = nullptr;
+	}
+
+	~FScopeSetActiveContext()
+	{
+		tld->activeContext = prevContext;
+		tld->activeExecution = prevExecution;
+	}
+};
 
 asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 {
@@ -216,7 +218,6 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_isStackMemoryNotAllocated = false;
 	m_needToCleanupArgs         = false;
 	m_currentFunction           = 0;
-	m_callingSystemFunction     = 0;
 	m_regs.objectRegister       = 0;
 	m_initialFunction           = 0;
 	m_lineCallback              = false;
@@ -225,6 +226,12 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_doSuspend                 = false;
 	m_userData                  = 0;
 	m_regs.ctx                  = this;
+	m_regs.tld = asCThreadManager::GetLocalData();
+}
+
+void asCContext::MovedToNewThread()
+{
+	m_regs.tld = asCThreadManager::GetLocalData();
 }
 
 asCContext::~asCContext()
@@ -391,12 +398,6 @@ void *asCContext::GetUserData(asPWORD type) const
 }
 
 // interface
-asIScriptFunction *asCContext::GetSystemFunction()
-{
-	return m_callingSystemFunction;
-}
-
-// interface
 int asCContext::Prepare(asIScriptFunction *func)
 {
 	if( func == 0 )
@@ -478,8 +479,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 		m_initialFunction->AddRef();
 		m_currentFunction = m_initialFunction;
 
-		// TODO: runtime optimize: GetSpaceNeededForArguments() should be precomputed
-		m_argumentsSize = m_currentFunction->GetSpaceNeededForArguments() + (m_currentFunction->objectType ? AS_PTR_SIZE : 0);
+		m_argumentsSize = m_currentFunction->spaceNeededForArguments + (m_currentFunction->objectType ? AS_PTR_SIZE : 0);
 
 		// Reserve space for the arguments and return value
 		if( m_currentFunction->DoesReturnOnStack() )
@@ -553,7 +553,8 @@ int asCContext::Unprepare()
 		return asCONTEXT_ACTIVE;
 
 	// Set the context as active so that any clean up code can use access it if desired
-	asCThreadLocalData *tld = asPushActiveContext((asIScriptContext *)this);
+	FScopeSetActiveContext MakeActive(m_regs.tld, this);
+
 	asDWORD count = m_refCount.get();
 	UNUSED_VAR(count);
 
@@ -570,7 +571,6 @@ int asCContext::Unprepare()
 	// TODO: Unprepare is called during destruction, so nobody
 	//       must be allowed to keep an extra reference
 	asASSERT(m_refCount.get() == count);
-	asPopActiveContext(tld, this);
 
 	// Release the object if it is a script object
 	if( m_initialFunction && m_initialFunction->objectType && (m_initialFunction->objectType->flags & asOBJ_SCRIPT_OBJECT) )
@@ -690,6 +690,19 @@ void *asCContext::GetReturnObject()
 	}
 }
 
+void asCContext::SetReturnIntoValue(void* ReturnValue)
+{
+	asASSERT(m_initialFunction->DoesReturnOnStack());
+
+	// The address of the return value was passed as the first argument, after the object pointer
+	int offset = 0;
+	if( m_initialFunction->objectType )
+		offset += AS_PTR_SIZE;
+
+	*(void**)(&m_regs.stackFramePointer[offset]) = ReturnValue;
+	m_returnIsExternal = true;
+}
+
 void *asCContext::GetAddressOfReturnValue()
 {
 	if( m_status != asEXECUTION_FINISHED ) return 0;
@@ -723,376 +736,85 @@ void *asCContext::GetAddressOfReturnValue()
 
 int asCContext::SetObject(void *obj)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( !m_initialFunction->objectType )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asERROR;
-	}
-
-	asASSERT( *(asPWORD*)&m_regs.stackFramePointer[0] == 0 );
-
 	*(asPWORD*)&m_regs.stackFramePointer[0] = (asPWORD)obj;
-
-	// TODO: This should be optional by having a flag where the application can chose whether it should be done or not
-	//       The flag could be named something like takeOwnership and have default value of true
-	//if( obj && (m_initialFunction->objectType->flags & asOBJ_SCRIPT_OBJECT) )
-		//reinterpret_cast<asCScriptObject*>(obj)->AddRef();
-
 	return 0;
 }
 
 int asCContext::SetArgByte(asUINT arg, asBYTE value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeInMemoryBytes() != 1 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asBYTE*)&m_regs.stackFramePointer[offset] = value;
+	*(asBYTE*)&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	] = value;
 
 	return 0;
 }
 
 int asCContext::SetArgWord(asUINT arg, asWORD value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeInMemoryBytes() != 2 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asWORD*)&m_regs.stackFramePointer[offset] = value;
+	*(asWORD*)&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	] = value;
 
 	return 0;
 }
 
 int asCContext::SetArgDWord(asUINT arg, asDWORD value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeInMemoryBytes() != 4 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asDWORD*)&m_regs.stackFramePointer[offset] = value;
+	*(asDWORD*)&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	] = value;
 
 	return 0;
 }
 
 int asCContext::SetArgQWord(asUINT arg, asQWORD value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeOnStackDWords() != 2 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asQWORD*)(&m_regs.stackFramePointer[offset]) = value;
+	*(asQWORD*)(&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	]) = value;
 
 	return 0;
 }
 
 int asCContext::SetArgFloat(asUINT arg, float value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeOnStackDWords() != 1 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(float*)(&m_regs.stackFramePointer[offset]) = value;
+	*(float*)(&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	]) = value;
 
 	return 0;
 }
 
 int asCContext::SetArgDouble(asUINT arg, double value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( dt->IsObject() || dt->IsFuncdef() || dt->IsReference() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	if( dt->GetSizeOnStackDWords() != 2 )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(double*)(&m_regs.stackFramePointer[offset]) = value;
+	*(double*)(&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	]) = value;
 
 	return 0;
 }
 
 int asCContext::SetArgAddress(asUINT arg, void *value)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( !dt->IsReference() && !dt->IsObjectHandle() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asPWORD*)(&m_regs.stackFramePointer[offset]) = (asPWORD)value;
-
+	*(asPWORD*)(&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	]) = (asPWORD)value;
 	return 0;
 }
 
 int asCContext::SetArgObject(asUINT arg, void *obj)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return asCONTEXT_NOT_PREPARED;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_ARG;
-	}
-
-	// Verify the type of the argument
-	asCDataType *dt = &m_initialFunction->parameterTypes[arg];
-	if( !dt->IsObject() && !dt->IsFuncdef() )
-	{
-		m_status = asEXECUTION_ERROR;
-		return asINVALID_TYPE;
-	}
-
-	// If the object should be sent by value we must make a copy of it
-	if( !dt->IsReference() )
-	{
-		if( dt->IsObjectHandle() )
-		{
-			// Increase the reference counter
-			if (obj && dt->IsFuncdef())
-				((asIScriptFunction*)obj)->AddRef();
-			else
-			{
-				asSTypeBehaviour *beh = &CastToObjectType(dt->GetTypeInfo())->beh;
-				if (obj && beh->addref)
-					m_engine->CallObjectMethod(obj, beh->addref);
-			}
-		}
-		else
-		{
-			obj = m_engine->CreateScriptObjectCopy(obj, dt->GetTypeInfo());
-		}
-	}
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
 	// Set the value
-	*(asPWORD*)(&m_regs.stackFramePointer[offset]) = (asPWORD)obj;
+	*(asPWORD*)(&m_regs.stackFramePointer[
+		m_initialFunction->parameterOffsets[arg]
+	]) = (asPWORD)obj;
 
 	return 0;
 }
@@ -1141,29 +863,7 @@ int asCContext::SetArgVarType(asUINT arg, void *ptr, int typeId)
 // interface
 void *asCContext::GetAddressOfArg(asUINT arg)
 {
-	if( m_status != asEXECUTION_PREPARED )
-		return 0;
-
-	if( arg >= (unsigned)m_initialFunction->parameterTypes.GetLength() )
-		return 0;
-
-	// Determine the position of the argument
-	int offset = 0;
-	if( m_initialFunction->objectType )
-		offset += AS_PTR_SIZE;
-
-	// If function returns object by value an extra pointer is pushed on the stack
-	if( m_returnValueSize )
-		offset += AS_PTR_SIZE;
-
-	for( asUINT n = 0; n < arg; n++ )
-		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
-
-	// We should return the address of the location where the argument value will be placed
-
-	// All registered types are always sent by reference, even if
-	// the function is declared to receive the argument by value.
-	return &m_regs.stackFramePointer[offset];
+	return &m_regs.stackFramePointer[m_initialFunction->parameterOffsets[arg]];
 }
 
 
@@ -1215,13 +915,11 @@ int asCContext::Execute()
 
 	m_status = asEXECUTION_ACTIVE;
 
-	asCThreadLocalData *tld = asPushActiveContext((asIScriptContext *)this);
+	FScopeSetActiveContext MakeActive(m_regs.tld, this);
 
 	// Make sure there are not too many nested calls, as it could crash the application 
 	// by filling up the thread call stack
-	if (tld->activeContexts.GetLength() > m_engine->ep.maxNestedCalls)
-		SetInternalException(TXT_TOO_MANY_NESTED_CALLS);
-	else if( m_regs.programPointer == 0 )
+	if( m_regs.programPointer == 0 )
 	{
 		if( m_currentFunction->funcType == asFUNC_DELEGATE )
 		{
@@ -1292,10 +990,44 @@ int asCContext::Execute()
 
 		if( m_currentFunction->funcType == asFUNC_SCRIPT )
 		{
-			m_regs.programPointer = m_currentFunction->scriptData->byteCode.AddressOf();
+			// Try to call the JIT function directly
+			auto* jitFunction = m_currentFunction->jitFunction;
+			if (jitFunction != nullptr)
+			{
+				FScriptExecution Execution(this, m_currentFunction);
 
-			// Set up the internal registers for executing the script function
-			PrepareScriptFunction();
+				asQWORD outValue = 0;
+				if (jitFunction(
+					Execution,
+					m_regs.stackFramePointer,
+					&outValue))
+				{
+					m_status = asEXECUTION_FINISHED;
+
+					// Copy returned value into the correct register for the return type
+					if (!m_currentFunction->DoesReturnOnStack())
+					{
+						if (m_currentFunction->returnType.IsObject() && !m_currentFunction->returnType.IsReference())
+							m_regs.objectRegister = (void*)outValue;
+						else
+							m_regs.valueRegister = outValue;
+					}
+
+					return m_status;
+				}
+				else
+				{
+					m_status = asEXECUTION_EXCEPTION;
+					return m_status;
+				}
+			}
+			else
+			{
+				m_regs.programPointer = m_currentFunction->scriptData->byteCode.AddressOf();
+
+				// Set up the internal registers for executing the script function
+				PrepareScriptFunction();
+			}
 		}
 		else if( m_currentFunction->funcType == asFUNC_SYSTEM )
 		{
@@ -1353,9 +1085,6 @@ int asCContext::Execute()
 		}
 	}
 
-	// Pop the active context
-	asPopActiveContext(tld, this);
-
 	if( m_status == asEXECUTION_FINISHED )
 	{
 		m_regs.objectType = m_initialFunction->returnType.GetTypeInfo();
@@ -1405,7 +1134,7 @@ int asCContext::PushState()
 	// Need to push m_initialFunction as it must be restored later
 	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
 	tmp[0] = 0;
-	tmp[1] = (asPWORD)m_callingSystemFunction;
+	tmp[1] = (asPWORD)(m_returnIsExternal);
 	tmp[2] = (asPWORD)m_initialFunction;
 	tmp[3] = (asPWORD)m_originalStackPointer;
 	tmp[4] = (asPWORD)m_argumentsSize;
@@ -1422,9 +1151,6 @@ int asCContext::PushState()
 
 	// Clear the initial function so that Prepare() knows it must do all validations
 	m_initialFunction = 0;
-
-	// After this the state should appear as if uninitialized
-	m_callingSystemFunction = 0;
 
 	m_regs.objectRegister = 0;
 	m_regs.objectType = 0;
@@ -1449,10 +1175,10 @@ int asCContext::PopState()
 
 	// Restore the previous state
 	asPWORD *tmp = &m_callStack[m_callStack.GetLength() - CALLSTACK_FRAME_SIZE];
-	m_callingSystemFunction = reinterpret_cast<asCScriptFunction*>(tmp[1]);
 	m_callStack.SetLength(m_callStack.GetLength() - CALLSTACK_FRAME_SIZE);
 
 	// Restore the previous initial function and the associated values
+	m_returnIsExternal     = (bool)tmp[1];
 	m_initialFunction      = reinterpret_cast<asCScriptFunction*>(tmp[2]);
 	m_originalStackPointer = (asDWORD*)tmp[3];
 	m_originalStackIndex   = (asUINT)tmp[9];
@@ -1693,10 +1419,8 @@ bool asCContext::ReserveStackSpace(asUINT size)
 		// Update the stack pointer to point to the new block.
 		// Leave enough room above the stackpointer to copy the arguments from the previous stackblock
 		m_regs.stackPointer = m_stackBlocks[m_stackIndex] +
-			                  (m_stackBlockSize<<m_stackIndex) -
-			                  m_currentFunction->GetSpaceNeededForArguments() -
-			                  (m_currentFunction->objectType ? AS_PTR_SIZE : 0) -
-			                  (m_currentFunction->DoesReturnOnStack() ? AS_PTR_SIZE : 0);
+			(m_stackBlockSize << m_stackIndex) -
+			m_currentFunction->totalSpaceBeforeFunction - 16;
 
 #ifdef WIP_16BYTE_ALIGN
 		// Align the stack pointer 
@@ -1712,6 +1436,37 @@ bool asCContext::ReserveStackSpace(asUINT size)
 // internal
 void asCContext::CallScriptFunction(asCScriptFunction *func)
 {
+	// Try to call the JIT function directly
+	auto* jitFunction = func->jitFunction;
+	if (jitFunction != nullptr)
+	{
+		FScriptExecution Execution(this, func);
+
+		asQWORD outValue = 0;
+		if (jitFunction(
+			Execution,
+			m_regs.stackPointer,
+			&outValue))
+		{
+			// Copy returned value into the correct register for the return type
+			if (!func->DoesReturnOnStack())
+			{
+				if (func->returnType.IsObject() && !func->returnType.IsReference())
+					m_regs.objectRegister = (void*)outValue;
+				else
+					m_regs.valueRegister = outValue;
+			}
+
+			return;
+		}
+		else
+		{
+			m_status = asEXECUTION_EXCEPTION;
+			m_regs.doProcessSuspend = true;
+			return;
+		}
+	}
+
 	asASSERT( func->scriptData );
 
 	// Push the framepointer, function id and programCounter on the stack
@@ -1741,9 +1496,7 @@ void asCContext::PrepareScriptFunction()
 	// over the function arguments to the new block.
 	if( m_regs.stackPointer != oldStackPointer )
 	{
-		int numDwords = m_currentFunction->GetSpaceNeededForArguments() + 
-		                (m_currentFunction->objectType ? AS_PTR_SIZE : 0) + 
-		                (m_currentFunction->DoesReturnOnStack() ? AS_PTR_SIZE : 0);
+		int numDwords = m_currentFunction->totalSpaceBeforeFunction;
 		memmove(m_regs.stackPointer, oldStackPointer, sizeof(asDWORD)*numDwords);
 	}
 
@@ -2745,7 +2498,7 @@ void asCContext::ExecuteNext()
 				// Call the constructor to initalize the memory
 				asCScriptFunction *f = m_engine->scriptFunctions[func];
 
-				asDWORD **a = (asDWORD**)*(asPWORD*)(m_regs.stackPointer + f->GetSpaceNeededForArguments());
+				asDWORD **a = (asDWORD**)*(asPWORD*)(m_regs.stackPointer + f->spaceNeededForArguments);
 				if( a ) *a = mem;
 
 				// Push the object pointer on the stack
@@ -2867,7 +2620,7 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_DestructScript:
-		{
+		/*{
 			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
 			asSTypeBehaviour *beh = &objType->beh;
 
@@ -2875,7 +2628,7 @@ void asCContext::ExecuteNext()
 			asCScriptObject* obj = (asCScriptObject*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
 			obj->CallDestructor(objType);
 		}
-		l_bc += 1+AS_PTR_SIZE;
+		l_bc += 1+AS_PTR_SIZE;*/
 		break;
 
 	case asBC_LOADOBJ:
@@ -2900,14 +2653,13 @@ void asCContext::ExecuteNext()
 		{
 			// Read variable index from location on stack
 			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
-			asPWORD offset = *a;
 			// Move pointer from variable to the same location on the stack
-			asPWORD *v = (asPWORD*)(l_fp - offset);
+			asPWORD *v = (asPWORD*)(l_fp - asBC_SWORDARG1(l_bc));
 			*a = *v;
 			// Clear variable
 			*v = 0;
 		}
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_REFCPY:
@@ -2968,9 +2720,9 @@ void asCContext::ExecuteNext()
 			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
 
 			// Replace the variable index with the object handle held in the variable
-			*(asPWORD**)a = *(asPWORD**)(l_fp - *a);
+			*(asPWORD**)a = *(asPWORD**)(l_fp - asBC_SWORDARG1(l_bc));
 		}
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_GETREF:
@@ -2979,9 +2731,9 @@ void asCContext::ExecuteNext()
 			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
 
 			// Replace the variable index with the address of the variable
-			*(asPWORD**)a = (asPWORD*)(l_fp - (int)*a);
+			*(asPWORD**)a = (asPWORD*)(l_fp - asBC_SWORDARG1(l_bc));
 		}
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_PshNull:
@@ -3168,7 +2920,7 @@ void asCContext::ExecuteNext()
 
 	case asBC_VAR:
 		l_sp -= AS_PTR_SIZE;
-		*(asPWORD*)l_sp = (asPWORD)asBC_SWORDARG0(l_bc);
+		//*(asPWORD*)l_sp = (asPWORD)asBC_SWORDARG0(l_bc);
 		l_bc++;
 		break;
 
@@ -3904,31 +3656,6 @@ void asCContext::ExecuteNext()
 
 	case asBC_JitEntry:
 		{
-			//if( m_currentFunction->scriptData->jitFunction )
-			//{
-				asPWORD jitArg = asBC_PTRARG(l_bc);
-
-				if( jitArg )
-				{
-					// Resume JIT operation
-					m_regs.programPointer    = l_bc;
-					m_regs.stackPointer      = l_sp;
-					m_regs.stackFramePointer = l_fp;
-
-					((asJITFunction)(jitArg))(&m_regs);
-
-					l_bc = m_regs.programPointer;
-					l_sp = m_regs.stackPointer;
-					l_fp = m_regs.stackFramePointer;
-
-					// If status isn't active anymore then we must stop
-					if( m_status != asEXECUTION_ACTIVE )
-						return;
-
-					break;
-				}
-			//}
-
 			// Not a JIT resume point, treat as nop
 			l_bc += 1+AS_PTR_SIZE;
 		}
@@ -4448,16 +4175,12 @@ void asCContext::ExecuteNext()
 				int arg = *(int*)l_sp;
 				l_sp++;
 
-				// Call the method
-				m_callingSystemFunction = Function;
-
-				auto* tld = asCThreadManager::GetLocalData();
+				auto* tld = m_regs.tld;
 				auto* prevActiveFunction = tld->activeFunction;
 				tld->activeFunction = Function;
 
 				void *ptr = m_engine->CallObjectMethodRetPtr(obj, arg, Function);
 
-				m_callingSystemFunction = 0;
 				tld->activeFunction = prevActiveFunction;
 
 				*(asPWORD*)&m_regs.valueRegister = (asPWORD)ptr;
@@ -4575,9 +4298,6 @@ void asCContext::ExecuteNext()
 
 int asCContext::SetException(const char *descr)
 {
-	// Only allow this if we're executing a CALL byte code
-	//if( m_callingSystemFunction == 0 ) return asERROR;
-
 	SetInternalException(descr);
 
 	return 0;
@@ -4616,57 +4336,27 @@ void asCContext::SetInternalException(const char *descr)
 
 void asCContext::CleanReturnObject()
 {
-	if( m_initialFunction && m_initialFunction->DoesReturnOnStack() && m_status == asEXECUTION_FINISHED )
+	if( m_initialFunction && m_initialFunction->DoesReturnOnStack() && m_status == asEXECUTION_FINISHED && !m_returnIsExternal)
 	{
 		// If function returns on stack we need to call the destructor on the returned object
-		if(CastToObjectType(m_initialFunction->returnType.GetTypeInfo())->beh.destruct )
-			m_engine->CallObjectMethod(GetReturnObject(), CastToObjectType(m_initialFunction->returnType.GetTypeInfo())->beh.destruct);
+		auto* retType = CastToObjectType(m_initialFunction->returnType.GetTypeInfo());
+		if (retType->beh.destruct)
+		{
+			if (retType->GetFlags() & asOBJ_SCRIPT_OBJECT)
+			{
+				((asIScriptObject*)GetReturnObject())->CallDestructor(retType);
+			}
+			else
+			{
+				m_engine->CallObjectMethod(GetReturnObject(), retType->beh.destruct);
+			}
+		}
 
 		return;
 	}
 
-	if( m_regs.objectRegister == 0 ) return;
-
-	if( m_regs.objectType )
-	{
-		if (m_regs.objectType->GetFlags() & asOBJ_FUNCDEF)
-		{
-			// Release the function pointer
-			reinterpret_cast<asIScriptFunction*>(m_regs.objectRegister)->Release();
-			m_regs.objectRegister = 0;
-		}
-		else
-		{
-			// Call the destructor on the object
-			asSTypeBehaviour *beh = &(CastToObjectType(reinterpret_cast<asCTypeInfo*>(m_regs.objectType))->beh);
-			if (m_regs.objectType->GetFlags() & asOBJ_REF)
-			{
-				asASSERT(beh->release || (m_regs.objectType->GetFlags() & asOBJ_NOCOUNT));
-
-				if (beh->release)
-					m_engine->CallObjectMethod(m_regs.objectRegister, beh->release);
-
-				m_regs.objectRegister = 0;
-			}
-			else if (m_regs.objectType->GetFlags() & asOBJ_SCRIPT_OBJECT)
-			{
-				((asCScriptObject*)m_regs.objectRegister)->CallDestructor((asCObjectType*)m_regs.objectType);
-			}
-			else
-			{
-				if (beh->destruct)
-					m_engine->CallObjectMethod(m_regs.objectRegister, beh->destruct);
-
-				// Free the memory
-				m_engine->CallFree(m_regs.objectRegister);
-				m_regs.objectRegister = 0;
-			}
-		}
-	}
-	else
-	{
-		m_regs.objectRegister = 0;
-	}
+	m_regs.objectRegister = 0;
+	m_returnIsExternal = false;
 }
 
 void asCContext::CleanStack()
@@ -4991,7 +4681,7 @@ void asCContext::CleanStackFrame()
 	// Clean object variables on the stack
 	// If the stack memory is not allocated or the program pointer
 	// is not set, then there is nothing to clean up on the stack frame
-	if( !m_isStackMemoryNotAllocated && m_regs.programPointer )
+	if( !m_isStackMemoryNotAllocated && m_regs.programPointer && m_currentFunction->scriptData )
 	{
 		// If the exception occurred while calling a function it is necessary
 		// to clean up the arguments that were put on the stack.
@@ -5308,9 +4998,7 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 
 	asCGeneric gen(m_engine, descr, currentObject, args);
 
-	m_callingSystemFunction = descr;
-
-	auto* tld = asCThreadManager::GetLocalData();
+	auto* tld = m_regs.tld;
 	auto* prevActiveFunction = tld->activeFunction;
 	tld->activeFunction = descr;
 
@@ -5331,7 +5019,6 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 	}
 #endif
 
-	m_callingSystemFunction = 0;
 	tld->activeFunction = prevActiveFunction;
 
 	m_regs.valueRegister = gen.returnVal;
@@ -5610,7 +5297,6 @@ void *asCContext::GetStackFrame(asUINT stackLevel)
 
 	return sf;
 }
-
 
 
 

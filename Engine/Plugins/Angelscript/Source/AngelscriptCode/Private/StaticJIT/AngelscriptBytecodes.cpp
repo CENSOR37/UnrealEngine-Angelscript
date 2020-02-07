@@ -8,6 +8,7 @@
 #include "as_scriptfunction.h"
 #include "as_callfunc.h"
 #include "as_objecttype.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 static FAngelscriptBytecode UnimplementedBytecode;
@@ -25,6 +26,124 @@ FAngelscriptBytecode& FAngelscriptBytecode::GetBytecode(asEBCInstr Instr)
 		return UnimplementedBytecode;
 	check(*Bytecode != nullptr);
 	return **Bytecode;
+}
+
+struct FDestructorCall
+{
+	asCObjectType* ObjectType;
+
+	FDestructorCall(asITypeInfo* InObjectType)
+		: ObjectType((asCObjectType*)InObjectType)
+	{
+	}
+
+	void CallDestroy(FStaticJITContext& Context, const FString& AddressExpression);
+};
+
+void ExceptionCleanup(FStaticJITContext& Context)
+{
+	// Destruct any objects that are alive at this point in the bytecode
+	asUINT bcPos = Context.BC - Context.ScriptFunction->scriptData->byteCode.AddressOf();
+	// Don't consider the last instruction to have been executed
+	bcPos -= 1;
+
+	auto& objVariableInfo = Context.ScriptFunction->scriptData->objVariableInfo;
+	auto& objVariablePos = Context.ScriptFunction->scriptData->objVariablePos;
+
+	TArray<int, TInlineAllocator<64>> liveObjects;
+	liveObjects.SetNumZeroed(objVariablePos.GetLength());
+
+	for( int n = 0; n < (int)objVariableInfo.GetLength(); n++ )
+	{
+		// Find the first variable info with a larger position than the current
+		// As the variable info are always placed on the instruction right after the
+		// one that initialized or freed the object, the current position needs to be
+		// considered as valid.
+		if( objVariableInfo[n].programPos > bcPos )
+		{
+			// We've determined how far the execution ran, now determine which variables are alive
+			for( --n; n >= 0; n-- )
+			{
+				switch( objVariableInfo[n].option )
+				{
+				case asOBJ_UNINIT: // Object was destroyed
+					{
+						// TODO: optimize: This should have been done by the compiler already
+						// Which variable is this?
+						asUINT var = 0;
+						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
+						{
+							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
+							{
+								var = v;
+								break;
+							}
+						}
+
+						liveObjects[var] -= 1;
+					}
+					break;
+				case asOBJ_INIT: // Object was created
+					{
+						// Which variable is this?
+						asUINT var = 0;
+						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
+						{
+							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
+							{
+								var = v;
+								break;
+							}
+						}
+						liveObjects[var] += 1;
+					}
+					break;
+				case asBLOCK_BEGIN: // Start block
+					// We should ignore start blocks, since it just means the
+					// program was within the block when the exception ocurred
+					break;
+				case asBLOCK_END: // End block
+					// We need to skip the entire block, as the objects created
+					// and destroyed inside this block are already out of scope
+					{
+						int nested = 1;
+						while( nested > 0 )
+						{
+							int option = objVariableInfo[--n].option;
+							if( option == 3 )
+								nested++;
+							if( option == 2 )
+								nested--;
+						}
+					}
+					break;
+				}
+			}
+
+			// We're done with the investigation
+			break;
+		}
+	}
+
+	for( asUINT n = 0; n < objVariablePos.GetLength(); n++ )
+	{
+		int pos = objVariablePos[n];
+		if( n < Context.ScriptFunction->scriptData->objVariablesOnHeap )
+		{
+			continue;
+		}
+		else
+		{
+			// Only destroy the object if it is truly alive
+			if( liveObjects[n] > 0 )
+			{
+				auto* objType = (asCObjectType*)Context.ScriptFunction->scriptData->objVariableTypes[n];
+
+				FDestructorCall DestructorCall(objType);
+				DestructorCall.CallDestroy(Context, Context.VAddress(pos));
+			}
+		}
+	}
 }
 
 struct FScriptSystemCall
@@ -60,22 +179,7 @@ struct FScriptSystemCall
 
 	int32 GetUsageFlags()
 	{
-		int32 Flags = 0;
-		if (ScriptFunction->returnType.IsValid() && ScriptFunction->returnType.GetTokenType() != ttVoid)
-		{
-			if ((ScriptFunction->returnType.IsObject() || ScriptFunction->returnType.IsFuncdef()) && !ScriptFunction->returnType.IsReference())
-			{
-				if (ScriptFunction->returnType.IsObjectHandle())
-				{
-					Flags |= BU_l_objectRegister;
-				}
-			}
-			else
-			{
-				Flags |= BU_l_valueRegister;
-			}
-		}
-		return Flags;
+		return BU_l_objectRegister | BU_l_objectRegister;
 	}
 
 	void MakeCall(FStaticJITContext& Context)
@@ -104,18 +208,22 @@ struct FScriptSystemCall
 		// Proceed to the actual call method to use
 		if (bCanMakeCustomCall)
 		{
+			bIsTrivialFunction = NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::CustomCall);
 			MakeCustomCall(Context, NativeContext);
 		}
 		else if (bCanMakeNativeCall)
 		{
+			bIsTrivialFunction = NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall);
 			MakeNativeCall(Context, NativeContext);
 		}
 		else if (bAllTypesHaveGenerics && SupportsCallingConventionForGeneric())
 		{
+			bIsTrivialFunction = bHaveNativeFunction && NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall);
 			MakePointerCall(Context);
 		}
 		else
 		{
+			bIsTrivialFunction = false;
 			MakeDynamicCall(Context);
 		}
 	}
@@ -214,27 +322,12 @@ struct FScriptSystemCall
 
 	void LookupScriptFunc(FStaticJITContext& Context)
 	{
-		switch (Type)
-		{
-		case ELookupType::PtrArg:
-			Context.Line("  asCScriptFunction* ScriptFunc = (asCScriptFunction*){0};", Context.BCValue_Ptr());
-		break;
-		case ELookupType::IdArg:
-			Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord());
-			Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		break;
-		case ELookupType::IdArg_AfterPtr:
-			Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord(2));
-			Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		break;
-		}
+		Context.Line("  asCScriptFunction* ScriptFunc = {0};", Context.ReferenceFunction(ScriptFunction));
 	}
 
 	bool NeedNativeScriptFuncLookup()
 	{
 		if (ShouldInformSystemFunction())
-			return true;
-		if (SysFunc->cleanArgs.GetLength() != 0)
 			return true;
 		if (ScriptFunction->returnType.IsValid() && ScriptFunction->returnType.GetTokenType() != ttVoid)
 		{
@@ -251,9 +344,6 @@ struct FScriptSystemCall
 
 	void MakeNativeCall(FStaticJITContext& Context, FNativeFunctionContext& NativeContext)
 	{
-		if (!bIsTrivialFunction)
-			Context.Line("RETURN_REGS({0});", Context.GetBCOffset());
-
 		AddNativeHeaders(Context);
 
 		Context.Line("{");
@@ -272,6 +362,7 @@ struct FScriptSystemCall
 		FString NativeObjectType;
 		FString NativeObjectName;
 
+		bool bCheckedForObject = false;
 		if (HasObjectPointer())
 		{
 			check(SysFunc->auxiliary == nullptr);
@@ -284,25 +375,31 @@ struct FScriptSystemCall
 			else
 				NativeObjectName.RemoveFromEnd(TEXT("*"));
 
-			Context.Line("  {0} Object = *({0}*){1};", NativeObjectType, Context.StackAddress_At(StackOffset));
-			Context.Line("  if(Object == nullptr)");
-			Context.Line("  {");
-			Context.SyncForException();
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			Context.Line("  return false;");
-			Context.Line("  }");
+			Context.Line("  {0} Object = ({0}){1};", NativeObjectType, Context.StackValue_At(StackOffset, 2));
+
+			if (!Context.IsStackValueNonNull(StackOffset))
+			{
+				Context.DebugLineNumber();
+				Context.Line("  if(Object != nullptr)");
+				Context.Line("  {");
+				bCheckedForObject = true;
+			}
 
 			StackOffset += 2;
 			BaseOffset += 2;
 
 			NativeContext.ObjectAddress = TEXT("Object");
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.DebugLineNumber();
+		}
 
 		if (bHaveReturnValue)
 		{
 			if (ScriptFunction->DoesReturnOnStack())
 			{
-				NativeContext.ReturnValueAddress = FString::Printf(TEXT("(*(void**)%s)"), *Context.StackAddress_At(StackOffset));
+				NativeContext.ReturnValueAddress = FString::Printf(TEXT("((void*)%s)"), *Context.StackValue_At(StackOffset, 2));
 
 				ReturnValueOffset = StackOffset;
 				StackOffset += 2;
@@ -331,9 +428,9 @@ struct FScriptSystemCall
 
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
-							TEXT("(%s)(*(uint8*)%s)"),
+							TEXT("(%s)(value_as<uint8>(%s))"),
 							*ArgumentTypes[i].GetNativeForm(),
-							*Context.StackAddress_At(StackOffset)
+							*Context.StackValue_At(StackOffset, 1)
 						)
 					);
 				}
@@ -341,15 +438,15 @@ struct FScriptSystemCall
 				{
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
-							TEXT("*(void**)%s"),
-							*Context.StackAddress_At(StackOffset)
+							TEXT("(void*)%s"),
+							*Context.StackValue_At(StackOffset, 2)
 						)
 					);
 
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
-							TEXT("*(int*)%s"),
-							*Context.StackAddress_At(StackOffset + 2)
+							TEXT("value_as<int>(%s)"),
+							*Context.StackValue_At(StackOffset + 2, 1)
 						)
 					);
 				}
@@ -357,9 +454,9 @@ struct FScriptSystemCall
 				{
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
-							TEXT("(**(%s**)%s)"),
+							TEXT("(*(%s*)%s)"),
 							*ArgumentTypes[i].GetNativeForm(),
-							*Context.StackAddress_At(StackOffset)
+							*Context.StackValue_At(StackOffset, 2)
 						)
 					);
 				}
@@ -367,9 +464,10 @@ struct FScriptSystemCall
 				{
 					NativeContext.ArgumentValues.Add(
 						FString::Printf(
-							TEXT("(*(%s*)%s)"),
+							TEXT("value_as<%s>(%s)"),
 							*ArgumentTypes[i].GetNativeForm(),
-							*Context.StackAddress_At(StackOffset)
+							*Context.StackValue_At(StackOffset, 
+								ScriptParam.GetSizeOnStackDWords())
 						)
 					);
 				}
@@ -396,7 +494,7 @@ struct FScriptSystemCall
 			{
 				if (ScriptFunction->DoesReturnOnStack())
 				{
-					CallPrefix = FString::Printf(TEXT("new(*(void**)%s) %s("), *Context.StackAddress_At(ReturnValueOffset), *ReturnType.GetNativeForm());
+					CallPrefix = FString::Printf(TEXT("new(%s) %s("), *NativeContext.ReturnValueAddress, *ReturnType.GetNativeForm());
 					CallSuffix = TEXT(")");
 				}
 				else
@@ -404,50 +502,61 @@ struct FScriptSystemCall
 					FString ReturnNative = ReturnType.GetNativeForm();
 					if (ReturnType.Usage.bIsReference)
 						ReturnNative = FString::Printf(TEXT("const %s&"), *ReturnNative);
-					CallPrefix = FString::Printf(TEXT("%s ReturnValue = "), *ReturnNative);
+					CallPrefix = FString::Printf(TEXT("%s FunctionReturnValue = "), *ReturnNative);
 				}
 			}
 		}
 
 		// Inform context of what we're calling
 		if (ShouldInformSystemFunction())
-		{
-			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = ScriptFunc;");
-			Context.Line("  FScopeInformSystemFunction Inform(ScriptFunc);");
-		}
+			Context.Line("  FScopeInformSystemFunction Inform(Execution, ScriptFunc);");
 
 		// Output the function call
 		Context.Line("{0}{1}{2};", CallPrefix, Call.CallCode, CallSuffix);
 
-		// Inform context we're no longer calling anything
-		if (ShouldInformSystemFunction())
-		{
-			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = nullptr;");
-		}
-
 		// Handle copying return value if needed
-		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("ReturnValue"), true);
+		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("FunctionReturnValue"), true);
+
+		if (bCheckedForObject)
+			Context.Line("}");
+
 		DoFunctionCleanup(Context, BaseOffset);
 
-		Context.Line("}");
-		Context.Pop(StackOffset);
+		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction)
+		if (!bIsTrivialFunction && bCheckedForObject)
 		{
-			Context.Line("if (SCRIPT_CONTEXT->m_status != asEXECUTION_ACTIVE)");
+			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
-			Context.SyncForException();
+			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("{");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+		else if (HasObjectPointer() && bCheckedForObject)
+		{
+			Context.Line("if (Object == nullptr)");
+			Context.Line("{");
+			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+
+		Context.Line("}");
 	}
 
 	void MakeCustomCall(FStaticJITContext& Context, FNativeFunctionContext& NativeContext)
 	{
-		if (!bIsTrivialFunction)
-			Context.Line("RETURN_REGS({0});", Context.GetBCOffset());
-
 		AddNativeHeaders(Context);
 
 		bool bHaveReturnValue = ScriptFunction->returnType.IsValid() && ScriptFunction->returnType.GetTokenType() != ttVoid;
@@ -461,27 +570,36 @@ struct FScriptSystemCall
 		if (NativeForm->ShouldCustomLookupScriptFunction(NativeContext))
 			LookupScriptFunc(Context);
 
+		Context.DebugLineNumber();
+
+		bool bCheckedForObject = false;
 		if (HasObjectPointer())
 		{
 			check(SysFunc->auxiliary == nullptr);
 			
-			Context.Line("  void* Object = *(void**){0};", Context.StackAddress_At(StackOffset));
-			Context.Line("  if(Object == nullptr)");
-			Context.Line("  {");
-			Context.SyncForException();
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			Context.Line("  return false;");
-			Context.Line("  }");
+			Context.Line("  void* Object = (void*){0};", Context.StackValue_At(StackOffset, 2));
+
+			if (!Context.IsStackValueNonNull(StackOffset))
+			{
+				Context.DebugLineNumber();
+				Context.Line("  if(Object != nullptr)");
+				Context.Line("  {");
+				bCheckedForObject = true;
+			}
 
 			StackOffset += 2;
 			BaseOffset += 2;
 
 			NativeContext.ObjectAddress = TEXT("Object");
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.DebugLineNumber();
+		}
 
 		if (bHaveReturnValue && ScriptFunction->DoesReturnOnStack())
 		{
-			NativeContext.ReturnValueAddress = FString::Printf(TEXT("(*(void**)%s)"), *Context.StackAddress_At(StackOffset));
+			NativeContext.ReturnValueAddress = FString::Printf(TEXT("((void*)%s)"), *Context.StackValue_At(StackOffset, 2));
 
 			ReturnValueOffset = StackOffset;
 			StackOffset += 2;
@@ -490,25 +608,24 @@ struct FScriptSystemCall
 
 		for (int32 i = 0, Count = ArgumentTypes.Num(); i < Count; ++i)
 		{
-			NativeContext.ArgumentValues.Add(
-				FString::Printf(
-					TEXT("((void*)%s)"),
-					*Context.StackAddress_At(StackOffset)
-				)
-			);
-
 			auto& ScriptParam = ScriptFunction->parameterTypes[i];
 			if (ScriptParam.GetTokenType() == ttQuestion)
 			{
 				NativeContext.ArgumentValues.Add(
-					FString::Printf(
-						TEXT("(void*)%s"),
-						*Context.StackAddress_At(StackOffset + 2)
-					)
+					Context.StackValue_At(StackOffset, 2)
+				);
+				NativeContext.ArgumentValues.Add(
+					Context.StackValue_At(StackOffset + 2, 1)
+				);
+			}
+			else
+			{
+				NativeContext.ArgumentValues.Add(
+					Context.StackValue_At(StackOffset, ScriptParam.GetSizeOnStackDWords())
 				);
 			}
 
-			StackOffset += ScriptFunction->parameterTypes[i].GetSizeOnStackDWords();
+			StackOffset += ScriptParam.GetSizeOnStackDWords();
 		}
 
 		// Call the native form
@@ -523,25 +640,46 @@ struct FScriptSystemCall
 		if (!Call.bHandledReturnValue && Call.ReturnValue.Len() != 0)
 			CopyReturnValue(Context, Call.ReturnValue, false);
 
+		if (bCheckedForObject)
+			Context.Line("}");
+
 		DoFunctionCleanup(Context, BaseOffset);
-		Context.Line("}");
-		Context.Pop(StackOffset);
+
+		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction)
+		if (!bIsTrivialFunction && bCheckedForObject)
 		{
-			Context.Line("if (SCRIPT_CONTEXT->m_status != asEXECUTION_ACTIVE)");
+			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
-			Context.SyncForException();
+			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("{");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+		else if (bCheckedForObject)
+		{
+			Context.Line("if (Object == nullptr)");
+			Context.Line("{");
+			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+
+		Context.Line("}");
 	}
 
 	void MakePointerCall(FStaticJITContext& Context)
 	{
-		if (!bIsTrivialFunction)
-			Context.Line("RETURN_REGS({0});", Context.GetBCOffset());
 		Context.Line("{");
 		LookupScriptFunc(Context);
 
@@ -605,29 +743,34 @@ struct FScriptSystemCall
 
 		// Inform context of what we're calling
 		if (ShouldInformSystemFunction())
-		{
-			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = ScriptFunc;");
-			Context.Line("  FScopeInformSystemFunction Inform(ScriptFunc);");
-		}
+			Context.Line("  FScopeInformSystemFunction Inform(Execution, ScriptFunc);");
 
 		int32 StackOffset = 0;
 		int32 BaseOffset = 0;
 
 		// Find the object pointer to call object functions on
+		bool bCheckedForObject = false;
 		if (HasObjectPointer())
 		{
 			check(SysFunc->auxiliary == nullptr);
-			Context.Line("  void* Object = *(void**){0};", Context.StackAddress_At(StackOffset));
-			Context.Line("  if(Object == nullptr)");
-			Context.Line("  {");
-			Context.SyncForException();
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			Context.Line("  return false;");
-			Context.Line("  }");
+			Context.Line("  void* Object = (void*){0};", Context.StackValue_At(StackOffset, 2));
+
+			if (!Context.IsStackValueNonNull(StackOffset))
+			{
+				Context.DebugLineNumber();
+				Context.Line("  if(Object != nullptr)");
+				Context.Line("  {");
+				bCheckedForObject = true;
+			}
 
 			StackOffset += 2;
 			BaseOffset += 2;
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.DebugLineNumber();
+		}
+
 
 		// Call the actual function from its pointer
 		FString Call;
@@ -638,7 +781,8 @@ struct FScriptSystemCall
 		{
 			if (ScriptFunction->DoesReturnOnStack())
 			{
-				CallPrefix = FString::Printf(TEXT("new(*(void**)%s) %s("), *Context.StackAddress_At(StackOffset), *ReturnType.GetGenericForm());
+				CallPrefix = FString::Printf(TEXT("new((void*)%s) %s("),
+					*Context.StackValue_At(StackOffset, 2), *ReturnType.GetGenericForm());
 				CallSuffix = TEXT(")");
 
 				StackOffset += 2;
@@ -646,7 +790,7 @@ struct FScriptSystemCall
 			}
 			else
 			{
-				CallPrefix = FString::Printf(TEXT("%s ReturnValue = "), *ReturnType.GetGenericForm());
+				CallPrefix = FString::Printf(TEXT("%s FunctionReturnValue = "), *ReturnType.GetGenericForm());
 			}
 		}
 
@@ -670,7 +814,7 @@ struct FScriptSystemCall
 				ArgCount += 1;
 
 				bool bRefToValueOnStack = false;
-
+				bool bValueAsCast = false;
 				if (!ArgumentTypes[i].Usage.bIsReference)
 				{
 					auto& ScriptParam = ScriptFunction->parameterTypes[i];
@@ -680,26 +824,40 @@ struct FScriptSystemCall
 						bRefToValueOnStack = true;
 				}
 
-				if (bRefToValueOnStack)
+				if (ArgumentTypes[i].Usage.bIsReference)
 				{
-					Call += TEXT("**(");
+					Call += TEXT("(");
 					Call += ArgumentTypes[i].GetGenericForm();
-					Call += TEXT("**)");
+					Call += TEXT("*)");
 				}
-				else
+				else if (bRefToValueOnStack)
 				{
 					Call += TEXT("*(");
 					Call += ArgumentTypes[i].GetGenericForm();
 					Call += TEXT("*)");
 				}
-
-				Call += Context.StackAddress_At(StackOffset);
+				else
+				{
+					bValueAsCast = true;
+					Call += TEXT("value_as<");
+					Call += ArgumentTypes[i].GetGenericForm();
+					Call += TEXT(">(");
+				}
 
 				if (ScriptFunction->parameterTypes[i].GetTokenType() == ttQuestion)
 				{
-					Call += TEXT(",*(int*)");
-					Call += Context.StackAddress_At(StackOffset + 2);
+					Call += Context.StackValue_At(StackOffset, 2);
+					Call += TEXT(",value_as<int>(");
+					Call += Context.StackValue_At(StackOffset + 2, 1);
+					Call += TEXT(")");
 				}
+				else
+				{
+					Call += Context.StackValue_At(StackOffset, ScriptFunction->parameterTypes[i].GetSizeOnStackDWords());
+				}
+
+				if (bValueAsCast)
+					Call += TEXT(")");
 
 				StackOffset += ScriptFunction->parameterTypes[i].GetSizeOnStackDWords();
 			}
@@ -716,25 +874,44 @@ struct FScriptSystemCall
 
 		Context.Line("{0}{1}{2};", CallPrefix, Call, CallSuffix);
 
-		// Inform context we're no longer calling anything
-		if (ShouldInformSystemFunction())
-			Context.Line("  SCRIPT_CONTEXT->m_callingSystemFunction = nullptr;");
+		CopyReturnValue(Context, TEXT("FunctionReturnValue"), false);
 
-		CopyReturnValue(Context, TEXT("ReturnValue"), false);
+		if (bCheckedForObject)
+			Context.Line("}");
+
 		DoFunctionCleanup(Context, BaseOffset);
 
-		Context.Line("}");
-		Context.Pop(StackOffset);
+		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction)
+		if (!bIsTrivialFunction && bCheckedForObject)
 		{
-			Context.Line("if (SCRIPT_CONTEXT->m_status != asEXECUTION_ACTIVE)");
+			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
-			Context.SyncForException();
+			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
+		else if (!bIsTrivialFunction)
+		{
+			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("{");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+		else if (bCheckedForObject)
+		{
+			Context.Line("if (Object == nullptr)");
+			Context.Line("{");
+			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line(" return false;");
+			Context.Line("}");
+		}
+
+		Context.Line("}");
 	}
 
 	void CopyReturnValue(FStaticJITContext& Context, const FString& ReturnValue, bool bNativeReference)
@@ -746,14 +923,11 @@ struct FScriptSystemCall
 			{
 				if (ScriptFunction->returnType.IsObjectHandle())
 				{
-					Context.Line("l_objectRegister = (void*){0};", ReturnValue);
-					Context.Line("l_objectType = ScriptFunc->returnType.GetTypeInfo();");
+					Context.Line("l_objectRegister = (asPWORD){0};", ReturnValue);
 				}
 				else
 				{
 					// We already did the setting of the return value when we called the function above
-					// TODO: Do we need to clear the object register type here? Doesn't feel like it tbh
-					//Context.Line("l_objectType = nullptr;");
 				}
 			}
 			else
@@ -782,7 +956,7 @@ struct FScriptSystemCall
 				}
 				else
 				{
-					Context.Line("l_valueRegister = *(asQWORD*)&ReturnValue;");
+					Context.Line("l_valueRegister = *(asQWORD*)&FunctionReturnValue;");
 				}
 			}
 		}
@@ -799,65 +973,14 @@ struct FScriptSystemCall
 
 				if (Clean.op == 0)
 				{
-					Context.Line("{");
-					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
-					Context.Line("  if(*addr != nullptr)");
-					Context.Line("  {");
-					Context.Line("    SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.release);", i);
-					Context.Line("    *addr = nullptr;");
-					Context.Line("  }");
-					Context.Line("}");
+					check(false);
 				}
 				else
 				{
 					check(Clean.op == 1 || Clean.op == 3);
 
-					if (Clean.op == 3)
-						Context.Line("#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL");
-
-					Context.Line("{");
-
-					asIScriptFunction* ScriptDestruct = ScriptFunction->GetEngine()->GetFunctionById(Clean.ot->beh.destruct);
-					auto DestructNativeForm = FScriptFunctionNativeForm::GetNativeForm(ScriptDestruct);
-
-					FResolvedNativeType DestructNativeType;
-					DestructNativeType.Usage = FAngelscriptTypeUsage::FromTypeId(Clean.ot->GetTypeId());
-
-					if (DestructNativeType.Usage.IsValid())
-						DestructNativeType.Usage.GetCppForm(DestructNativeType.CppForm);
-
-					Context.Line("  void** addr = (void**){0};", Context.StackAddress_At(BaseOffset + Clean.off));
-
-					bool bDidNativeCall = false;
-					if (DestructNativeForm != nullptr && DestructNativeType.HasNativeForm())
-					{
-						FNativeFunctionContext DestructContext;
-						DestructContext.ObjectAddress = TEXT("addr");
-						DestructContext.ObjectType = DestructNativeType;
-
-						if (DestructNativeForm->CanCallNative(DestructContext))
-						{
-							FNativeFunctionCall Call = DestructNativeForm->GenerateCall(DestructContext);
-							Context.Line("{0};", Call.CallCode);
-
-							if (Call.Header.Len() != 0)
-								Context.AddHeader(Call.Header);
-							if (DestructNativeType.CppForm.CppHeader.Len() != 0)
-								Context.AddHeader(DestructNativeType.CppForm.CppHeader);
-
-							bDidNativeCall = true;
-						}
-					}
-
-					if (!bDidNativeCall)
-					{
-						Context.Line("  SCRIPT_ENGINE->CallObjectMethod(*addr, ScriptFunc->sysFuncIntf->cleanArgs[{0}].ot->beh.destruct);", i);
-					}
-
-					Context.Line("}");
-
-					if (Clean.op == 3)
-						Context.Line("#endif");
+					FDestructorCall DestructorCall(Clean.ot);
+					DestructorCall.CallDestroy(Context, Context.StackValue_At(BaseOffset + Clean.off, 2));
 				}
 			}
 		}
@@ -866,13 +989,31 @@ struct FScriptSystemCall
 	void MakeDynamicCall(FStaticJITContext& Context)
 	{
 		// If all else fails, fall back to calling the script VM for the system call
-		Context.SyncForSystemCall();
+		Context.MaterializeWholeStack();
+
 		Context.Line("{");
+		Context.DebugLineNumber();
+
 		LookupScriptFunc(Context);
-		Context.Line("  if (!SCRIPT_CALL_SYSTEM(ScriptFunc))");
+
+		int32 BaseOffset = 0;
+		if (HasObjectPointer())
+			BaseOffset += 2;
+		if (ScriptFunction->DoesReturnOnStack())
+			BaseOffset += 2;
+
+		Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset);
+		DoFunctionCleanup(Context, BaseOffset);
+
+		Context.Line("if (Execution.bExceptionThrown)");
+		Context.Line("{");
+		ExceptionCleanup(Context);
 		Context.Line("    return false;");
 		Context.Line("}");
-		Context.SyncAfterSystemCall();
+
+		Context.Line("}");
+
+		Context.PopMultiple(ScriptFunction->totalSpaceBeforeFunction);
 	}
 
 	void AddNativeHeaders(FStaticJITContext& Context)
@@ -912,13 +1053,7 @@ struct FScriptSystemCall
 
 		NativeForm = FScriptFunctionNativeForm::GetNativeForm(ScriptFunction);
 		if (NativeForm == nullptr)
-		{
 			bHaveNativeFunction = false;
-		}
-		else
-		{
-			bIsTrivialFunction = NativeForm->IsTrivialFunction();
-		}
 	}
 
 	void AnalyzeArgumentTypes()
@@ -981,6 +1116,506 @@ struct FScriptSystemCall
 	}
 };
 
+struct FCallScriptFunction
+{
+	enum class ELookupType
+	{
+		IdArg,
+		IdArg_AfterPtr,
+		BindIdArg,
+		NoLookup,
+	};
+
+	asCScriptFunction* ScriptFunction;
+	ELookupType LookupType;
+	bool bIgnoreExceptions = false;
+	FString OverrideObjectAddress;
+
+	FCallScriptFunction(asCScriptFunction* Function, ELookupType Type, bool InIgnoreExceptions = false)
+		: ScriptFunction(Function)
+		, LookupType(Type)
+		, bIgnoreExceptions(InIgnoreExceptions)
+	{
+	}
+
+	void MakeCall(FStaticJITContext& Context)
+	{
+		Context.Line("// {0}", ScriptFunction->GetDeclaration(true, true, true, false));
+		Context.DebugLineNumber();
+		Context.Line("{");
+
+		asCScriptFunction* RealFunction = Context.JIT->DevirtualizeFunction(ScriptFunction);
+
+		bool bDoDynamicCall = true;
+		if (RealFunction != nullptr)
+		{
+			auto* GenerateData = Context.JIT->FunctionsToGenerate.Find(RealFunction);
+			if (GenerateData != nullptr)
+			{
+				WriteDirectCall(Context, RealFunction, GenerateData);
+				bDoDynamicCall = false;
+			}
+		}
+		else if (Context.JIT->IsFunctionAlwaysJIT(ScriptFunction) && OverrideObjectAddress.Len() == 0)
+		{
+			WriteDirectCall(Context, nullptr, nullptr);
+			bDoDynamicCall = false;
+		}
+
+		if (bDoDynamicCall)
+			WriteDynamicCall(Context);
+
+		Context.Line("}");
+
+		if (OverrideObjectAddress.Len() == 0)
+			Context.PopMultiple(ScriptFunction->totalSpaceBeforeFunction);
+	}
+
+	void WriteDirectCall(FStaticJITContext& Context, asCScriptFunction* RealFunction, FAngelscriptStaticJIT::FGenerateFunction* GenerateData)
+	{
+		FString ArgumentString;
+		FString ArgumentTypeString;
+		FString HeadCode;
+		FString FootCode;
+
+		Context.AddStateVar("bool", "bCallSuccess");
+
+		bool bCheckedObject = false;
+		if (ScriptFunction->objectType != nullptr)
+		{
+			FAngelscriptTypeUsage ObjectType = FAngelscriptTypeUsage::FromTypeId(ScriptFunction->objectType->GetTypeId());
+			FString LiteralType;
+
+			if (ObjectType.IsValid())
+			{
+				FAngelscriptType::FCppForm CppForm;
+				ObjectType.GetCppForm(CppForm);
+
+				if (CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(CppForm.CppHeader);
+
+				if (CppForm.CppType.Len() != 0)
+					LiteralType = CppForm.CppType;
+				else if (CppForm.CppGenericType.Len() != 0)
+					LiteralType = CppForm.CppGenericType;
+			}
+
+			if (LiteralType.Len() == 0)
+				LiteralType = TEXT("void*");
+			else if (!LiteralType.EndsWith(TEXT("*")))
+				LiteralType += TEXT("*");
+
+			FString ObjectAddress;
+			if (OverrideObjectAddress.Len() != 0)
+			{
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s)(%s)"), *LiteralType, *OverrideObjectAddress);
+				ArgumentTypeString += FString::Printf(TEXT(",%s"), *LiteralType);
+			}
+			else
+			{
+				Context.Line("{0} CallObject = ({0}){1};", LiteralType, Context.StackValue_At(0, 2));
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s)CallObject"), *LiteralType);
+				ArgumentTypeString += FString::Printf(TEXT(",%s"), *LiteralType);
+
+				if (OverrideObjectAddress.Len() == 0 && !Context.IsStackValueNonNull(0))
+				{
+					Context.Line("if (CallObject != nullptr)");
+					Context.Line("{");
+					bCheckedObject = true;
+				}
+			}
+		}
+
+		for (int i = 0, Count = ScriptFunction->parameterTypes.GetLength(); i < Count; ++i)
+		{
+			int32 Offset = ScriptFunction->parameterOffsets[i];
+			auto DataType = ScriptFunction->parameterTypes[i];
+			auto ParamType = FAngelscriptTypeUsage::FromParam(ScriptFunction, i);
+
+			FString LiteralType;
+			check(OverrideObjectAddress.Len() == 0);
+
+			if (ParamType.IsValid())
+			{
+				FAngelscriptType::FCppForm CppForm;
+				ParamType.GetCppForm(CppForm);
+
+				if (CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(CppForm.CppHeader);
+
+				if (CppForm.CppType.Len() != 0)
+					LiteralType = CppForm.CppType;
+				else if (CppForm.CppGenericType.Len() != 0)
+					LiteralType = CppForm.CppGenericType;
+			}
+
+			if (DataType.IsReference() && DataType.IsReferenceType())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("UObject*");
+
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType, *Context.StackValue_At(Offset, 2));
+				ArgumentTypeString += FString::Printf(TEXT(",%s*"), *LiteralType);
+			}
+			else if (DataType.IsReferenceType())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("UObject*");
+
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s)%s"), *LiteralType, *Context.StackValue_At(Offset, 2));
+				ArgumentTypeString += FString::Printf(TEXT(",%s"), *LiteralType);
+			}
+			else if (DataType.IsObject() || DataType.IsReference())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("FUnknownValueType");
+
+				if (DataType.GetSizeInMemoryBytes() < 4 && !DataType.IsObject())
+					LiteralType = TEXT("asDWORD");
+
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType,
+					*Context.StackValue_At(Offset,
+					DataType.GetSizeOnStackDWords()));
+				ArgumentTypeString += FString::Printf(TEXT(",%s*"), *LiteralType);
+			}
+			else
+			{
+				FString VMType;
+				switch (DataType.GetSizeInMemoryDWords())
+				{
+				case 1: VMType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
+				case 2: VMType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+				default: check(false); break;
+				}
+
+				ArgumentString += FString::Printf(TEXT(",\n\t\tvalue_as<%s>(%s)"), *VMType,
+					*Context.StackValue_At(Offset,
+					DataType.GetSizeOnStackDWords()));
+				ArgumentTypeString += FString::Printf(TEXT(",%s"), *VMType);
+			}
+		}
+
+		if (ScriptFunction->returnType.GetTokenType() != ttVoid)
+		{
+			FAngelscriptTypeUsage ReturnType = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
+			FString LiteralType;
+
+			check(OverrideObjectAddress.Len() == 0);
+
+			int32 VMOffset = (ScriptFunction->objectType != nullptr) ? 2 : 0;
+
+			if (ReturnType.IsValid())
+			{
+				FAngelscriptType::FCppForm CppForm;
+				ReturnType.GetCppForm(CppForm);
+
+				if (CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(CppForm.CppHeader);
+
+				if (CppForm.CppType.Len() != 0)
+					LiteralType = CppForm.CppType;
+				else if (CppForm.CppGenericType.Len() != 0)
+					LiteralType = CppForm.CppGenericType;
+			}
+
+			if (ScriptFunction->returnType.IsReference() && ScriptFunction->returnType.IsReferenceType())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("UObject*");
+
+				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
+				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
+				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
+				FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+			}
+			else if (ScriptFunction->returnType.IsReferenceType())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("UObject*");
+
+				HeadCode += FString::Printf(TEXT("%s CallReturnValue = nullptr;\n"), *LiteralType);
+				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
+				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
+				FootCode += TEXT("\nl_objectRegister = (asPWORD)CallReturnValue;");
+			}
+			else if (ScriptFunction->returnType.IsReference())
+			{
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("FUnknownValueType");
+
+				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
+				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
+				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
+				FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+			}
+			else if (ScriptFunction->returnType.IsObject())
+			{
+				check(ScriptFunction->DoesReturnOnStack());
+
+				if (LiteralType.Len() == 0)
+					LiteralType = TEXT("FUnknownValueType");
+
+				ArgumentString = FString::Printf(TEXT(",\n\t\t(%s*)(%s)"), *LiteralType, *Context.StackValue_At(VMOffset, 2)) + ArgumentString;
+				ArgumentTypeString = FString::Printf(TEXT(",%s*"), *LiteralType) + ArgumentTypeString;
+			}
+			else
+			{
+				if (LiteralType.Len() == 0)
+				{
+					switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
+					{
+					case 1: LiteralType = TEXT("asBYTE"); break;
+					case 2: LiteralType = TEXT("asWORD"); break;
+					case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
+					case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+					default: check(false); break;
+					}
+				}
+
+				HeadCode += TEXT("asQWORD CallReturnValue = 0;\n");
+				ArgumentString = FString::Printf(TEXT(",\n\t\t(%s&)CallReturnValue"), *LiteralType) + ArgumentString;
+				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
+				FootCode += TEXT("\nl_valueRegister = CallReturnValue;");
+			}
+		}
+
+		if (RealFunction != nullptr && GenerateData != nullptr)
+		{
+			Context.File->ExternFunctions.Add(RealFunction);
+			Context.Line("{2}  bCallSuccess = {0}(Execution{1});{3}", GenerateData->FunctionSymbolName, ArgumentString, HeadCode, FootCode);
+		}
+		else
+		{
+			Context.Line("asCObjectType* CallObjectType = (asCObjectType*)(((UObject*)CallObject)->GetClass()->ScriptTypePtr);");
+			Context.Line("asCScriptFunction* CallVirtualFunction = {0};", Context.ReferenceFunction(ScriptFunction));
+			Context.Line("asCScriptFunction* CallRealFunction = CallObjectType->virtualFunctionTable[CallVirtualFunction->vfTableIdx];");
+			Context.Line("auto CastedCallFunction = (bool(*)(FScriptExecution&{0}))CallRealFunction->jitFunction_Raw;", ArgumentTypeString);
+			Context.Line("{1}  bCallSuccess = CastedCallFunction(Execution{0});{2}", ArgumentString, HeadCode, FootCode);
+		}
+
+		if (bCheckedObject)
+			Context.Line("} else { bCallSuccess = false; }");
+
+		if (!bIgnoreExceptions)
+		{
+			if (bCheckedObject)
+			{
+				Context.Line("  if (!bCallSuccess)");
+				Context.Line("  {");
+				Context.Line("    if (CallObject == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
+				ExceptionCleanup(Context);
+				// TODO: Do we need to clean up the return argument here?
+				Context.Line("    return false;");
+				Context.Line("  }");
+			}
+			else
+			{
+				Context.Line("  if (!bCallSuccess)");
+				Context.Line("  {");
+				ExceptionCleanup(Context);
+				// TODO: Do we need to clean up the return argument here?
+				Context.Line("    return false;");
+				Context.Line("  }");
+			}
+		}
+	}
+
+	void WriteDynamicCall(FStaticJITContext& Context)
+	{
+		if (LookupType == ELookupType::BindIdArg)
+		{
+			Context.Line("  asCScriptFunction* SignatureFunc = {0};", Context.ReferenceFunction(ScriptFunction));
+			Context.Line("  int FunctionId = SCRIPT_ENGINE->importedFunctions[SignatureFunc->GetId() & ~FUNC_IMPORTED]->boundFunctionId;");
+			Context.Line("  if (FunctionId == -1)");
+			Context.Line("  {");
+			Context.Line("     SCRIPT_UNBOUND_EXCEPTION();");
+			ExceptionCleanup(Context);
+			// TODO: Do we need to clean up the return argument here?
+			Context.Line("     return false;");
+			Context.Line("  }");
+			Context.Line("  asCScriptFunction* CallFunction = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
+		}
+		else
+		{
+			Context.Line("  asCScriptFunction* CallFunction = {0};", Context.ReferenceFunction(ScriptFunction));
+		}
+
+		Context.Line("  FAngelscriptContext CallContext;");
+		Context.Line("  CallContext->Prepare(CallFunction);");
+
+		int32 StackOffset = 0;
+		if (ScriptFunction->objectType != nullptr)
+		{
+			Context.Line("  CallContext->SetObject((void*){0});", Context.StackValue_At(StackOffset, 2));
+			StackOffset += 2;
+		}
+
+		if (ScriptFunction->DoesReturnOnStack())
+		{
+			Context.Line("  CallContext->SetReturnIntoValue((void*){0});", Context.StackValue_At(StackOffset, 2));
+			StackOffset += 2;
+		}
+
+		for (int32 i = 0, Count = ScriptFunction->parameterTypes.GetLength(); i < Count; ++i)
+		{
+			auto& paramType = ScriptFunction->parameterTypes[i];
+			if (paramType.IsObject() || paramType.IsReference())
+			{
+				Context.Line("  CallContext->SetArgAddress({0}, (void*){1});", i, Context.StackValue_At(StackOffset, 2));
+				StackOffset += 2;
+			}
+			else
+			{
+				switch (paramType.GetSizeInMemoryBytes())
+				{
+				case 1:
+					Context.Line("  CallContext->SetArgByte({0}, value_as<asBYTE>({1}));", i,
+						Context.StackValue_At(StackOffset, 1));
+					StackOffset += 1;
+				break;
+				case 2:
+					Context.Line("  CallContext->SetArgWord({0}, value_as<asWORD>({1}));", i,
+						Context.StackValue_At(StackOffset, 1));
+					StackOffset += 1;
+				break;
+				case 4:
+					Context.Line("  CallContext->SetArgDWord({0}, value_as<asDWORD>({1}));", i,
+						Context.StackValue_At(StackOffset, 1));
+					StackOffset += 1;
+				break;
+				case 8:
+					Context.Line("  CallContext->SetArgQWord({0}, value_as<asQWORD>({1}));", i,
+						Context.StackValue_At(StackOffset, 2));
+					StackOffset += 2;
+				break;
+				default: check(false); break;
+				}
+			}
+		}
+
+		Context.Line("  CallContext->Execute();");
+
+		if (!bIgnoreExceptions)
+		{
+			Context.Line("  if (CallContext->m_status != asEXECUTION_FINISHED)");
+			Context.Line("  {");
+			ExceptionCleanup(Context);
+			// TODO: Do we need to clean up the return argument here?
+			Context.Line("    return false;");
+			Context.Line("  }");
+		}
+
+		if (!ScriptFunction->DoesReturnOnStack())
+		{
+			if (ScriptFunction->returnType.IsReference())
+				Context.Line("  l_valueRegister = CallContext->m_regs.valueRegister;");
+			else if (ScriptFunction->returnType.IsObjectHandle())
+				Context.Line("  l_objectRegister = (asPWORD)CallContext->m_regs.objectRegister;");
+			else if(ScriptFunction->returnType.GetTokenType() != ttVoid)
+				Context.Line("  l_valueRegister = CallContext->m_regs.valueRegister;");
+		}
+	}
+};
+
+void FDestructorCall::CallDestroy(FStaticJITContext& Context, const FString& AddressExpression)
+{
+	// Ignore object types that don't have any destructor
+	if (ObjectType->beh.destruct == 0)
+		return;
+
+	if ((ObjectType->flags & asOBJ_LIST_PATTERN) != 0)
+	{
+		Context.Line("    SCRIPT_ENGINE->DestroyList((asBYTE*){0}, {1});",
+			AddressExpression, Context.ReferenceTypeInfo(ObjectType));
+		return;
+	}
+
+	check((ObjectType->GetFlags() & asOBJ_VALUE) != 0);
+
+	// Three possibilities:
+	// 1. We have native access to the type, so we can place the destructor call inline.
+	// 2. The destructor is a system function. We know the signature so it's easy to call.
+	// 3. We are destroying a script struct, we have to go through the engine for this at the moment.
+
+	// Native access:
+	asCScriptFunction* DestroyFunc = Context.GetEngine()->scriptFunctions[ObjectType->beh.destruct];
+	FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+	auto DestructNativeForm = FScriptFunctionNativeForm::GetNativeForm(DestroyFunc);
+
+	if (Usage.IsValid())
+	{
+		FResolvedNativeType DestructNativeType;
+		DestructNativeType.Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+
+		if (DestructNativeType.Usage.IsValid())
+			DestructNativeType.Usage.GetCppForm(DestructNativeType.CppForm);
+
+		if (DestructNativeForm != nullptr && DestructNativeType.HasNativeForm() && DestructNativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall))
+		{
+			FNativeFunctionContext DestructContext;
+			DestructContext.ObjectAddress = AddressExpression;
+			DestructContext.ObjectType = DestructNativeType;
+
+			if (DestructNativeForm->CanCallNative(DestructContext))
+			{
+				FNativeFunctionCall Call = DestructNativeForm->GenerateCall(DestructContext);
+				Context.Line("{0};", Call.CallCode);
+
+				if (Call.Header.Len() != 0)
+					Context.AddHeader(Call.Header);
+				if (DestructNativeType.CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(DestructNativeType.CppForm.CppHeader);
+
+				return;
+			}
+		}
+	}
+
+	// System function:
+	if (DestroyFunc->sysFuncIntf != nullptr)
+	{
+		check((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0);
+		Context.Line("{");
+
+		Context.Line("  asCScriptFunction* ScriptDestructor = {0};", Context.ReferenceFunction(DestroyFunc));
+
+		if (DestructNativeForm == nullptr || !DestructNativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
+		{
+			if (DestroyFunc->userData != 0
+				|| (DestroyFunc->objectType != nullptr && DestroyFunc->objectType->templateSubTypes.GetLength() != 0))
+			{
+				Context.Line("  FScopeInformSystemFunction InformDestructor(Execution, ScriptDestructor);");
+			}
+		}
+
+		switch (DestroyFunc->sysFuncIntf->callConv)
+		{
+			case ICC_CDECL_OBJFIRST:
+			case ICC_CDECL_OBJLAST:
+				Context.Line("  asFUNCTION_t RawDestructorPtr = ScriptDestructor->sysFuncIntf->func;");
+				Context.Line("  auto CastedDestructorPtr = (void(*)(void*))RawDestructorPtr;");
+				Context.Line("  CastedDestructorPtr((void*){0});", AddressExpression);
+			break;
+			case ICC_THISCALL:
+				Context.Line("  asMETHOD_t RawDestructorPtr = ScriptDestructor->sysFuncIntf->method;");
+				Context.Line("  auto CastedDestructorPtr = (void(asCUnknownClass::*)())RawDestructorPtr;");
+				Context.Line("  (((asCUnknownClass*){0})->*CastedDestructorPtr)();", AddressExpression);
+			break;
+			default:
+				check(false);
+				break;
+		}
+
+		Context.Line("}");
+		return;
+	}
+
+	// Script struct type
+	FCallScriptFunction ScriptCall(DestroyFunc, FCallScriptFunction::ELookupType::NoLookup, /*bIgnoreExceptions=*/true);
+	ScriptCall.OverrideObjectAddress = AddressExpression;
+	ScriptCall.MakeCall(Context);
+}
+
 IMPL_BYTECODE(asBC_JitEntry)
 {
 	bool Implement(FStaticJITContext& Context) const override
@@ -994,57 +1629,111 @@ IMPL_BYTECODE(asBC_PopPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PopPtr();
+		Context.Pop(2);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshGPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(false, "*(asPWORD*){0}", *Context.BCValue_Ptr());
+		Context.PushPtr("*(asPWORD*){0}", Context.ReferenceGlobalVariable(
+			(void*)asBC_PTRARG(Context.BC)
+		));
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshC4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Push(true, 1, *Context.BCConstant_DWord());
+		auto& Expr = Context.PushStatic(1);
+		Expr.Expression = Context.BCConstant_DWord();
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +1;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushDWord(false, "*(asDWORD*){0}", Context.VArg(0));
+		if (Context.VArg_IsConstant(0))
+		{
+			auto& Expr = Context.PushStatic(1);
+			Expr.Expression = FString::Printf(TEXT("*(asDWORD*)(%s)"), *Context.VArg(0));
+		}
+		else
+		{
+			Context.PushDWord("*(asDWORD*){0}", Context.VArg(0));
+		}
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +1;
+	};
 };
 
 IMPL_BYTECODE(asBC_PSF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(true, "{0}", Context.VArg(0));
-		Context.AssumeTopOfStackNonNull();
+		auto& Expr = Context.PushStatic(2);
+		Expr.Expression = Context.VArg(0);
+		Expr.bGuaranteeNonNull = true;
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_SwapPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asPWORD p = *(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("*(asPWORD*){0} = *(asPWORD*){1};", Context.StackAddress_At(0), Context.StackAddress_At(2));
-		Context.Line("*(asPWORD*){0} = (asPWORD)p;", Context.StackAddress_At(2));
-		Context.Line("}");
+		if (!Context.IsStackOffsetMaterialized(0)
+			&& !Context.IsStackOffsetMaterialized(2))
+		{
+			FStaticJITContext::FStackExpression& Expr1 = Context.GetStaticAtStackOffset(0);
+			FStaticJITContext::FStackExpression& Expr2 = Context.GetStaticAtStackOffset(2);
+
+			int32 TempOffset = Expr1.OffsetOnStack;
+			Expr1.OffsetOnStack = Expr2.OffsetOnStack;
+			Expr2.OffsetOnStack = Expr1.OffsetOnStack;
+		}
+		else
+		{
+			Context.MaterializeStackAtOffset(0);
+			Context.MaterializeStackAtOffset(2);
+
+			Context.Line("{");
+			Context.Line("asQWORD p = (asQWORD){0};", Context.StackValue_At(0, 2));
+			Context.Line("*(asQWORD*){0} = (asQWORD){1};", Context.StackAddress_At(0), Context.StackValue_At(2, 2));
+			Context.Line("*(asQWORD*){0} = p;", Context.StackAddress_At(2));
+			Context.Line("}");
+		}
+
 		return true;
 	}
 };
@@ -1062,9 +1751,16 @@ IMPL_BYTECODE(asBC_PshG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushDWord(false, "*(asDWORD*){0}", Context.BCValue_Ptr());
+		Context.PushDWord("*(asDWORD*){0}", Context.ReferenceGlobalVariable(
+			(void*)asBC_PTRARG(Context.BC)
+		));
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +1;
+	};
 };
 
 IMPL_BYTECODE(asBC_LdGRdR4)
@@ -1074,10 +1770,12 @@ IMPL_BYTECODE(asBC_LdGRdR4)
 		// Load the address of a global variable in the register, then
 		// copy the value of the global variable into a local variable
 
-		Context.Line("l_valueRegister = {0};", Context.BCValue_Ptr());
+		Context.Line("l_valueRegister = (asQWORD){0};", Context.ReferenceGlobalVariable(
+			(void*)asBC_PTRARG(Context.BC)
+		));
 		Context.Line("*(asDWORD*){0} = **(asDWORD**)&l_valueRegister;", Context.VArg(0));
 
-		return false;
+		return true;
 	}
 
 	virtual int32 GetUsageFlags(FStaticJITContext& Context) const override
@@ -1090,47 +1788,38 @@ IMPL_BYTECODE(asBC_CALL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Comment the actual call we're doing
 		int FunctionId = (int)asBC_DWORDARG(Context.BC);
-		auto* ScriptFunction = FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
-		Context.Line("// {0}", ScriptFunction->GetDeclaration(true, true, true, false));
+		auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
 
-		Context.SyncForScriptCall(Context.GetInstrSize());
-		Context.Line("{");
-		Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord());
-		Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		Context.Line("  SCRIPT_CONTEXT->CallScriptFunction(ScriptFunc);");
-		Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
-		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
-		Context.Line("  {");
-		Context.Line("    SCRIPT_DROPPED_TO_VM();");
-		Context.Line("    return false;");
-		Context.Line("  }");
-		Context.Line("}");
-		Context.SyncAfterScriptCall();
+		FCallScriptFunction Call(ScriptFunction, FCallScriptFunction::ELookupType::IdArg);
+		Call.MakeCall(Context);
+
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		int FunctionId = (int)asBC_DWORDARG(Context.BC);
+		auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
+		return -ScriptFunction->totalSpaceBeforeFunction;
+	};
 };
 
 IMPL_BYTECODE(asBC_RET)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Pop(Context.LocalStackSize);
-		Context.CloseLocalState();
-		Context.SyncRegs();
+		if (!Context.bReturnOnStack)
+		{
+			if (Context.bReturnIsReference)
+				Context.Line("  l_ReturnValue = ({0})l_valueRegister;", Context.LiteralReturnType);
+			else if (Context.bReturnIsPointer)
+				Context.Line("  l_ReturnValue = ({0})l_objectRegister;", Context.LiteralReturnType);
+			else  if (Context.bReturnIsValue)
+				Context.Line("  l_ReturnValue = ({0}&)l_valueRegister;", Context.LiteralReturnType);
+		}
 
-		Context.Line("{");
-		Context.Line("  auto CallstackSize = SCRIPT_CONTEXT->m_callStack.GetLength();");
-		Context.Line("  if (CallstackSize == 0 || SCRIPT_CONTEXT->m_callStack[CallstackSize - SCRIPT_CALLSTACK_FRAME_SIZE] == 0)");
-		Context.Line("  {");
-		Context.Line("    SCRIPT_CONTEXT->m_status = asEXECUTION_FINISHED;");
-		Context.Line("    return true;");
-		Context.Line("  }");
-		Context.Line("  SCRIPT_CONTEXT->PopCallState();");
-		Context.Line("  Registers->stackPointer += (asWORD){0};", asBC_WORDARG0(Context.BC));
 		Context.Line("  return true;");
-		Context.Line("}");
 		return true;
 	}
 };
@@ -1139,14 +1828,19 @@ IMPL_BYTECODE(asBC_JMP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
-		Context.AddLabel(asBC_INTARG(Context.BC) + 2);
+		if (Context.IsPartOfSwitch())
+			return;
+		Context.AddLabel(asBC_INTARG(Context.BC) + 2, /*bConditional = */false);
 	}
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (Context.IsPartOfSwitch())
+			return true;
+
 		// Unconditional Relative Jump
-		Context.CloseLocalState();
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.MaterializeWholeStack();
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		return true;
 	}
 };
@@ -1160,9 +1854,9 @@ IMPL_BYTECODE(asBC_JZ)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(l_valueRegister == 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1182,9 +1876,9 @@ IMPL_BYTECODE(asBC_JNZ)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(l_valueRegister != 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1204,9 +1898,9 @@ IMPL_BYTECODE(asBC_JS)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(int*)&l_valueRegister < 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1226,9 +1920,9 @@ IMPL_BYTECODE(asBC_JNS)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(int*)&l_valueRegister >= 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1248,9 +1942,9 @@ IMPL_BYTECODE(asBC_JP)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(int*)&l_valueRegister > 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1270,9 +1964,9 @@ IMPL_BYTECODE(asBC_JNP)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(int*)&l_valueRegister <= 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -1661,25 +2355,37 @@ IMPL_BYTECODE(asBC_CopyScript)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  auto* objType = (asCObjectType*){0};", Context.BCValue_Ptr());
-		Context.Line("  auto* d = *(asCScriptObject**){0};", Context.StackAddress_At(0));
-		Context.PopPtr();
-		Context.Line("  auto* s = *(asCScriptObject**){0};", Context.StackAddress_At(0));
+		asITypeInfo* TypeInfo = (asITypeInfo*)asBC_PTRARG(Context.BC);
 
-		Context.Line("  if (s == nullptr || d == nullptr)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
+		Context.Line("{");
+		Context.Line("  auto* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(TypeInfo));
+		Context.Line("  auto* d = (asCScriptObject*){0};", Context.StackValue_At(0, 2));
+		Context.Line("  auto* s = (asCScriptObject*){0};", Context.StackValue_At(2, 2));
+
+		if (!Context.IsStackValueNonNull(0) || !Context.IsStackValueNonNull(2))
+		{
+			Context.Line("  if (s == nullptr || d == nullptr)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+		}
+
+		Context.PopMultiple(4);
 
 		Context.Line("  d->PerformCopy(s, objType, objType);");
-		Context.Line("  *(void**){0} = d;", Context.StackAddress_At(0));
+		Context.PushPtr("d");
 
 		Context.Line("}");
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_COPY)
@@ -1687,45 +2393,72 @@ IMPL_BYTECODE(asBC_COPY)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
-		Context.Line("  void* d = *(void**){0};", Context.StackAddress_At(0));
-		Context.PopPtr();
-		Context.Line("  void* s = *(void**){0};", Context.StackAddress_At(0));
+		Context.Line("  auto* d = (void*){0};", Context.StackValue_At(0, 2));
+		Context.Line("  auto* s = (void*){0};", Context.StackValue_At(2, 2));
 
-		Context.Line("  if (s == nullptr || d == nullptr)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
+		if (!Context.IsStackValueNonNull(0) || !Context.IsStackValueNonNull(2))
+		{
+			Context.Line("  if (s == nullptr || d == nullptr)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+		}
+
+		Context.PopMultiple(4);
 
 		Context.Line("  FMemory::Memcpy(d, s, {0});", (asBC_WORDARG0(Context.BC)*4));
-		Context.Line("  *(void**){0} = d;", Context.StackAddress_At(0));
+		Context.PushPtr("d");
 
 		Context.Line("}");
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshC8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Push(true, 2, *Context.BCConstant_QWord());
+		auto& Expr = Context.PushStatic(2);
+		Expr.Expression = Context.BCConstant_QWord();
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshVPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(false, "*(asPWORD*){0}", Context.VArg(0));
-		// If we're pushing the this pointer, that can never be null,
-		// so inform the C++ compiler of this fact.
-		if (asBC_SWORDARG0(Context.BC) == 0)
-			Context.AssumeTopOfStackNonNull();
+		if (Context.VArg_IsConstant(0))
+		{
+			auto& Expr = Context.PushStatic(2);
+			Expr.Expression = FString::Printf(TEXT("*(asQWORD*)%s"), *Context.VArg(0));
+			if (Context.bHasThisPointer && Context.VArg_Offset(0) == 0)
+				Expr.bGuaranteeNonNull = true;
+		}
+		else
+		{
+			Context.PushPtr("*(asQWORD*){0}", Context.VArg(0));
+		}
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_RDSPtr)
@@ -1733,14 +2466,19 @@ IMPL_BYTECODE(asBC_RDSPtr)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
-		Context.Line("  asPWORD a = *(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("  if (a == 0)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("  *(asPWORD*){0} = *(asPWORD*)a;", Context.StackAddress_At(0));
+		Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
+		if (!Context.IsStackValueNonNull(0))
+		{
+			Context.Line("  if (a == 0)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+		}
+		Context.Pop(2);
+		Context.PushPtr("*(asPWORD*)a");
 		Context.Line("}");
 		return true;
 	}
@@ -1890,33 +2628,45 @@ IMPL_BYTECODE(asBC_CMPIu)
 
 IMPL_BYTECODE(asBC_JMPP)
 {
+	void PrePass(FStaticJITContext& Context) const override
+	{
+		for (int32 i = Context.CurrentInstructionIndex+1, Count = Context.Instructions.Num(); i < Count; ++i)
+		{
+			auto& JmpInstr = Context.Instructions[i];
+			if ((asEBCInstr)*(asBYTE*)JmpInstr.BC != asBC_JMP)
+				break;
+
+			JmpInstr.bJumpPartOfSwitch = true;
+			Context.AddLabel(
+				(JmpInstr.BC - Context.BC) +
+				asBC_INTARG(JmpInstr.BC) + 2,
+				/*bConditional = */true);
+		}
+	}
+
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Create a new switch statements with jumps inside it
-		Context.CloseLocalState();
+		// Create a new switch statement with jumps inside it
+		Context.MaterializeWholeStack();
 
 		Context.Line("switch(*(asDWORD*){0})", Context.VArg(0));
 		Context.Line("{");
 
 		int32 LabelIndex = 0;
-		while(true)
+		for (int32 i = Context.CurrentInstructionIndex+1, Count = Context.Instructions.Num(); i < Count; ++i)
 		{
-			Context.AdvanceBC();
-			if (Context.GetInstr() == asBC_JMP)
-			{
-				Context.Line("case {0}:", LabelIndex);
-				Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
-				Context.Line("break;");
-
-				LabelIndex += 1;
-			}
-			else
-			{
-				// Go backwards to the previous jump so our next advance will
-				// proceed to the label again.
-				Context.AdvanceBC(-asBCTypeSize[asBCInfo[asBC_JMP].type]);
+			auto& JmpInstr = Context.Instructions[i];
+			if ((asEBCInstr)*(asBYTE*)JmpInstr.BC != asBC_JMP)
 				break;
-			}
+
+			Context.Line("case {0}:", LabelIndex);
+			Context.Jump(Context.GetLabelInstruction(
+				(JmpInstr.BC - Context.BC) +
+				asBC_INTARG(JmpInstr.BC) + 2
+			));
+			Context.Line("break;");
+
+			LabelIndex += 1;
 		}
 
 		Context.Line("}");
@@ -1928,8 +2678,8 @@ IMPL_BYTECODE(asBC_PopRPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("l_valueRegister = *(asQWORD*){0};", Context.StackAddress_At(0));
-		Context.PopPtr();
+		Context.Line("l_valueRegister = (asQWORD){0};", Context.StackValue_At(0, 2));
+		Context.Pop(2);
 		return true;
 	}
 
@@ -1937,19 +2687,29 @@ IMPL_BYTECODE(asBC_PopRPtr)
 	{
 		return BU_l_valueRegister;
 	};
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_PshRPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(false, "l_valueRegister");
+		Context.PushPtr("l_valueRegister");
 		return true;
 	}
 
 	virtual int32 GetUsageFlags() const override
 	{
 		return BU_l_valueRegister;
+	};
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
 	};
 };
 
@@ -1981,6 +2741,12 @@ IMPL_BYTECODE(asBC_CALLSYS)
 		FScriptSystemCall Call(ScriptFunction, FScriptSystemCall::ELookupType::PtrArg);
 		return Call.GetUsageFlags();
 	};
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		auto* ScriptFunction = (asCScriptFunction*)asBC_PTRARG(Context.BC);
+		return -ScriptFunction->totalSpaceBeforeFunction;
+	};
 };
 
 IMPL_BYTECODE(asBC_Thiscall1)
@@ -2001,43 +2767,41 @@ IMPL_BYTECODE(asBC_Thiscall1)
 		FScriptSystemCall Call(ScriptFunction, FScriptSystemCall::ELookupType::PtrArg);
 		return Call.GetUsageFlags();
 	};
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		auto* ScriptFunction = (asCScriptFunction*)asBC_PTRARG(Context.BC);
+		return -ScriptFunction->totalSpaceBeforeFunction;
+	};
 };
 
 IMPL_BYTECODE(asBC_CALLBND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.SyncForScriptCall(Context.GetInstrSize());
-		Context.Line("{");
-		Context.Line("  int FunctionId = SCRIPT_ENGINE->importedFunctions[(int){0} & ~FUNC_IMPORTED]->boundFunctionId;", Context.BCValue_DWord());
-		Context.Line("  if (FunctionId == -1)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_UNBOUND_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		Context.Line("  SCRIPT_CONTEXT->CallScriptFunction(ScriptFunc);");
-		Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
-		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
-		Context.Line("  {");
-		Context.Line("    SCRIPT_DROPPED_TO_VM();");
-		Context.Line("    return false;");
-		Context.Line("  }");
-		Context.Line("}");
-		Context.SyncAfterScriptCall();
+		int BindId = asBC_INTARG(Context.BC);
+		asCScriptFunction* ScriptFunction = ((asCScriptEngine*)FAngelscriptManager::Get().Engine)->importedFunctions[(int)BindId & ~FUNC_IMPORTED]->importedFunctionSignature;
+
+		FCallScriptFunction Call(ScriptFunction, FCallScriptFunction::ELookupType::BindIdArg);
+		Call.MakeCall(Context);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		int BindId = asBC_INTARG(Context.BC);
+		asCScriptFunction* f = ((asCScriptEngine*)FAngelscriptManager::Get().Engine)->importedFunctions[(int)BindId & ~FUNC_IMPORTED]->importedFunctionSignature;
+		if (f)
+			return -f->totalSpaceBeforeFunction;
+		else
+			return 0;
+	};
 };
 
 IMPL_BYTECODE(asBC_SUSPEND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("#if SCRIPT_COMPILE_SUSPENDS");
-		Context.SyncForSuspend();
-		Context.Line("SCRIPT_LINECALLBACK();");
-		Context.Line("#endif");
 		return true;
 	}
 };
@@ -2046,11 +2810,11 @@ IMPL_BYTECODE(asBC_FinConstruct)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.SyncForEngineCall();
+		asITypeInfo* TypeInfo = (asITypeInfo*)asBC_PTRARG(Context.BC);
 
 		Context.Line("{");
-		Context.Line("  asIScriptObject* Object = *(asIScriptObject**){0};", Context.StackAddress_At(0));
-		Context.Line("  asITypeInfo* TypeInfo = (asITypeInfo*){0};", Context.BCValue_Ptr());
+		Context.Line("  asIScriptObject* Object = (asIScriptObject*){0};", Context.StackValue_At(0, 2));
+		Context.Line("  asITypeInfo* TypeInfo = (asITypeInfo*){0};", Context.ReferenceTypeInfo(TypeInfo));
 		Context.Line("  SCRIPT_FINISH_CONSTRUCT(Object, TypeInfo);");
 		Context.Line("}");
 		return true;
@@ -2067,64 +2831,68 @@ IMPL_BYTECODE(asBC_ALLOC)
 
 		if ((objType->flags & asOBJ_SCRIPT_OBJECT) != 0)
 		{
-			Context.SyncForScriptCall(Context.GetInstrSize());
 			Context.Line("{");
 
-			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.BCValue_Ptr());
+			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(objType));
 			Context.Line("  asDWORD* mem = (asDWORD*)SCRIPT_ENGINE->AllocScriptObject(objType);");
 			Context.Line("  ScriptObject_Construct(objType, (asCScriptObject*)mem);");
 
-			Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*)(Registers->stackPointer + {0});", f->GetSpaceNeededForArguments());
-			Context.Line("  if(a != nullptr) *a = mem;");
+			Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackValue_At(f->spaceNeededForArguments, 2));
+			Context.Line("  if(a != nullptr) *a = (asPWORD)mem;");
 
-			Context.Line("  Registers->stackPointer -= 2;");
-			Context.Line("  *(asDWORD**)Registers->stackPointer = mem;");
+			Context.PushPtr("mem");
 
-			Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord(2));
-			Context.Line("  asCScriptFunction* ScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-			Context.Line("  SCRIPT_CONTEXT->CallScriptFunction(ScriptFunc);");
-			Context.Line("  auto* FuncJIT = ScriptFunc->scriptData->jitFunction;");
-			Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
-			Context.Line("  {");
-			Context.Line("    SCRIPT_DROPPED_TO_VM();");
-			Context.Line("    return false;");
-			Context.Line("  }");
+			FCallScriptFunction Call(f, FCallScriptFunction::ELookupType::IdArg_AfterPtr);
+			Call.MakeCall(Context);
 
 			Context.Line("}");
-			Context.SyncAfterScriptCall();
 		}
 		else if(f != nullptr)
 		{
 			Context.AddStateVar("void*", "AllocMemory");
 
 			Context.Line("{");
-			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.BCValue_Ptr());
+			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(objType));
 			Context.Line("  AllocMemory = (void*)SCRIPT_ENGINE->CallAlloc(objType);");
 			Context.Line("}");
 
-			Context.PushPtr(false, "AllocMemory");
+			Context.PushPtr("AllocMemory");
+
 			FScriptSystemCall Call(f, FScriptSystemCall::ELookupType::IdArg_AfterPtr);
 			Call.MakeCall(Context);
 
 			Context.Line("{");
-			Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*){0};", Context.StackAddress_At(0));
-			Context.PopPtr();
-			Context.Line("  if(a != nullptr) *a = (asDWORD*)AllocMemory;");
+			Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackValue_At(0, 2));
+			Context.Pop(2);
+			Context.Line("  if(a != nullptr) *a = (asPWORD)AllocMemory;");
 			Context.Line("}");
 		}
 		else
 		{
 			Context.Line("{");
-			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.BCValue_Ptr());
+			Context.Line("  asCObjectType* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(objType));
 			Context.Line("  asDWORD* mem = (asDWORD*)SCRIPT_ENGINE->CallAlloc(objType);");
-			Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*){0};", Context.StackAddress_At(0));
-			Context.PopPtr();
-			Context.Line("  if(a != nullptr) *a = mem;");
+			Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackValue_At(0, 2));
+			Context.Pop(2);
+			Context.Line("  if(a != nullptr) *a = (asPWORD)mem;");
 			Context.Line("}");
 		}
 
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		asCObjectType *objType = (asCObjectType*)asBC_PTRARG(Context.BC);
+		int func = asBC_INTARG(Context.BC + 2);
+		asCScriptFunction* f = (func == 0) ? nullptr : (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(func);
+		if ((objType->flags & asOBJ_SCRIPT_OBJECT) != 0)
+			return -(f->totalSpaceBeforeFunction - 2);
+		else if (f)
+			return -f->totalSpaceBeforeFunction;
+		else
+			return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_FREE)
@@ -2146,21 +2914,10 @@ IMPL_BYTECODE(asBC_FREE)
 			Context.Line("  void* obj = *(void**)a;");
 			Context.Line("  if (obj != nullptr)");
 			Context.Line("  {");
-			Context.Line("    asCObjectType* objType = (asCObjectType*){0};", Context.BCValue_Ptr());
+			Context.Line("    asCObjectType* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(objType));
 
-			check((objType->flags & asOBJ_VALUE) != 0);
-			if ((objType->flags & asOBJ_SCRIPT_OBJECT) != 0)
-			{
-				Context.Line("    ((asCScriptObject*)obj)->CallDestructor(objType);");
-			}
-			else if (objType->beh.destruct != 0)
-			{
-				Context.Line("    SCRIPT_ENGINE->CallObjectMethod((void*)obj, objType->beh.destruct);");
-			}
-			else if ((objType->flags & asOBJ_LIST_PATTERN) != 0)
-			{
-				Context.Line("    SCRIPT_ENGINE->DestroyList((asBYTE*)obj, objType);");
-			}
+			FDestructorCall DestructorCall(objType);
+			DestructorCall.CallDestroy(Context, TEXT("obj"));
 
 			Context.Line("    SCRIPT_ENGINE->CallFree(*a);");
 			Context.Line("  }");
@@ -2177,14 +2934,7 @@ IMPL_BYTECODE(asBC_DestructScript)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.SyncForEngineCall();
-
-		Context.Line("{");
-		Context.Line("  asCScriptObject* Object = (asCScriptObject*){0};", Context.VArg(0));
-		Context.Line("  asCObjectType* TypeInfo = (asCObjectType*){0};", Context.BCValue_Ptr());
-		Context.Line("  Object->CallDestructor(TypeInfo);");
-		Context.Line("}");
-
+		check(false);
 		return true;
 	}
 };
@@ -2193,8 +2943,7 @@ IMPL_BYTECODE(asBC_LOADOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("l_objectType = nullptr;");
-		Context.Line("l_objectRegister = *(void**){0};", Context.VArg(0));
+		Context.Line("l_objectRegister = *(asPWORD*){0};", Context.VArg(0));
 		Context.Line("*(void**){0} = nullptr;", Context.VArg(0));
 		return true;
 	}
@@ -2209,8 +2958,8 @@ IMPL_BYTECODE(asBC_STOREOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(void**){0} = l_objectRegister;", Context.VArg(0));
-		Context.Line("l_objectRegister = nullptr;");
+		Context.Line("*(asPWORD*){0} = l_objectRegister;", Context.VArg(0));
+		Context.Line("l_objectRegister = 0;");
 		return true;
 	}
 
@@ -2224,13 +2973,31 @@ IMPL_BYTECODE(asBC_GETOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackAddress_At(asBC_WORDARG0(Context.BC)));
-		Context.Line("  asPWORD offset = *a;");
-		Context.Line("  asPWORD* v = (asPWORD*)V_ADDRESS(offset);");
-		Context.Line("  *a = *v;");
-		Context.Line("  *v = (asPWORD)0;");
-		Context.Line("}");
+		int32 Offset = asBC_WORDARG0(Context.BC);
+		int32 VarOffset = asBC_SWORDARG1(Context.BC);
+
+		if (!Context.IsStackOffsetMaterialized(Offset))
+		{
+			auto& Expr = Context.GetStaticAtStackOffset(Offset);
+			check(Expr.bIsVarLiteral);
+			int32 VarLiteral = Expr.VarOffsetLiteral;
+			Expr.bIsVarLiteral = false;
+			check(VarLiteral == VarOffset);
+
+			Context.Line("  asPWORD v = (asPWORD){0};", Context.VAddress(VarLiteral));
+			Expr.Expression = TEXT("*v");
+
+			Context.MaterializeStackAtOffset(Offset);
+			Context.Line("  *(asPWORD*)v = 0;");
+		}
+		else
+		{
+			Context.Line("{");
+			Context.Line("  asPWORD v = (asPWORD){0};", Context.VAddress(VarOffset));
+			Context.Line("  *(asPWORD*){0} = *(asPWORD*)v;", Context.StackAddress_At(Offset));
+			Context.Line("  *(asPWORD*)v = 0;");
+			Context.Line("}");
+		}
 		return true;
 	}
 };
@@ -2243,28 +3010,37 @@ IMPL_BYTECODE(asBC_REFCPY)
 		check((Type->GetFlags() & asOBJ_NOCOUNT) != 0);
 
 		Context.Line("{");
-		Context.Line("  void** d = (void**)*(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.PopPtr();
-		Context.Line("  void* s = (void*)*(asPWORD*){0};", Context.StackAddress_At(0));
+		Context.Line("  asPWORD* d = (asPWORD*){0};", Context.StackValue_At(0, 2));
+		Context.Pop(2);
+		Context.Line("  asPWORD s = (asPWORD){0};", Context.StackValue_At(0, 2));
 		Context.Line("  *d = s;");
 		Context.Line("}");
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_CHKREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD a = *(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("  if (a == 0)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("}");
+		if (!Context.IsStackValueNonNull(0))
+		{
+			Context.Line("{");
+			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
+			Context.Line("  if (a == 0)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+			Context.Line("}");
+		}
 		return true;
 	}
 };
@@ -2273,10 +3049,26 @@ IMPL_BYTECODE(asBC_GETOBJREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackAddress_At(asBC_WORDARG0(Context.BC)));
-		Context.Line("  *(asPWORD**)a = *(asPWORD**)V_ADDRESS(*a);");
-		Context.Line("}");
+		int32 Offset = asBC_WORDARG0(Context.BC);
+		int32 VarOffset = asBC_SWORDARG1(Context.BC);
+
+		if (!Context.IsStackOffsetMaterialized(Offset))
+		{
+			auto& Expr = Context.GetStaticAtStackOffset(Offset);
+			check(Expr.bIsVarLiteral);
+			int32 VarLiteral = Expr.VarOffsetLiteral;
+			Expr.bIsVarLiteral = false;
+			check(VarLiteral == VarOffset);
+
+			Expr.Expression = FString::Printf(TEXT("*(asPWORD*)%s"), *Context.VAddress(VarLiteral));
+
+			Context.MaterializeStackAtOffset(Offset);
+		}
+		else
+		{
+			Context.Line("*(asPWORD*){0} = *(asPWORD*){1};", Context.StackAddress_At(Offset), Context.VAddress(VarOffset));
+		}
+
 		return true;
 	}
 };
@@ -2285,10 +3077,24 @@ IMPL_BYTECODE(asBC_GETREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackAddress_At(asBC_WORDARG0(Context.BC)));
-		Context.Line("  *(asPWORD**)a = (asPWORD*)V_ADDRESS((int)*a);");
-		Context.Line("}");
+		int32 Offset = asBC_WORDARG0(Context.BC);
+		int32 VarOffset = asBC_SWORDARG1(Context.BC);
+
+		if (!Context.IsStackOffsetMaterialized(Offset))
+		{
+			auto& Expr = Context.GetStaticAtStackOffset(Offset);
+			check(Expr.bIsVarLiteral);
+			int32 VarLiteral = Expr.VarOffsetLiteral;
+			Expr.bIsVarLiteral = false;
+			check(VarLiteral == VarOffset);
+
+			Expr.VarOffsetLiteral = -1;
+			Expr.Expression = FString::Printf(TEXT("(asPWORD)%s"), *Context.VAddress(VarLiteral));
+		}
+		else
+		{
+			Context.Line("*(asPWORD*){0} = (asPWORD){1};", Context.StackAddress_At(Offset), Context.VAddress(VarOffset));
+		}
 		return true;
 	}
 };
@@ -2297,9 +3103,14 @@ IMPL_BYTECODE(asBC_PshNull)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(true, "nullptr");
+		Context.PushPtr("nullptr");
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_ClrVPtr)
@@ -2315,21 +3126,37 @@ IMPL_BYTECODE(asBC_OBJTYPE)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(false, "{0}", Context.BCValue_Ptr());
+		asITypeInfo* TypeInfo = (asITypeInfo*)asBC_PTRARG(Context.BC);
+
+		auto& Expr = Context.PushStatic(2);
+		Expr.Expression = Context.ReferenceTypeInfo(TypeInfo);
+		Expr.bGuaranteeNonNull = true;
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_TYPEID)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Push(true, 1, *Context.BCValue_DWord());
+		int32 TypeId = asBC_DWORDARG(Context.BC);
+		auto* TypeInfo = Context.GetEngine()->GetTypeInfoById(TypeId);
+		Context.LastPushedTypeInfo = nullptr;
 
-		auto* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(asBC_INTARG(Context.BC));
-		Context.LastPushedTypeInfo = TypeInfo;
+		auto& Expr = Context.PushStatic(1);
+		Expr.Expression = Context.ReferenceTypeId(TypeId);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +1;
+	};
 };
 
 IMPL_BYTECODE(asBC_SetV4)
@@ -2352,18 +3179,97 @@ IMPL_BYTECODE(asBC_SetV8)
 
 IMPL_BYTECODE(asBC_ADDSi)
 {
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = asBC_INTARG(Context.BC);
+		int32 Offset = asBC_SWORDARG0(Context.BC);
+
+		asCObjectType* ObjectType = (asCObjectType*)Context.GetEngine()->GetTypeInfoById(TypeId);
+		asCObjectType* InType = nullptr;
+		asCObjectProperty* ASProperty = ObjectType->GetPropertyByOffset(Offset, &InType);
+
+		// Try to turn this into a C++ offsetof() expression
+		FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(InType->GetTypeId());
+		if (Usage.IsValid())
+		{
+			UStruct* UnrealType = nullptr;
+			if (auto* UnrealClass = Usage.GetClass())
+				UnrealType = UnrealClass;
+			else if (auto* UnrealStruct = Usage.GetUnrealStruct())
+				UnrealType = UnrealStruct;
+
+			FAngelscriptType::FCppForm CppForm;
+			Usage.GetCppForm(CppForm);
+
+			if (CppForm.CppType.Len() != 0 && UnrealType != nullptr)
+			{
+				// Find the UProperty that represents this
+				for (TFieldIterator<UProperty> It(UnrealType); It; ++It)
+				{
+					UProperty* Property = *It;
+					if (Property->GetOffset_ForUFunction() == Offset
+						&& !Property->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected)
+						&& Property->HasAllPropertyFlags(CPF_NativeAccessSpecifierPublic))
+					{
+						FString ASName = ANSI_TO_TCHAR(ASProperty->name.AddressOf());
+						if (Property->GetNameCPP().Equals(ASName, ESearchCase::IgnoreCase))
+						{
+							if (CppForm.CppHeader.Len() != 0)
+								Context.AddHeader(CppForm.CppHeader);
+							CppForm.CppType.RemoveFromEnd(TEXT("*"));
+							return FString::Printf(TEXT("offsetof(%s, %s)"), *CppForm.CppType, *ASName);
+						}
+					}
+				}
+			}
+		}
+
+		// Script objects always have their properties in the same place
+		if ((InType->GetFlags() & asOBJ_SCRIPT_OBJECT) != 0)
+			return FString::Printf(TEXT("(short)%d"), Offset);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD a = *(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("  if (a == 0)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("  *(asPWORD*){0} = a + (short){1};", Context.StackAddress_At(0), asBC_SWORDARG0(Context.BC));
-		Context.Line("}");
+		if (!Context.IsStackOffsetMaterialized(0))
+		{
+			auto& Expr = Context.GetStaticAtStackOffset(0);
+			if (!Expr.bGuaranteeNonNull)
+			{
+				Context.Line("{");
+				Context.Line("  if ((asPWORD){0} == 0)", Context.StackValue_At(0, 2));
+				Context.Line("  {");
+				Context.DebugLineNumber();
+				Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+				ExceptionCleanup(Context);
+				Context.Line("     return false;");
+				Context.Line("  }");
+				Context.Line("}");
+			}
+
+			Expr.Expression = FString::Printf(TEXT("(((asPWORD)%s)+%s)"), *Expr.Expression, *OffsetExpr(Context));
+		}
+		else
+		{
+			Context.Line("{");
+			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
+			Context.Line("  if (a == 0)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+
+			Context.Pop(2);
+			Context.PushPtr("a + {0}", OffsetExpr(Context));
+
+			Context.Line("}");
+		}
+
 		return true;
 	}
 };
@@ -2418,7 +3324,8 @@ IMPL_BYTECODE(asBC_CpyVtoG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.BCValue_Ptr(), Context.VArg(0));
+		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
+		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.ReferenceGlobalVariable(GlobalVar), Context.VArg(0));
 		return true;
 	}
 };
@@ -2455,7 +3362,8 @@ IMPL_BYTECODE(asBC_CpyGtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.VArg(0), Context.BCValue_Ptr());
+		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
+		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.VArg(0), Context.ReferenceGlobalVariable(GlobalVar));
 		return true;
 	}
 };
@@ -2576,7 +3484,8 @@ IMPL_BYTECODE(asBC_LDG)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asPWORD*)&l_valueRegister = (asPWORD){0};", Context.BCValue_Ptr());
+		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
+		Context.Line("*(asPWORD*)&l_valueRegister = (asPWORD){0};", Context.ReferenceGlobalVariable(GlobalVar));
 		return true;
 	}
 
@@ -2604,11 +3513,18 @@ IMPL_BYTECODE(asBC_PGA)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(true, "{0}", Context.BCValue_Ptr());
-		// Address of a global variable cannot be null
-		Context.AssumeTopOfStackNonNull();
+		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
+
+		auto& Expr = Context.PushStatic(2);
+		Expr.Expression = Context.ReferenceGlobalVariable(GlobalVar);
+		Expr.bGuaranteeNonNull = true;
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_CmpPtr)
@@ -2631,9 +3547,17 @@ IMPL_BYTECODE(asBC_VAR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(true, "(asPWORD){0}", asBC_SWORDARG0(Context.BC));
+		auto& Expr = Context.PushStatic(2);
+		Expr.VarOffsetLiteral = asBC_SWORDARG0(Context.BC);
+		Expr.bIsVarLiteral = true;
+		Expr.Expression = FString::Printf(TEXT("%d"), Expr.VarOffsetLiteral);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_iTOf)
@@ -2712,7 +3636,7 @@ IMPL_BYTECODE(asBC_dTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(double*){0});", Context.VArg(0));
+		Context.Line("*(int*){0} = int(*(double*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2721,7 +3645,7 @@ IMPL_BYTECODE(asBC_dTOu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = asDWORD(*(double*){0});", Context.VArg(0));
+		Context.Line("*(asDWORD*){0} = asDWORD(*(double*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2730,7 +3654,7 @@ IMPL_BYTECODE(asBC_dTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(double*){0});", Context.VArg(0));
+		Context.Line("*(float*){0} = float(*(double*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2739,7 +3663,7 @@ IMPL_BYTECODE(asBC_iTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(int*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = double(*(int*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2748,7 +3672,7 @@ IMPL_BYTECODE(asBC_uTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(asDWORD*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = double(*(asDWORD*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2757,7 +3681,7 @@ IMPL_BYTECODE(asBC_fTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(float*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = double(*(float*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -2798,14 +3722,16 @@ IMPL_BYTECODE(asBC_DIVi)
 		Context.Line("  int operand = *(int*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("  else if (divider == -1 && operand == int(0x80000000))");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(int*){0} = operand / divider;", Context.VArg(0));
@@ -2823,14 +3749,16 @@ IMPL_BYTECODE(asBC_MODi)
 		Context.Line("  int operand = *(int*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("  else if (divider == -1 && operand == int(0x80000000))");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(int*){0} = operand % divider;", Context.VArg(0));
@@ -2870,7 +3798,7 @@ IMPL_BYTECODE(asBC_DIVf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// NB: We don't implement division by 0 here, no need for it
+		// NB: We don't implement division by 0 errors here, no need for it
 		Context.Line("*(float*){0} = *(float*){1} / *(float*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
 		return true;
 	}
@@ -2920,7 +3848,7 @@ IMPL_BYTECODE(asBC_DIVd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// NB: We don't implement division by 0 here, no need for it
+		// NB: We don't implement division by 0 errors here, no need for it
 		Context.Line("*(double*){0} = *(double*){1} / *(double*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
 		return true;
 	}
@@ -3015,7 +3943,8 @@ IMPL_BYTECODE(asBC_SetG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (asDWORD){0};", Context.BCValue_Ptr(),
+		Context.Line("*(asDWORD*){0} = (asDWORD){1};",
+			Context.ReferenceGlobalVariable((void*)asBC_PTRARG(Context.BC)),
 			FString::Printf(TEXT("0x%xu"), asBC_DWORDARG(Context.BC + 2)));
 		return true;
 	}
@@ -3026,11 +3955,12 @@ IMPL_BYTECODE(asBC_ChkRefS)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
-		Context.Line("  asPWORD* a = (asPWORD*)*(asPWORD*){0};", Context.StackAddress_At(0));
+		Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackValue_At(0, 2));
 		Context.Line("  if (*a == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("}");
@@ -3046,8 +3976,9 @@ IMPL_BYTECODE(asBC_ChkNullV)
 		Context.Line("  asDWORD* a = *(asDWORD**){0};", Context.VArg(0));
 		Context.Line("  if (a == nullptr)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("}");
@@ -3059,31 +3990,20 @@ IMPL_BYTECODE(asBC_CALLINTF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Comment the actual call we're doing
 		int FunctionId = (int)asBC_DWORDARG(Context.BC);
-		auto* ScriptFunction = FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
-		Context.Line("// {0}", ScriptFunction->GetDeclaration(true, true, true, false));
+		auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
 
-		Context.SyncForScriptCall(Context.GetInstrSize());
-		Context.Line("{");
-		Context.Line("  int FunctionId = (int){0};", Context.BCValue_DWord());
-		Context.Line("  asCScriptFunction* VirtualScriptFunc = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
-		Context.Line("  if (!SCRIPT_CONTEXT->CallInterfaceMethod(VirtualScriptFunc))");
-		Context.Line("  {");
-		Context.Line("    SCRIPT_DROPPED_TO_VM();");
-		Context.Line("    return false;");
-		Context.Line("  }");
-		Context.Line("  asCScriptFunction* RealScriptFunc = SCRIPT_CONTEXT->m_currentFunction;");
-		Context.Line("  auto* FuncJIT = RealScriptFunc->scriptData->jitFunction;");
-		Context.Line("  if (FuncJIT == nullptr || !FuncJIT(Registers))");
-		Context.Line("  {");
-		Context.Line("    SCRIPT_DROPPED_TO_VM();");
-		Context.Line("    return false;");
-		Context.Line("  }");
-		Context.Line("}");
-		Context.SyncAfterScriptCall();
+		FCallScriptFunction Call(ScriptFunction, FCallScriptFunction::ELookupType::IdArg);
+		Call.MakeCall(Context);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		int FunctionId = (int)asBC_DWORDARG(Context.BC);
+		auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
+		return -ScriptFunction->totalSpaceBeforeFunction;
+	};
 };
 
 IMPL_BYTECODE(asBC_iTOb)
@@ -3128,21 +4048,7 @@ IMPL_BYTECODE(asBC_Cast)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asDWORD** a = (asDWORD**)*(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.PopPtr();
-		Context.Line("  if(a && *a)");
-		Context.Line("  {");
-		Context.Line("    auto* obj = (asCScriptObject*)*a;");
-		Context.Line("    auto* objType = (asCObjectType*)obj->GetObjectType();");
-		Context.Line("    auto* toType = (asCObjectType*)SCRIPT_ENGINE->GetObjectTypeFromTypeId({0});", Context.BCValue_DWord());
-		Context.Line("    if (objType->DerivesFrom(toType) || objType->Implements(toType))");
-		Context.Line("    {");
-		Context.Line("       l_objectRegister = obj;");
-		Context.Line("       l_objectType = nullptr;");
-		Context.Line("    } else check(l_objectRegister == 0);");
-		Context.Line("  }");
-		Context.Line("}");
+		check(false); // Unsupported, we use a different way of casting
 		return true;
 	}
 
@@ -3333,14 +4239,16 @@ IMPL_BYTECODE(asBC_DIVi64)
 		Context.Line("  asINT64 operand = *(asINT64*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asINT64*){0} = operand / divider;", Context.VArg(0));
@@ -3358,14 +4266,16 @@ IMPL_BYTECODE(asBC_MODi64)
 		Context.Line("  asINT64 operand = *(asINT64*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asINT64*){0} = operand % divider;", Context.VArg(0));
@@ -3496,15 +4406,20 @@ IMPL_BYTECODE(asBC_ChkNullS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD a = *(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("  if (a == 0)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("}");
+		int32 Offset = asBC_WORDARG0(Context.BC);
+		if (!Context.IsStackValueNonNull(Offset))
+		{
+			Context.Line("{");
+			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(Offset, 2));
+			Context.Line("  if (a == 0)");
+			Context.Line("  {");
+			Context.DebugLineNumber();
+			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+			ExceptionCleanup(Context);
+			Context.Line("     return false;");
+			Context.Line("  }");
+			Context.Line("}");
+		}
 		return true;
 	}
 };
@@ -3529,6 +4444,7 @@ IMPL_BYTECODE(asBC_CallPtr)
 	{
 		// Used for function pointers, we don't really do this at all,
 		// would be a pain to implement, so whatever, revert to the VM.
+		check(false);
 		return false;
 	}
 };
@@ -3537,31 +4453,30 @@ IMPL_BYTECODE(asBC_FuncPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr(true, "{0}", Context.BCValue_Ptr());
+		check(false);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_LoadThisR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD tmp = *(asPWORD*){0};", Context.VAddress(0));
-
-		// NB: We probably don't need to check the this pointer
-		// for nulls, anything that can call a script function will check it for null anyway.
-
-		/*Context.Line("  if (tmp == 0)");
-		Context.Line("  {");
-		Context.SyncForException();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		Context.Line("     return false;");
-		Context.Line("  }");*/
-
-		Context.Line("  tmp = tmp + (short){0};", asBC_SWORDARG0(Context.BC));
-		Context.Line("  *(asPWORD*)&l_valueRegister = tmp;");
-		Context.Line("}");
+		if (Context.ScriptFunction->objectType != nullptr)
+		{
+			Context.Line("(asPWORD&)l_valueRegister = ((asPWORD)l_This) + (short){0};", asBC_SWORDARG0(Context.BC));
+		}
+		else
+		{
+			Context.Line("(asPWORD&)l_valueRegister = (*(asPWORD*){0}) + (short){1};",
+				Context.VAddress(0),
+				asBC_SWORDARG0(Context.BC));
+		}
 		return true;
 	}
 
@@ -3575,9 +4490,14 @@ IMPL_BYTECODE(asBC_PshV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushQWord(false, "*(asQWORD*){0}", Context.VArg(0));
+		Context.PushQWord("*(asQWORD*){0}", Context.VArg(0));
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_DIVu)
@@ -3589,8 +4509,9 @@ IMPL_BYTECODE(asBC_DIVu)
 		Context.Line("  asUINT operand = *(asUINT*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asUINT*){0} = operand / divider;", Context.VArg(0));
@@ -3608,8 +4529,9 @@ IMPL_BYTECODE(asBC_MODu)
 		Context.Line("  asUINT operand = *(asUINT*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asUINT*){0} = operand % divider;", Context.VArg(0));
@@ -3627,8 +4549,9 @@ IMPL_BYTECODE(asBC_DIVu64)
 		Context.Line("  asQWORD operand = *(asQWORD*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asQWORD*){0} = operand / divider;", Context.VArg(0));
@@ -3646,8 +4569,9 @@ IMPL_BYTECODE(asBC_MODu64)
 		Context.Line("  asQWORD operand = *(asQWORD*){0};", Context.VArg(1));
 		Context.Line("  if (divider == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("*(asQWORD*){0} = operand % divider;", Context.VArg(0));
@@ -3664,8 +4588,9 @@ IMPL_BYTECODE(asBC_LoadRObjR)
 		Context.Line("  asPWORD tmp = *(asPWORD*){0};", Context.VArg(0));
 		Context.Line("  if (tmp == 0)");
 		Context.Line("  {");
-		Context.SyncForException();
+		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
+		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
 		Context.Line("  tmp = tmp + (short){0};", asBC_SWORDARG1(Context.BC));
@@ -3705,11 +4630,8 @@ IMPL_BYTECODE(asBC_RefCpyV)
 		asITypeInfo* Type = (asITypeInfo*)asBC_PTRARG(Context.BC);
 		check((Type->GetFlags() & asOBJ_NOCOUNT) != 0);
 
-		Context.Line("{");
-		Context.Line("  void** d = (void**)asPWORD({0});", Context.VArg(0));
-		Context.Line("  void* s = (void*)*(asPWORD*){0};", Context.StackAddress_At(0));
-		Context.Line("  *d = s;");
-		Context.Line("}");
+		Context.Line("*(asPWORD*){0} = (asPWORD){1};",
+			Context.VArg(0), Context.StackValue_At(0, 2));
 		return true;
 	}
 };
@@ -3723,9 +4645,9 @@ IMPL_BYTECODE(asBC_JLowZ)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(asBYTE*)&l_valueRegister == 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -3745,9 +4667,9 @@ IMPL_BYTECODE(asBC_JLowNZ)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.CloseLocalState();
+		Context.MaterializeWholeStack();
 		Context.Line("if(*(asBYTE*)&l_valueRegister != 0) {");
-		Context.Jump(Context.GetLabel(asBC_INTARG(Context.BC) + 2));
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
 	}
@@ -3797,6 +4719,11 @@ IMPL_BYTECODE(asBC_PshListElmnt)
 		Context.Line("}");
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
 };
 
 IMPL_BYTECODE(asBC_SetListType)
@@ -3806,7 +4733,7 @@ IMPL_BYTECODE(asBC_SetListType)
 		Context.Line("{");
 		Context.Line("  asBYTE* var = *(asBYTE**){0};", Context.VArg(0));
 		Context.Line("  asUINT off = (asUINT){0};", Context.BCConstant_DWord(0));
-		Context.Line("  asUINT type = (asUINT){0};", Context.BCValue_DWord(1));
+		Context.Line("  asUINT type = (asUINT){0};", Context.ReferenceTypeId(asBC_DWORDARG(Context.BC+1)));
 		Context.Line("  *(asUINT*)(var+off) = type;");
 		Context.Line("}");
 		return true;
@@ -3818,6 +4745,7 @@ IMPL_BYTECODE(asBC_POWi)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// Wtf? Why do we even let you Pow() integers?
+		check(false);
 		return false;
 	}
 };
@@ -3827,6 +4755,7 @@ IMPL_BYTECODE(asBC_POWu)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// Wtf? Why do we even let you Pow() integers?
+		check(false);
 		return false;
 	}
 };
@@ -3849,6 +4778,7 @@ IMPL_BYTECODE(asBC_POWd)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: No double Pow() in unreal, skipping
+		check(false);
 		return false;
 	}
 };
@@ -3858,6 +4788,7 @@ IMPL_BYTECODE(asBC_POWdi)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: No double Pow() in unreal, skipping
+		check(false);
 		return false;
 	}
 };
@@ -3867,6 +4798,7 @@ IMPL_BYTECODE(asBC_POWi64)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// Wtf? Why do we even let you Pow() integers?
+		check(false);
 		return false;
 	}
 };
@@ -3876,6 +4808,7 @@ IMPL_BYTECODE(asBC_POWu64)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// Wtf? Why do we even let you Pow() integers?
+		check(false);
 		return false;
 	}
 };
@@ -3889,6 +4822,19 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 			return FString::Printf(TEXT("ADDSi +%d"), asBC_SWORDARG0(BC));
 		case asBC_LoadThisR:
 			return FString::Printf(TEXT("LoadThisR +%d"), asBC_SWORDARG0(BC));
+		case asBC_PshGPtr:
+		{
+			void* GlobalPtr = (void*)asBC_PTRARG(BC);
+			auto* Engine = (asCScriptEngine*)FAngelscriptManager::Get().Engine;
+
+			asSMapNode<void*, asCGlobalProperty*>* node;
+			if (Engine->varAddressMap.MoveTo(&node, GlobalPtr))
+			{
+				return FString::Printf(TEXT("PshGPtr %s::%s"),
+					ANSI_TO_TCHAR(node->value->nameSpace->name.AddressOf()),
+					ANSI_TO_TCHAR(node->value->name.AddressOf()));
+			}
+		}
 		case asBC_TYPEID:
 		case asBC_OBJTYPE:
 		case asBC_LoadRObjR:

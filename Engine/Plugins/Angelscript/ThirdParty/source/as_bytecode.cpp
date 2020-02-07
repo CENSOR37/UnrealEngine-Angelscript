@@ -131,6 +131,10 @@ void asCByteCode::GetVarsUsed(asCArray<int> &vars)
 		{
 			InsertIfNotExists(vars, curr->wArg[0]);
 		}
+		else if( asBCInfo[curr->op].type == asBCTYPE_W_rW_ARG )
+		{
+			InsertIfNotExists(vars, curr->wArg[1]);
+		}
 		else if( asBCInfo[curr->op].type == asBCTYPE_wW_rW_ARG ||
 				 asBCInfo[curr->op].type == asBCTYPE_rW_rW_ARG ||
 				 asBCInfo[curr->op].type == asBCTYPE_wW_rW_DW_ARG )
@@ -170,6 +174,11 @@ bool asCByteCode::IsVarUsed(int offset)
 				 asBCInfo[curr->op].type == asBCTYPE_rW_DW_DW_ARG )
 		{
 			if( curr->wArg[0] == offset )
+				return true;
+		}
+		else if( asBCInfo[curr->op].type == asBCTYPE_W_rW_ARG )
+		{
+			if( curr->wArg[1] == offset )
 				return true;
 		}
 		else if( asBCInfo[curr->op].type == asBCTYPE_wW_rW_ARG ||
@@ -219,6 +228,11 @@ void asCByteCode::ExchangeVar(int oldOffset, int newOffset)
 		{
 			if( curr->wArg[0] == oldOffset )
 				curr->wArg[0] = (short)newOffset;
+		}
+		else if( asBCInfo[curr->op].type == asBCTYPE_W_rW_ARG )
+		{
+			if( curr->wArg[1] == oldOffset )
+				curr->wArg[1] = (short)newOffset;
 		}
 		else if( asBCInfo[curr->op].type == asBCTYPE_wW_rW_ARG ||
 				 asBCInfo[curr->op].type == asBCTYPE_rW_rW_ARG )
@@ -1779,6 +1793,8 @@ void asCByteCode::Line(int line, int column, int scriptIdx)
 
 void asCByteCode::ObjInfo(int offset, int info)
 {
+	if (offset <= 0)
+		return;
 	if( AddInstruction() < 0 )
 		return;
 
@@ -1957,6 +1973,7 @@ void asCByteCode::Output(asDWORD *array)
 			case asBCTYPE_wW_rW_ARG:
 			case asBCTYPE_rW_rW_ARG:
 			case asBCTYPE_wW_W_ARG:
+			case asBCTYPE_W_rW_ARG:
 				*(((asWORD *)ap)+1) = instr->wArg[0];
 				*(((asWORD *)ap)+2) = instr->wArg[1];
 				break;
@@ -2018,6 +2035,15 @@ void asCByteCode::PostProcess()
 		{
 			instr->marked = true;
 			instr->stackSize = stackSize;
+
+			if (instr->op == asBC_ALLOC)
+			{
+				// Alloc instructions do an internal push before popping so should
+				// make sure the stack size is large enough
+				if (stackSize + 2 > largestStackUsed)
+					largestStackUsed = stackSize + 2;
+			}
+
 			stackSize += instr->stackInc;
 			if( stackSize > largestStackUsed )
 				largestStackUsed = stackSize;
@@ -2236,6 +2262,10 @@ void asCByteCode::DebugOutput(const char *name, asCScriptFunction *func)
 		case asBCTYPE_wW_rW_ARG:
 		case asBCTYPE_rW_rW_ARG:
 			fprintf(file, "   %-8s v%d, v%d\n", asBCInfo[instr->op].name, instr->wArg[0], instr->wArg[1]);
+			break;
+
+		case asBCTYPE_W_rW_ARG:
+			fprintf(file, "   %-8s %d, v%d\n", asBCInfo[instr->op].name, instr->wArg[0], instr->wArg[1]);
 			break;
 
 		case asBCTYPE_wW_W_ARG:
@@ -2534,7 +2564,8 @@ int asCByteCode::InstrW_W_W(asEBCInstr bc, int a, int b, int c)
 int asCByteCode::InstrW_W(asEBCInstr bc, int a, int b)
 {
 	asASSERT(asBCInfo[bc].type == asBCTYPE_wW_rW_ARG ||
-	         asBCInfo[bc].type == asBCTYPE_rW_rW_ARG);
+	         asBCInfo[bc].type == asBCTYPE_rW_rW_ARG ||
+	         asBCInfo[bc].type == asBCTYPE_W_rW_ARG);
 	asASSERT(asBCInfo[bc].stackInc == 0);
 
 	if( AddInstruction() < 0 )

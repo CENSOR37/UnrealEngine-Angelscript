@@ -4721,8 +4721,11 @@ void FKismetCompilerContext::SetCanEverTick() const
 			{
 				if (bAllowTickingByDefault || bHasUniversalParent || bHasCanTickMetadata)
 				{
+// AS FIX(LV): Don't override bCanEverTick if our tick is a script function
 					// We're allowed to tick for one reason or another
-					TickFunction->bCanEverTick = true;
+					if (!ReceiveTickEvent->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
+						TickFunction->bCanEverTick = true;
+// END AS FIX
 				}
 				else
 				{

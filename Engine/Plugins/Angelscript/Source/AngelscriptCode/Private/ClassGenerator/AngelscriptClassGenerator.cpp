@@ -71,6 +71,9 @@ static const FName NAME_Actor_RootComponent(TEXT("RootComponent"));
 static const FName NAME_Actor_Attach(TEXT("Attach"));
 static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
 
+const static FName FUNCMETA_BlueprintThreadSafe("BlueprintThreadSafe");
+const static FName FUNCMETA_NotBlueprintThreadSafe("NotBlueprintThreadSafe");
+
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
 	FDataRef* Ref = DataRefByName.Find(ClassName);
@@ -126,6 +129,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	// Ignore if we've already analyzed this class
 	if (ClassData.bAnalyzed)
 		return;
+
+	const bool bLoadedPrecompiledCode = ModuleData.NewModule->bLoadedPrecompiledCode;
 
 	// Resolve the compiled script type for the class
 	auto* ScriptType = ClassData.NewClass->ScriptType;
@@ -416,6 +421,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	}
 #endif
 
+	// Determine whether the class is threadsafe
+	// Determine if the function is thread safe or in a thread safe class
+	const bool bClassThreadSafe = ClassData.NewClass->Meta.Contains(FUNCMETA_BlueprintThreadSafe);
+
 	// Analyze all the functions we want to bind
 	for (auto FunctionDesc : ClassData.NewClass->Methods)
 	{
@@ -439,6 +448,17 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 
 		asIScriptFunction* ScriptFunction = (*FunctionList)[0].RealScriptFunction;
 		FunctionDesc->ScriptFunction = (*FunctionList)[0].VirtualScriptFunction;
+
+		if (!bLoadedPrecompiledCode)
+		{
+			if (bClassThreadSafe)
+				FunctionDesc->bThreadSafe = !FunctionDesc->Meta.Contains(FUNCMETA_NotBlueprintThreadSafe);
+			else
+				FunctionDesc->bThreadSafe = FunctionDesc->Meta.Contains(FUNCMETA_BlueprintThreadSafe);
+
+			if (FunctionDesc->bBlueprintEvent || FunctionDesc->bBlueprintOverride)
+				FunctionDesc->bIsNoOp = ScriptFunction->IsNoOp();
+		}
 
 		if (ScriptFunction->IsReadOnly())
 			FunctionDesc->bIsConstMethod = true;
@@ -1988,7 +2008,6 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 		FString OldClassName = FString::Printf(TEXT("%s_REPLACED_%d"), *ReplacedClass->GetName(), UniqueCounter());
 		ReplacedClass->Rename(*OldClassName, nullptr, REN_DontCreateRedirectors);
 		ReplacedClass->ClassFlags |= CLASS_NewerVersionExists;
-		ReplacedClass->ClassDesc = nullptr;
 	}
 
 	UASClass* NewClass = NewObject<UASClass>(
@@ -2001,8 +2020,6 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 	if (ScriptType != nullptr)
 		ScriptType->SetUserData(NewClass);
-
-	NewClass->ClassDesc = ClassDesc;
 
 #if WITH_EDITOR
 	// If we're doing the initial compile we should allow incomplete instances from this
@@ -2500,6 +2517,10 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
 		NewClass->RemoveMetaData(TEXT("NotBlueprintable"));
 	}
+
+	// Don't inherit BlueprintThreadSafe ever
+	if (!ClassDesc->Meta.Contains(FUNCMETA_BlueprintThreadSafe))
+		NewClass->RemoveMetaData(FUNCMETA_BlueprintThreadSafe);
 #endif
 
 	NewClass->ClassWithin = UObject::StaticClass();
@@ -2533,14 +2554,16 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		UFunction* ParentFunction = SuperClass->FindFunctionByName(FunctionName);
 
 		// Initialize UFunction object
-		auto* NewFunction = NewObject<UASFunction>(NewClass, FunctionName, RF_Public);
+		auto* NewFunction = UASFunction::AllocateFunctionFor(NewClass, FunctionName, FunctionDesc);
 		NewFunction->SetSuperStruct(ParentFunction);
 		NewFunction->ReturnValueOffset = MAX_uint16;
 		NewFunction->FirstPropertyToInit = NULL;
 		NewFunction->FunctionFlags |= FUNC_RuntimeGenerated;
 		NewFunction->ScriptFunction = FunctionDesc->ScriptFunction;
+		((asCScriptFunction*)FunctionDesc->ScriptFunction)->isInUse = true;
 		NewFunction->NumParms = 0;
 		NewFunction->ParmsSize = 0;
+		NewFunction->bIsNoOp = FunctionDesc->bIsNoOp;
 
 #if WITH_EDITOR
 		for (auto& Elem : FunctionDesc->Meta)
@@ -2667,8 +2690,6 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			NewFunction->Children = NewProperty;
 		}
 
-		NewFunction->FinalizeArguments();
-
 #if WITH_EDITOR
 		// Set advanced display flag on any properties marked that way
 		const FString& AdvancedMeta = NewFunction->GetMetaData(NAME_Arg_AdvancedDisplay);
@@ -2702,10 +2723,21 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 		// Link function
 		NewFunction->StaticLink(true);
+		NewFunction->FinalizeArguments();
 
 		// Record offsets after linking
 		if (NewFunction->ReturnArgument.Property != nullptr)
 			NewFunction->ReturnValueOffset = NewFunction->ReturnArgument.Property->GetOffset_ForUFunction();
+
+		for (int32 i = ArgumentProperties.Num() - 1; i >= 0; --i)
+		{
+			auto* Prop = ArgumentProperties[i];
+			if (Prop->HasAnyPropertyFlags(CPF_WorldContext))
+			{
+				NewFunction->WorldContextOffsetInParms = Prop->GetOffset_ForUFunction();
+				break;
+			}
+		}
 
 		if (WorldContextProperty != nullptr)
 		{
@@ -3009,8 +3041,6 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& ModuleData, 
 	if (!ClassData.NewClass->bIsStruct)
 	{
 		UASClass* Class = (UASClass*)ClassData.OldClass->Class;
-		Class->ClassDesc = ClassDesc;
-
 		if (ScriptType != nullptr)
 			ScriptType->SetUserData(Class);
 		SetScriptStaticClass(ClassDesc, Class);
@@ -3849,6 +3879,13 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 
 	NewClass->SetUpRuntimeReplicationData();
 
+	// Check if we have anything marked composable-wise
+	if (ClassDesc->ComposeOntoClass.IsValid())
+	{
+		check(ClassDesc->ComposeOntoClass->Class != nullptr);
+		((UASClass*)NewClass)->ComposeOntoClass = ClassDesc->ComposeOntoClass->Class;
+	}
+
 	// Actors and components can have some special stuff added to them
 	if (NewClass->IsChildOf(AActor::StaticClass()))
 		FinalizeActorClass(ModuleData, ClassDesc);
@@ -3979,7 +4016,7 @@ void FAngelscriptClassGenerator::InitDefaultActorObject(FModuleData& ModuleData,
 		if(!TickDesc.IsValid())
 			TickDesc = ClassDesc->GetMethod(TEXT("ReceiveTick"));
 
-		if (TickDesc.IsValid())
+		if (TickDesc.IsValid() && TickDesc->ScriptFunction != nullptr && (!TickDesc->bIsNoOp || (GIsEditor && !IsRunningCommandlet())))
 		{
 			TickFunction->bCanEverTick = true;
 			TickFunction->bStartWithTickEnabled = true;
@@ -4007,7 +4044,7 @@ void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscr
 		if(!TickDesc.IsValid())
 			TickDesc = ClassDesc->GetMethod(TEXT("ReceiveTick"));
 
-		if (TickDesc.IsValid())
+		if (TickDesc.IsValid() && TickDesc->ScriptFunction != nullptr && (!TickDesc->bIsNoOp || (GIsEditor && !IsRunningCommandlet())))
 		{
 			TickFunction->bCanEverTick = true;
 			TickFunction->bStartWithTickEnabled = true;
@@ -4058,6 +4095,10 @@ void FAngelscriptClassGenerator::UpdateConstructAndDefaultsFunctions(TSharedPtr<
 	{
 		Class->ConstructFunction = ObjType->GetEngine()->GetFunctionById(ObjType->beh.construct);
 		Class->DefaultsFunction = ObjType->GetMethodByDecl("void __InitDefaults()", false);
+
+		((asCScriptFunction*)Class->ConstructFunction)->isInUse = true;
+		if (Class->DefaultsFunction != nullptr)
+			((asCScriptFunction*)Class->DefaultsFunction)->isInUse = true;
 
 		if (Class->DefaultsFunction != nullptr)
 		{

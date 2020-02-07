@@ -506,11 +506,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<T>";
 
 	auto TArray_ = FAngelscriptBinds::ValueClass<FScriptArray>("TArray<class T>", Flags);
-	TArray_.Constructor("void f(int&in Type)", [](FScriptArray* Address, asITypeInfo* TemplateType)
+	TArray_.Constructor("void f()", [](FScriptArray* Address)
 	{
-		ValidateArrayOperations(TemplateType);
 		new(Address) FScriptArray();
 	});
+	FAngelscriptType::ArrayTemplateTypeInfo = TArray_.GetTypeInfo();
 
 	TArray_.Destructor("void f()", [](FScriptArray& Arr)
 	{
@@ -1034,9 +1034,9 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<T>";
 
 	auto TArrayIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayIterator<class T>", ItFlags);
-	TArrayIterator_.Constructor("void f(int&in Type, TArray<T>& Array)", [](FArrayIterator& Iterator, asITypeInfo* TemplateType, FScriptArray& Array)
+	TArrayIterator_.Constructor("void f(TArray<T>& Array)", [](FArrayIterator& Iterator, FScriptArray& Array)
 	{
-		void* UserData = TemplateType->GetUserData();
+		void* UserData = FAngelscriptManager::GetCurrentFunctionUserDataPtr();
 		check(UserData);
 
 		Iterator.Array = &Array;
@@ -1059,8 +1059,8 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return true;
 	});
 
-	TArrayIterator_.Constructor("void f(int&in Type, const TArrayIterator<T>& Other)",
-	[](FArrayIterator& Iterator, asITypeInfo* TemplateType, const FArrayIterator& Other)
+	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)",
+	[](FArrayIterator& Iterator, const FArrayIterator& Other)
 	{
 		Iterator = Other;
 	});

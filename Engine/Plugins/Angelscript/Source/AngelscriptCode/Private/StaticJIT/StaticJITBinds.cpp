@@ -71,9 +71,9 @@ struct FScriptNativeConstructor : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
-		return bTrivial;
+		return bTrivial && (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
 	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
@@ -114,9 +114,9 @@ struct FScriptNativeDestructor : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
-		return bTrivial;
+		return bTrivial && (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
 	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
@@ -158,9 +158,9 @@ struct FScriptNativeAssignment : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
-		return bTrivial;
+		return bTrivial && (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
 	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
@@ -201,9 +201,9 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
-		return true;
+		return (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
 	bool CanCallNative(const FNativeFunctionContext& Context) const override
@@ -298,7 +298,7 @@ struct FScriptNativeMethod : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return bTrivial;
 	}
@@ -331,7 +331,7 @@ struct FScriptNativeFunction : public FScriptFunctionNativeForm
 	{
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return bTrivial;
 	}
@@ -444,7 +444,7 @@ struct FScriptNativeTArrayNum : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return true;
 	}
@@ -484,7 +484,7 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return true;
 	}
@@ -500,10 +500,9 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
 
 		JITContext.Line("FScriptArray* Arr = (FScriptArray*){0};", Context.ObjectAddress);
-		JITContext.Line("int32 Index = *(int32*){0};", Context.ArgumentValues[0]);
+		JITContext.Line("int32 Index = value_as<int32>({0});", Context.ArgumentValues[0]);
 		JITContext.Line("if (Index >= Arr->Num())");
 		JITContext.Line("{");
-		JITContext.SyncForException();
 		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
 		JITContext.Line(" return false;");
 		JITContext.Line("}");
@@ -535,7 +534,7 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return true;
 	}
@@ -554,7 +553,6 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 		JITContext.Line("int32 Num = It->Array->Num();");
 		JITContext.Line("if (It->Index >= Num)");
 		JITContext.Line("{");
-		JITContext.SyncForException();
 		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
 		JITContext.Line(" return false;");
 		JITContext.Line("}");
@@ -590,7 +588,7 @@ struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
 		return true;
 	}
 
-	bool IsTrivialFunction() const override
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
 	{
 		return true;
 	}

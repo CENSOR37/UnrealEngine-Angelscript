@@ -22,6 +22,11 @@
 #include "SourceCodeNavigation.h"
 #endif
 
+#include "StartAngelscriptHeaders.h"
+#include "AngelscriptInclude.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
+
 static const FName NAME_BlueprintType("BlueprintType");
 static const FName NAME_NotBlueprintType("NotBlueprintType");
 static const FName NAME_NotInAngelscript("NotInAngelscript");
@@ -231,7 +236,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		Value.Usage = Usage;
 		Value.Address = Address;
 
-		if (Object == nullptr)
+		if (Object == nullptr || Object->GetClass() == nullptr)
 		{
 			Value.Value = TEXT("nullptr");
 			Value.bHasMembers = false;
@@ -276,6 +281,81 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		Scope.Values.Add(MoveTemp(NameValue));
 
 		auto* ObjClass = Object->GetClass();
+		auto* ObjScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
+		if (ObjScriptType == nullptr)
+		{
+			auto ASType = FAngelscriptType::GetByClass(ObjClass);
+			if (ASType.IsValid())
+				ObjScriptType = ASType->GetAngelscriptTypeInfo(FAngelscriptTypeUsage::DefaultUsage);
+		}
+
+		auto* ScriptType = ObjScriptType;
+		while (ScriptType != nullptr)
+		{
+			int32 PropCount = ScriptType->GetPropertyCount();
+			for (int32 i = 0; i < PropCount; ++i)
+			{
+				const char* PropName;
+				int32 Offset;
+				ScriptType->GetProperty(i, &PropName, nullptr, nullptr, nullptr, &Offset);
+
+				if (ScriptType->IsPropertyInherited(i))
+					continue;
+
+				FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
+
+				FDebuggerValue VarValue;
+				if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), VarValue))
+				{
+					VarValue.Name = ANSI_TO_TCHAR(PropName);
+					if (!FoundProperties.Contains(VarValue.Name))
+					{
+						Scope.Values.Add(MoveTemp(VarValue));
+						FoundProperties.Add(VarValue.Name);
+					}
+				}
+			}
+
+			int32 FuncCount = ScriptType->GetMethodCount();
+			for (int32 i = 0; i < FuncCount; ++i)
+			{
+				asIScriptFunction* ScriptFunction = ScriptType->GetMethodByIndex(i);
+				if (!ScriptFunction->IsReadOnly())
+					continue;
+				if (ScriptFunction->GetParamCount() != 0)
+					continue;
+				if (ScriptFunction->GetObjectType()->GetUserData() == UObject::StaticClass())
+					continue;
+				if (ScriptFunction->GetObjectType() != ScriptType)
+					continue;
+
+				FString FuncName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+				if (FuncName.StartsWith(TEXT("Get")))
+				{
+					FString VarName = FuncName.Mid(3);
+
+					FDebuggerValue VarValue;
+					if (!FoundProperties.Contains(VarName))
+					{
+						if (GetDebuggerValueFromFunction(ScriptFunction, Object, VarValue))
+						{
+							VarValue.Name = VarName;
+							VarValue.Name += TEXT("$");
+							Scope.Values.Add(MoveTemp(VarValue));
+						}
+						FoundProperties.Add(VarName);
+					}
+				}
+			}
+
+			if (((asCObjectType*)ScriptType)->derivedFrom != nullptr)
+				ScriptType = ((asCObjectType*)ScriptType)->derivedFrom;
+			else if (((asCObjectType*)ScriptType)->shadowType != nullptr)
+				ScriptType = ((asCObjectType*)ScriptType)->shadowType;
+			else
+				break;
+		}
+
 		for (TFieldIterator<UProperty> It(ObjClass); It; ++It)
 		{
 			UProperty* Property = *It;
@@ -299,70 +379,6 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			}
 		}
 
-		auto* ScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
-		if (ScriptType == nullptr)
-		{
-			auto ASType = FAngelscriptType::GetByClass(ObjClass);
-			if (ASType.IsValid())
-				ScriptType = ASType->GetAngelscriptTypeInfo(FAngelscriptTypeUsage::DefaultUsage);
-		}
-
-		if (ScriptType != nullptr)
-		{
-			int32 PropCount = ScriptType->GetPropertyCount();
-			for (int32 i = 0; i < PropCount; ++i)
-			{
-				const char* PropName;
-				int32 Offset;
-				ScriptType->GetProperty(i, &PropName, nullptr, nullptr, nullptr, &Offset);
-
-				FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
-
-				FDebuggerValue VarValue;
-				if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), VarValue))
-				{
-					VarValue.Name = ANSI_TO_TCHAR(PropName);
-					if (!FoundProperties.Contains(VarValue.Name))
-					{
-						Scope.Values.Add(MoveTemp(VarValue));
-						FoundProperties.Add(VarValue.Name);
-					}
-				}
-			}
-		}
-
-		if (ScriptType != nullptr)
-		{
-			int32 FuncCount = ScriptType->GetMethodCount();
-			for (int32 i = 0; i < FuncCount; ++i)
-			{
-				asIScriptFunction* ScriptFunction = ScriptType->GetMethodByIndex(i);
-				if (!ScriptFunction->IsReadOnly())
-					continue;
-				if (ScriptFunction->GetParamCount() != 0)
-					continue;
-				if (ScriptFunction->GetObjectType()->GetUserData() == UObject::StaticClass())
-					continue;
-
-				FString FuncName = ANSI_TO_TCHAR(ScriptFunction->GetName());
-				if (FuncName.StartsWith(TEXT("Get")))
-				{
-					FString VarName = FuncName.Mid(3);
-
-					FDebuggerValue VarValue;
-					if (!FoundProperties.Contains(VarName))
-					{
-						if (GetDebuggerValueFromFunction(ScriptFunction, Object, VarValue))
-						{
-							VarValue.Name = VarName;
-							Scope.Values.Add(MoveTemp(VarValue));
-						}
-						FoundProperties.Add(VarName);
-					}
-				}
-			}
-		}
-
 		return true;
 	}
 
@@ -382,18 +398,18 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		}
 
 		auto* ObjClass = Object->GetClass();
-		auto* ScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
-		if (ScriptType == nullptr)
+		auto* ObjScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
+		if (ObjScriptType == nullptr)
 		{
 			auto ASType = FAngelscriptType::GetByClass(ObjClass);
 			if (ASType.IsValid())
-				ScriptType = ASType->GetAngelscriptTypeInfo(FAngelscriptTypeUsage::DefaultUsage);
+				ObjScriptType = ASType->GetAngelscriptTypeInfo(FAngelscriptTypeUsage::DefaultUsage);
 		}
 
-		if (Member.EndsWith(TEXT("()")) && ScriptType != nullptr)
+		if (Member.EndsWith(TEXT("()")) && ObjScriptType != nullptr)
 		{
 			FString FunctionName = Member.Mid(0, Member.Len() - 2);
-			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
+			asIScriptFunction* ScriptFunction = ObjScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr)
 			{
 				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
@@ -402,6 +418,62 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 					return true;
 				}
 			}
+		}
+
+		if (Member.EndsWith(TEXT("$")) && ObjScriptType != nullptr)
+		{
+			FString FunctionName = TEXT("Get") + Member.Mid(0, Member.Len() - 1);
+			asIScriptFunction* ScriptFunction = ObjScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
+			if (ScriptFunction != nullptr)
+			{
+				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
+				{
+					Value.Name = Member;
+					return true;
+				}
+			}
+		}
+
+		FString GetFunctionName = TEXT("Get") + Member;
+
+		auto* ScriptType = ObjScriptType;
+		while (ScriptType != nullptr)
+		{
+			int32 PropCount = ScriptType->GetPropertyCount();
+			for (int32 i = 0; i < PropCount; ++i)
+			{
+				const char* PropName;
+				int32 Offset;
+				ScriptType->GetProperty(i, &PropName, nullptr, nullptr, nullptr, &Offset);
+
+				FString Name = ANSI_TO_TCHAR(PropName);
+				if (Name != Member)
+					continue;
+
+				FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
+				if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), Value))
+				{
+					Value.Name = Name;
+					return true;
+				}
+			}
+
+			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*GetFunctionName));
+			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
+			{
+				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
+				{
+					Value.Name = Member;
+					return true;
+				}
+			}
+
+			if (((asCObjectType*)ScriptType)->derivedFrom != nullptr)
+				ScriptType = ((asCObjectType*)ScriptType)->derivedFrom;
+			else if (((asCObjectType*)ScriptType)->shadowType != nullptr)
+				ScriptType = ((asCObjectType*)ScriptType)->shadowType;
+			else
+				break;
 		}
 
 		for (TFieldIterator<UProperty> It(ObjClass); It; ++It)
@@ -425,42 +497,6 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			{
 				Value.Name = Property->GetName();
 				return true;
-			}
-		}
-
-		if (ScriptType != nullptr)
-		{
-			int32 PropCount = ScriptType->GetPropertyCount();
-			for (int32 i = 0; i < PropCount; ++i)
-			{
-				const char* PropName;
-				int32 Offset;
-				ScriptType->GetProperty(i, &PropName, nullptr, nullptr, nullptr, &Offset);
-
-				FString Name = ANSI_TO_TCHAR(PropName);
-				if (Name != Member)
-					continue;
-
-				FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
-				if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), Value))
-				{
-					Value.Name = Name;
-					return true;
-				}
-			}
-		}
-
-		if (ScriptType != nullptr)
-		{
-			FString FunctionName = TEXT("Get") + Member;
-			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
-			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
-			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
-				{
-					Value.Name = Member;
-					return true;
-				}
 			}
 		}
 
@@ -1050,6 +1086,13 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 			if (SuperClass != nullptr && SuperClass->FindFunctionByName(Function->GetFName()) != nullptr)
 				continue;
 
+			// Don't bind editor-only functions when we're running in simulate-cooked mode
+			if (FAngelscriptManager::bSimulateCooked)
+			{
+				if (Function->HasAnyFunctionFlags(FUNC_EditorOnly))
+					continue;
+			}
+
 			FAngelscriptMethodBind DBMethod;
 
 			if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent | FUNC_NetFuncFlags))
@@ -1107,7 +1150,7 @@ FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::
 	Flags.TemplateType = "<T>";
 
 	auto TSubclassOf_ = FAngelscriptBinds::ValueClass<UClass*>("TSubclassOf<class T>", Flags);
-	TSubclassOf_.Constructor("void f(int&in Type)", [](UClass** Ptr, asITypeInfo* TemplateType)
+	TSubclassOf_.Constructor("void f()", [](UClass** Ptr)
 	{
 		*Ptr = nullptr;
 	});
@@ -1115,10 +1158,6 @@ FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::
 	TSubclassOf_.Constructor("void f(int&in Type, const TSubclassOf<T>& Other)", [](UClass** Ptr, asITypeInfo* TemplateType, UClass** Other)
 	{
 		*Ptr = *Other;
-	});
-
-	TSubclassOf_.Destructor("void f()", [](UClass** Ptr)
-	{
 	});
 
 	TSubclassOf_.Method("TSubclassOf<T> opAssign(const TSubclassOf<T>& Other)", [](UClass** Ptr, UClass** Other)
@@ -1183,7 +1222,7 @@ struct FSubclassOfType : FUObjectType
 FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	auto TSubclassOf_ = FAngelscriptBinds::ExistingClass("TSubclassOf<T>");
-	TSubclassOf_.Constructor("void f(int&in Type, UClass Class)", [](UClass** Ptr, asITypeInfo* TemplateType, UClass* InClass)
+	TSubclassOf_.Constructor("void f(UClass Class)", [](UClass** Ptr, UClass* InClass)
 	{
 		if (InClass == nullptr)
 		{
@@ -1191,6 +1230,7 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 			return;
 		}
 
+		auto* TemplateType = (asCObjectType*)FAngelscriptManager::GetCurrentFunctionObjectType();
 		auto* SubType = TemplateType->GetSubType(0);
 		if (SubType->GetFlags() & asOBJ_VALUE)
 		{

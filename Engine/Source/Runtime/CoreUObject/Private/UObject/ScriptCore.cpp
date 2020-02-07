@@ -936,7 +936,7 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 				// Always call RuntimeCallFunction on the class that
 				// the function was generated in, not the class of the current
 				// object, so the appropriate system receives it.
-				CastChecked<UClass>(Function->GetOuter())->RuntimeCallFunction(Function, this, Stack, RESULT_PARAM);
+				Function->RuntimeCallFunction(this, Stack, RESULT_PARAM);
 			}
 			// END HAZE FIX
 		}
@@ -1069,7 +1069,7 @@ void ProcessLocalFunction(UObject* Context, UFunction* Fn, FFrame& Stack, RESULT
 		// Always call RuntimeCallFunction on the class that
 		// the function was generated in, not the class of the current
 		// object, so the appropriate system receives it.
-		CastChecked<UClass>(Fn->GetOuter())->RuntimeCallEvent(Fn, Context, Stack, RESULT_PARAM);
+		Fn->RuntimeCallFunction(Context, Stack, RESULT_PARAM);
 	}
 	// END HAZE FIX
 	else
@@ -1839,6 +1839,16 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 	FScopeCycleCounterUObject ContextScope(bShouldTrackObject ? this : nullptr);
 #endif
 
+	// HAZE FIX(LV): Runtime generated classes (angelscript)
+	if (Function->FunctionFlags & FUNC_RuntimeGenerated)
+	{
+		// Always call RuntimeCallFunction on the class that
+		// the function was generated in, not the class of the current
+		// object, so the appropriate system receives it.
+		Function->RuntimeCallEvent(this, Parms);
+	}
+	// END HAZE FIX
+
 #if UE_BLUEPRINT_EVENTGRAPH_FASTCALLS
 	// Fast path for ubergraph calls
 	int32 EventGraphParams;
@@ -1933,19 +1943,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		const bool bHasReturnParam = Function->ReturnValueOffset != MAX_uint16;
 		uint8* ReturnValueAddress = bHasReturnParam ? ((uint8*)Parms + Function->ReturnValueOffset) : nullptr;
 
-		// HAZE FIX(LV): Runtime generated classes (angelscript)
-		if (Function->FunctionFlags & FUNC_RuntimeGenerated)
-		{
-			// Always call RuntimeCallFunction on the class that
-			// the function was generated in, not the class of the current
-			// object, so the appropriate system receives it.
-			CastChecked<UClass>(Function->GetOuter())->RuntimeCallEvent(Function, this, NewStack, ReturnValueAddress);
-		}
-		else
-		{
-			Function->Invoke(this, NewStack, ReturnValueAddress);
-		}
-		// END HAZE FIX
+		Function->Invoke(this, NewStack, ReturnValueAddress);
 
 		if (!bUsePersistentFrame)
 		{

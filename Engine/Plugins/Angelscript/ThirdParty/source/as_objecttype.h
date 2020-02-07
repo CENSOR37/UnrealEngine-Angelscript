@@ -93,17 +93,17 @@ struct asSTypeBehaviour
 
 	asCArray<int> factories;
 	asCArray<int> constructors;
-	asCArray<int> templateRealConstructors;
 };
 
 class asCScriptEngine;
 struct asSNameSpace;
 
-class asCObjectType : public asCTypeInfo
+class asCObjectType final : public asCTypeInfo
 {
 public:
 	asITypeInfo       *GetBaseType() const;
 	bool               DerivesFrom(const asITypeInfo *objType) const;
+	bool               IsShadowing(const asITypeInfo *objType) const;
 	int                GetSubTypeId(asUINT subtypeIndex = 0) const;
 	asITypeInfo       *GetSubType(asUINT subtypeIndex = 0) const;
 	asUINT             GetSubTypeCount() const;
@@ -142,7 +142,6 @@ public:
 	asCArray<asCObjectProperty*> properties;
 	asCMapByName<asCObjectProperty*> propertyTable;
 
-	asCArray<asCObjectProperty*> destructProperties;
 	asCArray<int> methods;
 	asCMapByName<asCScriptFunction*> methodTable;
 
@@ -154,6 +153,8 @@ public:
 	asITypeInfo* shadowType = nullptr;
 	asCObjectType* templateBaseType = nullptr;
 
+	asCObjectProperty* GetPropertyByOffset(int ByteOffset, asCObjectType** OutObjectType = nullptr);
+
 	// Used for funcdefs declared as members of class.
 	// TODO: child funcdef: Should be possible to enumerate these from application
 	asCArray<asCFuncdefType*> childFuncDefs;
@@ -164,6 +165,141 @@ public:
 	asCArray<asCDataType> templateSubTypes;   // increases refCount for typeinfo held in datatype
 	bool                  acceptValueSubType;
 	bool                  acceptRefSubType;
+
+	asCScriptFunction* GetFirstMethod(const char* in_name) const
+	{
+		auto Key = methodTable.GetKey(in_name);
+		if (auto* method = methodTable.FindFirst(Key, in_name))
+			return method;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			auto* method = ((asCObjectType*)baseType)->methodTable.FindFirst(Key, in_name);
+			if (method != nullptr)
+				return method;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+
+		return nullptr;
+	}
+
+	template<typename Functor>
+	void FindMethod(const char* in_name, Functor callback) const
+	{
+		auto Key = methodTable.GetKey(in_name);
+		methodTable.FindAll(Key, in_name, callback);
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			((asCObjectType*)baseType)->methodTable.FindAll(Key, in_name, callback);
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+	}
+
+	template<typename Functor>
+	bool FindMethodUntil(const char* in_name, Functor callback) const
+	{
+		auto Key = methodTable.GetKey(in_name);
+		if (methodTable.FindAllUntil(Key, in_name, callback))
+			return true;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			if (((asCObjectType*)baseType)->methodTable.FindAllUntil(Key, in_name, callback))
+				return true;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+		
+		return false;
+	}
+
+	template<typename Functor>
+	bool IterateAllMethods(Functor callback, bool bIncludeShadow = true) const
+	{
+		methodTable.IterateAll(callback);
+
+		if (bIncludeShadow)
+		{
+			auto* baseType = shadowType;
+			while (baseType != nullptr)
+			{
+				((asCObjectType*)baseType)->methodTable.IterateAll(callback);
+				baseType = ((asCObjectType*)baseType)->shadowType;
+			}
+		}
+		return false;
+	}
+
+	asCObjectProperty* GetFirstProperty(const char* in_name) const
+	{
+		auto Key = propertyTable.GetKey(in_name);
+		if (auto* property = propertyTable.FindFirst(Key, in_name))
+			return property;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			auto* property = ((asCObjectType*)baseType)->propertyTable.FindFirst(Key, in_name);
+			if (property != nullptr)
+				return property;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+
+		return nullptr;
+	}
+
+	template<typename Functor>
+	void FindProperty(const char* in_name, Functor callback) const
+	{
+		auto Key = propertyTable.GetKey(in_name);
+		propertyTable.FindAll(Key, in_name, callback);
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			((asCObjectType*)baseType)->propertyTable.FindAll(Key, in_name, callback);
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+	}
+
+	template<typename Functor>
+	bool FindPropertyUntil(const char* in_name, Functor callback) const
+	{
+		auto Key = propertyTable.GetKey(in_name);
+		if (propertyTable.FindAllUntil(Key, in_name, callback))
+			return true;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			if (((asCObjectType*)baseType)->propertyTable.FindAllUntil(Key, in_name, callback))
+				return true;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+		
+		return false;
+	}
+
+	template<typename Functor>
+	bool IterateAllProperties(Functor callback, bool bIncludeShadow = true) const
+	{
+		propertyTable.IterateAll(callback);
+
+		if (bIncludeShadow)
+		{
+			auto* baseType = shadowType;
+			while (baseType != nullptr)
+			{
+				((asCObjectType*)baseType)->propertyTable.IterateAll(callback);
+				baseType = ((asCObjectType*)baseType)->shadowType;
+			}
+		}
+		return false;
+	}
+
 
 protected:
 	friend class asCScriptEngine;

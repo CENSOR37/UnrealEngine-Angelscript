@@ -7,3 +7,4 @@
 #pragma push_macro("TEXT")
 #pragma push_macro("STDCALL")
 #undef TEXT
+#define UE4_MINIMAL_WINDOWS_INCLUDE

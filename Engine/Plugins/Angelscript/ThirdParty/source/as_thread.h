@@ -68,22 +68,6 @@ protected:
 	// No need to use the atomic int here, as it will only be
 	// updated within the thread manager's critical section
 	int refCount;
-
-#ifndef AS_NO_THREADS
-#if defined(_MSC_VER) && defined(AS_WINDOWS_THREADS) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-	// On Windows Store we must use MSVC specific thread variables for thread
-	// local storage, as the TLS API isn't available. On desktop we can't use
-	// this as it may cause problems if the library is used in a dll.
-	// ref: http://msdn.microsoft.com/en-us/library/2s9wt68x.aspx
-	// ref: http://msdn.microsoft.com/en-us/library/9w1sdazb.aspx
-	__declspec(thread) static asCThreadLocalData *tld;
-#else
-	asDWORD tlsKey;
-#endif
-	DECLARECRITICALSECTION(criticalSection)
-#else
-	asCThreadLocalData *tld;
-#endif
 };
 
 //======================================================================
@@ -93,9 +77,11 @@ class asIScriptContext;
 class asCThreadLocalData
 {
 public:
-	asCArray<asIScriptContext *> activeContexts;
+	class asCContext* activeContext = nullptr;
+	class asCContext* primaryContext = nullptr;
 	asCString string;
-	asIScriptFunction* activeFunction;
+	asIScriptFunction* activeFunction = nullptr;
+	struct FScriptExecution* activeExecution = nullptr;
 
 protected:
 	friend class asCThreadManager;

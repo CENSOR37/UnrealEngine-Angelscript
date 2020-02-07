@@ -11,6 +11,10 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
+
 /**
  * Binds default methods that all AActors have
  */
@@ -144,6 +148,118 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		Actor->RerunConstructionScripts();
 #endif
 	});
+
+	AActor_.Method("void GetComponentsByClass(?& OutComponents)",
+	[](AActor* Actor, TArray<UActorComponent*>& OutComponents, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		auto* SubTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (SubTypeInfo == nullptr
+			|| (SubTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (SubTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		UClass* SubClass = (UClass*)SubTypeInfo->plainUserData;
+		if (!SubClass->IsChildOf<UActorComponent>())
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		if (Actor == nullptr)
+		{
+			FAngelscriptManager::Throw("Actor was null.");
+			return;
+		}
+
+		for (UActorComponent* Comp : Actor->GetComponents())
+		{
+			if (Comp == nullptr)
+				continue;
+			if (Comp->IsA(SubClass))
+				OutComponents.Add(Comp);
+		}
+	});
+
+	AActor_.Method("void GetComponentsByClass(UClass ComponentClass, ?& OutComponents)",
+	[](AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		auto* SubTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (SubTypeInfo == nullptr
+			|| (SubTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (SubTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		UClass* SubClass = (UClass*)SubTypeInfo->plainUserData;
+		if (!SubClass->IsChildOf<UActorComponent>())
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		if (Actor == nullptr)
+		{
+			FAngelscriptManager::Throw("Actor was null.");
+			return;
+		}
+
+		if (ComponentClass == nullptr)
+		{
+			FAngelscriptManager::Throw("Component class was null.");
+			return;
+		}
+
+		if (!ComponentClass->IsChildOf(SubClass))
+		{
+			FAngelscriptManager::Throw("Class specified to GetAllActorsOfClass is not a child of array element class.");
+			return;
+		}
+
+		for (UActorComponent* Comp : Actor->GetComponents())
+		{
+			if (Comp == nullptr)
+				continue;
+			if (Comp->IsA(ComponentClass))
+				OutComponents.Add(Comp);
+		}
+	});
 });
 
 FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
@@ -164,7 +280,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 			FAngelscriptBinds::FNamespace ns(ClassName);
 
 			// AActor::GetAll(TArray<AActor>& )
-			{
+			/*{
 				FString FuncDecl = FString::Printf(TEXT("void GetAll(TArray<%s>& OutActors)"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](TArray<AActor*>& OutActors)
@@ -172,7 +288,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
 					UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
 				}, Class);
-			}
+			}*/
 
 			// AActor::Spawn(const FVector& Location, const FRotator& Rotation, FName Name)
 			{
@@ -216,6 +332,95 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 			}
 		}
 	}
+
+	FAngelscriptBinds::BindGlobalFunction("void GetAllActorsOfClass(?& OutActors)",
+	[](TArray<AActor*>& OutActors, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		auto* ActorTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (ActorTypeInfo == nullptr
+			|| (ActorTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (ActorTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		UClass* ActorClass = (UClass*)ActorTypeInfo->plainUserData;
+		if (!ActorClass->IsChildOf<AActor>())
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
+	});
+
+	FAngelscriptBinds::BindGlobalFunction("void GetAllActorsOfClass(UClass Class, ?& OutActors)",
+	[](UClass* ActorClass, TArray<AActor*>& OutActors, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		auto* ActorTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (ActorTypeInfo == nullptr
+			|| (ActorTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (ActorTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		UClass* ArraySubClass = (UClass*)ActorTypeInfo->plainUserData;
+		if (!ArraySubClass->IsChildOf<AActor>())
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		if (ActorClass == nullptr)
+		{
+			FAngelscriptManager::Throw("Actor class was null.");
+			return;
+		}
+
+		if (!ActorClass->IsChildOf(ArraySubClass))
+		{
+			FAngelscriptManager::Throw("Class specified to GetAllActorsOfClass is not a child of array element class.");
+			return;
+		}
+
+		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
+	});
+
 
 	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllByClass(UClass Class, ?& OutActors)",
 	[](UClass* ActorClass, TArray<AActor*>& OutActors, int TypeId)

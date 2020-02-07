@@ -552,6 +552,7 @@ extern "C"
 	// Context
 	AS_API asIScriptContext *asGetActiveContext();
 	AS_API asIScriptFunction *asGetActiveFunction();
+	AS_API asIScriptContext *asGetUsableContext();
 
 	// Thread support
 	AS_API int               asPrepareMultithread(asIThreadManager *externalMgr = 0);
@@ -954,7 +955,6 @@ public:
 	virtual bool               IsVarInScope(asUINT varIndex, asUINT stackLevel = 0) = 0;
 	virtual int                GetThisTypeId(asUINT stackLevel = 0) = 0;
 	virtual void              *GetThisPointer(asUINT stackLevel = 0) = 0;
-	virtual asIScriptFunction *GetSystemFunction() = 0;
 
 	// User data
 	virtual void *SetUserData(void *data, asPWORD type = 0) = 0;
@@ -1147,6 +1147,7 @@ public:
 	virtual const char      *GetConfigGroup() const = 0;
 	virtual asDWORD          GetAccessMask() const = 0;
 	virtual void            *GetAuxiliary() const = 0;
+	virtual bool IsNoOp() const = 0;
 
 	// Function signature
 	virtual asITypeInfo     *GetObjectType() const = 0;
@@ -1396,9 +1397,12 @@ struct asSVMRegisters
 	asITypeInfo      *objectType;         // type of object held in object register
 	bool              doProcessSuspend;   // whether or not the JIT should break out when it encounters a suspend instruction
 	asIScriptContext *ctx;                // the active context
+	class asCThreadLocalData* tld;
 };
 
-typedef bool (*asJITFunction)(asSVMRegisters *registers);
+typedef bool (*asJITFunction)(struct FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue);
+typedef void (*asJITFunction_ParmsEntry)(struct FScriptExecution& Execution, void* Object, void* Parms);
+typedef void (*asJITFunction_Raw)();
 
 class asIJITCompiler
 {
@@ -1649,11 +1653,12 @@ enum asEBCType
 	asBCTYPE_rW_QW_ARG    = 17,
 	asBCTYPE_W_DW_ARG     = 18,
 	asBCTYPE_rW_W_DW_ARG  = 19,
-	asBCTYPE_rW_DW_DW_ARG = 20
+	asBCTYPE_rW_DW_DW_ARG = 20,
+	asBCTYPE_W_rW_ARG     = 21,
 };
 
 // Instruction type sizes
-const int asBCTypeSize[21] =
+const int asBCTypeSize[22] =
 {
 	0, // asBCTYPE_INFO
 	1, // asBCTYPE_NO_ARG
@@ -1675,7 +1680,8 @@ const int asBCTypeSize[21] =
 	3, // asBCTYPE_rW_QW_ARG
 	2, // asBCTYPE_W_DW_ARG
 	3, // asBCTYPE_rW_W_DW_ARG
-	3  // asBCTYPE_rW_DW_DW_ARG
+	3, // asBCTYPE_rW_DW_DW_ARG
+	2  // asBCTYPE_W_rW_ARG
 };
 
 // Instruction info
@@ -1778,11 +1784,11 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(FREE,		wW_PTR_ARG,		0),
 	asBCINFO(LOADOBJ,	rW_ARG,			0),
 	asBCINFO(STOREOBJ,	wW_ARG,			0),
-	asBCINFO(GETOBJ,	W_ARG,			0),
+	asBCINFO(GETOBJ,	W_rW_ARG,		0),
 	asBCINFO(REFCPY,	PTR_ARG,		-AS_PTR_SIZE),
 	asBCINFO(CHKREF,	NO_ARG,			0),
-	asBCINFO(GETOBJREF,	W_ARG,			0),
-	asBCINFO(GETREF,	W_ARG,			0),
+	asBCINFO(GETOBJREF,	W_rW_ARG,		0),
+	asBCINFO(GETREF,	W_rW_ARG,		0),
 	asBCINFO(PshNull,	NO_ARG,			AS_PTR_SIZE),
 	asBCINFO(ClrVPtr,	wW_ARG,			0),
 	asBCINFO(OBJTYPE,	PTR_ARG,		AS_PTR_SIZE),

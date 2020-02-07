@@ -53,6 +53,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	static TSharedPtr<FAngelscriptType>& GetScriptMulticastDelegate();
 	static void SetScriptMulticastDelegate(TSharedPtr<FAngelscriptType> Type);
 
+	static class asITypeInfo* ArrayTemplateTypeInfo;
+
+	static TSharedPtr<FAngelscriptType>& ScriptFloatType();
+	static TSharedPtr<FAngelscriptType>& ScriptBoolType();
+
 	static const TArray<TSharedRef<FAngelscriptType>>& GetTypes();
 
 	// Register a new type to be usable by the system
@@ -137,6 +142,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 
 	// Whether this property represents a trivial UObject pointer.
 	virtual bool IsObjectPointer() const { return false; }
+
+	// Wether this property represents a fully primitive value
+	virtual bool IsPrimitive() const { return false; }
 
 	// Whether we can copy values of this type from the engine level
 	virtual bool CanCopy(const FAngelscriptTypeUsage& Usage) const { return false; }
@@ -299,6 +307,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 		ScriptClass = nullptr;
 	}
 
+	FAngelscriptTypeUsage(TSharedPtr<FAngelscriptType> InType)
+		: Type(InType)
+	{
+	}
+
 	static FAngelscriptTypeUsage DefaultUsage;
 
 	bool IsValid() const
@@ -337,6 +350,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Match a type usage to an angelscript TypeId
 	static FAngelscriptTypeUsage FromTypeId(int32 TypeId);
+
+	// Match a type usage to an angelscript DataType
+	static FAngelscriptTypeUsage FromDataType(const class asCDataType& DataType);
 
 	// Get the actual string we should pass to angelscript for this type
 	FString GetAngelscriptDeclaration() const;
@@ -448,7 +464,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	FORCEINLINE int32 GetValueAlignment() const { return Type->GetValueAlignment(*this); }
 
 	// Whether this property represents a trivial UObject pointer.
-	FORCEINLINE bool IsObjectPointer() const { return Type->IsObjectPointer(); }
+	FORCEINLINE bool IsObjectPointer() const { return Type.IsValid() && Type->IsObjectPointer(); }
+
+	// Wether this property represents a fully primitive value
+	FORCEINLINE bool IsPrimitive() const { return Type.IsValid() && Type->IsPrimitive(); }
 
 	// Create debug values for this property
 	FORCEINLINE FASDebugValue* CreateDebugValue(FDebugValuePrototype& Values, int32 Offset) const { if (Type.IsValid()) return Type->CreateDebugValue(*this, Values, Offset); else return nullptr; }

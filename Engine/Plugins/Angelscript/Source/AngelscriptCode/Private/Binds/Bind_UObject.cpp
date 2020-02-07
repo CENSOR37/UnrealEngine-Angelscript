@@ -399,7 +399,10 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 					{
 						if (auto* ActorBPClass = Cast<UBlueprintGeneratedClass>(Actor->GetClass()))
 						{
-							bWouldAssetBeLoaded = true;
+							if (ActorBPClass->GetDefaultSubobjectByName(Component->GetFName()) != nullptr)
+							{
+								bWouldAssetBeLoaded = true;
+							}
 						}
 					}
 				}

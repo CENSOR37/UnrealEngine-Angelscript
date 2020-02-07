@@ -287,6 +287,18 @@ struct InScriptFunction
 	}
 };
 
+
+inline std::size_t GetTemplateInstanceBucket(asCObjectType* templateType, const asCArray<asCDataType>& subTypes)
+{
+	std::size_t Bucket = (std::size_t)templateType;
+	for (asUINT n = 0; n < subTypes.GetLength(); n++)
+	{
+		Bucket ^= (std::size_t)subTypes[n].GetTokenType();
+		Bucket ^= (std::size_t)subTypes[n].GetTypeInfo();
+	}
+	return Bucket;
+}
+
 // interface
 int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 {
@@ -623,7 +635,6 @@ asCScriptEngine::asCScriptEngine()
 
 
 	typeIdSeqNbr      = 0;
-	currentGroup      = &defaultGroup;
 	defaultAccessMask = 0xFFFFFFFF; // All bits set so that built-in functions/types will be available to all modules
 
 	msgCallback = 0;
@@ -749,21 +760,6 @@ asCScriptEngine::~asCScriptEngine()
 		WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_ENGINE_REF_COUNT_ERROR_DURING_SHUTDOWN);
 
 	mapTypeIdToTypeInfo.EraseAll();
-
-	// First remove what is not used, so that other groups can be deleted safely
-	defaultGroup.RemoveConfiguration(this, true);
-	while( configGroups.GetLength() )
-	{
-		// Delete config groups in the right order
-		asCConfigGroup *grp = configGroups.PopLast();
-		if( grp )
-		{
-			grp->RemoveConfiguration(this);
-			asDELETE(grp,asCConfigGroup);
-		}
-	}
-	// Remove what is remaining
-	defaultGroup.RemoveConfiguration(this);
 
 	// Any remaining objects in templateInstanceTypes is from generated template instances
 	for( asUINT n = 0; n < templateInstanceTypes.GetLength(); n++ )
@@ -1369,7 +1365,7 @@ int asCScriptEngine::GetMethodIdByDecl(const asCObjectType *ot, const char *decl
 	int id = -1;
 
 	bool multiple = false;
-	ot->methodTable.FindAll(func.name.AddressOf(), [&](asCScriptFunction* otherFunc)
+	ot->FindMethod(func.name.AddressOf(), [&](asCScriptFunction* otherFunc)
 	{
 		if( func.IsSignatureExceptNameEqual(otherFunc) )
 		{
@@ -1448,10 +1444,6 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	if( dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_TEMPLATE) && generatedTemplateTypes.Exists(CastToObjectType(dt.GetTypeInfo())) )
 		return ConfigError(asINVALID_TYPE, "RegisterObjectProperty", obj, declaration);
 
-	// Verify that the correct config group is used
-	if( currentGroup->FindType(dt.GetTypeInfo()->name.AddressOf()) == 0 )
-		return ConfigError(asWRONG_CONFIG_GROUP, "RegisterObjectProperty", obj, declaration);
-
 	asCDataType type;
 	asCString name;
 
@@ -1480,7 +1472,6 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	prop->isProtected         = false;
 	prop->compositeOffset     = compositeOffset;
 	prop->isCompositeIndirect = isCompositeIndirect;
-	prop->accessMask          = defaultAccessMask;
 
 	auto* objectType = CastToObjectType(dt.GetTypeInfo());
 	objectType->properties.PushLast(prop);
@@ -1490,13 +1481,7 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	if( type.GetTypeInfo() )
 	{
 		type.GetTypeInfo()->AddRefInternal();
-
-		// Add template instances to the config group
-		if( (type.GetTypeInfo()->flags & asOBJ_TEMPLATE) && currentGroup->FindType(type.GetTypeInfo()->GetName()) == nullptr)
-			currentGroup->AddType(type.GetTypeInfo());
 	}
-
-	currentGroup->AddReferencesForType(this, type.GetTypeInfo());
 
 	return asSUCCESS;
 }
@@ -1559,18 +1544,12 @@ int asCScriptEngine::RegisterInterface(const char *name)
 	allRegisteredTypesByName.Add(st);
 	registeredObjTypes.PushLast(st);
 
-	currentGroup->AddType(st);
-
 	return GetTypeIdByDecl(name);
 }
 
 // interface
 int asCScriptEngine::RegisterInterfaceMethod(const char *intf, const char *declaration)
 {
-	// Verify that the correct config group is set.
-	if( currentGroup->FindType(intf) == 0 )
-		return ConfigError(asWRONG_CONFIG_GROUP, "RegisterInterfaceMethod", intf, declaration);
-
 	asCDataType dt;
 	asCBuilder bld(this, 0);
 	int r = bld.ParseDataType(intf, &dt, defaultNamespace);
@@ -1602,6 +1581,7 @@ int asCScriptEngine::RegisterInterfaceMethod(const char *intf, const char *decla
 	}
 
 	func->id = GetNextScriptFunctionId();
+	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
 
 	// The index into the interface's vftable chunk should be
@@ -1612,8 +1592,6 @@ int asCScriptEngine::RegisterInterfaceMethod(const char *intf, const char *decla
 	func->objectType->methods.PushLast(func->id);
 
 	func->ComputeSignatureId();
-
-	currentGroup->AddReferencesForFunc(this, func);
 
 	// Return function id as success
 	return func->id;
@@ -1748,12 +1726,10 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 		type->alignment  = (flags & asOBJ_APP_ALIGN16) ? 16 : 4;
 #endif
 		type->flags      = flags;
-		type->accessMask = defaultAccessMask;
 
 		// Store it in the object types
 		allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
 		allRegisteredTypesByName.Add(type);
-		currentGroup->AddType(type);
 		registeredObjTypes.PushLast(type);
 		registeredTemplateTypes.PushLast(type);
 
@@ -1836,13 +1812,10 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 			type->alignment  = (flags & asOBJ_APP_ALIGN16) ? 16 : 4;
 #endif
 			type->flags      = flags;
-			type->accessMask = defaultAccessMask;
 
 			allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
 			allRegisteredTypesByName.Add(type);
 			registeredObjTypes.PushLast(type);
-
-			currentGroup->AddType(type);
 		}
 		else
 		{
@@ -1897,11 +1870,8 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 			type->alignment  = (flags & asOBJ_APP_ALIGN16) ? 16 : 4;
 #endif
 			type->flags      = flags;
-			type->accessMask = defaultAccessMask;
 
 			templateInstanceTypes.PushLast(type);
-
-			currentGroup->AddType(type);
 
 			// Remove the template instance type, which will no longer be used.
 			// It is possible that multiple template instances are generated if
@@ -2005,7 +1975,9 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 			listPattern->Destroy(this);
 		return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 	}
-	func.name.Format("$beh%d", behaviour);
+	asCString name;
+	name.Format("$beh%d", behaviour);
+	func.name = name;
 
 	if( behaviour != asBEHAVE_FACTORY && behaviour != asBEHAVE_LIST_FACTORY )
 	{
@@ -2048,22 +2020,12 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 				return ConfigError(asILLEGAL_BEHAVIOUR_FOR_TYPE, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 			}
 
-			// The templates take a hidden parameter with the object type
-			if( (objectType->flags & asOBJ_TEMPLATE) &&
-				(func.parameterTypes.GetLength() == 0 ||
-				 !func.parameterTypes[0].IsReference()) )
-			{
-				WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_FIRST_PARAM_MUST_BE_REF_FOR_TEMPLATE_FACTORY);
-				return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
-			}
-
 			// TODO: Verify that the same constructor hasn't been registered already
 
 			// Store all constructors in a list
 			func.id = AddBehaviourFunction(func, internal);
 			beh->constructors.PushLast(func.id);
-			if( func.parameterTypes.GetLength() == 0 ||
-				(func.parameterTypes.GetLength() == 1 && (objectType->flags & asOBJ_TEMPLATE)) )
+			if( func.parameterTypes.GetLength() == 0)
 			{
 				beh->construct = func.id;
 			}
@@ -2176,42 +2138,15 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 			return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 		}
 
-		// The templates take a hidden parameter with the object type
-		if( (objectType->flags & asOBJ_TEMPLATE) &&
-			(func.parameterTypes.GetLength() == 0 ||
-			 !func.parameterTypes[0].IsReference()) )
-		{
-			if( listPattern )
-				listPattern->Destroy(this);
-
-			WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_FIRST_PARAM_MUST_BE_REF_FOR_TEMPLATE_FACTORY);
-			return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
-		}
-
 		if( behaviour == asBEHAVE_LIST_FACTORY )
 		{
-			// Make sure the factory takes a reference as its last parameter
-			if( objectType->flags & asOBJ_TEMPLATE )
+			if( func.parameterTypes.GetLength() != 1 || !func.parameterTypes[0].IsReference() )
 			{
-				if( func.parameterTypes.GetLength() != 2 || !func.parameterTypes[1].IsReference() )
-				{
-					if( listPattern )
-						listPattern->Destroy(this);
+				if( listPattern )
+					listPattern->Destroy(this);
 
-					WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_TEMPLATE_LIST_FACTORY_EXPECTS_2_REF_PARAMS);
-					return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
-				}
-			}
-			else
-			{
-				if( func.parameterTypes.GetLength() != 1 || !func.parameterTypes[0].IsReference() )
-				{
-					if( listPattern )
-						listPattern->Destroy(this);
-
-					WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_LIST_FACTORY_EXPECTS_1_REF_PARAM);
-					return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
-				}
+				WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_LIST_FACTORY_EXPECTS_1_REF_PARAM);
+				return ConfigError(asINVALID_DECLARATION, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 			}
 		}
 
@@ -2233,13 +2168,11 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 		if( behaviour != asBEHAVE_LIST_FACTORY )
 			beh->factories.PushLast(func.id);
 
-		if( (func.parameterTypes.GetLength() == 0) ||
-			(func.parameterTypes.GetLength() == 1 && (objectType->flags & asOBJ_TEMPLATE)) )
+		if( (func.parameterTypes.GetLength() == 0))
 		{
 			beh->factory = func.id;
 		}
-		else if( (func.parameterTypes.GetLength() == 1) ||
-				 (func.parameterTypes.GetLength() == 2 && (objectType->flags & asOBJ_TEMPLATE)) )
+		else if( (func.parameterTypes.GetLength() == 1))
 		{
 			if( behaviour == asBEHAVE_LIST_FACTORY )
 			{
@@ -2510,7 +2443,6 @@ int asCScriptEngine::AddBehaviourFunction(asCScriptFunction &func, asSSystemFunc
 		f->objectType->AddRefInternal();
 	f->id             = id;
 	f->SetReadOnly(func.IsReadOnly());
-	f->accessMask     = defaultAccessMask;
 	f->parameterTypes = func.parameterTypes;
 	f->parameterNames = func.parameterNames;
 	f->inOutFlags     = func.inOutFlags;
@@ -2520,10 +2452,8 @@ int asCScriptEngine::AddBehaviourFunction(asCScriptFunction &func, asSSystemFunc
 		else
 			f->defaultArgs.PushLast(0);
 
+	f->CalculateParameterOffsets();
 	AddScriptFunction(f);
-
-	// If parameter type from other groups are used, add references
-	currentGroup->AddReferencesForFunc(this, f);
 
 	return id;
 }
@@ -2552,16 +2482,12 @@ int asCScriptEngine::RegisterGlobalProperty(const char *declaration, void *point
 	prop->name        = name;
 	prop->nameSpace   = defaultNamespace;
 	prop->type        = type;
-	prop->accessMask  = defaultAccessMask;
 
 	prop->SetRegisteredAddress(pointer);
 	varAddressMap.Insert(prop->GetAddressOfValue(), prop);
 
 	registeredGlobalProps.Put(prop);
 	prop->AddRef();
-	currentGroup->globalProps.PushLast(prop);
-
-	currentGroup->AddReferencesForType(this, type.GetTypeInfo());
 
 	return asSUCCESS;
 }
@@ -2627,7 +2553,6 @@ int asCScriptEngine::GetGlobalPropertyByIndex(asUINT index, const char **name, c
 	if( typeId )     *typeId     = GetTypeIdFromDataType(prop->type);
 	if( isConst )    *isConst    = prop->type.IsReadOnly();
 	if( pointer )    *pointer    = prop->GetRegisteredAddress();
-	if( accessMask ) *accessMask = prop->accessMask;
 
 	if( configGroup )
 	{
@@ -2798,7 +2723,7 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	{
 		// opConv and opCast are special methods that the compiler differentiates between by the return type
 		int error = 0;
-		objectType->methodTable.FindAll(func->name.AddressOf(), [&](asCScriptFunction* f)
+		objectType->FindMethod(func->name.AddressOf(), [&](asCScriptFunction* f)
 		{
 			if( f->IsSignatureExceptNameEqual(func) )
 			{
@@ -2813,7 +2738,7 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	else
 	{
 		int error = 0;
-		objectType->methodTable.FindAll(func->name.AddressOf(), [&](asCScriptFunction* f)
+		objectType->FindMethod(func->name.AddressOf(), [&](asCScriptFunction* f)
 		{
 			if( f->IsSignatureExceptNameAndReturnTypeEqual(func) )
 			{
@@ -2829,11 +2754,8 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	func->id = GetNextScriptFunctionId();
 	func->objectType->methods.PushLast(func->id);
 	func->objectType->methodTable.Add(func);
-	func->accessMask = defaultAccessMask;
+	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
-
-	// If parameter type from other groups are used, add references
-	currentGroup->AddReferencesForFunc(this, func);
 
 	// Check if the method restricts that use of the template to value types or reference types
 	if( func->objectType->flags & asOBJ_TEMPLATE )
@@ -2878,7 +2800,6 @@ asCScriptFunction* asCScriptEngine::RegisterSystemFunctionBind(const sSystemFunc
 	func->name = bind.name;
 	func->returnType = bind.returnType;
 	func->traits = bind.traits;
-	func->accessMask = defaultAccessMask;
 
 	func->parameterTypes.SetLength(bind.parameterCount);
 	func->parameterNames.SetLength(bind.parameterCount);
@@ -2900,6 +2821,7 @@ asCScriptFunction* asCScriptEngine::RegisterSystemFunctionBind(const sSystemFunc
 
 	// Add to correct global maps
 	func->id = GetNextScriptFunctionId();
+	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
 
 	if (bind.objectType == nullptr)
@@ -2910,7 +2832,6 @@ asCScriptFunction* asCScriptEngine::RegisterSystemFunctionBind(const sSystemFunc
 		else
 			func->nameSpace = bind.nameSpace;
 
-		currentGroup->scriptFunctions.PushLast(func);
 		registeredGlobalFuncs.Put(func);
 	}
 	else
@@ -2992,14 +2913,10 @@ int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFu
 	}
 
 	func->id = GetNextScriptFunctionId();
+	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
 
-	currentGroup->scriptFunctions.PushLast(func);
-	func->accessMask = defaultAccessMask;
 	registeredGlobalFuncs.Put(func);
-
-	// If parameter type from other groups are used, add references
-	currentGroup->AddReferencesForFunc(this, func);
 
 	// Return the function id as success
 	return func->id;
@@ -3345,16 +3262,12 @@ void asCScriptEngine::RemoveTemplateInstanceType(asCObjectType *t)
 	if( t->externalRefCount.get() )
 		return;
 
-	// Only remove the template instance type if no config group is using it
-	if( defaultGroup.generatedTemplateInstances.Exists(t) )
-		return;
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-		if( configGroups[n]->generatedTemplateInstances.Exists(t) )
-			return;
+	std::size_t Bucket = GetTemplateInstanceBucket(t->templateBaseType, t->templateSubTypes);
 
 	t->DestroyInternal();
 	templateInstanceTypes.RemoveValue(t);
 	generatedTemplateTypes.RemoveValue(t);
+	templateInstanceBuckets.RemoveFromBucket(Bucket, t);
 	t->ReleaseInternal();
 }
 
@@ -3363,10 +3276,12 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 {
 	asUINT n;
 
+	std::size_t Bucket = GetTemplateInstanceBucket(templateType, subTypes);
+
 	// Is there any template instance type or template specialization already with this subtype?
-	for( n = 0; n < templateInstanceTypes.GetLength(); n++ )
+	asCObjectType* existingInstance = nullptr;
+	templateInstanceBuckets.IterateBucket(Bucket, [&](asCObjectType* type) -> bool
 	{
-		asCObjectType *type = templateInstanceTypes[n];
 		if( type &&
 			type->templateBaseType == templateType &&
 			type->templateSubTypes == subTypes )
@@ -3389,9 +3304,15 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 				}
 			}
 
-			return templateInstanceTypes[n];
+			existingInstance = type;
+			return true;
 		}
-	}
+
+		return false;
+	});
+
+	if (existingInstance != nullptr)
+		return existingInstance;
 
 	// No previous template instance exists
 
@@ -3486,20 +3407,15 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	for( n = 0; n < ot->methods.GetLength(); n++ )
 		scriptFunctions[ot->methods[n]]->AddRefInternal();
 
-	if( templateType->flags & asOBJ_REF )
-	{
-		// Store the real factory in the constructor. This is used by the CreateScriptObject function.
-		// Otherwise it wouldn't be necessary to store the real factory ids.
-		ot->beh.construct = templateType->beh.factory;
-		ot->beh.constructors = templateType->beh.factories;
-	}
-	else
-	{
-		ot->beh.construct = templateType->beh.construct;
-		ot->beh.constructors = templateType->beh.constructors;
-	}
+	ot->beh.construct = templateType->beh.construct;
+	ot->beh.constructors = templateType->beh.constructors;
 	for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
 		scriptFunctions[ot->beh.constructors[n]]->AddRefInternal();
+
+	ot->beh.factory = templateType->beh.factory;
+	ot->beh.factories = templateType->beh.factories;
+	for( n = 0; n < ot->beh.factories.GetLength(); n++ )
+		scriptFunctions[ot->beh.factories[n]]->AddRefInternal();
 
 
 	// Before proceeding with the generation of the template functions for the template instance it is necessary
@@ -3507,6 +3423,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	// a infinite recursive loop as the template instance type is requested again during the generation of the
 	// template functions.
 	templateInstanceTypes.PushLast(ot);
+	templateInstanceBuckets.AddToBucket(Bucket, ot);
 
 	// Store the template instance types that have been created automatically by the engine from a template type
 	// The object types in templateInstanceTypes that are not also in generatedTemplateTypes are registered template specializations
@@ -3522,81 +3439,16 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 		ot->childFuncDefs.PushLast(funcdef);
 	}
 
-	// As the new template type is instantiated the engine should
-	// generate new functions to substitute the ones with the template subtype.
-	for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
+	if (templateType->beh.listFactory != 0)
 	{
-		int funcId = ot->beh.constructors[n];
+		int funcId = templateType->beh.listFactory;
 		asCScriptFunction *func = scriptFunctions[funcId];
 
 		if( GenerateNewTemplateFunction(templateType, ot, func, &func) )
 		{
 			// Release the old function, the new one already has its ref count set to 1
-			scriptFunctions[funcId]->ReleaseInternal();
-			ot->beh.constructors[n] = func->id;
-
-			if( ot->beh.construct == funcId )
-				ot->beh.construct = func->id;
-			if( ot->beh.copyconstruct == funcId )
-				ot->beh.copyconstruct = func->id;
+			ot->beh.listFactory = func->id;
 		}
-	}
-
-	ot->beh.factory = 0;
-
-	if( templateType->flags & asOBJ_REF )
-	{
-		// Generate factory stubs for each of the factories
-		for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
-		{
-			asCScriptFunction *func = GenerateTemplateFactoryStub(templateType, ot, ot->beh.constructors[n]);
-
-			ot->beh.factories.PushLast(func->id);
-
-			// Set the default factory as well
-			if( ot->beh.constructors[n] == ot->beh.construct )
-				ot->beh.factory = func->id;
-		}
-
-		for (n = 0; n < ot->beh.factories.GetLength(); n++)
-		{
-			asCScriptFunction* Func = scriptFunctions[ot->beh.factories[n]];
-			Func->JITCompile();
-		}
-	}
-	else
-	{
-		// Generate factory stubs for each of the constructors
-		for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
-		{
-			asCScriptFunction *func = GenerateTemplateFactoryStub(templateType, ot, ot->beh.constructors[n]);
-
-			if( ot->beh.constructors[n] == ot->beh.construct )
-				ot->beh.construct = func->id;
-
-			// Release previous constructor
-			scriptFunctions[ot->beh.constructors[n]]->ReleaseInternal();
-
-			ot->beh.templateRealConstructors.PushLast(ot->beh.constructors[n]);
-			ot->beh.constructors[n] = func->id;
-		}
-
-		for (n = 0; n < ot->beh.constructors.GetLength(); n++)
-		{
-			asCScriptFunction* Func = scriptFunctions[ot->beh.constructors[n]];
-			Func->JITCompile();
-		}
-	}
-
-	// Generate stub for the list factory as well
-	if( templateType->beh.listFactory )
-	{
-		asCScriptFunction *func = GenerateTemplateFactoryStub(templateType, ot, templateType->beh.listFactory);
-
-		// Rename the function to easily identify it in LoadByteCode
-		func->name = "$list";
-
-		ot->beh.listFactory = func->id;
 	}
 
 	ot->beh.addref = templateType->beh.addref;
@@ -3653,6 +3505,42 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 		else
 		{
 			ot->methodTable.Add(func);
+		}
+	}
+
+	for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
+	{
+		int funcId = ot->beh.constructors[n];
+		asCScriptFunction *func = scriptFunctions[funcId];
+
+		if( GenerateNewTemplateFunction(templateType, ot, func, &func) )
+		{
+			// Release the old function, the new one already has its ref count set to 1
+			scriptFunctions[funcId]->ReleaseInternal();
+			ot->beh.constructors[n] = func->id;
+
+			if (ot->beh.construct == funcId)
+				ot->beh.construct = func->id;
+			if (ot->beh.copyconstruct == funcId)
+				ot->beh.copyconstruct = func->id;
+		}
+	}
+
+	for( n = 0; n < ot->beh.factories.GetLength(); n++ )
+	{
+		int funcId = ot->beh.factories[n];
+		asCScriptFunction *func = scriptFunctions[funcId];
+
+		if( GenerateNewTemplateFunction(templateType, ot, func, &func) )
+		{
+			// Release the old function, the new one already has its ref count set to 1
+			scriptFunctions[funcId]->ReleaseInternal();
+			ot->beh.factories[n] = func->id;
+
+			if (ot->beh.factory == funcId)
+				ot->beh.factory = func->id;
+			if (ot->beh.copyfactory == funcId)
+				ot->beh.copyfactory = func->id;
 		}
 	}
 
@@ -3876,8 +3764,10 @@ asCScriptFunction *asCScriptEngine::GenerateTemplateFactoryStub(asCObjectType *t
 
 	if( ep.includeJitInstructions )
 		bcLength += asBCTypeSize[asBCInfo[asBC_JitEntry].type];
-	if( templateType->flags & asOBJ_VALUE )
+	if (templateType->flags & asOBJ_VALUE)
+	{
 		bcLength += asBCTypeSize[asBCInfo[asBC_SwapPtr].type];
+	}
 
 	func->scriptData->byteCode.SetLength(bcLength);
 	asDWORD *bc = func->scriptData->byteCode.AddressOf();
@@ -3902,6 +3792,8 @@ asCScriptFunction *asCScriptEngine::GenerateTemplateFactoryStub(asCObjectType *t
 	*(asPWORD*)(bc+1) = (asPWORD)factory;
 	bc += asBCTypeSize[asBCInfo[asBC_CALLSYS].type];
 	*(asBYTE*)bc = asBC_RET;
+
+	func->CalculateParameterOffsets();
 	*(((asWORD*)bc)+1) = (asWORD)func->GetSpaceNeededForArguments() + (func->objectType ? AS_PTR_SIZE : 0);
 
 	func->AddReferences();
@@ -4017,6 +3909,7 @@ bool asCScriptEngine::GenerateNewTemplateFunction(asCObjectType *templateType, a
 	func2->objectType = ot;
 	func2->objectType->AddRefInternal();
 	func2->sysFuncIntf = asNEW(asSSystemFunctionInterface)(*func->sysFuncIntf);
+	func2->CalculateParameterOffsets();
 
 	// Adjust the clean up instructions
 	if( func2->sysFuncIntf->callConv == ICC_GENERIC_FUNC ||
@@ -4067,6 +3960,7 @@ asCFuncdefType *asCScriptEngine::GenerateNewTemplateFuncdef(asCObjectType *templ
 	asASSERT(func->funcdef->sysFuncIntf == 0);
 
 	func2->id = GetNextScriptFunctionId();
+	func2->CalculateParameterOffsets();
 	AddScriptFunction(func2);
 
 	asCFuncdefType *fdt2 = asNEW(asCFuncdefType)(this, func2);
@@ -5078,25 +4972,6 @@ void *asCScriptEngine::CreateScriptObject(const asITypeInfo *type)
 		// Call the script class' default factory with a context
 		ptr = ScriptObjectFactory(objType, this);
 	}
-	else if( (objType->flags & asOBJ_TEMPLATE) && (objType->flags & asOBJ_REF) )
-	{
-		// The registered factory that takes the object type is moved
-		// to the construct behaviour when the type is instantiated
-#ifdef AS_NO_EXCEPTIONS
-		ptr = CallGlobalFunctionRetPtr(objType->beh.construct, objType);
-#else
-		try
-		{
-			ptr = CallGlobalFunctionRetPtr(objType->beh.construct, objType);
-		}
-		catch (...)
-		{
-			asCContext *ctx = reinterpret_cast<asCContext*>(asGetActiveContext());
-			if (ctx)
-				ctx->HandleAppException();
-		}
-#endif
-	}
 	else if( objType->flags & asOBJ_REF )
 	{
 		// Call the default factory directly
@@ -5131,32 +5006,24 @@ void *asCScriptEngine::CreateScriptObject(const asITypeInfo *type)
 		int funcIndex = objType->beh.construct;
 		if (funcIndex)
 		{
-			if (objType->flags & asOBJ_TEMPLATE)
-			{
-				// Templates of value types create script functions as the constructors
-				CallScriptObjectMethod(ptr, funcIndex);
-			}
-			else
-			{
 #ifdef AS_NO_EXCEPTIONS
-				CallObjectMethod(ptr, funcIndex);
+			CallObjectMethod(ptr, funcIndex);
 #else
-				try
-				{
-					CallObjectMethod(ptr, funcIndex);
-				}
-				catch (...)
-				{
-					asCContext *ctx = reinterpret_cast<asCContext*>(asGetActiveContext());
-					if (ctx)
-						ctx->HandleAppException();
-
-					// Free the memory
-					CallFree(ptr);
-					ptr = 0;
-				}
-#endif
+			try
+			{
+				CallObjectMethod(ptr, funcIndex);
 			}
+			catch (...)
+			{
+				asCContext *ctx = reinterpret_cast<asCContext*>(asGetActiveContext());
+				if (ctx)
+					ctx->HandleAppException();
+
+				// Free the memory
+				CallFree(ptr);
+				ptr = 0;
+			}
+#endif
 		}
 	}
 
@@ -5434,139 +5301,39 @@ void asCScriptEngine::ReleaseScriptObject(void *obj, const asITypeInfo *type)
 // interface
 int asCScriptEngine::BeginConfigGroup(const char *groupName)
 {
-	// Make sure the group name doesn't already exist
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		if( configGroups[n]->groupName == groupName )
-			return asNAME_TAKEN;
-	}
-
-	if( currentGroup != &defaultGroup )
-		return asNOT_SUPPORTED;
-
-	asCConfigGroup *group = asNEW(asCConfigGroup)();
-	if( group == 0 )
-		return asOUT_OF_MEMORY;
-
-	group->groupName = groupName;
-
-	configGroups.PushLast(group);
-	currentGroup = group;
-
 	return 0;
 }
 
 // interface
 int asCScriptEngine::EndConfigGroup()
 {
-	// Raise error if trying to end the default config
-	if( currentGroup == &defaultGroup )
-		return asERROR;
-
-	currentGroup = &defaultGroup;
-
 	return 0;
 }
 
 // interface
 int asCScriptEngine::RemoveConfigGroup(const char *groupName)
 {
-	// It is not allowed to remove a group that is still in use.
-
-	// It would be possible to change the code in such a way that
-	// the group could be removed even though it was still in use,
-	// but that would cause severe negative impact on runtime
-	// performance, since the VM would then have to be able handle
-	// situations where the types, functions, and global variables
-	// can be removed at any time.
-
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		if( configGroups[n]->groupName == groupName )
-		{
-			asCConfigGroup *group = configGroups[n];
-
-			// Remove any unused generated template instances
-			// before verifying if the config group is still in use.
-			// RemoveTemplateInstanceType() checks if the instance is in use
-			for( asUINT g = generatedTemplateTypes.GetLength(); g-- > 0; )
-				RemoveTemplateInstanceType(generatedTemplateTypes[g]);
-
-			// Make sure the group isn't referenced by anyone
-			if( group->refCount > 0 )
-				return asCONFIG_GROUP_IS_IN_USE;
-
-			// Verify if any objects registered in this group is still alive
-			if( group->HasLiveObjects() )
-				return asCONFIG_GROUP_IS_IN_USE;
-
-			// Remove the group from the list
-			if( n == configGroups.GetLength() - 1 )
-				configGroups.PopLast();
-			else
-				configGroups[n] = configGroups.PopLast();
-
-			// Remove the configurations registered with this group
-			group->RemoveConfiguration(this);
-
-			asDELETE(group,asCConfigGroup);
-		}
-	}
-
 	return 0;
 }
 
 asCConfigGroup *asCScriptEngine::FindConfigGroupForFunction(int funcId) const
 {
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		// Check global functions
-		asUINT m;
-		for( m = 0; m < configGroups[n]->scriptFunctions.GetLength(); m++ )
-		{
-			if( configGroups[n]->scriptFunctions[m]->id == funcId )
-				return configGroups[n];
-		}
-	}
-
 	return 0;
 }
 
 
 asCConfigGroup *asCScriptEngine::FindConfigGroupForGlobalVar(int gvarId) const
 {
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		for( asUINT m = 0; m < configGroups[n]->globalProps.GetLength(); m++ )
-		{
-			if( int(configGroups[n]->globalProps[m]->id) == gvarId )
-				return configGroups[n];
-		}
-	}
-
 	return 0;
 }
 
 asCConfigGroup *asCScriptEngine::FindConfigGroupForTypeInfo(const asCTypeInfo *objType) const
 {
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		if (configGroups[n]->FindType(objType->GetName()) == objType)
-			return configGroups[n];
-	}
-
 	return 0;
 }
 
 asCConfigGroup *asCScriptEngine::FindConfigGroupForFuncDef(const asCFuncdefType *funcDef) const
 {
-	for( asUINT n = 0; n < configGroups.GetLength(); n++ )
-	{
-		asCFuncdefType *f = const_cast<asCFuncdefType*>(funcDef);
-		if (configGroups[n]->FindType(f->GetName()) == f)
-			return configGroups[n];
-	}
-
 	return 0;
 }
 
@@ -5702,6 +5469,7 @@ int asCScriptEngine::RegisterFuncdef(const char *decl)
 	}
 
 	func->id = GetNextScriptFunctionId();
+	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
 
 	asCFuncdefType *fdt = asNEW(asCFuncdefType)(this, func);
@@ -5710,7 +5478,6 @@ int asCScriptEngine::RegisterFuncdef(const char *decl)
 	allRegisteredTypes.Insert(asSNameSpaceNamePair(fdt->nameSpace, fdt->name), fdt); // constructor already set the ref count to 1
 	allRegisteredTypesByName.Add(fdt);
 
-	currentGroup->AddType(fdt);
 	if (parentClass)
 	{
 		parentClass->childFuncDefs.PushLast(fdt);
@@ -5724,9 +5491,6 @@ int asCScriptEngine::RegisterFuncdef(const char *decl)
 				return r;
 		}
 	}
-
-	// If parameter type from other groups are used, add references
-	currentGroup->AddReferencesForFunc(this, func);
 
 	// Return the type id as success
 	return GetTypeIdFromDataType(asCDataType::CreateType(fdt, false));
@@ -5777,6 +5541,9 @@ asCFuncdefType *asCScriptEngine::FindMatchingFuncdef(asCScriptFunction *func, as
 
 		fd->returnType = func->returnType;
 		fd->parameterTypes = func->parameterTypes;
+		fd->parameterOffsets = func->parameterOffsets;
+		fd->spaceNeededForArguments = func->spaceNeededForArguments;
+		fd->totalSpaceBeforeFunction = func->totalSpaceBeforeFunction;
 		fd->inOutFlags = func->inOutFlags;
 
 		funcDef = asNEW(asCFuncdefType)(this, fd);
@@ -5890,8 +5657,6 @@ int asCScriptEngine::RegisterTypedef(const char *type, const char *decl)
 	allRegisteredTypesByName.Add(td);
 	registeredTypeDefs.PushLast(td);
 
-	currentGroup->AddType(td);
-
 	return GetTypeIdByDecl(type);
 }
 
@@ -5921,9 +5686,11 @@ int asCScriptEngine::RegisterEnum(const char *name)
 	if( GetRegisteredType(name, defaultNamespace) )
 		return asALREADY_REGISTERED;
 
-	// Use builder to parse the datatype
-	asCDataType dt;
 	asCBuilder bld(this, 0);
+	int r = 0;
+
+	// Use builder to parse the datatype
+	/*asCDataType dt;
 	bool oldMsgCallback = msgCallback; msgCallback = false;
 	int r = bld.ParseDataType(name, &dt, defaultNamespace);
 	msgCallback = oldMsgCallback;
@@ -5933,7 +5700,7 @@ int asCScriptEngine::RegisterEnum(const char *name)
 		// it is declared in a parent namespace which shouldn't be treated as an error
 		if( dt.GetTypeInfo() && dt.GetTypeInfo()->nameSpace == defaultNamespace )
 			return ConfigError(asERROR, "RegisterEnum", name, 0);
-	}
+	}*/
 
 	// Make sure the name is not a reserved keyword
 	size_t tokenLen;
@@ -5961,18 +5728,12 @@ int asCScriptEngine::RegisterEnum(const char *name)
 	allRegisteredTypesByName.Add(st);
 	registeredEnums.PushLast(st);
 
-	currentGroup->AddType(st);
-
 	return GetTypeIdByDecl(name);
 }
 
 // interface
 int asCScriptEngine::RegisterEnumValue(const char *typeName, const char *valueName, int value)
 {
-	// Verify that the correct config group is used
-	if( currentGroup->FindType(typeName) == 0 )
-		return ConfigError(asWRONG_CONFIG_GROUP, "RegisterEnumValue", typeName, valueName);
-
 	asCDataType dt;
 	int r;
 	asCBuilder bld(this, 0);

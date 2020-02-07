@@ -106,6 +106,8 @@ public:
 	bool IsInterface()            const;
 	bool IsFuncdef()              const;
 
+	bool IsReferenceType() const;
+
 	bool IsObjectConst()    const;
 
 	bool IsEqualExceptRef(const asCDataType &)             const;

@@ -27,7 +27,9 @@ struct FAngelscriptBytecode
 	virtual bool Implement(FStaticJITContext& Context) const { return false; }
 
 	virtual void WriteDebugComment(FStaticJITContext& Context) const {}
+
 	virtual int32 GetUsageFlags(FStaticJITContext& Context) const { return GetUsageFlags(); };
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const { return 0; };
 
 protected:
 	virtual int32 GetUsageFlags() const { return 0; };

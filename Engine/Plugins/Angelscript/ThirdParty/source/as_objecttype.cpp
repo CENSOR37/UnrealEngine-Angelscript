@@ -145,8 +145,9 @@ void asCObjectType::DestroyInternal()
 void asCObjectType::CopySystemType(asITypeInfo* SystemType)
 {
 	asCObjectType* Other = (asCObjectType*)SystemType;
+	shadowType = Other;
 
-	for (int i = 0, Count = Other->properties.GetLength(); i < Count; ++i)
+	/*for (int i = 0, Count = Other->properties.GetLength(); i < Count; ++i)
 	{
 		auto* Prop = Other->properties[i];
 		properties.PushLast(Prop);
@@ -159,7 +160,7 @@ void asCObjectType::CopySystemType(asITypeInfo* SystemType)
 		methods.PushLast(Func->id);
 		methodTable.Add(Func);
 		Func->AddRefInternal();
-	}
+	}*/
 }
 
 asCObjectType::~asCObjectType()
@@ -192,6 +193,23 @@ bool asCObjectType::DerivesFrom(const asITypeInfo *objType) const
 			return true;
 
 		base = base->derivedFrom;
+	}
+
+	return false;
+}
+
+bool asCObjectType::IsShadowing(const asITypeInfo *objType) const
+{
+	if( this == objType )
+		return false;
+
+	asCObjectType *base = (asCObjectType*)shadowType;
+	while( base )
+	{
+		if( base == objType )
+			return true;
+
+		base = (asCObjectType*)base->shadowType;
 	}
 
 	return false;
@@ -294,12 +312,17 @@ asIScriptFunction *asCObjectType::GetMethodByIndex(asUINT index, bool getVirtual
 asIScriptFunction *asCObjectType::GetMethodByName(const char *in_name, bool in_getVirtual) const
 {
 	int id = -1;
-	methodTable.FindAll(in_name, [&](asCScriptFunction* func)
+	FindMethodUntil(in_name, [&](asCScriptFunction* func)
 	{
 		if (id == -1)
+		{
 			id = func->id;
+			return true;
+		}
 		else
-			return;
+		{
+			return false;
+		}
 	});
 
 	if( id == -1 ) return 0;
@@ -597,31 +620,6 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	localProperties.PushLast(prop);
 	propertyTable.Add(prop);
 
-	if (prop->byteOffset >= basePropertyOffset)
-	{
-		if( prop->type.IsObject() )
-		{
-			// Destroy the object
-			asCObjectType *propType = CastToObjectType(prop->type.GetTypeInfo());
-			if( prop->type.IsReference() || propType->flags & asOBJ_REF )
-			{
-			}
-			else if (propType->flags & asOBJ_SCRIPT_OBJECT)
-			{
-				destructProperties.PushLast(prop);
-			}
-			else
-			{
-				if( propType->beh.destruct )
-					destructProperties.PushLast(prop);
-			}
-		}
-		else if( prop->type.IsFuncdef() )
-		{
-			destructProperties.PushLast(prop);
-		}
-	}
-
 	// Make sure the struct holds a reference to the config group where the object is registered
 	asCConfigGroup *group = engine->FindConfigGroupForTypeInfo(prop->type.GetTypeInfo());
 	if( group != 0 ) group->AddRef();
@@ -753,6 +751,39 @@ void asCObjectType::ReleaseAllFunctions()
 	if ( beh.getWeakRefFlag )
 		engine->scriptFunctions[beh.getWeakRefFlag]->ReleaseInternal();
 	beh.getWeakRefFlag = 0;
+}
+
+asCObjectProperty* asCObjectType::GetPropertyByOffset(int ByteOffset, asCObjectType** OutObjectType)
+{
+	auto* checkType = this;
+	while (checkType != nullptr)
+	{
+		int BaseOffset = 0;
+		if (checkType->derivedFrom != nullptr)
+			BaseOffset = checkType->derivedFrom->size;
+		else if (checkType->shadowType != nullptr)
+			BaseOffset = ((asCObjectType*)checkType->shadowType)->size;
+
+		for (int i = 0, Count = checkType->properties.GetLength(); i < Count; ++i)
+		{
+			if (checkType->properties[i]->byteOffset < BaseOffset)
+				continue;
+
+			if (checkType->properties[i]->byteOffset == ByteOffset)
+			{
+				if (OutObjectType != nullptr)
+					*OutObjectType = checkType;
+				return checkType->properties[i];
+			}
+		}
+
+		if (checkType->derivedFrom != nullptr)
+			checkType = (asCObjectType*)checkType->derivedFrom;
+		else
+			checkType = (asCObjectType*)checkType->shadowType;
+	}
+
+	return nullptr;
 }
 
 END_AS_NAMESPACE

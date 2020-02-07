@@ -198,6 +198,20 @@ FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscriptBinds::EOrder::La
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator_, "FRotator");
 });
 
+FRotator FixupRotation(FRotator Original)
+{
+	if (FMath::Abs(Original.Pitch - SMALL_NUMBER) < KINDA_SMALL_NUMBER)
+		Original.Pitch = 0.f;
+
+	if (FMath::Abs(Original.Yaw - SMALL_NUMBER) < KINDA_SMALL_NUMBER)
+		Original.Yaw = 0.f;
+
+	if (FMath::Abs(Original.Roll - SMALL_NUMBER) < KINDA_SMALL_NUMBER)
+		Original.Roll = 0.f;
+
+	return Original;
+}
+
 FAngelscriptBinds::FBind Bind_FRotator_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FRotator_ = FAngelscriptBinds::ExistingClass("FRotator");
@@ -205,9 +219,10 @@ FAngelscriptBinds::FBind Bind_FRotator_Conversion(FAngelscriptBinds::EOrder::Lat
 	FRotator_.Method("FString ToColorString() const",
 	[](const FRotator& Rotator)
 	{
-		FString PitchString = FString::Printf(TEXT("<Green>P=%3.3f </>"), Rotator.Pitch);
-		FString YawString = FString::Printf(TEXT("<Blue>Y=%3.3f </>"), Rotator.Yaw);
-		FString RollString = FString::Printf(TEXT("<Red>R=%3.3f </>"), Rotator.Roll);
+		const FRotator FixedRotation = FixupRotation(Rotator);
+		FString PitchString = FString::Printf(TEXT("<Green>P=%3.3f </>"), FixedRotation.Pitch);
+		FString YawString = FString::Printf(TEXT("<Blue>Y=%3.3f </>"), FixedRotation.Yaw);
+		FString RollString = FString::Printf(TEXT("<Red>R=%3.3f </>"), FixedRotation.Roll);
 		return YawString + PitchString + RollString;
 	});
 });

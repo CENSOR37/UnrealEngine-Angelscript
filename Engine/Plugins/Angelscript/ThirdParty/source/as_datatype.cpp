@@ -701,5 +701,12 @@ bool asCDataType::IsEnumType() const
 	return false;
 }
 
+bool asCDataType::IsReferenceType() const
+{
+	if (typeInfo == 0)
+		return false;
+	return (typeInfo->GetFlags() & asOBJ_REF) != 0;
+}
+
 END_AS_NAMESPACE
 

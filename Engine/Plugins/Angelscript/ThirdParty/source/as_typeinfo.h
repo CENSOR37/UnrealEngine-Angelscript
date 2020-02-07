@@ -80,6 +80,7 @@ public:
 	const char      *GetNamespace() const;
 	asITypeInfo     *GetBaseType() const { return 0; }
 	bool             DerivesFrom(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
+	bool             IsShadowing(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
 	asDWORD          GetFlags() const;
 	asUINT           GetSize() const;
 	int              GetTypeId() const;
@@ -157,7 +158,7 @@ public:
 	friend asCFuncdefType *CastToFuncdefType(asCTypeInfo *);
 
 
-	asCString                    name;
+	asCString                      name;
 	asSNameSpace                *nameSpace;
 	int                          size;
 	int                          basePropertyOffset = 0;

@@ -9,6 +9,11 @@
 template<typename NativeType, typename PropertyType>
 struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 {
+	bool IsPrimitive() const override
+	{
+		return true;
+	}
+
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return true; }
 
 	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
@@ -41,12 +46,15 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 
 	bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override
 	{
-		return !Usage.bIsReference;
+		return true;
 	}
 
 	void GetReturnValue(const FAngelscriptTypeUsage& Usage, class asIScriptContext* Context, void* Destination) const override
 	{
-		*(NativeType*)Destination = TGetAngelscriptReturnValue<NativeType>(Context);
+		if (Usage.bIsReference)
+			*(NativeType**)Destination = (NativeType*)Context->GetReturnAddress();
+		else
+			*(NativeType*)Destination = TGetAngelscriptReturnValue<NativeType>(Context);
 	}
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& UnrealValue, FString& OutAngelscriptValue) const override
@@ -369,8 +377,6 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 {
 	FAngelscriptType::Register(MakeShared<FIntType>());
 	FAngelscriptType::Register(MakeShared<FUIntType>());
-	FAngelscriptType::Register(MakeShared<FBoolType>());
-	FAngelscriptType::Register(MakeShared<FFloatType>());
 	FAngelscriptType::Register(MakeShared<FDoubleType>());
 	FAngelscriptType::Register(MakeShared<FInt64Type>());
 	FAngelscriptType::Register(MakeShared<FUInt64Type>());
@@ -378,6 +384,14 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptType::Register(MakeShared<FUInt16Type>());
 	FAngelscriptType::Register(MakeShared<FInt8Type>());
 	FAngelscriptType::Register(MakeShared<FUInt8Type>());
+
+	auto BoolType = MakeShared<FBoolType>();
+	FAngelscriptType::ScriptBoolType() = BoolType;
+	FAngelscriptType::Register(BoolType);
+
+	auto FloatType = MakeShared<FFloatType>();
+	FAngelscriptType::ScriptFloatType() = FloatType;
+	FAngelscriptType::Register(FloatType);
 
 	FAngelscriptBinds::BindGlobalVariable("const uint8 MIN_uint8", &AS_MIN_uint8);
 	FAngelscriptBinds::BindGlobalVariable("const uint16 MIN_uint16", &AS_MIN_uint16);

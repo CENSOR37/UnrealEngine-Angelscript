@@ -135,9 +135,6 @@ private:
 		// Delegate declarations
 		TArray<FDelegateDesc> Delegates;
 
-		// Statically generated names
-		TMap<FString, FString> StaticNames;
-
 		// Whether imports have been resolved for this module
 		bool bImportsResolved = false;
 

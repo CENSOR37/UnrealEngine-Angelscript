@@ -29,6 +29,7 @@
 */
 
 #include "as_config.h"
+#include "as_map.h"
 
 #include <stdarg.h>		// va_list, va_start(), etc
 #include <stdlib.h>		// strtod(), strtol()

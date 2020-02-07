@@ -639,13 +639,13 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 		bool bHasStatics = false;
 		if (ClassDesc->CodeSuperClass->IsChildOf(AActor::StaticClass()))
 		{
-			GeneratedStatics += FString::Printf(
+			/*GeneratedStatics += FString::Printf(
 				TEXT("\n void GetAll(TArray<%s>& OutActors) {")
 				TEXT("__Actor_GetAllByClass(%s, OutActors);")
 				TEXT("}"),
 				*ClassDesc->ClassName,
 				*ClassDesc->StaticClassGlobalVariableName
-			);
+			);*/
 
 			GeneratedStatics += FString::Printf(
 				TEXT("\n %s Spawn(const FVector& Location = FVector::ZeroVector,")
@@ -689,13 +689,13 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				*ClassDesc->StaticClassGlobalVariableName
 			);
 
-			GeneratedStatics += FString::Printf(
+			/*GeneratedStatics += FString::Printf(
 				TEXT("\n void GetAll(AActor Actor, TArray<%s>& OutComponents) {")
 				TEXT("__Actor_GetAllComponentsByClass(Actor, %s, OutComponents);")
 				TEXT("}"),
 				*ClassDesc->ClassName,
 				*ClassDesc->StaticClassGlobalVariableName
-			);
+			);*/
 
 			bHasStatics = true;
 		}
@@ -714,22 +714,6 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				*ClassDesc->ClassName,
 				*ClassDesc->ClassName,
 				*ClassDesc->StaticClassGlobalVariableName
-			);
-
-			GeneratedStatics += FString::Printf(
-				TEXT("\n bool GetAsTotem(AHazePlayerCharacter Player, %s& BodyAsset, %s& HeadAsset) {")
-				TEXT("UHazeLocomotionFeatureBase Body; UHazeLocomotionFeatureBase Head; bool bIsValid = false;")
-				TEXT("if(Player != nullptr){")
-				TEXT("bIsValid = Player.GetTotemBodyPartFeaturesByClass(%s, Head, Body);")
-				TEXT("BodyAsset = Cast<%s>(Body);")
-				TEXT("HeadAsset = Cast<%s>(Head);}")
-				TEXT("return bIsValid;")
-				TEXT("}"),
-				*ClassDesc->ClassName,
-				*ClassDesc->ClassName,
-				*ClassDesc->StaticClassGlobalVariableName,
-				*ClassDesc->ClassName,
-				*ClassDesc->ClassName
 			);
 
 			bHasStatics = true;
@@ -1359,7 +1343,7 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 		// Generate the FAngelscriptFunctionDesc for the function we're about to override
 		auto FuncDesc = MakeShared<FAngelscriptFunctionDesc>();
 		FuncDesc->FunctionName = TEXT("_Internal_ComposeOnto");
-		FuncDesc->ScriptFunctionName = TEXT("_Internal_ComposeOnto");
+		FuncDesc->ScriptFunctionName = TEXT("_Internal_ComposeOnto_Implementation");
 		FuncDesc->bBlueprintCallable = false;
 		FuncDesc->bBlueprintOverride = true;
 
@@ -1370,7 +1354,7 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 			ComposeCode += TEXT(" Super::_Internal_ComposeOnto(GenericBase);");
 
 		FString Code = FString::Printf(
-			TEXT("%s; void _Internal_ComposeOnto(UHazeComposableSettings GenericBase) const")
+			TEXT("%s; void _Internal_ComposeOnto_Implementation(UHazeComposableSettings GenericBase) const")
 			TEXT("{ auto Base = Cast<%s>(GenericBase); %s }"),
 			*PropertyCode,
 			*ComposeOntoClass,
@@ -1621,22 +1605,16 @@ FString FAngelscriptPreprocessor::MakeIdentifier(const FString& Str)
 	return Result;
 }
 
-FString FAngelscriptPreprocessor::GenerateStaticName(FFile& File, const FString& Name)
+FString FAngelscriptPreprocessor::GenerateStaticName(FFile& File, const FString& InName)
 {
-	FString* Existing = File.StaticNames.Find(Name);
-	if (Existing != nullptr)
-		return *Existing;
+	FName Name = FName(*InName);
+	int32* FoundIndex = FAngelscriptManager::StaticNamesByIndex.Find(Name);
+	if (FoundIndex != nullptr)
+		return FString::Printf(TEXT("__STATIC_NAME(%d)"), *FoundIndex);
 
-	FString VarName = FString::Printf(TEXT("__NAME_%s_%s"),
-		*MakeIdentifier(File.Module->ModuleName),
-		*MakeIdentifier(Name));
-
-	File.StaticNames.Add(Name, VarName);
-	File.GeneratedCode.Add(FString::Printf(
-		TEXT("const FName %s(\"%s\");"),
-		*VarName, *Name));
-
-	return VarName;
+	int32 Index = FAngelscriptManager::StaticNames.Emplace(Name);
+	FAngelscriptManager::StaticNamesByIndex.Add(Name, Index);
+	return FString::Printf(TEXT("__STATIC_NAME(%d)"), Index);
 }
 
 static FName PP_NAME_HideCategories("HideCategories");

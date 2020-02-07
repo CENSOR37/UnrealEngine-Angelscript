@@ -22,8 +22,7 @@ FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
-	//Flags.ExtraFlags = asOBJ_APP_CLASS_ALLFLOATS;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_PASSMEM;
+	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLFLOATS;
 
 	auto FQuat_ = FAngelscriptBinds::ValueClass<FQuat>("FQuat", Flags);
 	FAngelscriptType::Register(MakeShared<FQuatType>());

@@ -17,6 +17,10 @@
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
+#ifdef _MSC_VER
+#pragma warning(disable : 4191)
+#endif
+
 int32 AngelScriptOptimizeEditorCDOConstruction = 1;
 static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
 
@@ -27,31 +31,336 @@ UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL)
+FORCEINLINE static asCScriptFunction* ResolveScriptVirtual(UASFunction* Function, UObject* Object)
 {
-	auto* ASFunction = CastChecked<UASFunction>(Function);
+	asCScriptFunction* VirtualScriptFunction = (asCScriptFunction*)Function->ScriptFunction;
+	if (VirtualScriptFunction->funcType != asFUNC_VIRTUAL)
+		return VirtualScriptFunction;
 
-	uint8* ArgStack = (uint8*)FMemory_Alloca(ASFunction->ArgStackSize + 16);
-	ArgStack = Align(ArgStack, 16);
+	asCObjectType* ObjectType = (asCObjectType*)Object->GetClass()->ScriptTypePtr;
+	check(ObjectType != nullptr);
+	check(VirtualScriptFunction->vfTableIdx >= 0);
+	check(VirtualScriptFunction->vfTableIdx < (int)ObjectType->virtualFunctionTable.GetLength());
 
-	FAngelscriptContext Context(nullptr);
-	Context->Prepare(ASFunction->ScriptFunction);
+	return ObjectType->virtualFunctionTable[VirtualScriptFunction->vfTableIdx];
+}
 
-	const bool bInGameThread = IsInGameThread();
+template<bool TThreadSafe>
+static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+	AS_LLM_SCOPE
+
+#if AS_CAN_HOTRELOAD
+	if (ASFunction->ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(ASFunction, Object);
+	auto* JitFunction = RealFunction->jitFunction;
+	if (JitFunction != nullptr && !TThreadSafe)
+	{
+		UObject* NewWorldContext = nullptr;
+		FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, RealFunction);
+
+		uint8* ArgStack = (uint8*)FMemory_Alloca(ASFunction->ArgStackSize);
+
+		int32 ArgumentCount = ASFunction->Arguments.Num();
+		asDWORD* VMArgs = (asDWORD*)FMemory_Alloca(8 * ArgumentCount + 16);
+		asDWORD* VMArgStart = VMArgs;
+
+		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
+		{
+			NewWorldContext = Object;
+			*(void**)VMArgs = Object;
+			VMArgs += 2;
+		}
+
+		if (ASFunction->ReturnArgument.SizeOfVMValue == -2)
+		{
+			check(RealFunction->DoesReturnOnStack());
+			*(void**)VMArgs = RESULT_PARAM;
+			VMArgs += 2;
+		}
+		else if (ASFunction->ReturnArgument.SizeOfVMValue == 0)
+		{
+			check(RealFunction->DoesReturnOnStack());
+
+			// The BP VM already initialized the return value, so we need to destruct it,
+			// because it will be re-initialized by the AS VM
+			ASFunction->ReturnArgument.Type.DestructValue(RESULT_PARAM);
+
+			*(void**)VMArgs = RESULT_PARAM;
+			VMArgs += 2;
+		}
+
+		for (int32 i = 0; i < ArgumentCount; ++i)
+		{
+			auto& Arg = ASFunction->Arguments[i];
+			switch (Arg.SizeOfVMValue)
+			{
+				case -3:
+				{
+					void* Ptr = nullptr;
+					Stack.StepCompiledIn<UProperty>(&Ptr);
+
+					NewWorldContext = (UObject*)Ptr;
+					*(void**)VMArgs = Ptr;
+					VMArgs += 2;
+				}
+				break;
+				case -1:
+				{
+					void* Ptr = nullptr;
+					Stack.StepCompiledIn<UProperty>(&Ptr);
+
+					*(void**)VMArgs = Ptr;
+					VMArgs += 2;
+				}
+				break;
+				case -2:
+				{
+					void* StackPtr = ArgStack + Arg.StackOffset;
+
+					uint8& RefValue = Stack.StepCompiledInRef<UProperty, uint8>(StackPtr);
+
+					*(void**)VMArgs = &RefValue;
+					VMArgs += 2;
+				}
+				break;
+				case 0:
+				{
+					void* StackPtr = ArgStack + Arg.StackOffset;
+					Arg.Type.ConstructValue(StackPtr);
+
+					uint8& RefValue = Stack.StepCompiledInRef<UProperty, uint8>(StackPtr);
+					*(void**)VMArgs = &RefValue;
+					VMArgs += 2;
+				}
+				break;
+				case 1:
+				{
+					asDWORD Value = 0;
+					Stack.StepCompiledIn<UProperty>(&Value);
+
+					*(asDWORD*)VMArgs = Value;
+					VMArgs += 1;
+				}
+				break;
+				case 2:
+				{
+					asQWORD Value = 0;
+					Stack.StepCompiledIn<UProperty>(&Value);
+
+					*(asQWORD*)VMArgs = Value;
+					VMArgs += 2;
+				}
+				break;
+				default:
+					ASSUME(false);
+				break;
+			}
+
+		}
+
+		if (ASFunction->bIsWorldContextGenerated)
+		{
+			P_GET_OBJECT(UObject, ArgWorldContext);
+			NewWorldContext = ArgWorldContext;
+		}
+
+		P_FINISH;
+
+		asQWORD OutValue = 0;
+		FAngelscriptGameThreadScopeWorldContext WorldContext(NewWorldContext);
+		(JitFunction)(Execution, VMArgStart, &OutValue);
+
+		switch (ASFunction->ReturnArgument.SizeOfVMValue)
+		{
+		case -3:
+		break;
+		case -2:
+		break;
+		case 0:
+		break;
+		case 1:
+			*(asBYTE*)RESULT_PARAM = (asBYTE)(asDWORD&)OutValue;
+		break;
+		case 2:
+			*(asWORD*)RESULT_PARAM = (asWORD)(asDWORD&)OutValue;
+		break;
+		case 4:
+			*(asDWORD*)RESULT_PARAM = (asDWORD&)OutValue;
+		break;
+		case 8:
+			*(asQWORD*)RESULT_PARAM = OutValue;
+		break;
+		default:
+			ASSUME(false);
+		break;
+		}
+
+		for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
+		{
+			auto& Arg = ASFunction->DestroyArguments[i];
+			Arg.Type.DestructValue(ArgStack + Arg.StackOffset);
+		}
+	}
+	else
+	{
+		uint8* ArgStack = (uint8*)FMemory_Alloca(ASFunction->ArgStackSize);
+
+		FAngelscriptPooledContextBase Context;
+		Context->Prepare(RealFunction);
+
+		const bool bInGameThread = !TThreadSafe || IsInGameThread();
+		bool bChangedWorldContext = false;
+		UObject* PrevWorldContext = nullptr;
+
+		for (int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
+		{
+			auto& Arg = ASFunction->Arguments[i];
+
+			FAngelscriptType::FArgData Data;
+			Data.StackPtr = ArgStack + Arg.StackOffset;
+
+			Arg.Type.SetArgument(i, Context, Stack, Data);
+		}
+
+		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
+		{
+			if (bInGameThread)
+			{
+				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+				FAngelscriptManager::CurrentWorldContext = Object;
+				bChangedWorldContext = true;
+				check(IsInGameThread());
+			}
+			Context->SetObject(Object);
+		}
+		else if (ASFunction->bIsWorldContextGenerated)
+		{
+			check(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
+
+			P_GET_OBJECT(UObject, WorldContext);
+
+			if (bInGameThread)
+			{
+				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+				FAngelscriptManager::CurrentWorldContext = WorldContext;
+				bChangedWorldContext = true;
+				check(IsInGameThread());
+			}
+		}
+		else if (ASFunction->WorldContextIndex >= 0)
+		{
+			UObject* WorldContext = *(UObject**)Context->GetAddressOfArg(ASFunction->WorldContextIndex);
+
+			if (bInGameThread)
+			{
+				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+				FAngelscriptManager::CurrentWorldContext = WorldContext;
+				bChangedWorldContext = true;
+				check(IsInGameThread());
+			}
+		}
+		else
+		{
+			// All static functions need a world context pin right now
+			check(false);
+		}
+
+		P_FINISH;
+
+		Context->Execute();
+
+		if (ASFunction->ReturnArgument.Property != nullptr)
+		{
+			ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+		}
+
+		for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
+		{
+			auto& Arg = ASFunction->DestroyArguments[i];
+			Arg.Type.DestructValue(ArgStack + Arg.StackOffset);
+		}
+
+		if (!TThreadSafe || bChangedWorldContext)
+		{
+			*(volatile UObject**)&FAngelscriptManager::CurrentWorldContext = PrevWorldContext;
+			check(IsInGameThread());
+		}
+	}
+}
+
+template<bool TThreadSafe>
+static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction, UObject* Object, void* Parms)
+{
+	AS_LLM_SCOPE
+
+#if AS_CAN_HOTRELOAD
+	if (ASFunction->ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(ASFunction, Object);
+	auto* JitFunction = RealFunction->jitFunction_ParmsEntry;
+	if (JitFunction != nullptr && !TThreadSafe)
+	{
+		UObject* NewWorldContext = nullptr;
+		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
+		{
+			NewWorldContext = Object;
+		}
+		else
+		{
+			check(ASFunction->WorldContextIndex >= 0);
+			NewWorldContext = *(UObject**)((SIZE_T)Parms + ASFunction->WorldContextOffsetInParms);
+		}
+
+		FAngelscriptGameThreadScopeWorldContext WorldContext(NewWorldContext);
+		FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, RealFunction);
+
+		(JitFunction)(Execution, Object, Parms);
+		return;
+	}
+
+	FAngelscriptPooledContextBase Context;
+	Context->Prepare(RealFunction);
+
+	const bool bInGameThread = !TThreadSafe || IsInGameThread();
 	bool bChangedWorldContext = false;
 	UObject* PrevWorldContext = nullptr;
 
 	for(int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
 	{
 		auto& Arg = ASFunction->Arguments[i];
+		void* ValuePtr = (void*)((SIZE_T)Parms + Arg.PosInParmStruct);
 
-		FAngelscriptType::FArgData Data;
-		Data.StackPtr = ArgStack + Arg.StackOffset;
-
-		Arg.Type.SetArgument(i, Context, Stack, Data);
+		switch (Arg.SizeOfParmValue)
+		{
+		case 0:
+			// Special case for references to values in the parameter struct
+			Context->SetArgAddress(i, ValuePtr);
+		break;
+		case 1:
+			Context->SetArgByte(i, *(asBYTE*)ValuePtr);
+		break;
+		case 2:
+			Context->SetArgWord(i, *(asWORD*)ValuePtr);
+		break;
+		case 4:
+			Context->SetArgDWord(i, *(asDWORD*)ValuePtr);
+		break;
+		case 8:
+			Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
+		break;
+		default:
+			ASSUME(false);
+		break;
+		}
 	}
 
-	if (!Function->HasAnyFunctionFlags(FUNC_Static))
+	if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
 	{
 		if (bInGameThread)
 		{
@@ -64,9 +373,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UFunction* Function, UObject*
 	}
 	else if(ASFunction->bIsWorldContextGenerated)
 	{
+		UObject* WorldContext = *(UObject**)((SIZE_T)Parms + ASFunction->WorldContextOffsetInParms);
 		check(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
-
-		P_GET_OBJECT(UObject, WorldContext);
 
 		if (bInGameThread)
 		{
@@ -94,36 +402,109 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UFunction* Function, UObject*
 		check(false);
 	}
 
-	P_FINISH;
-
 	Context->Execute();
 
 	if (ASFunction->ReturnArgument.Property != nullptr)
 	{
-		ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+		void* RetPtr = (void*)((SIZE_T)Parms + ASFunction->ReturnArgument.PosInParmStruct);
+		switch (ASFunction->ReturnArgument.SizeOfParmValue)
+		{
+		case -1:
+			// Special case for object pointers, these are returned in a different register
+			*(void**)RetPtr = Context->GetReturnObject();
+		break;
+		case 0:
+		{
+			// Special case for value types, we need to actually copy these back into the parm struct
+			void* RetValue = Context->GetReturnAddress();
+			if (ASFunction->ReturnArgument.Type.NeedCopy())
+				ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
+			else
+				FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.Type.GetValueSize());
+		}
+		break;
+		case 1:
+			*(uint8*)RetPtr = Context->GetReturnByte();
+		break;
+		case 2:
+			*(uint16*)RetPtr = Context->GetReturnWord();
+		break;
+		case 4:
+			*(uint32*)RetPtr = Context->GetReturnDWord();
+		break;
+		case 8:
+			*(uint64*)RetPtr = Context->GetReturnQWord();
+		break;
+		default:
+			ASSUME(false);
+		break;
+		}
 	}
 
-	for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
-	{
-		auto& Arg = ASFunction->Arguments[i];
-		Arg.Type.DestructValue(ArgStack + Arg.StackOffset);
-	}
-
-	if (bChangedWorldContext)
+	if (!TThreadSafe || bChangedWorldContext)
 	{
 		*(volatile UObject**)&FAngelscriptManager::CurrentWorldContext = PrevWorldContext;
 		check(IsInGameThread());
 	}
 }
 
-void UASClass::RuntimeCallFunction(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL)
+FORCEINLINE void MakeRawJITCall_NoParam(UObject* Object, asIScriptFunction* InFunction)
 {
-	AngelscriptCall(Function, Object, Stack, RESULT_PARAM);
+	AS_LLM_SCOPE
+
+	auto* ScriptFunction = (asCScriptFunction*)(InFunction);
+	auto* JitFunction = ScriptFunction->jitFunction_Raw;
+
+	check(FAngelscriptManager::GameThreadTLD == asCThreadManager::GetLocalData());
+
+	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
+	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, ScriptFunction);
+
+	using TFuncPtr = bool(*)(FScriptExecution&, void*);
+	((TFuncPtr)(JitFunction))(
+		Execution, Object
+	);
 }
 
-void UASClass::RuntimeCallEvent(UFunction* Function, UObject* Object, FFrame& Stack, RESULT_DECL)
+template<typename TArgument>
+FORCEINLINE void MakeRawJITCall_Arg(UObject* Object, asIScriptFunction* InFunction, TArgument ArgValue)
 {
-	AngelscriptCall(Function, Object, Stack, RESULT_PARAM);
+	AS_LLM_SCOPE
+
+	auto* ScriptFunction = (asCScriptFunction*)(InFunction);
+	auto* JitFunction = ScriptFunction->jitFunction_Raw;
+
+	check(FAngelscriptManager::GameThreadTLD == asCThreadManager::GetLocalData());
+
+	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
+	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, ScriptFunction);
+
+	using TFuncPtr = bool(*)(FScriptExecution&, void*, TArgument Arg);
+	((TFuncPtr)(JitFunction))(
+		Execution, Object, ArgValue
+	);
+}
+
+template<typename TReturnValue>
+FORCEINLINE TReturnValue MakeRawJITCall_ReturnValue(UObject* Object, asIScriptFunction* InFunction)
+{
+	AS_LLM_SCOPE
+
+	auto* ScriptFunction = (asCScriptFunction*)(InFunction);
+	auto* JitFunction = ScriptFunction->jitFunction_Raw;
+
+	check(FAngelscriptManager::GameThreadTLD == asCThreadManager::GetLocalData());
+
+	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
+	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, ScriptFunction);
+
+	TReturnValue ReturnValue;
+	using TFuncPtr = bool(*)(FScriptExecution&, void*, void*);
+	((TFuncPtr)(JitFunction))(
+		Execution, &ReturnValue, Object
+	);
+
+	return ReturnValue;
 }
 
 void UASFunction::FinalizeArguments()
@@ -140,11 +521,73 @@ void UASFunction::FinalizeArguments()
 		ArgStackSize += AlignOffset;
 
 		Arg.StackOffset = ArgStackSize;
+		Arg.PosInParmStruct = Arg.Property->GetOffset_ForUFunction();
+
+		if (Arg.Type.bIsReference)
+		{
+			Arg.SizeOfParmValue = 0;
+			if (Arg.Type.IsObjectPointer())
+				Arg.SizeOfVMValue = -2;
+			else
+				Arg.SizeOfVMValue = Arg.Type.NeedConstruct() ? 0 : -2;
+		}
+		else if (Arg.Type.IsObjectPointer())
+		{
+			Arg.SizeOfParmValue = 8;
+			Arg.SizeOfVMValue = -1;
+
+			if (WorldContextIndex == i)
+				Arg.SizeOfVMValue = -3;
+		}
+		else
+		{
+			check(Arg.Type.IsPrimitive());
+
+			Arg.SizeOfParmValue = Arg.Type.GetValueSize();
+
+			if (Arg.Type.GetValueSize() > 4)
+				Arg.SizeOfVMValue = 2;
+			else
+				Arg.SizeOfVMValue = 1;
+		}
 
 		if (Arg.Type.CanDestruct() && Arg.Type.NeedDestruct())
+		{
+			check(Arg.SizeOfVMValue == 0);
 			DestroyArguments.Add(Arg);
+		}
 
 		ArgStackSize += ArgSize;
+	}
+
+	if (ReturnArgument.Property != nullptr)
+	{
+		ReturnArgument.PosInParmStruct = ReturnArgument.Property->GetOffset_ForUFunction();
+
+		if (ReturnArgument.Type.bIsReference)
+		{
+			ReturnArgument.SizeOfParmValue = 0;
+			ReturnArgument.SizeOfVMValue = 8;
+		}
+		else if (ReturnArgument.Type.IsObjectPointer())
+		{
+			ReturnArgument.SizeOfParmValue = -1;
+			ReturnArgument.SizeOfVMValue = 8;
+		}
+		else if (ReturnArgument.Type.IsPrimitive())
+		{
+			ReturnArgument.SizeOfParmValue = ReturnArgument.Type.GetValueSize();
+			ReturnArgument.SizeOfVMValue = ReturnArgument.Type.GetValueSize();
+		}
+		else
+		{
+			ReturnArgument.SizeOfParmValue = 0;
+			ReturnArgument.SizeOfVMValue = ReturnArgument.Type.NeedDestruct() ? 0 : -2;
+		}
+	}
+	else
+	{
+		ReturnArgument.SizeOfVMValue = -3;
 	}
 }
 
@@ -703,26 +1146,696 @@ int UASFunction::GetSourceLineNumber() const
 
 uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 {
-	FAngelscriptContext Context(Object);
-	Context->Prepare(ScriptFunction);
-	Context->SetObject(Object);
-	Context->Execute();
-	return Context->GetReturnByte();
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 1);
+
+		return MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 1);
+
+		return Context->GetReturnByte();
+	}
 }
 
 void UASFunction::OptimizedCall_FloatArg(UObject* Object, float Argument)
 {
-	FAngelscriptContext Context(Object);
-	Context->Prepare(ScriptFunction);
-	Context->SetObject(Object);
-	Context->SetArgFloat(0, Argument);
-	Context->Execute();
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_Arg<float>(Object, RealFunction, Argument);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 4);
+
+		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (asDWORD&)Argument;
+
+		Context->Execute();
+	}
 }
 
 void UASFunction::OptimizedCall(UObject* Object)
 {
-	FAngelscriptContext Context(Object);
-	Context->Prepare(ScriptFunction);
-	Context->SetObject(Object);
-	Context->Execute();
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_NoParam(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+	}
+}
+
+UASFunction* UASFunction::AllocateFunctionFor(UClass* InClass, FName ObjectName, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc)
+{
+	asCScriptFunction* ScriptFunction = (asCScriptFunction*)FunctionDesc->ScriptFunction;
+	const bool bHasRawJitFunction = ScriptFunction != nullptr && ScriptFunction->jitFunction_Raw != nullptr;
+
+	// Thread safe functions must go through the most generic path for calls
+	if (FunctionDesc->bThreadSafe)
+		return NewObject<UASFunction>(InClass, ObjectName, RF_Public);
+
+	if (!FunctionDesc->bIsStatic)
+	{
+		// void ScriptFunction();
+		if (!FunctionDesc->ReturnType.IsValid()
+			&& FunctionDesc->Arguments.Num() == 0)
+		{
+			return NewObject<UASFunction_NoParams>(InClass, ObjectName, RF_Public);
+		}
+
+		// void ScriptFunction({PRIMITIVE} Value);
+		if (!FunctionDesc->ReturnType.IsValid()
+			&& FunctionDesc->Arguments.Num() == 1
+			&& !FunctionDesc->Arguments[0].Type.bIsReference
+			&& FunctionDesc->Arguments[0].Type.IsPrimitive())
+		{
+			int32 ArgSize = FunctionDesc->Arguments[0].Type.GetValueSize();
+			if (ArgSize == 1)
+			{
+				return NewObject<UASFunction_ByteArg>(InClass, ObjectName, RF_Public);
+			}
+			else if (ArgSize == 4)
+			{
+				if (FunctionDesc->Arguments[0].Type.Type == FAngelscriptType::ScriptFloatType())
+					return NewObject<UASFunction_FloatArg>(InClass, ObjectName, RF_Public);
+				else
+					return NewObject<UASFunction_DWordArg>(InClass, ObjectName, RF_Public);
+			}
+		}
+
+		// void ScriptFunction({TYPE}& Value);
+		if (!FunctionDesc->ReturnType.IsValid()
+			&& FunctionDesc->Arguments.Num() == 1
+			&& FunctionDesc->Arguments[0].Type.bIsReference)
+		{
+			return NewObject<UASFunction_ReferenceArg>(InClass, ObjectName, RF_Public);
+		}
+
+		// {PRIMITIVE} ScriptFunction();
+		if (FunctionDesc->ReturnType.IsValid()
+			&& !FunctionDesc->ReturnType.bIsReference
+			&& FunctionDesc->ReturnType.IsPrimitive()
+			&& FunctionDesc->Arguments.Num() == 0)
+		{
+			int32 ReturnSize = FunctionDesc->ReturnType.GetValueSize();
+			if (ReturnSize == 1)
+			{
+				return NewObject<UASFunction_ByteReturn>(InClass, ObjectName, RF_Public);
+			}
+			else if (ReturnSize == 4)
+			{
+				if (FunctionDesc->ReturnType.Type == FAngelscriptType::ScriptFloatType())
+					return NewObject<UASFunction_FloatReturn>(InClass, ObjectName, RF_Public);
+				else
+					return NewObject<UASFunction_DWordReturn>(InClass, ObjectName, RF_Public);
+			}
+		}
+
+		// UObject ScriptFunction();
+		if (FunctionDesc->ReturnType.IsValid()
+			&& !FunctionDesc->ReturnType.bIsReference
+			&& FunctionDesc->ReturnType.IsObjectPointer()
+			&& FunctionDesc->Arguments.Num() == 0)
+		{
+			return NewObject<UASFunction_ObjectReturn>(InClass, ObjectName, RF_Public);
+		}
+	}
+
+	// Fallback generic path for any non-thread-safe functions otherwise
+	return NewObject<UASFunction_NotThreadSafe>(InClass, ObjectName, RF_Public);
+}
+
+void UASFunction::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+	AngelscriptCall<true>(this, Object, Stack, RESULT_PARAM);
+}
+
+void UASFunction::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+	AngelscriptCallDirect<true>(this, Object, Parms);
+}
+
+void UASFunction_NotThreadSafe::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+	AngelscriptCall<false>(this, Object, Stack, RESULT_PARAM);
+}
+
+void UASFunction_NotThreadSafe::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+	AngelscriptCallDirect<false>(this, Object, Parms);
+}
+
+void UASFunction_NoParams::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		MakeRawJITCall_NoParam(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_NoParams::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_NoParam(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+	}
+}
+
+void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		asDWORD ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<asDWORD>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		asDWORD ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		asDWORD ArgumentValue = *(asDWORD*)Parms;
+		MakeRawJITCall_Arg<asDWORD>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 4);
+
+		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asDWORD*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		float ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<float>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		asDWORD ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		float ArgumentValue = *(float*)Parms;
+		MakeRawJITCall_Arg<float>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 4);
+
+		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asDWORD*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		asDWORD ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<asBYTE>(Object, RealFunction, (asBYTE&)ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		asDWORD ArgumentValue;
+		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		*(asBYTE*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asBYTE*)&ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_Arg<asBYTE>(Object, RealFunction, *(asBYTE*)Parms);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 1);
+
+		*(asBYTE*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asBYTE*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_ReferenceArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+	AngelscriptCall<false>(this, Object, Stack, RESULT_PARAM);
+}
+
+void UASFunction_ReferenceArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_Arg<void*>(Object, RealFunction, Parms);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Arguments[0].PosInParmStruct == 0);
+
+		*(asPWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (asPWORD)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_ObjectReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(UObject**)RESULT_PARAM = nullptr;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		*(UObject**)RESULT_PARAM = MakeRawJITCall_ReturnValue<UObject*>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+
+		*(UObject**)RESULT_PARAM = (UObject*)Context->GetReturnAddress();
+	}
+}
+
+void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(UObject**)Parms = nullptr;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == -1);
+
+		*(UObject**)Parms = MakeRawJITCall_ReturnValue<UObject*>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == -1);
+
+		*(UObject**)Parms = (UObject*)Context->GetReturnAddress();
+	}
+}
+
+void UASFunction_DWordReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(asDWORD*)RESULT_PARAM = 0;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		*(asDWORD*)RESULT_PARAM = MakeRawJITCall_ReturnValue<asDWORD>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+
+		*(asDWORD*)RESULT_PARAM = Context->GetReturnDWord();
+	}
+}
+
+void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(asDWORD*)Parms = 0;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 4);
+
+		*(asDWORD*)Parms = MakeRawJITCall_ReturnValue<asDWORD>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 4);
+
+		*(asDWORD*)Parms = Context->GetReturnDWord();
+	}
+}
+
+void UASFunction_FloatReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(float*)RESULT_PARAM = 0.f;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		*(float*)RESULT_PARAM = MakeRawJITCall_ReturnValue<float>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+
+		*(float*)RESULT_PARAM = Context->GetReturnFloat();
+	}
+}
+
+void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(float*)Parms = 0.f;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 4);
+
+		*(float*)Parms = MakeRawJITCall_ReturnValue<float>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 4);
+
+		*(float*)Parms = Context->GetReturnFloat();
+	}
+}
+
+void UASFunction_ByteReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(asBYTE*)RESULT_PARAM = 0;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		*(asBYTE*)RESULT_PARAM = MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+
+		*(asBYTE*)RESULT_PARAM = Context->GetReturnByte();
+	}
+}
+
+void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(asBYTE*)Parms = 0;
+		return;
+	}
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 1);
+
+		*(asBYTE*)Parms = MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == 1);
+
+		*(asBYTE*)Parms = Context->GetReturnByte();
+	}
 }

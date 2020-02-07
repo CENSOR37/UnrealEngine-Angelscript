@@ -6,6 +6,7 @@
 #include "UObject/ScriptMacros.h"
 #include "UObject/Class.h"
 #include "Concepts/GetTypeHashable.h"
+#include "Concepts/EqualityComparable.h"
 #include "Templates/HasOperatorEquals.h"
 
 #include "Helper_AngelscriptArguments.h"
@@ -47,7 +48,7 @@ struct TAngelscriptCppType : public FAngelscriptType
 
 	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override
 	{
-		return THasOperatorEquals<NativeType>::Value;
+		return TModels<CEqualityComparable, NativeType>::Value;
 	}
 
 	bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override

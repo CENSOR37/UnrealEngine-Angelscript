@@ -10,12 +10,15 @@
 #define AS_CAN_HOTRELOAD (PLATFORM_WINDOWS)
 #define AS_MAX_POOLED_CONTEXTS 10
 #define AS_PRINT_STATS (!UE_BUILD_SHIPPING)
+#define AS_PRECOMPILED_STATS 1
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
 #define AS_USE_BIND_DB (!WITH_EDITOR)
 
 #ifndef WITH_ANGELSCRIPT_HAZE
 #define WITH_ANGELSCRIPT_HAZE 0
 #endif
+
+#define AS_LLM_SCOPE LLM_SCOPE(ELLMTag::CsvProfiler)
 
 ANGELSCRIPTCODE_API DECLARE_LOG_CATEGORY_EXTERN(Angelscript, Log, All);
 
@@ -52,6 +55,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static FString GetScriptRootDirectory();
 	static UPackage* GetPackage();
 	static UObject* CurrentWorldContext;
+	static class asCThreadLocalData* GameThreadTLD;
 	static bool bSimulateCooked;
 	static bool bTestErrors;
 	static bool bIsHotReloading;
@@ -183,7 +187,7 @@ private:
 	TMap<FString, TArray<TSharedRef<struct FAngelscriptModuleDesc>>> DependentsByRelativeFilename;
 
 	/* Global context pool of contexts that don't belong to a thread right now. */
-	friend struct FAngelscriptContext;
+	friend struct FAngelscriptPooledContextBase;
 	friend struct FAngelscriptContextPool;
 	TArray<asCContext*> GlobalContextPool;
 	FCriticalSection GlobalContextPoolLock;
@@ -286,6 +290,7 @@ public:
 
 	FAngelScriptCompileDone OnCompileDone;
 
+	friend struct FAngelscriptPrecompiledData;
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
@@ -297,6 +302,17 @@ public:
 
 	void StartHotReloadThread();
 	bool bHotReloadThreadStarted = false;
+
+	static void HandleExceptionFromJIT(const ANSICHAR* ExceptionString);
+	asCContext* CreateContext();
+
+	static TArray<FName> StaticNames;
+	static TMap<FName, int32> StaticNamesByIndex;
+
+	FORCEINLINE static const FName& GetStaticName(int32 Index)
+	{
+		return StaticNames[Index];
+	}
 };
 
 struct FAngelscriptContextPool
@@ -310,15 +326,23 @@ extern thread_local FAngelscriptContextPool GAngelscriptContextPool;
 extern FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack;
 
 /* Automatically retrieves and manages an angelscript context for the scope of this struct. */
-struct ANGELSCRIPTCODE_API FAngelscriptContext
+struct ANGELSCRIPTCODE_API FAngelscriptPooledContextBase
 {
-	FAngelscriptContext(UObject* WorldContext = nullptr);
-	~FAngelscriptContext();
+	FAngelscriptPooledContextBase();
 
-	FAngelscriptContext(FAngelscriptContext&& Other);
+	FORCEINLINE FAngelscriptPooledContextBase(class asCThreadLocalData* tld)
+	{
+		Init(tld);
+	}
 
-	FAngelscriptContext(FAngelscriptContext& Other) = delete;
-	void operator=(FAngelscriptContext& Other) = delete;
+	~FAngelscriptPooledContextBase();
+
+	void Init(class asCThreadLocalData* tld);
+
+	FAngelscriptPooledContextBase(FAngelscriptPooledContextBase&& Other);
+
+	FAngelscriptPooledContextBase(FAngelscriptPooledContextBase& Other) = delete;
+	void operator=(FAngelscriptPooledContextBase& Other) = delete;
 
 	bool operator==(asCContext* Ptr) const { return Context == Ptr; }
 	bool operator!=(asCContext* Ptr) const { return Context != Ptr; }
@@ -334,10 +358,83 @@ struct ANGELSCRIPTCODE_API FAngelscriptContext
 	}
 
 private:
-	UObject* PreviousWorldContext;
 	asCContext* Context;
 	bool bWasNested;
+	bool bFromPool;
+};
+
+struct FAngelscriptGameThreadScopeWorldContext
+{
+	FAngelscriptGameThreadScopeWorldContext(UObject* WorldContext)
+	{
+		check(IsInGameThread());
+		check(WorldContext != nullptr);
+
+		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
+		FAngelscriptManager::CurrentWorldContext = WorldContext;
+	}
+
+	~FAngelscriptGameThreadScopeWorldContext()
+	{
+		check(IsInGameThread());
+		FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+	}
+private:
+	UObject* PreviousWorldContext;
+};
+
+struct FAngelscriptContext : public FAngelscriptPooledContextBase
+{
+	FAngelscriptContext()
+	{
+		bChangedWorldContext = false;
+	}
+
+	FAngelscriptContext(UObject* WorldContext)
+	{
+		check(WorldContext != nullptr);
+		if (IsInGameThread())
+		{
+			PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
+			FAngelscriptManager::CurrentWorldContext = WorldContext;
+			bChangedWorldContext = true;
+		}
+		else
+		{
+			bChangedWorldContext = false;
+		}
+	}
+
+	~FAngelscriptContext()
+	{
+		if (bChangedWorldContext)
+		{
+			check(IsInGameThread());
+			FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+		}
+	}
+private:
+	UObject* PreviousWorldContext;
 	bool bChangedWorldContext;
+};
+
+struct FAngelscriptGameThreadContext : public FAngelscriptPooledContextBase
+{
+	FAngelscriptGameThreadContext(UObject* WorldContext)
+		: FAngelscriptPooledContextBase(FAngelscriptManager::GameThreadTLD)
+	{
+		check(IsInGameThread() && WorldContext != nullptr);
+		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
+		FAngelscriptManager::CurrentWorldContext = WorldContext;
+	}
+
+	~FAngelscriptGameThreadContext()
+	{
+		check(IsInGameThread());
+		FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+	}
+private:
+	UObject* PreviousWorldContext;
 };
 
 /**
@@ -517,8 +614,14 @@ struct FAngelscriptFunctionDesc
 	/* Internal angelscript function this is referencing. */
 	class asIScriptFunction* ScriptFunction = nullptr;
 
+	/* Whether this function can be called from other threads in unreal. */
+	bool bThreadSafe = false;
+
 	/* Generated UFunction for this script function. */
 	UFunction* Function = nullptr;
+
+	/* Whether this function has a completely empty body. */
+	bool bIsNoOp = false;
 
 	/* Line number in the file of the function. */
 	int32 LineNumber = 1;
@@ -542,6 +645,7 @@ struct FAngelscriptFunctionDesc
 			&& Other.bIsStatic == bIsStatic
 			&& Other.bDevFunction == bDevFunction
 			&& Other.bIsConstMethod == bIsConstMethod
+			&& Other.bThreadSafe == bThreadSafe
 			;
 	}
 };
@@ -788,7 +892,23 @@ struct FAngelscriptScopeTimer
 public:
 	FAngelscriptScopeTimer(const TCHAR* Name);
 	~FAngelscriptScopeTimer();
+
+	static void OutputTime(const TCHAR* Name, double Time);
 #else
 	FORCEINLINE FAngelscriptScopeTimer(const TCHAR* Name) {}
+	FORCEINLINE static void OutputTime(const TCHAR* Name, double Time) {}
+#endif
+};
+
+struct FAngelscriptScopeTotalTimer
+{
+#if AS_PRINT_STATS && AS_PRECOMPILED_STATS
+	double* Timer;
+	double StartTime;
+public:
+	FAngelscriptScopeTotalTimer(double& TotalTime);
+	~FAngelscriptScopeTotalTimer();
+#else
+	FORCEINLINE FAngelscriptScopeTotalTimer(double& TotalTime) {}
 #endif
 };

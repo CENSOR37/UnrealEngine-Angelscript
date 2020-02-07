@@ -40,6 +40,7 @@ BEGIN_AS_NAMESPACE
 asCGlobalProperty::asCGlobalProperty() 
 { 
 	memory          = &storage; 
+	storage = 0;
 	memoryAllocated = false; 
 	realAddress     = 0; 
 	initFunc        = 0;

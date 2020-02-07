@@ -46,6 +46,7 @@
 #include "as_memory.h"
 #include "as_scriptnode.h"
 #include "as_bytecode.h"
+#include "as_string.h"
 
 BEGIN_AS_NAMESPACE
 

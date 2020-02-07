@@ -48,7 +48,7 @@ asIScriptObject *ScriptObjectFactory(const asCObjectType *objType, asCScriptEngi
 	bool isNested = false;
 
 	// Use nested call in the context if there is an active context
-	ctx = asGetActiveContext();
+	ctx = asGetUsableContext();
 	if( ctx )
 	{
 		// It may not always be possible to reuse the current context, 
@@ -401,63 +401,58 @@ void asIScriptObject::CallDestructor(class asCObjectType* objType)
 
 	// Call the destructor for this class and all the super classes
 	asCObjectType *ot = objType;
-	while( ot )
+	int funcIndex = ot->beh.destruct;
+	if( funcIndex )
 	{
-		int funcIndex = ot->beh.destruct;
-		if( funcIndex )
+		if( ctx == 0 )
 		{
-			if( ctx == 0 )
+			// Check for active context first as it is quicker
+			// to reuse than to set up a new one.
+			ctx = asGetUsableContext();
+			if( ctx )
 			{
-				// Check for active context first as it is quicker
-				// to reuse than to set up a new one.
-				ctx = asGetActiveContext();
-				if( ctx )
-				{
-					if( ctx->GetEngine() == objType->GetEngine() && ctx->PushState() == asSUCCESS )
-						isNested = true;
-					else
-						ctx = 0;
-				}
-
-				if( ctx == 0 )
-				{
-					// Request a context from the engine
-					ctx = objType->engine->RequestContext();
-					if( ctx == 0 )
-					{
-						// TODO: How to best report this failure?
-						return;
-					}
-				}
+				if( ctx->GetEngine() == objType->GetEngine() && ctx->PushState() == asSUCCESS )
+					isNested = true;
+				else
+					ctx = 0;
 			}
 
-			int r = ctx->Prepare(objType->engine->scriptFunctions[funcIndex]);
-			if( r >= 0 )
+			if( ctx == 0 )
 			{
-				ctx->SetObject(this);
-
-				for(;;)
+				// Request a context from the engine
+				ctx = objType->engine->RequestContext();
+				if( ctx == 0 )
 				{
-					r = ctx->Execute();
-
-					// If the script tries to suspend itself just restart it
-					if( r != asEXECUTION_SUSPENDED )
-						break;
+					// TODO: How to best report this failure?
+					return;
 				}
-
-				// Exceptions in the destructor will be ignored, as there is not much
-				// that can be done about them. However a request to abort the execution
-				// will be forwarded to the outer execution, in case of a nested call.
-				if( r == asEXECUTION_ABORTED )
-					doAbort = true;
-
-				// Observe, even though the current destructor was aborted or an exception
-				// occurred, we still try to execute the base class' destructor if available
-				// in order to free as many resources as possible.
 			}
 		}
 
-		ot = ot->derivedFrom;
+		int r = ctx->Prepare(objType->engine->scriptFunctions[funcIndex]);
+		if( r >= 0 )
+		{
+			ctx->SetObject(this);
+
+			for(;;)
+			{
+				r = ctx->Execute();
+
+				// If the script tries to suspend itself just restart it
+				if( r != asEXECUTION_SUSPENDED )
+					break;
+			}
+
+			// Exceptions in the destructor will be ignored, as there is not much
+			// that can be done about them. However a request to abort the execution
+			// will be forwarded to the outer execution, in case of a nested call.
+			if( r == asEXECUTION_ABORTED )
+				doAbort = true;
+
+			// Observe, even though the current destructor was aborted or an exception
+			// occurred, we still try to execute the base class' destructor if available
+			// in order to free as many resources as possible.
+		}
 	}
 
 	if( ctx )
@@ -474,51 +469,6 @@ void asIScriptObject::CallDestructor(class asCObjectType* objType)
 		{
 			// Return the context to engine
 			objType->engine->ReturnContext(ctx);
-		}
-	}
-
-	for( int n = (int)objType->destructProperties.GetLength()-1; n >= 0; n-- )
-	{
-		asCObjectProperty *prop = objType->destructProperties[n];
-		if( prop->type.IsObject() )
-		{
-			// Destroy the object
-			asCObjectType *propType = CastToObjectType(prop->type.GetTypeInfo());
-			if( prop->type.IsReference() || propType->flags & asOBJ_REF )
-			{
-				/*void **ptr = (void**)(((char*)this) + prop->byteOffset);
-				if( *ptr )
-				{
-					FreeObject(*ptr, propType, engine);
-					*(asDWORD*)ptr = 0;
-				}*/
-			}
-			else if (propType->flags & asOBJ_SCRIPT_OBJECT)
-			{
-				void *ptr = (void**)(((char*)this) + prop->byteOffset);
-				((asCScriptObject*)ptr)->CallDestructor(propType);
-			}
-			else
-			{
-				// The object is allocated inline. As only POD objects may be allocated inline
-				// it is not a problem to call the destructor even if the object may never have
-				// been initialized, e.g. if an exception interrupted the constructor.
-				//asASSERT( propType->flags & asOBJ_POD );
-
-				void *ptr = (void**)(((char*)this) + prop->byteOffset);
-				if( propType->beh.destruct )
-					objType->engine->CallObjectMethod(ptr, propType->beh.destruct);
-			}
-		}
-		else if( prop->type.IsFuncdef() )
-		{
-			// Release the function descriptor
-			asCScriptFunction **ptr = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
-			if (*ptr)
-			{
-				(*ptr)->Release();
-				*ptr = 0;
-			}
 		}
 	}
 
@@ -737,7 +687,7 @@ asCScriptObject& asCScriptObject::PerformCopy(asCScriptObject* OtherObject, asCO
 			int r = 0;
 			bool isNested = false;
 
-			ctx = asGetActiveContext();
+			ctx = asGetUsableContext();
 			if( ctx )
 			{
 				if( ctx->GetEngine() == engine && ctx->PushState() == asSUCCESS )

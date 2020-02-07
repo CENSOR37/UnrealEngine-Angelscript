@@ -46,6 +46,7 @@ BEGIN_AS_NAMESPACE
 
 // Singleton
 static asCThreadManager *threadManager = 0;
+static thread_local asCThreadLocalData* threadLocalData = 0;
 
 //======================================================================
 
@@ -108,31 +109,10 @@ AS_API void asReleaseSharedLock()
 }
 
 //======================================================================
-
-#if !defined(AS_NO_THREADS) && defined(_MSC_VER) && defined(AS_WINDOWS_THREADS) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-__declspec(thread) asCThreadLocalData *asCThreadManager::tld = 0;
-#endif
-
 asCThreadManager::asCThreadManager()
 {
 	// We're already in the critical section when this function is called
 
-#ifdef AS_NO_THREADS
-	tld = 0;
-#else
-	// Allocate the thread local storage
-	#if defined AS_POSIX_THREADS
-		pthread_key_t pKey;
-		pthread_key_create(&pKey, 0);
-		tlsKey = (asDWORD)pKey;
-	#elif defined AS_WINDOWS_THREADS
-		#if defined(_MSC_VER) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-			tld = 0;
-		#else
-			tlsKey = (asDWORD)TlsAlloc();
-		#endif
-	#endif
-#endif
 	refCount = 1;
 }
 
@@ -164,9 +144,7 @@ int asCThreadManager::Prepare(asIThreadManager *externalThreadMgr)
 		if( externalThreadMgr )
 			threadManager = reinterpret_cast<asCThreadManager*>(externalThreadMgr);
 
-		ENTERCRITICALSECTION(threadManager->criticalSection);
 		threadManager->refCount++;
-		LEAVECRITICALSECTION(threadManager->criticalSection);
 	}
 
 	// Success
@@ -183,7 +161,6 @@ void asCThreadManager::Unprepare()
 	// It's necessary to protect this section so no
 	// other thread attempts to call AddRef or Release
 	// while clean up is in progress.
-	ENTERCRITICALSECTION(threadManager->criticalSection);
 	if( --threadManager->refCount == 0 )
 	{
 		// Make sure the local data is destroyed, at least for the current thread
@@ -196,119 +173,34 @@ void asCThreadManager::Unprepare()
 		threadManager = 0;
 
 		// Leave the critical section before it is destroyed
-		LEAVECRITICALSECTION(mgr->criticalSection);
-
 		asDELETE(mgr,asCThreadManager);
 	}
-	else
-		LEAVECRITICALSECTION(threadManager->criticalSection);
 }
 
 asCThreadManager::~asCThreadManager()
 {
-#ifndef AS_NO_THREADS
-	// Deallocate the thread local storage
-	#if defined AS_POSIX_THREADS
-		pthread_key_delete((pthread_key_t)tlsKey);
-	#elif defined AS_WINDOWS_THREADS
-		#if defined(_MSC_VER) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-			tld = 0;
-		#else
-			TlsFree((DWORD)tlsKey);
-		#endif
-	#endif
-#else
-	if( tld )
-	{
-		asDELETE(tld,asCThreadLocalData);
-	}
-	tld = 0;
-#endif
 }
 
 int asCThreadManager::CleanupLocalData()
 {
-	if( threadManager == 0 )
-		return 0;
-
-#ifndef AS_NO_THREADS
-#if defined AS_POSIX_THREADS
-	asCThreadLocalData *tld = (asCThreadLocalData*)pthread_getspecific((pthread_key_t)threadManager->tlsKey);
-#elif defined AS_WINDOWS_THREADS
-	#if !defined(_MSC_VER) || !(WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-		asCThreadLocalData *tld = (asCThreadLocalData*)TlsGetValue((DWORD)threadManager->tlsKey);
-	#endif
-#endif
-
-	if( tld == 0 )
-		return 0;
-
-	if( tld->activeContexts.GetLength() == 0 )
+	if (threadLocalData != 0)
 	{
-		asDELETE(tld,asCThreadLocalData);
-		#if defined AS_POSIX_THREADS
-			pthread_setspecific((pthread_key_t)threadManager->tlsKey, 0);
-		#elif defined AS_WINDOWS_THREADS
-			#if defined(_MSC_VER) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-				tld = 0;
-			#else
-				TlsSetValue((DWORD)threadManager->tlsKey, 0);
-			#endif
-		#endif
-		return 0;
-	}
-	else
-		return asCONTEXT_ACTIVE;
-
-#else
-	if( threadManager->tld )
-	{
-		if( threadManager->tld->activeContexts.GetLength() == 0 )
-		{
-			asDELETE(threadManager->tld,asCThreadLocalData);
-			threadManager->tld = 0;
-		}
-		else
-			return asCONTEXT_ACTIVE;
+		delete threadLocalData;
+		threadLocalData = 0;
 	}
 	return 0;
-#endif
 }
 
 asCThreadLocalData *asCThreadManager::GetLocalData()
 {
-	if( threadManager == 0 )
-		return 0;
-
-#ifndef AS_NO_THREADS
-#if defined AS_POSIX_THREADS
-	asCThreadLocalData *tld = (asCThreadLocalData*)pthread_getspecific((pthread_key_t)threadManager->tlsKey);
-	if( tld == 0 )
+	asCThreadLocalData* localData = threadLocalData;
+	if (localData == nullptr)
 	{
-		tld = asNEW(asCThreadLocalData)();
-		pthread_setspecific((pthread_key_t)threadManager->tlsKey, tld);
+		localData = asNEW(asCThreadLocalData)();
+		threadLocalData = localData;
 	}
-#elif defined AS_WINDOWS_THREADS
-	#if defined(_MSC_VER) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
-		if( tld == 0 )
-			tld = asNEW(asCThreadLocalData)();
-	#else
-		asCThreadLocalData *tld = (asCThreadLocalData*)TlsGetValue((DWORD)threadManager->tlsKey);
-		if( tld == 0 )
-		{
- 			tld = asNEW(asCThreadLocalData)();
-			TlsSetValue((DWORD)threadManager->tlsKey, tld);
- 		}
-	#endif
-#endif
 
-	return tld;
-#else
-	if( threadManager->tld == 0 )
-		threadManager->tld = asNEW(asCThreadLocalData)();
-
-	return threadManager->tld;
-#endif
+	return localData;
 }
 
 //=========================================================================

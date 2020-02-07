@@ -362,11 +362,11 @@ asCScriptFunction::asCScriptFunction(asCScriptEngine *engine, asCModule *mod, as
 	sysFuncIntf            = 0;
 	signatureId            = 0;
 	dontCleanUpOnException = false;
+	isInUse = false;
 	vfTableIdx             = -1;
 	gcFlag                 = false;
 	userData               = 0;
 	id                     = 0;
-	accessMask             = 0xFFFFFFFF;
 	nameSpace              = engine->nameSpaces[0];
 	objForDelegate         = 0;
 	funcForDelegate        = 0;
@@ -391,7 +391,6 @@ void asCScriptFunction::AllocateScriptFunctionData()
 	scriptData->variableSpace    = 0;
 	scriptData->scriptSectionIdx = -1;
 	scriptData->declaredAt       = 0;
-	scriptData->jitFunction      = 0;
 }
 
 void asCScriptFunction::DeallocateScriptFunctionData()
@@ -636,12 +635,37 @@ bool asCScriptFunction::IsProtected() const
 // internal
 int asCScriptFunction::GetSpaceNeededForArguments()
 {
-	// We need to check the size for each type
-	int s = 0;
-	for( asUINT n = 0; n < parameterTypes.GetLength(); n++ )
-		s += parameterTypes[n].GetSizeOnStackDWords();
+	return spaceNeededForArguments;
+}
 
-	return s;
+void asCScriptFunction::CalculateParameterOffsets()
+{
+	spaceNeededForArguments = 0;
+	for( asUINT n = 0; n < parameterTypes.GetLength(); n++ )
+		spaceNeededForArguments += parameterTypes[n].GetSizeOnStackDWords();
+
+	parameterOffsets.SetLength(parameterTypes.GetLength());
+	totalSpaceBeforeFunction = spaceNeededForArguments;
+
+	// Determine the position of the argument
+	int offset = 0;
+	if (objectType != nullptr)
+	{
+		offset += AS_PTR_SIZE;
+		totalSpaceBeforeFunction += AS_PTR_SIZE;
+	}
+
+	if (DoesReturnOnStack())
+	{
+		offset += AS_PTR_SIZE;
+		totalSpaceBeforeFunction += AS_PTR_SIZE;
+	}
+
+	for (asUINT n = 0; n < parameterTypes.GetLength(); n++)
+	{
+		parameterOffsets[n] = offset;
+		offset += parameterTypes[n].GetSizeOnStackDWords();
+	}
 }
 
 // internal
@@ -662,7 +686,7 @@ bool asCScriptFunction::DoesReturnOnStack() const
 }
 
 // internal
-asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool includeNamespace, bool includeParamNames, bool forDisplay) const
+asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool includeNamespace, bool includeParamNames, bool forDisplay, bool includeDefaultValues) const
 {
 	asCString str;
 
@@ -786,7 +810,7 @@ asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool incl
 				str += parameterNames[n];
 			}
 
-			if( defaultArgs.GetLength() > n && defaultArgs[n] )
+			if( includeDefaultValues && defaultArgs.GetLength() > n && defaultArgs[n] )
 			{
 				asCString tmp;
 				tmp.Format(" = %s", defaultArgs[n]->AddressOf());
@@ -893,8 +917,7 @@ int asCScriptFunction::FindNextLineWithCode(int line) const
 // internal
 int asCScriptFunction::GetLineNumber(int programPosition, int *sectionIdx)
 {
-	asASSERT( scriptData );
-
+	if (scriptData == nullptr) return -1;
 	if( sectionIdx ) *sectionIdx = scriptData->scriptSectionIdx;
 	if( scriptData->lineNumbers.GetLength() == 0 ) return 0;
 
@@ -1004,7 +1027,8 @@ void asCScriptFunction::AddVariable(asCString &in_name, asCDataType &in_type, in
 // internal
 asCTypeInfo *asCScriptFunction::GetTypeInfoOfLocalVar(short varOffset)
 {
-	asASSERT( scriptData );
+	if (scriptData == nullptr)
+		return nullptr;
 
 	for( asUINT n = 0; n < scriptData->objVariablePos.GetLength(); n++ )
 	{
@@ -1408,11 +1432,6 @@ void asCScriptFunction::ReleaseReferences()
 				break;
 			}
 		}
-
-		// Release the jit compiled function
-		if( scriptData->jitFunction )
-			engine->jitCompiler->ReleaseJITFunction(scriptData->jitFunction);
-		scriptData->jitFunction = 0;
 	}
 
 	// Delegate
@@ -1523,7 +1542,7 @@ const char *asCScriptFunction::GetConfigGroup() const
 // interface
 asDWORD asCScriptFunction::GetAccessMask() const
 {
-	return accessMask;
+	return 0xffffffff;
 }
 
 // internal
@@ -1531,8 +1550,6 @@ void asCScriptFunction::JITCompile()
 {
 	if( funcType != asFUNC_SCRIPT )
 		return;
-
-	asASSERT( scriptData );
 
 	asIJITCompiler *jit = engine->GetJITCompiler();
 	if( !jit )
@@ -1565,17 +1582,10 @@ void asCScriptFunction::JITCompile()
 		engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, msg.AddressOf());
 	}
 
-	// Release the previous function, if any
-	if( scriptData->jitFunction )
-	{
-		engine->jitCompiler->ReleaseJITFunction(scriptData->jitFunction);
-		scriptData->jitFunction = 0;
-	}
-
 	// Compile for native system
-	int r = jit->CompileFunction(this, &scriptData->jitFunction);
+	int r = jit->CompileFunction(this, &jitFunction);
 	if( r < 0 )
-		asASSERT( scriptData->jitFunction == 0 );
+		asASSERT( jitFunction == 0 );
 }
 
 // interface
@@ -1689,6 +1699,42 @@ bool asCScriptFunction::IsOverride() const
 {
 	return traits.GetTrait(asTRAIT_OVERRIDE);
 }
+
+bool asCScriptFunction::IsNoOp() const
+{
+	if (scriptData == nullptr)
+		return false;
+
+	asDWORD* bc = &scriptData->byteCode[0];
+	asDWORD* bc_End = bc + scriptData->byteCode.GetLength();
+	while (bc < bc_End)
+	{
+		asEBCInstr Instr = (asEBCInstr)*(asBYTE*)bc;
+
+		// Check which references to process in the bytecode
+		switch (Instr)
+		{
+		case asBC_SUSPEND:
+		case asBC_JitEntry:
+		case asBC_RET:
+		break;
+		default:
+			return false;
+		break;
+		}
+
+		// Advance bytecode pointer
+		int InstrSize = asBCTypeSize[asBCInfo[Instr].type];
+		bc += InstrSize;
+	}
+
+	return true;
+}
+
+asCFuncdefType * asCScriptFunction::funcdefType = nullptr;
+void * asCScriptFunction::objForDelegate = nullptr;
+asCScriptFunction * asCScriptFunction::funcForDelegate = nullptr;
+asSListPatternNode * asCScriptFunction::listPattern = nullptr;
 
 END_AS_NAMESPACE
 
