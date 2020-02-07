@@ -128,7 +128,7 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("FString LeftChop(int Count)", METHOD_TRIVIAL(FString, LeftChop));
 	FString_.Method("FString Right(int Count)", METHOD_TRIVIAL(FString, Right));
 	FString_.Method("FString RightChop(int Count)", METHOD_TRIVIAL(FString, RightChop));
-	FString_.Method("FString Mid(int Start, int Count = -1)", METHOD_TRIVIAL(FString, RightChop));
+	FString_.Method("FString Mid(int Start, int Count = -1)", METHOD_TRIVIAL(FString, Mid));
 
 	FString_.Method("bool Split(const FString& Needle, FString& OutLeft, FString& OutRight, "
 		"ESearchCase SearchCase = ESearchCase::IgnoreCase, ESearchDir SearchDir = ESearchDir::FromStart) const",
@@ -265,6 +265,16 @@ static void Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId
 	if (TypeInfo != nullptr)
 	{
 		asUINT EnumCount = TypeInfo->GetEnumValueCount();
+		if (EnumCount == 0 && (TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
+		{
+			AppendTo += FString::Printf(
+				TEXT("%s::%d"),
+				ANSI_TO_TCHAR(TypeInfo->GetName()),
+				*(uint8*)ValuePtr
+			);
+			return;
+		}
+
 		for(asUINT i = 0; i < EnumCount; ++i)
 		{
 			int EnumValue;
