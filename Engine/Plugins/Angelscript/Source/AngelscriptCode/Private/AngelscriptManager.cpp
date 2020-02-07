@@ -389,22 +389,15 @@ FAngelscriptPooledContextBase::FAngelscriptPooledContextBase()
 
 void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 {
-	asCContext* UseContext = (asCContext*)(tld->activeContext ? tld->activeContext : tld->primaryContext);
-	if (UseContext != nullptr)
+	asCContext* ActiveContext = tld->activeContext;
+	if (ActiveContext != nullptr)
 	{
-		auto State = UseContext->m_status;
+		auto State = ActiveContext->m_status;
 		if (State == asEXECUTION_ACTIVE)
 		{
-			Context = UseContext;
+			Context = ActiveContext;
 			Context->PushState();
 			bWasNested = true;
-			return;
-		}
-		else if (State == asEXECUTION_FINISHED)
-		{
-			Context = UseContext;
-			bWasNested = false;
-			bFromPool = false;
 			return;
 		}
 	}
@@ -417,7 +410,6 @@ void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 		check(Context->GetState() != asEXECUTION_ACTIVE);
 		check(Context->GetState() != asEXECUTION_SUSPENDED);
 		bWasNested = false;
-		bFromPool = true;
 		return;
 	}
 
@@ -433,7 +425,6 @@ void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 			check(Context->GetState() != asEXECUTION_ACTIVE);
 			check(Context->GetState() != asEXECUTION_SUSPENDED);
 			bWasNested = false;
-			bFromPool = true;
 			return;
 		}
 	}
@@ -441,7 +432,6 @@ void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 	// Create a new context if none was found
 	Context = Manager.CreateContext();
 	bWasNested = false;
-	bFromPool = true;
 }
 
 FAngelscriptPooledContextBase::FAngelscriptPooledContextBase(FAngelscriptPooledContextBase&& Other)
@@ -464,11 +454,6 @@ FAngelscriptPooledContextBase::~FAngelscriptPooledContextBase()
 
 	check(Context->GetState() != asEXECUTION_ACTIVE);
 	check(Context->GetState() != asEXECUTION_SUSPENDED);
-
-	if (!bFromPool)
-	{
-		return;
-	}
 
 	// Return context to the thread local context poos
 	auto& LocalPool = GAngelscriptContextPool;

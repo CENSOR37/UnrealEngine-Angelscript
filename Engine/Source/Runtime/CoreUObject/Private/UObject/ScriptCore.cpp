@@ -1842,10 +1842,8 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
 	if (Function->FunctionFlags & FUNC_RuntimeGenerated)
 	{
-		// Always call RuntimeCallFunction on the class that
-		// the function was generated in, not the class of the current
-		// object, so the appropriate system receives it.
 		Function->RuntimeCallEvent(this, Parms);
+		return;
 	}
 	// END HAZE FIX
 

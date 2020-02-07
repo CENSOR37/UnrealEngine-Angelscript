@@ -1910,6 +1910,12 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 							RemovedScriptTypes.Add(ClassData.ReplacedClass->ScriptTypePtr);
 						ClassData.ReplacedClass->ScriptTypePtr = nullptr;
 					}
+					else if (ClassData.ReplacedStruct != nullptr)
+					{
+						UASStruct* ReplacedStruct = (UASStruct*)ClassData.ReplacedStruct;
+						ReplacedStruct->ScriptType = nullptr;
+						ReplacedStruct->UpdateScriptType();
+					}
 				}
 			}
 		}
@@ -2383,8 +2389,6 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	{
 		bReinstancingAny = true;
 		ReplacedStruct->NewerVersion = NewStruct;
-		ReplacedStruct->ScriptType = nullptr;
-		ReplacedStruct->UpdateScriptType();
 		if (GAngelscriptUseNewReload == 0)
 			FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.Broadcast(ReplacedStruct, NewStruct);
 	}

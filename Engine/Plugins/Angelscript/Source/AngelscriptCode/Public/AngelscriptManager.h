@@ -360,7 +360,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptPooledContextBase
 private:
 	asCContext* Context;
 	bool bWasNested;
-	bool bFromPool;
 };
 
 struct FAngelscriptGameThreadScopeWorldContext
