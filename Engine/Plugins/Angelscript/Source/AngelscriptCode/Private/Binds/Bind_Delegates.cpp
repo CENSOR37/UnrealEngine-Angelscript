@@ -172,7 +172,9 @@ void DeclareDelegate(UDelegateFunction* Function)
 
 	FAngelscriptType::Register(MakeShared<FScriptDelegateType>(Decl, Function));
 
-	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, FBindFlags());
+	FBindFlags BindFlags;
+	BindFlags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
+	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, BindFlags);
 	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
 	{
 		new(Delegate) FScriptDelegate();
@@ -825,7 +827,10 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 		return false;
 	});
 
-	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>("_FScriptDelegate", FBindFlags());
+	FBindFlags BindFlags;
+	BindFlags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
+
+	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>("_FScriptDelegate", BindFlags);
 	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
 	{
 		new(Delegate) FScriptDelegate();
