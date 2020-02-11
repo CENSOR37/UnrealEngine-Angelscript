@@ -1587,7 +1587,7 @@ bool FAngelscriptManager::CheckFunctionImportsForNewModules(const TArray<TShared
 				{
 					// Don't show error if we had a compile error in that module, we need
 					// to fix that first so this error isn't helpful.
-					if (!FromModule->bCompileError)
+					if (!FromModule.IsValid() || !FromModule->bCompileError)
 					{
 						ScriptCompileError(Module, 1, FString::Printf(
 							TEXT("Error resolving import in module %s of function %s: could not find module %s to import from."),
