@@ -123,7 +123,7 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 	FVector2D_.Method("bool opEquals(const FVector2D& Other) const", METHODPR_TRIVIAL(bool, FVector2D, operator==, (const FVector2D&) const));
 	FVector2D_.Method("bool Equals(const FVector2D& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, Equals));
 
-	FVector2D_.Method("FVector2D CrossProduct(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::CrossProduct));
+	FVector2D_.Method("float CrossProduct(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::CrossProduct));
 	FVector2D_.Method("float DotProduct(const FVector2D& Other) const", FUNC_TRIVIAL(FVector2D::DotProduct));
 
 	FVector2D_.Method("float GetMax() const", METHOD_TRIVIAL(FVector2D, GetMax));
