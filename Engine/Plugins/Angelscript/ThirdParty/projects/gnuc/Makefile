@@ -85,6 +85,9 @@ else
 	# On i686 architecture you may need to add -march=i686 if you get 
 	# an undefined symbol for __sync_sub_and_fetch_4 in as_atomic.cpp.
 	CXXFLAGS += -Wall -fPIC -fno-strict-aliasing
+	# EMBARK_CHANGE: jonas.kjellstrom@embark-studios.com - BEGIN: Fix noisy linux compile warnings
+	CXXFLAGS += -Wno-inconsistent-missing-override -Wno-unused-variable
+	# EMBARK_CHANGE: jonas.kjellstrom@embark-studios.com - END
 endif
 
 ## toolchain
