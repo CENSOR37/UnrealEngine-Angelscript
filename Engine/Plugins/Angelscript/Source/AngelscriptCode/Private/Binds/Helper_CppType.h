@@ -7,7 +7,6 @@
 #include "UObject/Class.h"
 #include "Concepts/GetTypeHashable.h"
 #include "Concepts/EqualityComparable.h"
-#include "Templates/HasOperatorEquals.h"
 
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_Reification.h"
@@ -19,7 +18,7 @@ struct TComparer
 };
 
 template<typename CompareType>
-struct TComparer<CompareType, typename TEnableIf<THasOperatorEquals<CompareType>::Value>::Type>
+struct TComparer<CompareType, typename TEnableIf<TModels<CEqualityComparable, CompareType>::Value>::Type>
 {
 	static FORCEINLINE bool DoCompare(void* SourcePtr, void* DestinationPtr)
 	{
@@ -28,7 +27,7 @@ struct TComparer<CompareType, typename TEnableIf<THasOperatorEquals<CompareType>
 };
 
 template<typename CompareType>
-struct TComparer<CompareType, typename TEnableIf<!THasOperatorEquals<CompareType>::Value>::Type>
+struct TComparer<CompareType, typename TEnableIf<!TModels<CEqualityComparable, CompareType>::Value>::Type>
 {
 	static FORCEINLINE bool DoCompare(void* SourcePtr, void* DestinationPtr)
 	{
