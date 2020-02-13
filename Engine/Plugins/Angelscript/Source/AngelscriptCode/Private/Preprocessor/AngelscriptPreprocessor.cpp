@@ -2947,9 +2947,12 @@ bool FAngelscriptPreprocessor::ParsePreProc(FFile& File, int32 LineNumber, const
 	bool* bValue = PreprocessorFlags.Find(Lookup);
 	if (bValue == nullptr)
 	{
-		LineError(File, LineNumber, FString::Printf(TEXT("Invalid preprocessor condition: %s"), *PreProc));
-		bHasError = true;
-		return false;
+		// EMBARK_CHANGE: jonas.kjellstrom@embark-studios.com - BEGIN: Unknown preprocessor flag == false
+		//LineError(File, LineNumber, FString::Printf(TEXT("Invalid preprocessor condition: %s"), *PreProc));
+		//bHasError = true;
+		//return false;
+		return bNegate;
+		// EMBARK_CHANGE: jonas.kjellstrom@embark-studios.com
 	}
 
 	return *bValue != bNegate;
