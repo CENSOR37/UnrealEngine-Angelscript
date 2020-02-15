@@ -73,6 +73,7 @@ static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
 
 const static FName FUNCMETA_BlueprintThreadSafe("BlueprintThreadSafe");
 const static FName FUNCMETA_NotBlueprintThreadSafe("NotBlueprintThreadSafe");
+const static FName FUNCMETA_BlueprintProtected("BlueprintProtected");
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
@@ -276,7 +277,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			int PropertyOffset;
 			int TypeId;
 
-			ScriptType->GetProperty(ScriptIndex, &Name, &TypeId, nullptr, nullptr, &PropertyOffset);
+			bool bIsPrivate;
+			bool bIsProtected;
+
+			ScriptType->GetProperty(ScriptIndex, &Name, &TypeId, &bIsPrivate, &bIsProtected, &PropertyOffset);
 
 			auto PropertyType = PropertyTypes[ScriptIndex];
 			if (!PropertyType.IsValid())
@@ -292,10 +296,13 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			PropertyDesc->ScriptPropertyIndex = ScriptIndex;
 			PropertyDesc->ScriptPropertyOffset = (SIZE_T)PropertyOffset;
 
+			PropertyDesc->bIsPrivate = bIsPrivate;
+			PropertyDesc->bIsProtected = bIsProtected;
+
+#if WITH_EDITOR
 			if (PropertyDesc->Meta.Contains(NAME_Actor_DefaultComponent))
 			{
-#if WITH_EDITOR
-				// If the property is a default component and a subobject of that type exists in the code parent, error
+				// If the property is a default component and a subobject of that name exists in the code parent, error
 				UClass* CodeSuperClass = ClassData.NewClass->CodeSuperClass;
 				UObject* CodeCDO = CodeSuperClass->GetDefaultObject();
 				if (CodeCDO->GetDefaultSubobjectByName(*PropertyDesc->PropertyName) != nullptr)
@@ -314,8 +321,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						*PropertyDesc->PropertyName, *PropertyType.GetAngelscriptDeclaration(), *ClassData.NewClass->ClassName));
 					ClassData.ReloadReq = EReloadRequirement::Error;
 				}
-#endif
 			}
+#endif
 		}
 		else
 		{
@@ -446,8 +453,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			continue;
 		}
 
-		asIScriptFunction* ScriptFunction = (*FunctionList)[0].RealScriptFunction;
+		asCScriptFunction* ScriptFunction = (asCScriptFunction*)(*FunctionList)[0].RealScriptFunction;
 		FunctionDesc->ScriptFunction = (*FunctionList)[0].VirtualScriptFunction;
+		FunctionDesc->bIsPrivate = ScriptFunction->IsPrivate();
+		FunctionDesc->bIsProtected = ScriptFunction->IsProtected();
 
 		if (!bLoadedPrecompiledCode)
 		{
@@ -2187,6 +2196,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 #if WITH_EDITOR
 			for (auto& Elem : PropDesc->Meta)
 				NewProperty->SetMetaData(Elem.Key, *Elem.Value);
+
+			if (PropDesc->bIsProtected)
+				NewProperty->SetMetaData(FUNCMETA_BlueprintProtected, TEXT("true"));
 #endif
 
 			NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
@@ -2208,7 +2220,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			}
 
 			// Read property specifiers from descriptor
-			if (PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable)
+			if ((PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable) && !PropDesc->bIsPrivate)
 			{
 				NewProperty->SetPropertyFlags(CPF_BlueprintVisible);
 				if (!PropDesc->bBlueprintWritable)
@@ -2235,7 +2247,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 						}
 					}
 				}
-				else if (PropDesc->Meta.Find(TEXT("BPCannotCallEvent")))
+				else if (PropDesc->Meta.Find(TEXT("BPCannotCallEvent")) || PropDesc->bIsPrivate || PropDesc->bIsProtected)
 				{
 					NewProperty->ClearPropertyFlags(CPF_BlueprintCallable);
 				}
@@ -2557,6 +2569,9 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		FName FunctionName(*FunctionDesc->FunctionName);
 		UFunction* ParentFunction = SuperClass->FindFunctionByName(FunctionName);
 
+		asCScriptFunction* ScriptFunction = (asCScriptFunction*)FunctionDesc->ScriptFunction;
+		ScriptFunction->isInUse = true;
+
 		// Initialize UFunction object
 		auto* NewFunction = UASFunction::AllocateFunctionFor(NewClass, FunctionName, FunctionDesc);
 		NewFunction->SetSuperStruct(ParentFunction);
@@ -2564,7 +2579,6 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		NewFunction->FirstPropertyToInit = NULL;
 		NewFunction->FunctionFlags |= FUNC_RuntimeGenerated;
 		NewFunction->ScriptFunction = FunctionDesc->ScriptFunction;
-		((asCScriptFunction*)FunctionDesc->ScriptFunction)->isInUse = true;
 		NewFunction->NumParms = 0;
 		NewFunction->ParmsSize = 0;
 		NewFunction->bIsNoOp = FunctionDesc->bIsNoOp;
@@ -2576,11 +2590,16 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 		FunctionDesc->Function = NewFunction;
 
-		if (FunctionDesc->bBlueprintCallable)
+#if WITH_EDITOR
+		if (FunctionDesc->bIsProtected && FunctionDesc->bBlueprintCallable)
+			NewFunction->SetMetaData(FUNCMETA_BlueprintProtected, TEXT("true"));
+#endif
+
+		if (FunctionDesc->bBlueprintCallable && !FunctionDesc->bIsPrivate)
 			NewFunction->FunctionFlags |= FUNC_BlueprintCallable;
 		if ((FunctionDesc->bBlueprintEvent && FunctionDesc->bCanOverrideEvent) || FunctionDesc->bBlueprintOverride)
 			NewFunction->FunctionFlags |= FUNC_BlueprintEvent;
-		if (FunctionDesc->bBlueprintPure)
+		if (FunctionDesc->bBlueprintPure && !FunctionDesc->bIsPrivate)
 			NewFunction->FunctionFlags |= FUNC_BlueprintPure;
 		if (FunctionDesc->bIsStatic)
 			NewFunction->FunctionFlags |= FUNC_Static;

@@ -495,6 +495,12 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property is exposed for Matinee or Sequencer to modify. */
 	bool bInterp = false;
 
+	/* Whether the property is private in angelscript. */
+	bool bIsPrivate = false;
+
+	/* Whether the property is protected in angelscript. */
+	bool bIsProtected = false;
+
 	/* Angelscript internal data for the property. */
 	int32 ScriptPropertyIndex = -1;
 	SIZE_T ScriptPropertyOffset = 0;
@@ -517,6 +523,8 @@ struct FAngelscriptPropertyDesc
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition
 			&& Other.bRepNotify == bRepNotify
+			&& Other.bIsPrivate == bIsPrivate
+			&& Other.bIsProtected == bIsProtected
 			;
 	}
 };
@@ -622,6 +630,12 @@ struct FAngelscriptFunctionDesc
 	/* Whether this function has a completely empty body. */
 	bool bIsNoOp = false;
 
+	/* Whether the function is private in angelscript. */
+	bool bIsPrivate = false;
+
+	/* Whether the function is protected in angelscript. */
+	bool bIsProtected = false;
+
 	/* Line number in the file of the function. */
 	int32 LineNumber = 1;
 
@@ -645,6 +659,8 @@ struct FAngelscriptFunctionDesc
 			&& Other.bDevFunction == bDevFunction
 			&& Other.bIsConstMethod == bIsConstMethod
 			&& Other.bThreadSafe == bThreadSafe
+			&& Other.bIsPrivate == bIsPrivate
+			&& Other.bIsProtected == bIsProtected
 			;
 	}
 };

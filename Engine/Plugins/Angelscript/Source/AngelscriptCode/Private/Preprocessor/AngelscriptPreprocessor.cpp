@@ -920,6 +920,7 @@ static FName PP_NAME_DevFunction("DevFunction");
 static FName PP_NAME_CallInEditor("CallInEditor");
 static FName PP_NAME_ForcedAssets("ForcedAssets");
 static FName PP_NAME_BlueprintAuthorityOnly("BlueprintAuthorityOnly");
+static FName PP_NAME_BlueprintProtected("BlueprintProtected");
 
 void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1125,6 +1126,7 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 			|| Spec.Name == PP_NAME_Keywords
 			|| Spec.Name == PP_NAME_ToolTip
 			|| Spec.Name == PP_NAME_DisplayName
+			|| Spec.Name == PP_NAME_BlueprintProtected
 		){
 			FunctionDesc->Meta.Add(Spec.Name, Spec.Value);
 		}
@@ -1902,6 +1904,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			|| Spec.Name == PP_NAME_RootComponent
 			|| Spec.Name == PP_NAME_ExposeOnSpawn
 			|| Spec.Name == PP_NAME_EditFixedSize
+			|| Spec.Name == PP_NAME_BlueprintProtected
 		){
 			PropDesc->Meta.Add(Spec.Name, Spec.Value);
 		}
