@@ -684,18 +684,36 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 	if (Context != nullptr)
 	{
 		int32 StackSize = Context->GetCallstackSize();
-		for (int32 i = 0; i < StackSize; ++i)
+		for (int32 i = StackSize-1; i >= 0; --i)
 		{
 			auto* ScriptFunction = Context->GetFunction(i);
 
 			FAngelscriptCallFrame Frame;
-			Frame.Name = ScriptFunction ? ANSI_TO_TCHAR(ScriptFunction->GetName()) : TEXT("unknown()");
 
-			const char* SectionName = nullptr;
-			Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
-			Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
+			if (ScriptFunction == nullptr)
+			{
+				if (Stack.Frames.Num() != 0)
+					Frame = Stack.Frames[0];
+				Frame.Name = TEXT("(C++) Unknown");
+				Stack.Frames.Insert(Frame, 0);
+			}
+			else if (ScriptFunction->GetFuncType() == asEFuncType::asFUNC_SYSTEM)
+			{
+				if (Stack.Frames.Num() != 0)
+					Frame = Stack.Frames[0];
+				Frame.Name = FString::Printf(TEXT("(C++) %s"), ANSI_TO_TCHAR(ScriptFunction->GetName()));
+				Stack.Frames.Insert(Frame, 0);
+			}
+			else
+			{
+				Frame.Name = ANSI_TO_TCHAR(ScriptFunction->GetName());
 
-			Stack.Frames.Add(Frame);
+				const char* SectionName = nullptr;
+				Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
+				Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
+
+				Stack.Frames.Insert(Frame, 0);
+			}
 		}
 	}
 
@@ -777,6 +795,16 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			int ParamType;
 
 			ScriptFunction->GetParam(ArgIndex, &ParamType, &ParamFlags, &ParamNameRaw, &ParamDefaultRaw);
+
+			auto& ScriptParam = ((asCScriptFunction*)ScriptFunction)->parameterTypes[ArgIndex];
+			if (ScriptParam.GetTokenType() == ttQuestion)
+			{
+				auto ParamDesc = MakeShared<FJsonObject>();
+				ParamDesc->SetStringField(TEXT("name"), ANSI_TO_TCHAR(ParamNameRaw));
+				ParamDesc->SetStringField(TEXT("type"), TEXT("?"));
+				ArgDesc.Add(MakeShared<FJsonValueObject>(ParamDesc));
+				continue;
+			}
 
 			if (ParamType == -1)
 			{

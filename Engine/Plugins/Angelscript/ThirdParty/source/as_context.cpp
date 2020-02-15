@@ -227,6 +227,7 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_userData                  = 0;
 	m_regs.ctx                  = this;
 	m_regs.tld = asCThreadManager::GetLocalData();
+	m_callingSystemFunction = nullptr;
 }
 
 void asCContext::MovedToNewThread()
@@ -923,7 +924,7 @@ int asCContext::Execute()
 	{
 		if( m_currentFunction->funcType == asFUNC_DELEGATE )
 		{
-			// Push the object pointer onto the stack
+			// Push the object pointer onto the, stack
 			asASSERT( m_regs.stackPointer - AS_PTR_SIZE >= m_stackBlocks[m_stackIndex] );
 			m_regs.stackPointer -= AS_PTR_SIZE;
 			m_regs.stackFramePointer -= AS_PTR_SIZE;
@@ -1134,7 +1135,7 @@ int asCContext::PushState()
 	// Need to push m_initialFunction as it must be restored later
 	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
 	tmp[0] = 0;
-	tmp[1] = (asPWORD)(m_returnIsExternal);
+	tmp[1] = (asPWORD)m_callingSystemFunction;
 	tmp[2] = (asPWORD)m_initialFunction;
 	tmp[3] = (asPWORD)m_originalStackPointer;
 	tmp[4] = (asPWORD)m_argumentsSize;
@@ -1143,7 +1144,7 @@ int asCContext::PushState()
 	tmp[5] = (asPWORD)asDWORD(m_regs.valueRegister);
 	tmp[6] = (asPWORD)asDWORD(m_regs.valueRegister>>32);
 	tmp[7] = (asPWORD)m_regs.objectRegister;
-	tmp[8] = (asPWORD)m_regs.objectType;
+	tmp[8] = (asPWORD)(m_returnIsExternal);
 	tmp[9] = (asPWORD)m_originalStackIndex;
 
 	// Decrease stackpointer to prevent the top value from being overwritten
@@ -1151,6 +1152,7 @@ int asCContext::PushState()
 
 	// Clear the initial function so that Prepare() knows it must do all validations
 	m_initialFunction = 0;
+	m_callingSystemFunction = nullptr;
 
 	m_regs.objectRegister = 0;
 	m_regs.objectType = 0;
@@ -1178,16 +1180,17 @@ int asCContext::PopState()
 	m_callStack.SetLength(m_callStack.GetLength() - CALLSTACK_FRAME_SIZE);
 
 	// Restore the previous initial function and the associated values
-	m_returnIsExternal     = (bool)tmp[1];
 	m_initialFunction      = reinterpret_cast<asCScriptFunction*>(tmp[2]);
+	m_callingSystemFunction= reinterpret_cast<asCScriptFunction*>(tmp[1]);
 	m_originalStackPointer = (asDWORD*)tmp[3];
 	m_originalStackIndex   = (asUINT)tmp[9];
 	m_argumentsSize        = (int)tmp[4];
+	m_returnIsExternal     = (bool)tmp[8];
 
 	m_regs.valueRegister   = asQWORD(asDWORD(tmp[5]));
 	m_regs.valueRegister  |= asQWORD(tmp[6])<<32;
 	m_regs.objectRegister  = (void*)tmp[7];
-	m_regs.objectType      = (asITypeInfo*)tmp[8];
+	m_regs.objectType = nullptr;
 
 	// Calculate the returnValueSize
 	if( m_initialFunction->DoesReturnOnStack() )
