@@ -39,7 +39,16 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 
 	UObject_.Method("FString GetPathName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
 
-	UObject_.Method("bool IsA(UClass Class) const", METHODPR_TRIVIAL(bool, UObject, IsA, (const UClass*) const));
+	UObject_.Method("bool IsA(UClass Class) const", [](UObject* Object, UClass* Class)
+	{
+		if (Class == nullptr)
+		{
+			FAngelscriptManager::Throw("Class passed in to IsA was nullptr.");
+			return false;
+		}
+
+		return Object->IsA(Class);
+	});
 
 	// Save config property changes to ini files
 	UObject_.Method("void SaveConfig()", [](UObject* Object)
