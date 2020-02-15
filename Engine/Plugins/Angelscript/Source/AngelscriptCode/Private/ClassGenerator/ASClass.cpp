@@ -417,10 +417,16 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		{
 			// Special case for value types, we need to actually copy these back into the parm struct
 			void* RetValue = Context->GetReturnAddress();
-			if (ASFunction->ReturnArgument.Type.NeedCopy())
-				ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
-			else
-				FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.Type.GetValueSize());
+
+			// We may not have a return address, if the angelscript function threw an
+			// exception for example.
+			if (RetValue != nullptr)
+			{
+				if (ASFunction->ReturnArgument.Type.NeedCopy())
+					ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
+				else
+					FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.Type.GetValueSize());
+			}
 		}
 		break;
 		case 1:
