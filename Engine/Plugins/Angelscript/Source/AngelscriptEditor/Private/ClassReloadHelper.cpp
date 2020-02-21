@@ -8,6 +8,9 @@
 #include "K2Node_Event.h"
 #include "K2Node_MacroInstance.h"
 
+#include "Modules/ModuleManager.h"
+#include "PropertyEditorModule.h"
+
 void FClassReloadHelper::FReloadState::PerformReinstance()
 {
 	// We never go into the reinstance path in an initial compile, there's no point
@@ -23,6 +26,8 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 	{
 		TMap<UObject*, UObject*> ClassReplaceList;
 		for (auto& Elem : ReloadClasses)
+			ClassReplaceList.Add(Elem.Key, Elem.Value);
+		for (auto& Elem : ReloadStructs)
 			ClassReplaceList.Add(Elem.Key, Elem.Value);
 
 		auto ReplacePinType = [&](FEdGraphPinType& PinType) -> bool
@@ -218,4 +223,11 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 		FBlueprintCompilationManager::FlushCompilationQueueAndReinstance();
 	}
+
+	// We want to force-update all the property editing UI now that we've done this reload.
+	//  The easiest way to do that is to send this NotifyCustomizationModuleChanged, since
+	//  all this does is a refresh on the UI, but there's no separate 'force refresh'.
+	FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>("PropertyEditor");
+	if (PropertyModule)
+		PropertyModule->NotifyCustomizationModuleChanged();
 }
