@@ -62,6 +62,10 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
+// AS FIX (PG): Open Angelscript source file when double-clicking on a script node
+#include "SourceCodeNavigation.h"
+// END AS FIX
+
 #define LOCTEXT_NAMESPACE "BehaviorTreeEditor"
 
 const FName FBehaviorTreeEditor::BehaviorTreeMode(TEXT("BehaviorTree"));
@@ -1218,6 +1222,13 @@ void FBehaviorTreeEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 		MyNode->NodeInstance->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
 	{
 		UClass* NodeClass = MyNode->NodeInstance->GetClass();
+		// AS FIX (PG): Open Angelscript source file when double-clicking on a script node
+		if (NodeClass->bIsScriptClass)
+		{
+			FSourceCodeNavigation::NavigateToClass(NodeClass);
+			return;
+		}
+		// END AS FIX
 		UPackage* Pkg = NodeClass->GetOuterUPackage();
 		FString ClassName = NodeClass->GetName().LeftChop(2);
 		UBlueprint* BlueprintOb = FindObject<UBlueprint>(Pkg, *ClassName);
