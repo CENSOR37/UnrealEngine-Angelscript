@@ -271,7 +271,7 @@ void FBlutilityMenuExtensions::CreateBlutilityActionsMenu(FMenuBuilder& MenuBuil
 							// Edit the script if we have shift held down
 							if (UBlueprint* Blueprint = Cast<UBlueprint>(Cast<UObject>(FunctionAndUtil.Util)->GetClass()->ClassGeneratedBy))
 							{
-								if (IAssetEditorInstance* AssetEditor = FAssetEditorManager::Get().FindEditorForAsset(Blueprint, true))
+								if (IAssetEditorInstance* AssetEditor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(Blueprint, true))
 								{
 									check(AssetEditor->GetEditorName() == TEXT("BlueprintEditor"));
 									IBlueprintEditor* BlueprintEditor = static_cast<IBlueprintEditor*>(AssetEditor);
