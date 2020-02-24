@@ -46,18 +46,18 @@ FGraphNodeClassData::FGraphNodeClassData(const FString& InAssetName, const FStri
 
 FString FGraphNodeClassData::ToString() const
 {
-	FString ShortName = GetDisplayName();
-	if (!ShortName.IsEmpty())
-	{
-		return ShortName;
-	}
+	// AS FIX (PG): Display Angelscript class nodes with pretty names
+	// Moved code that used to be here to after the `if (MyClass) {}` block below, before the return
+	// END AS FIX
 
 	UClass* MyClass = Class.Get();
 	if (MyClass)
 	{
 		FString ClassDesc = MyClass->GetName();
 
-		if (MyClass->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+		// AS FIX (PG): Display Angelscript class nodes with pretty names
+		if (MyClass->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !MyClass->bIsScriptClass)
+		// END AS FIX
 		{
 			return ClassDesc.LeftChop(2);
 		}
@@ -70,6 +70,14 @@ FString FGraphNodeClassData::ToString() const
 
 		return ClassDesc;
 	}
+
+	// AS FIX (PG): Display Angelscript class nodes with pretty names
+	const FString ShortName = GetDisplayName();
+	if (!ShortName.IsEmpty())
+	{
+		return ShortName;
+	}
+	// END AS FIX
 
 	return AssetName;
 }

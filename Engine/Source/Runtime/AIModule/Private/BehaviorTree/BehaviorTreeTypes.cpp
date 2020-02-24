@@ -468,7 +468,9 @@ FString UBehaviorTreeTypes::DescribeNodeHelper(const UBTNode* Node)
 
 FString UBehaviorTreeTypes::GetShortTypeName(const UObject* Ob)
 {
-	if (Ob->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+	// AS FIX (PG): Display Angelscript class nodes with pretty names
+	if (Ob->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !Ob->GetClass()->bIsScriptClass)
+	// END AS FIX
 	{
 		return Ob->GetClass()->GetName().LeftChop(2);
 	}
