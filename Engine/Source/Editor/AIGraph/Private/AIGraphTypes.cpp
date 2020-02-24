@@ -425,7 +425,10 @@ void FGraphNodeClassHelper::BuildClassGraph()
 	for (TObjectIterator<UClass> It; It; ++It)
 	{
 		UClass* TestClass = *It;
-		if (TestClass->HasAnyClassFlags(CLASS_Native) && TestClass->IsChildOf(RootNodeClass))
+		// AS FIX (PG): Allow using pure Angelscript AI nodes in Behavior Tree
+		const bool bValidASNode = TestClass->bIsScriptClass && !TestClass->HasAnyClassFlags(CLASS_NewerVersionExists);
+		if ((TestClass->HasAnyClassFlags(CLASS_Native) || bValidASNode) && TestClass->IsChildOf(RootNodeClass))
+		// END AS FIX
 		{
 			TSharedPtr<FGraphNodeClassNode> NewNode = MakeShareable(new FGraphNodeClassNode);
 			NewNode->ParentClassName = TestClass->GetSuperClass()->GetName();
