@@ -81,7 +81,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 {
 	FBindFlags BindFlags;
 	BindFlags.bPOD = true;
-	auto Testing_ = FAngelscriptBinds::ValueClass<FAngelscriptUnitTesting>("Testing", BindFlags);
+	auto Testing_ = FAngelscriptBinds::ValueClass<FAngelscriptUnitTesting>("FUnitTest", BindFlags);
 
 	Testing_.Method("void Error(const FString& Message)",
 	[](FAngelscriptUnitTesting& Self, const FString& Message) 
@@ -120,19 +120,23 @@ bool RunAngelscriptUnitTests(const TArray<TSharedRef<FAngelscriptModuleDesc>>& M
 
 	double UnitTestStartTime = FPlatformTime::Seconds();
 
-	UWorld *World = UWorld::CreateWorld(EWorldType::Game, false);
-	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
-	WorldContext.SetCurrentWorld(World);
-
-	FURL URL;
-	World->InitializeActorsForPlay(URL);
-	World->BeginPlay();
-
+	UWorld* World = nullptr;
 	for (auto& Module : ModulesToTest) 
 	{
 		if (Module->TestFunctions.Num() == 0)
 		{
 			continue;
+		}
+
+		if (!World)
+		{
+			World = UWorld::CreateWorld(EWorldType::Game, false);
+			FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+			WorldContext.SetCurrentWorld(World);
+
+			FURL URL;
+			World->InitializeActorsForPlay(URL);
+			World->BeginPlay();
 		}
 
 		double TestStartTime = FPlatformTime::Seconds();
@@ -177,13 +181,17 @@ bool RunAngelscriptUnitTests(const TArray<TSharedRef<FAngelscriptModuleDesc>>& M
 		AllTestsPass = AllTestsPass && (T.ErrorCount == 0);
 	}
 
-	if (UnitTestCount > 0) 
+	if (World)
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	}
+
+	if (UnitTestCount > 0)
 	{
 		UE_LOG(Angelscript, Log, TEXT("== Running unit tests total time %8.3f s =="), FPlatformTime::Seconds() - UnitTestStartTime);
 	}
 
-	GEngine->DestroyWorldContext(World);
-	World->DestroyWorld(false);
 #endif
 
 	return AllTestsPass;
@@ -200,7 +208,7 @@ void SaveUnitTestFunctions(const FAngelscriptModuleDesc& Module, TArray<asIScrip
 		return;
 	}
 
-	// Find all 'void Test_<name>(Testing& t)' functions declared in the module
+	// Find all 'void Test_<name>(FUnitTest& T)' functions declared in the module
 	auto IsTestFunction = [](asIScriptFunction* F) 
 	{
 		int TypeId;
@@ -215,7 +223,7 @@ void SaveUnitTestFunctions(const FAngelscriptModuleDesc& Module, TArray<asIScrip
 			((Flags & asTM_INOUTREF) == asTM_INOUTREF) &&
 			((Flags & asTM_CONST) == 0) &&
 			((Type = F->GetEngine()->GetTypeInfoById(TypeId)) != nullptr) &&
-			(FCStringAnsi::Strcmp(Type->GetName(), "Testing") == 0);
+			(FCStringAnsi::Strcmp(Type->GetName(), "FUnitTest") == 0);
 
 		return Match;
 	};
