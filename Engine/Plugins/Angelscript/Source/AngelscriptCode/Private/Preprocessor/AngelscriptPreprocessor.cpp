@@ -23,6 +23,8 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 #if WITH_EDITOR
 	if (FAngelscriptManager::bSimulateCooked)
 		PreprocessorFlags.Add(TEXT("EDITOR"), false);
+	if (FAngelscriptManager::bForcePreprocessEditorCode)
+		PreprocessorFlags.Add(TEXT("EDITOR"), true);
 #endif
 }
 

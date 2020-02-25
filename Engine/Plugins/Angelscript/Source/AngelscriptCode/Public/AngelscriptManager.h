@@ -59,6 +59,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bSimulateCooked;
 	static bool bTestErrors;
 	static bool bIsHotReloading;
+	static bool bForcePreprocessEditorCode;
 	static bool bGeneratePrecompiledData;
 
 	void Initialize();
@@ -146,6 +147,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 		else
 			return *ModRef;
 	}
+
+	TArray<TSharedRef<struct FAngelscriptModuleDesc>> GetActiveModules() const
+	{
+		TArray<TSharedRef<struct FAngelscriptModuleDesc>> Result;
+		for (auto It : ActiveModules)
+		{
+			Result.Add(It.Value);
+		}
+		return Result;
+	}
+
 
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModule(asIScriptModule* Module);
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByFilename(const FString& Filename);
@@ -896,6 +908,10 @@ struct FAngelscriptModuleDesc
 		}
 		return nullptr;
 	}
+
+	// TestFunctions are all functions in a module which match the signature 
+	// void Test_<name>(Testing& t)
+	TArray<asIScriptFunction*> TestFunctions;
 };
 
 /* Helper scope struct to print out performance information. */

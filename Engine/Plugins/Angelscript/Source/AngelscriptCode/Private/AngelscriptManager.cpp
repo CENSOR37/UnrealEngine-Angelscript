@@ -32,6 +32,8 @@
 #include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "Testing/UnitTest.h"
+
 DEFINE_LOG_CATEGORY(Angelscript);
 
 TArray<FName> FAngelscriptManager::StaticNames;
@@ -43,6 +45,7 @@ static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
 bool FAngelscriptManager::bTestErrors = false;
 bool FAngelscriptManager::bIsHotReloading = false;
+bool FAngelscriptManager::bForcePreprocessEditorCode = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
@@ -98,6 +101,7 @@ void FAngelscriptManager::Initialize()
 {
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
+	FAngelscriptManager::bForcePreprocessEditorCode = FParse::Param(FCommandLine::Get(), TEXT("as-force-preprocess-editor-code"));
 
 	RootPath = MakeScriptRootDirectoryPath();
 
@@ -764,6 +768,19 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	{
 		for (const FString& RepeatFile : FileList)
 			QueuedFullReloadFiles.AddUnique(RepeatFile);
+	}
+
+	ResetDiagnostics();
+
+	// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
+	// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
+	if (GEngine)
+	{
+		bool AllUnitTestsPass = RunAngelscriptUnitTests(Preprocessor.GetModulesToCompile(), this);
+		if (!AllUnitTestsPass)
+		{
+			EmitDiagnostics();
+		}
 	}
 
 	return true;
@@ -1448,6 +1465,8 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	{
 		Module->bCompileError = true;
 	}
+
+	SaveUnitTestFunctions(*Module, Module->TestFunctions);
 }
 
 void FAngelscriptManager::ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModuleIntf)
