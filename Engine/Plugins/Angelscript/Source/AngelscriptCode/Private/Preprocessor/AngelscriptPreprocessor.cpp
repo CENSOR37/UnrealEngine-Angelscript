@@ -2212,7 +2212,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
 				&& !bInComment)
 			{
-				FString PreProc = ReadIdentifier(File, ChunkEnd+4);
+				FString PreProc = ReadIdentifier(File, ChunkEnd + 4);
 				bool bValue = ParsePreProc(File, LineNumber, PreProc);
 				KillRawLine(File, ChunkEnd);
 
@@ -2232,7 +2232,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				}
 				else
 				{
-					IfDefStack[0] = !IfDefStack[0];
+					IfDefStack.Last() = !IfDefStack.Last();
 				}
 			}
 			else if ((RawSize - ChunkEnd) >= 6
@@ -2253,15 +2253,24 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			}
 		}
 
+
 		if (IfDefStack.Num() != 0)
 		{
+			// Only keep code if all if/ifdef on the stack are true
+			bool Keep = true;
+			for (bool It : IfDefStack)
+			{
+				Keep = Keep && It;
+			}
+
 			// If we're currently ifdefed out, and we're not whitespace, turn into whitespace
-			if (!IfDefStack[0] && Char != ' ' && Char != '\n' && Char != '\r' && Char != '\t')
+			if (Char != ' ' && Char != '\n' && Char != '\r' && Char != '\t' && !Keep)
 			{
 				Char = ' ';
 				File.RawCode[ChunkEnd] = ' ';
 			}
 		}
+
 
 		// Handle other preprocessor features
 		switch (Char)
