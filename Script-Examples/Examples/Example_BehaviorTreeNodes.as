@@ -9,19 +9,19 @@ class UBTDecorator_ExampleDecorator : UBTDecorator_BlueprintBase
 	bool bShouldExecute = false;
 
 
-	// Called whenever this decorator performs a condition check in the Behavior Tree
+	// Called whenever this Decorator performs a condition check in the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	bool PerformConditionCheckAI(AAIController OwnerController, APawn ControlledPawn)
 	{
-		Print("Performing condition check!");
+		Print("Performing condition check for Example Decorator!");
 		return bShouldExecute;
 	}
 
-	// Called whenever this decorator is ticked by the Behavior Tree
+	// Called whenever this Decorator is ticked by the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	void TickAI(AAIController OwnerController, APawn ControlledPawn, float DeltaSeconds)
 	{
-		Print("Ticking AI!");
+		Print("Ticking Example Decorator!");
 	}
 };
 
@@ -37,18 +37,18 @@ class UBTService_ExampleService : UBTService_BlueprintBase
 	float SomeValue = 50.f;
 
 
-	// Called whenever this service is activated by the Behavior Tree
+	// Called whenever this Service is activated by the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	void ActivationAI(AAIController OwnerController, APawn ControlledPawn)
 	{
-		Print("Activating example service!");
+		Print("Activating Example Service!");
 	}
 
-	// Called whenever this service is ticked by the Behavior Tree
+	// Called whenever this Service is ticked by the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	void TickAI(AAIController OwnerController, APawn ControlledPawn, float DeltaSeconds)
 	{
-		Print("Ticking example service!");
+		Print("Ticking Example Service!");
 	}
 };
 
@@ -64,25 +64,25 @@ class UBTTask_ExampleTask : UBTTask_BlueprintBase
 	float SomeValue = 50.f;
 
 
-	// Called whenever this node is ticked by the Behavior Tree
+	// Called whenever this Task is first executed by the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	void ExecuteAI(AAIController OwnerController, APawn ControlledPawn)
 	{
-		Print("Executing example task!");
+		Print("Executing Example Task!");
 		FinishExecute(true); // Pass false here if this node should inform the Behavior Tree that it failed
 	}
 
-	// Called whenever this node is ticked by the Behavior Tree
+	// Called while this Task is active in the Behavior Tree
 	UFUNCTION(BlueprintOverride)
 	void TickAI(AAIController OwnerController, APawn ControlledPawn, float DeltaSeconds)
 	{
-		Print("Ticking example task!");
+		Print("Ticking Example Task!");
 	}
 
-	// Called when the Behavior Tree aborts this node's execution
+	// Called when the Behavior Tree aborts this Task's execution
 	UFUNCTION(BlueprintOverride)
 	void AbortAI(AAIController OwnerController, APawn ControlledPawn)
 	{
-		Print("Aborting example task!");
+		Print("Aborting Example Task!");
 	}
 };
