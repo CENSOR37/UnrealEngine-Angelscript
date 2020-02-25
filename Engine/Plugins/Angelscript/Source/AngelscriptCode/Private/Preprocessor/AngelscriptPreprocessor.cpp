@@ -2190,7 +2190,25 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		// Handle preprocessor ifdefs
 		if (Char == '#')
 		{
-			if ((RawSize - ChunkEnd) >= 4
+			if ((RawSize - ChunkEnd) >= 7
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifdef "), 7) == 0
+				&& !bInComment)
+			{
+				FString Identifier = ReadIdentifier(File, ChunkEnd + 7);
+				const bool bValue = PreprocessorFlags.Find(Identifier) != nullptr;
+				KillRawLine(File, ChunkEnd);
+				IfDefStack.Push(bValue);
+			}
+			else if ((RawSize - ChunkEnd) >= 8
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0
+				&& !bInComment)
+			{
+				FString Identifier = ReadIdentifier(File, ChunkEnd + 8);
+				const bool bValue = PreprocessorFlags.Find(Identifier) == nullptr;
+				KillRawLine(File, ChunkEnd);
+				IfDefStack.Push(bValue);
+			}
+			else if ((RawSize - ChunkEnd) >= 4
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
 				&& !bInComment)
 			{
@@ -2947,8 +2965,9 @@ bool FAngelscriptPreprocessor::ParsePreProc(FFile& File, int32 LineNumber, const
 	bool* bValue = PreprocessorFlags.Find(Lookup);
 	if (bValue == nullptr)
 	{
-		// An unknown preprocessor flag is treated as if it was defined as 'false'
-		return bNegate;
+		LineError(File, LineNumber, FString::Printf(TEXT("Invalid preprocessor condition: %s"), *PreProc));
+		bHasError = true;
+		return false;
 	}
 
 	return *bValue != bNegate;
