@@ -91,10 +91,16 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 	}
 
 #if AS_CAN_GENERATE_JIT
+	#if PLATFORM_LINUX
+	FString GetAngelscriptTypeName() const override;
+	#endif
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
 	{
 		OutCppForm.bIsPrimitive = true;
-		OutCppForm.CppType = GetAngelscriptTypeName();
+		// On Linux, clang failed to resolve GetAngelscriptTypeName so we have to be explicit about which version we want to call
+		// To my knowledge this shouldn't be needed, so it's possible we've hit a clang bug.
+		OutCppForm.CppType = TAngelscriptPODType<NativeType>::GetAngelscriptTypeName();
 		return true;
 	}
 #endif

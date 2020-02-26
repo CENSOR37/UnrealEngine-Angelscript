@@ -11,4 +11,9 @@ FAngelscriptBinds::FBind Bind_FCommandLine(FAngelscriptBinds::EOrder::Late, []
 	{
 		return FString(FCommandLine::Get());
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("void Parse(const FString& CmdLine, TArray<FString>& OutTokens, TArray<FString>& OutSwitches)", [](const FString& CmdLine, TArray<FString>& OutTokens, TArray<FString>& OutSwitches)
+	{
+		FCommandLine::Parse(*CmdLine, OutTokens, OutSwitches);
+	});
 });

@@ -987,22 +987,19 @@ void HardCodeCallingMetaForUnrealStructs()
 {
 	auto PassAsFloat = [](const TCHAR* Path)
 	{
-		auto* Struct = FindObject<UStruct>(nullptr, Path);
-		if (ensure(Struct))
+		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
 			Struct->SetMetaData(NAME_Meta_PassAsFloat, TEXT(""));
 	};
 
 	auto PassAsInt = [](const TCHAR* Path)
 	{
-		auto* Struct = FindObject<UStruct>(nullptr, Path);
-		if (ensure(Struct))
+		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
 			Struct->SetMetaData(NAME_Meta_PassAsInt, TEXT(""));
 	};
 
 	auto PassAsMemory = [](const TCHAR* Path)
 	{
-		auto* Struct = FindObject<UStruct>(nullptr, Path);
-		if (ensure(Struct))
+		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
 			Struct->SetMetaData(NAME_Meta_PassAsMemory, TEXT(""));
 	};
 
@@ -1029,6 +1026,12 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/CoreUObject.DateTime"));
 	PassAsInt(TEXT("/Script/CoreUObject.Timespan"));
 
+	PassAsInt(TEXT("/Script/GameplayAbilities.ActiveGameplayEffectHandle"));
+	PassAsInt(TEXT("/Script/GameplayAbilities.GameplayAbilitySpecHandle"));
+	PassAsInt(TEXT("/Script/Synthesis.PatchId"));
+	PassAsMemory(TEXT("/Script/TimeSynth.TimeSynthClip"));
+	PassAsInt(TEXT("/Script/TimeSynth.TimeSynthClipHandle"));
+	
 	PassAsFloat(TEXT("/Script/Slate.Anchors"));
 	PassAsFloat(TEXT("/Script/SlateCore.Margin"));
 	PassAsFloat(TEXT("/Script/CoreUObject.Plane"));
