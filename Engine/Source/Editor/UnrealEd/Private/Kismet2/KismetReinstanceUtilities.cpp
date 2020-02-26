@@ -2056,26 +2056,6 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 
 			FReplaceReferenceHelper::IncludeCDO(OldClass, NewClass, OldToNewInstanceMap, SourceObjects, nullptr);
 			FReplaceReferenceHelper::IncludeClass(OldClass, NewClass, OldToNewInstanceMap, SourceObjects, ObjectsReplaced);
-
-			for (UProperty* OldProperty = OldClass->PropertyLink; OldProperty && (OldProperty->GetOuter() == OldClass); OldProperty = OldProperty->PropertyLinkNext)
-			{
-				UProperty* NewProperty = NewClass->FindPropertyByName(OldProperty->GetFName());
-				if (OldProperty != NewProperty)
-				{
-					OldToNewInstanceMap.Add(OldProperty, NewProperty);
-					SourceObjects.Add(OldProperty);
-				}
-			}
-
-			for (UFunction* OldFunction : TFieldRange<UFunction>(OldClass, EFieldIteratorFlags::ExcludeSuper))
-			{
-				UFunction* NewFunction = NewClass->FindFunctionByName(OldFunction->GetFName());
-				if (OldFunction != NewFunction)
-				{
-					OldToNewInstanceMap.Add(OldFunction, NewFunction);
-					SourceObjects.Add(OldFunction);
-				}
-			}
 		}
 	}
 // END AS FIX
