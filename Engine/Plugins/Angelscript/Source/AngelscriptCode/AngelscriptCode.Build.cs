@@ -16,6 +16,7 @@ namespace UnrealBuildTool.Rules
 				"Engine",
 				"Json",
 				"JsonUtilities",
+				"Landscape",
 				"Networking",
 				"Sockets",
 				"InputCore",
