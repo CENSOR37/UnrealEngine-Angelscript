@@ -22,6 +22,8 @@ namespace UnrealBuildTool.Rules
 				"SlateCore",
 				"Slate",
 				"UMG",
+				"TraceLog",
+				"AssetRegistry"
 			});
 
 			if (Target.bBuildEditor)
@@ -49,7 +51,7 @@ namespace UnrealBuildTool.Rules
 			}
 			else if (Target.Platform == UnrealTargetPlatform.Linux)
 			{
-				PublicAdditionalLibraries.Add("angelscript");
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript.a");
 			}
 			else
 			{

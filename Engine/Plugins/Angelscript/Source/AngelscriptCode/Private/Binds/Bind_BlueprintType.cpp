@@ -672,11 +672,19 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 		if (Class->GetSuperClass() != nullptr)
 		{
 			auto InheritType = FAngelscriptType::GetByClass(Class->GetSuperClass());
-			auto* InheritScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*InheritType->GetAngelscriptTypeName()));
-
-			if (InheritScriptType != nullptr)
+			// Check if superclass is bound in angelscript before performing lookup
+			if (InheritType != nullptr)
 			{
-				ScriptType->CopySystemType(InheritScriptType);
+				auto* InheritScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*InheritType->GetAngelscriptTypeName()));
+
+				if (InheritScriptType != nullptr)
+				{
+					ScriptType->CopySystemType(InheritScriptType);
+				}
+			}
+			else
+			{
+				UE_LOG(Angelscript, Warning, TEXT("Cant find angelscript binding for SuperClass: %s of Class: %s"), *Class->GetSuperClass()->GetName(), *Class->GetName());
 			}
 		}
 

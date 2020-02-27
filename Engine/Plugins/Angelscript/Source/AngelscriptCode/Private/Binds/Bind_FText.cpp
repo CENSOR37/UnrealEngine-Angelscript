@@ -70,7 +70,9 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 		Str.~FText();
 	});
 	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(FText_, "FText");
-	
+
+	FText_.Method("bool IsEmpty() const", METHOD_TRIVIAL(FText, IsEmpty));
+	FText_.Method("bool IsEmptyOrWhitespace() const", METHOD_TRIVIAL(FText, IsEmptyOrWhitespace));
 	FText_.Method("bool IsTransient() const", METHOD_TRIVIAL(FText, IsTransient));
 	FText_.Method("bool IsCultureInvariant() const", METHOD_TRIVIAL(FText, IsCultureInvariant));
 	FText_.Method("bool IsInitializedFromString() const", METHOD_TRIVIAL(FText, IsInitializedFromString));

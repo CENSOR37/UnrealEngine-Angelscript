@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Misc/MemStack.h"
 
 extern FMemStackBase GScriptPreallocatedMemStack;
 
