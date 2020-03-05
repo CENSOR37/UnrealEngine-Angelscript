@@ -13,6 +13,21 @@
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
+#if AS_ITERATOR_DEBUGGING
+static TArray<void*, TInlineAllocator<16>> GMapsBeingIterated;
+
+static bool CheckMapIteratorDebug(FScriptMap& Map)
+{
+	if (GMapsBeingIterated.Contains(&Map))
+	{
+		FAngelscriptManager::Throw("TMap is being modified during for loop iteration");
+		return false;
+	}
+
+	return true;
+}
+#endif
+
 struct FMapOperations
 {
 	bool bValid;
@@ -839,6 +854,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMap_.Method("void Add(const K&in if_handle_then_const Key, const V&in if_handle_then_const Value)", [](FScriptMap& Map, void* Key, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Map))
+			return;
+#endif
+
 		auto* Ops = GetMapOperations();
 		Ops->Add(Map, Key, Value);
 	});
@@ -852,6 +872,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Map))
+			return false;
+#endif
+
 		auto* Ops = GetMapOperations();
 
 		int32 Index = Ops->FindPairIndex(Map, Key);
@@ -869,6 +894,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
 	{
+#if AS_ITERATOR_DEBUGGING
+		CheckMapIteratorDebug(Map);
+#endif
+
 		auto* Ops = GetMapOperations();
 
 		int32 Index = Ops->FindPairIndex(Map, Key);
@@ -910,6 +939,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)",
 	[](FScriptMap& Destination, FScriptMap& Source) -> FScriptMap&
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Destination))
+			return Destination;
+#endif
+
 		auto* Ops = GetMapOperations();
 		Ops->Empty(Destination, Source.Num());
 
@@ -924,12 +958,22 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMap_.Method("void Empty(int32 Slack = 0)", [](FScriptMap& Map, int32 Slack)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Map))
+			return;
+#endif
+
 		auto* Ops = GetMapOperations();
 		Ops->Empty(Map, Slack);
 	});
 
 	TMap_.Method("void Reset()", [](FScriptMap& Map)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Map))
+			return;
+#endif
+
 		auto* Ops = GetMapOperations();
 		Ops->Empty(Map, Map.Num());
 	});
@@ -979,11 +1023,30 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	[](FMapIterator& Iterator, const FMapIterator& Other)
 	{
 		Iterator = Other;
+
+#if AS_ITERATOR_DEBUGGING
+		GMapsBeingIterated.Add(Iterator.Map);
+#endif
 	});
+
+#if AS_ITERATOR_DEBUGGING
+	TMapIterator_.Destructor("void f()", [](FMapIterator& Iterator)
+	{
+		if (Iterator.Map != nullptr)
+			GMapsBeingIterated.RemoveSingle(Iterator.Map);
+	});
+#endif
 
 	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)",
 	[](FMapIterator& Iterator, const FMapIterator& Other)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (Iterator.Map != nullptr)
+			GMapsBeingIterated.RemoveSingle(Iterator.Map);
+		if (Other.Map != nullptr)
+			GMapsBeingIterated.Add(Other.Map);
+#endif
+
 		Iterator = Other;
 		return Iterator;
 	});
@@ -1052,6 +1115,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		It.Index = -1;
 		It.NextIndex = It.Ops->FindNextIndex(Map, -1);
 		It.bCanProceed = It.NextIndex != -1;
+
+#if AS_ITERATOR_DEBUGGING
+		GMapsBeingIterated.Add(&Map);
+#endif
 
 		return It;
 	});

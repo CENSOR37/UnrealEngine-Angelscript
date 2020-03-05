@@ -13,6 +13,7 @@
 #define AS_PRECOMPILED_STATS 1
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
 #define AS_USE_BIND_DB (!WITH_EDITOR)
+#define AS_ITERATOR_DEBUGGING (WITH_EDITOR)
 
 #ifndef WITH_ANGELSCRIPT_HAZE
 #define WITH_ANGELSCRIPT_HAZE 0
@@ -306,7 +307,7 @@ public:
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
-	bool bScriptDevelopmentMode = false;
+	static bool bScriptDevelopmentMode;
 
 	// Argument type specializations that were bound by Bind_BlueprintEvent.cpp,
 	// the preprocessor uses this list to look up what push argument function to call

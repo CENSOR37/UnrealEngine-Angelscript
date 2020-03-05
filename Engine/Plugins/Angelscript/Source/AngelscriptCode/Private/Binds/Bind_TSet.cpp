@@ -12,6 +12,21 @@
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
+#if AS_ITERATOR_DEBUGGING
+static TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
+
+static bool CheckSetIteratorDebug(FScriptSet& Set)
+{
+	if (GSetsBeingIterated.Contains(&Set))
+	{
+		FAngelscriptManager::Throw("TSet is being modified during for loop iteration");
+		return false;
+	}
+
+	return true;
+}
+#endif
+
 struct FSetOperations
 {
 	bool bValid;
@@ -547,6 +562,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 	TSet_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptSet& Set, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckSetIteratorDebug(Set))
+			return;
+#endif
+
 		auto* Ops = GetSetOperations();
 		Ops->Add(Set, Value);
 	});
@@ -560,6 +580,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 	TSet_.Method("bool Remove(const T&in if_handle_then_const Value)", [](FScriptSet& Set, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckSetIteratorDebug(Set))
+			return false;
+#endif
+
 		auto* Ops = GetSetOperations();
 
 		int32 Index = Ops->FindIndex(Set, Value);
@@ -573,6 +598,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	TSet_.Method("TSet<T>& opAssign(const TSet<T>& Other)",
 	[](FScriptSet& DestinationSet, FScriptSet& SourceSet) -> FScriptSet&
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckSetIteratorDebug(DestinationSet))
+			return DestinationSet;
+#endif
+
 		auto* Ops = GetSetOperations();
 		Ops->Empty(DestinationSet, SourceSet.Num());
 
@@ -587,12 +617,22 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 	TSet_.Method("void Empty(int32 Slack = 0)", [](FScriptSet& Set, int32 Slack)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckSetIteratorDebug(Set))
+			return;
+#endif
+
 		auto* Ops = GetSetOperations();
 		Ops->Empty(Set, Slack);
 	});
 
 	TSet_.Method("void Reset()", [](FScriptSet& Set)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckSetIteratorDebug(Set))
+			return;
+#endif
+
 		auto* Ops = GetSetOperations();
 		Ops->Empty(Set, Set.Num());
 	});
@@ -641,12 +681,32 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)",
 	[](FSetIterator& Iterator, const FSetIterator& Other)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (Other.Set != nullptr)
+			GSetsBeingIterated.Add(Other.Set);
+#endif
+
 		Iterator = Other;
 	});
+
+#if AS_ITERATOR_DEBUGGING
+	TSetIterator_.Destructor("void f()", [](FSetIterator& Iterator)
+	{
+		if (Iterator.Set != nullptr)
+			GSetsBeingIterated.RemoveSingle(Iterator.Set);
+	});
+#endif
 
 	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)",
 	[](FSetIterator& Iterator, const FSetIterator& Other)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (Iterator.Set != nullptr)
+			GSetsBeingIterated.RemoveSingle(Iterator.Set);
+		if (Other.Set != nullptr)
+			GSetsBeingIterated.Add(Other.Set);
+#endif
+
 		Iterator = Other;
 		return Iterator;
 	});
@@ -678,6 +738,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		It.Index = -1;
 		It.NextIndex = It.Ops->FindNextIndex(Set, -1);
 		It.bCanProceed = It.NextIndex != -1;
+
+#if AS_ITERATOR_DEBUGGING
+		GSetsBeingIterated.Add(&Set);
+#endif
+
 		return It;
 	});
 });

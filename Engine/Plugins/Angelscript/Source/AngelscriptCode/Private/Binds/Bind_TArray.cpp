@@ -17,6 +17,21 @@
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
+#if AS_ITERATOR_DEBUGGING
+static TArray<void*, TInlineAllocator<16>> GArraysBeingIterated;
+
+static bool CheckArrayIteratorDebug(FScriptArray& Array)
+{
+	if (GArraysBeingIterated.Contains(&Array))
+	{
+		FAngelscriptManager::Throw("TArray is being modified during for loop iteration");
+		return false;
+	}
+
+	return true;
+}
+#endif
+
 FString FAngelscriptArrayType::GetAngelscriptTypeName() const 
 {
 	return TEXT("TArray");
@@ -564,6 +579,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", [](FScriptArray& DestinationArray, FScriptArray& SourceArray) -> FScriptArray&
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(DestinationArray))
+			return DestinationArray;
+#endif
+
 		auto* Ops = GetOperations();
 
 		int32 ElementSize = Ops->NumBytesPerElement;
@@ -634,6 +654,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptArray& Arr, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 
 		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement);
@@ -649,6 +674,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Append(const TArray<T>& Other)", [](FScriptArray& DestinationArray, FScriptArray& SourceArray)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(DestinationArray))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 
 		int32 ElementSize = Ops->NumBytesPerElement;
@@ -680,6 +710,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Shuffle()", [](FScriptArray& Array)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Array))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 
 		int32 ElementSize = Ops->NumBytesPerElement;
@@ -702,6 +737,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Swap(int32 FirstIndexToSwap, int32 SecondIndexToSwap)", [](FScriptArray& Arr, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		check((FirstIndexToSwap >= 0) && (SecondIndexToSwap >= 0));
 		check((Arr.Num() > FirstIndexToSwap) && (Arr.Num() > SecondIndexToSwap));
 		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, GetOperations()->NumBytesPerElement);
@@ -709,6 +749,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void SwapMemory(int32 FirstIndexToSwap, int32 SecondIndexToSwap)", [](FScriptArray& Arr, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, GetOperations()->NumBytesPerElement);
 	});
 
@@ -733,6 +778,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Insert(const T&in if_handle_then_const Value, int32 Index = 0)", [](FScriptArray& Arr, void* Value, int32 Index)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		if (Index > Arr.Num() || Index < 0)
 		{
 			FAngelscriptManager::Throw("Array index out of bounds. Need to insert between 0 and ArraySize");
@@ -756,6 +806,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	
 	TArray_.Method("bool AddUnique(const T&in if_handle_then_const Value)", [](FScriptArray& Arr, void* Value) -> bool
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return false;
+#endif
+
 		auto* Ops = GetOperations();
 		if (Ops->Type.CanCompare())
 		{
@@ -781,6 +836,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Empty(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 		if (Ops->bNeedDestruct)
 		{
@@ -792,6 +852,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Reset(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 		if (Ops->bNeedDestruct)
 		{
@@ -803,6 +868,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void Reserve(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		if (Arr.Num() > ReservedSize)
 			ReservedSize = Arr.Num();
 
@@ -812,6 +882,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void SetNum(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 
 		// Destruct values we no longer have
@@ -835,6 +910,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void SetNumZeroed(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 
 		if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
@@ -885,6 +965,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("bool Remove(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return false;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Ops->Type.CanCompare())
 			return false;
@@ -903,6 +988,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("int RemoveAll(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return 0;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Ops->Type.CanCompare())
 			return 0;
@@ -922,6 +1012,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("bool RemoveSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return false;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Ops->Type.CanCompare())
 			return false;
@@ -944,6 +1039,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void RemoveAt(int32 Index)", [](FScriptArray& Arr, int32 Index)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Arr.IsValidIndex(Index))
 		{
@@ -961,6 +1061,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArray_.Method("void RemoveAtSwap(int32 Index)", [](FScriptArray& Arr, int32 Index)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Arr.IsValidIndex(Index))
 		{
@@ -982,6 +1087,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	TArray_.Method("void Sort(bool bDescendingOrder = false)",
 	[](FScriptArray& Arr, bool bDescendingOrder)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+#endif
+
 		auto* Ops = GetOperations();
 		if (!Ops->Type.IsOrdered())
 		{
@@ -1043,7 +1153,19 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		Iterator.Stride = (int32)(SIZE_T)UserData;
 		Iterator.Index = 0;
 		Iterator.bCanProceed = Array.Num() > 0;
+
+#if AS_ITERATOR_DEBUGGING
+		GArraysBeingIterated.Add(Iterator.Array);
+#endif
 	});
+
+#if AS_ITERATOR_DEBUGGING
+	TArrayIterator_.Destructor("void f()", [](FArrayIterator& Iterator)
+	{
+		if (Iterator.Array != nullptr)
+			GArraysBeingIterated.RemoveSingle(Iterator.Array);
+	});
+#endif
 
 	TArrayIterator_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
 	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
@@ -1062,12 +1184,24 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)",
 	[](FArrayIterator& Iterator, const FArrayIterator& Other)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (Other.Array != nullptr)
+			GArraysBeingIterated.Add(Other.Array);
+#endif
+
 		Iterator = Other;
 	});
 
 	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)",
 	[](FArrayIterator& Iterator, const FArrayIterator& Other)
 	{
+#if AS_ITERATOR_DEBUGGING
+		if (Iterator.Array != nullptr)
+			GArraysBeingIterated.RemoveSingle(Iterator.Array);
+		if (Other.Array != nullptr)
+			GArraysBeingIterated.Add(Other.Array);
+#endif
+
 		Iterator = Other;
 		return Iterator;
 	});
@@ -1100,6 +1234,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		It.Stride = Ops->NumBytesPerElement;
 		It.Index = 0;
 		It.bCanProceed = Array.Num() > 0;
+
+#if AS_ITERATOR_DEBUGGING
+		GArraysBeingIterated.Add(&Array);
+#endif
+
 		return It;
 	});
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
@@ -1135,6 +1274,7 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 		{
 			Ops->bValid = true;
 			Ops->NumBytesPerElement = Type.GetValueSize();
+			check(Ops->NumBytesPerElement > 0);
 			Ops->Type = Type;
 			Ops->bNeedConstruct = Type.NeedConstruct();
 			Ops->bIsObjectPointer = Type.IsObjectPointer();
