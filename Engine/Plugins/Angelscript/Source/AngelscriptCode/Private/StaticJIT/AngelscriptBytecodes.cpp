@@ -40,6 +40,42 @@ struct FDestructorCall
 	void CallDestroy(FStaticJITContext& Context, const FString& AddressExpression);
 };
 
+struct FDefaultConstructCall
+{
+	asCObjectType* ObjectType;
+
+	FDefaultConstructCall(asITypeInfo* InObjectType)
+		: ObjectType((asCObjectType*)InObjectType)
+	{
+	}
+
+	void CallDefaultConstruct(FStaticJITContext& Context, const FString& AddressExpression);
+};
+
+struct FCopyConstructCall
+{
+	asCObjectType* ObjectType;
+
+	FCopyConstructCall(asITypeInfo* InObjectType)
+		: ObjectType((asCObjectType*)InObjectType)
+	{
+	}
+
+	void CallCopyConstruct(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression);
+};
+
+struct FAssignCall
+{
+	asCObjectType* ObjectType;
+
+	FAssignCall(asITypeInfo* InObjectType)
+		: ObjectType((asCObjectType*)InObjectType)
+	{
+	}
+
+	void CallAssign(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression);
+};
+
 void ExceptionCleanup(FStaticJITContext& Context)
 {
 	// Destruct any objects that are alive at this point in the bytecode
@@ -186,6 +222,8 @@ struct FScriptSystemCall
 	{
 		FNativeFunctionContext NativeContext;
 		NativeContext.LastPushedTypeInfo = Context.LastPushedTypeInfo;
+		NativeContext.LastPushedTypeId = Context.LastPushedTypeId;
+		NativeContext.CallingFunction = ScriptFunction;
 
 		// Comment the actual call we're doing
 		Context.Line("// {0}", ScriptFunction->GetDeclaration(true, true, true, false));
@@ -1130,6 +1168,7 @@ struct FCallScriptFunction
 	ELookupType LookupType;
 	bool bIgnoreExceptions = false;
 	FString OverrideObjectAddress;
+	TArray<FString> OverrideArguments;
 
 	FCallScriptFunction(asCScriptFunction* Function, ELookupType Type, bool InIgnoreExceptions = false)
 		: ScriptFunction(Function)
@@ -1249,12 +1288,18 @@ struct FCallScriptFunction
 					LiteralType = CppForm.CppGenericType;
 			}
 
+			FString ArgValue;
+			if (OverrideArguments.Num() > i)
+				ArgValue = OverrideArguments[i];
+			else
+				ArgValue = Context.StackValue_At(Offset, DataType.GetSizeOnStackDWords());
+
 			if (DataType.IsReference() && DataType.IsReferenceType())
 			{
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("UObject*");
 
-				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType, *Context.StackValue_At(Offset, 2));
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType, *ArgValue);
 				ArgumentTypeString += FString::Printf(TEXT(",%s*"), *LiteralType);
 			}
 			else if (DataType.IsReferenceType())
@@ -1262,7 +1307,7 @@ struct FCallScriptFunction
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("UObject*");
 
-				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s)%s"), *LiteralType, *Context.StackValue_At(Offset, 2));
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s)%s"), *LiteralType, *ArgValue);
 				ArgumentTypeString += FString::Printf(TEXT(",%s"), *LiteralType);
 			}
 			else if (DataType.IsObject() || DataType.IsReference())
@@ -1273,9 +1318,7 @@ struct FCallScriptFunction
 				if (DataType.GetSizeInMemoryBytes() < 4 && !DataType.IsObject())
 					LiteralType = TEXT("asDWORD");
 
-				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType,
-					*Context.StackValue_At(Offset,
-					DataType.GetSizeOnStackDWords()));
+				ArgumentString += FString::Printf(TEXT(",\n\t\t(%s*)%s"), *LiteralType, *ArgValue);
 				ArgumentTypeString += FString::Printf(TEXT(",%s*"), *LiteralType);
 			}
 			else
@@ -1288,9 +1331,7 @@ struct FCallScriptFunction
 				default: check(false); break;
 				}
 
-				ArgumentString += FString::Printf(TEXT(",\n\t\tvalue_as<%s>(%s)"), *VMType,
-					*Context.StackValue_At(Offset,
-					DataType.GetSizeOnStackDWords()));
+				ArgumentString += FString::Printf(TEXT(",\n\t\tvalue_as<%s>(%s)"), *VMType, *ArgValue);
 				ArgumentTypeString += FString::Printf(TEXT(",%s"), *VMType);
 			}
 		}
@@ -1446,12 +1487,16 @@ struct FCallScriptFunction
 		int32 StackOffset = 0;
 		if (ScriptFunction->objectType != nullptr)
 		{
-			Context.Line("  CallContext->SetObject((void*){0});", Context.StackValue_At(StackOffset, 2));
+			if (OverrideObjectAddress.Len() != 0)
+				Context.Line("  CallContext->SetObject((void*){0});", OverrideObjectAddress);
+			else
+				Context.Line("  CallContext->SetObject((void*){0});", Context.StackValue_At(StackOffset, 2));
 			StackOffset += 2;
 		}
 
 		if (ScriptFunction->DoesReturnOnStack())
 		{
+			check(OverrideObjectAddress.Len() == 0);
 			Context.Line("  CallContext->SetReturnIntoValue((void*){0});", Context.StackValue_At(StackOffset, 2));
 			StackOffset += 2;
 		}
@@ -1459,9 +1504,16 @@ struct FCallScriptFunction
 		for (int32 i = 0, Count = ScriptFunction->parameterTypes.GetLength(); i < Count; ++i)
 		{
 			auto& paramType = ScriptFunction->parameterTypes[i];
+
+			FString ArgValue;
+			if (OverrideArguments.Num() > i)
+				ArgValue = OverrideArguments[i];
+			else
+				ArgValue = Context.StackValue_At(StackOffset, paramType.GetSizeOnStackDWords());
+
 			if (paramType.IsObject() || paramType.IsReference())
 			{
-				Context.Line("  CallContext->SetArgAddress({0}, (void*){1});", i, Context.StackValue_At(StackOffset, 2));
+				Context.Line("  CallContext->SetArgAddress({0}, (void*){1});", i, ArgValue);
 				StackOffset += 2;
 			}
 			else
@@ -1469,23 +1521,19 @@ struct FCallScriptFunction
 				switch (paramType.GetSizeInMemoryBytes())
 				{
 				case 1:
-					Context.Line("  CallContext->SetArgByte({0}, value_as<asBYTE>({1}));", i,
-						Context.StackValue_At(StackOffset, 1));
+					Context.Line("  CallContext->SetArgByte({0}, value_as<asBYTE>({1}));", i, ArgValue);
 					StackOffset += 1;
 				break;
 				case 2:
-					Context.Line("  CallContext->SetArgWord({0}, value_as<asWORD>({1}));", i,
-						Context.StackValue_At(StackOffset, 1));
+					Context.Line("  CallContext->SetArgWord({0}, value_as<asWORD>({1}));", i, ArgValue);
 					StackOffset += 1;
 				break;
 				case 4:
-					Context.Line("  CallContext->SetArgDWord({0}, value_as<asDWORD>({1}));", i,
-						Context.StackValue_At(StackOffset, 1));
+					Context.Line("  CallContext->SetArgDWord({0}, value_as<asDWORD>({1}));", i, ArgValue);
 					StackOffset += 1;
 				break;
 				case 8:
-					Context.Line("  CallContext->SetArgQWord({0}, value_as<asQWORD>({1}));", i,
-						Context.StackValue_At(StackOffset, 2));
+					Context.Line("  CallContext->SetArgQWord({0}, value_as<asQWORD>({1}));", i, ArgValue);
 					StackOffset += 2;
 				break;
 				default: check(false); break;
@@ -1505,7 +1553,7 @@ struct FCallScriptFunction
 			Context.Line("  }");
 		}
 
-		if (!ScriptFunction->DoesReturnOnStack())
+		if (!ScriptFunction->DoesReturnOnStack() && OverrideObjectAddress.Len() == 0)
 		{
 			if (ScriptFunction->returnType.IsReference())
 				Context.Line("  l_valueRegister = CallContext->m_regs.valueRegister;");
@@ -1553,6 +1601,7 @@ void FDestructorCall::CallDestroy(FStaticJITContext& Context, const FString& Add
 		if (DestructNativeForm != nullptr && DestructNativeType.HasNativeForm() && DestructNativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall))
 		{
 			FNativeFunctionContext DestructContext;
+			DestructContext.CallingFunction = DestroyFunc;
 			DestructContext.ObjectAddress = AddressExpression;
 			DestructContext.ObjectType = DestructNativeType;
 
@@ -1614,6 +1663,474 @@ void FDestructorCall::CallDestroy(FStaticJITContext& Context, const FString& Add
 	FCallScriptFunction ScriptCall(DestroyFunc, FCallScriptFunction::ELookupType::NoLookup, /*bIgnoreExceptions=*/true);
 	ScriptCall.OverrideObjectAddress = AddressExpression;
 	ScriptCall.MakeCall(Context);
+}
+
+void FDefaultConstructCall::CallDefaultConstruct(FStaticJITContext& Context, const FString& AddressExpression)
+{
+	check((ObjectType->GetFlags() & asOBJ_VALUE) != 0)
+	check(ObjectType->beh.construct != 0);
+
+	// Three possibilities:
+	// 1. We have native access to the type, so we can place the construct call inline.
+	// 2. The constructor is a system function. We know the signature so it's easy to call.
+	// 3. We are constructing a script struct, we call the script function that is the constructor.
+
+	// Native access:
+	asCScriptFunction* BehFunc = Context.GetEngine()->scriptFunctions[ObjectType->beh.construct];
+	FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+	auto NativeForm = FScriptFunctionNativeForm::GetNativeForm(BehFunc);
+
+	if (Usage.IsValid())
+	{
+		FResolvedNativeType NativeType;
+		NativeType.Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+
+		if (NativeType.Usage.IsValid())
+			NativeType.Usage.GetCppForm(NativeType.CppForm);
+
+		if (NativeForm != nullptr && NativeType.HasNativeForm() && NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall))
+		{
+			FNativeFunctionContext CallContext;
+			CallContext.CallingFunction = BehFunc;
+			CallContext.ObjectAddress = AddressExpression;
+			CallContext.ObjectType = NativeType;
+
+			if (NativeForm->CanCallNative(CallContext))
+			{
+				FNativeFunctionCall Call = NativeForm->GenerateCall(CallContext);
+				Context.Line("{0};", Call.CallCode);
+
+				if (Call.Header.Len() != 0)
+					Context.AddHeader(Call.Header);
+				if (NativeType.CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(NativeType.CppForm.CppHeader);
+
+				return;
+			}
+		}
+	}
+
+	// System function:
+	if (BehFunc->sysFuncIntf != nullptr)
+	{
+		check((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0);
+		Context.Line("{");
+
+		Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
+
+		if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
+		{
+			if (BehFunc->userData != 0
+				|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
+			{
+				Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
+			}
+		}
+
+		switch (BehFunc->sysFuncIntf->callConv)
+		{
+			case ICC_CDECL_OBJFIRST:
+			case ICC_CDECL_OBJLAST:
+				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  auto CastedBehPtr = (void(*)(void*))RawBehPtr;");
+				Context.Line("  CastedBehPtr((void*){0});", AddressExpression);
+			break;
+			case ICC_THISCALL:
+				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)())RawBehPtr;");
+				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)();", AddressExpression);
+			break;
+			default:
+				check(false);
+				break;
+		}
+
+		Context.Line("}");
+		return;
+	}
+
+	// Script struct type
+	FCallScriptFunction ScriptCall(BehFunc, FCallScriptFunction::ELookupType::NoLookup);
+	ScriptCall.OverrideObjectAddress = AddressExpression;
+	ScriptCall.MakeCall(Context);
+}
+
+void FAssignCall::CallAssign(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression)
+{
+	check((ObjectType->GetFlags() & asOBJ_VALUE) != 0)
+	check(ObjectType->beh.copy != 0);
+
+	// Three possibilities:
+	// 1. We have native access to the type, so we can place the call inline.
+	// 2. The function is a system function. We know the signature so it's easy to call.
+	// 3. We are using a script struct, we should behave as CopyScript does.
+
+	// Native access:
+	asCScriptFunction* BehFunc = Context.GetEngine()->scriptFunctions[ObjectType->beh.copy];
+	FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+	auto NativeForm = FScriptFunctionNativeForm::GetNativeForm(BehFunc);
+
+	if (Usage.IsValid())
+	{
+		FResolvedNativeType NativeType;
+		NativeType.Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+
+		if (NativeType.Usage.IsValid())
+			NativeType.Usage.GetCppForm(NativeType.CppForm);
+
+		if (NativeForm != nullptr && NativeType.HasNativeForm() && NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall))
+		{
+			FNativeFunctionContext CallContext;
+
+			FResolvedNativeType RefType;
+			RefType = NativeType;
+			RefType.Usage.bIsReference = true;
+
+			CallContext.CallingFunction = BehFunc;
+			CallContext.ArgumentTypes.Add(RefType);
+			CallContext.ArgumentValues.Add(FString::Printf(TEXT("*(%s*)%s"), *NativeType.CppForm.CppType, *SourceExpression));
+			CallContext.ObjectAddress = FString::Printf(TEXT("((%s*)%s)"), *NativeType.CppForm.CppType, *AddressExpression);
+			CallContext.ObjectType = NativeType;
+
+			if (NativeForm->CanCallNative(CallContext))
+			{
+				FNativeFunctionCall Call = NativeForm->GenerateCall(CallContext);
+				Context.Line("{0};", Call.CallCode);
+
+				if (Call.Header.Len() != 0)
+					Context.AddHeader(Call.Header);
+				if (NativeType.CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(NativeType.CppForm.CppHeader);
+
+				return;
+			}
+		}
+	}
+
+	// System function:
+	if (BehFunc->sysFuncIntf != nullptr)
+	{
+		if ((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0)
+		{
+			Context.Line("{");
+
+			Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
+
+			if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
+			{
+				if (BehFunc->userData != 0
+					|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
+				{
+					Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
+				}
+			}
+
+			switch (BehFunc->sysFuncIntf->callConv)
+			{
+			case ICC_CDECL_OBJFIRST:
+			case ICC_CDECL_OBJLAST:
+				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  auto CastedBehPtr = (void(*)(void*,void*))RawBehPtr;");
+				Context.Line("  CastedBehPtr((void*){0}, (void*){1});", AddressExpression, SourceExpression);
+				break;
+			case ICC_THISCALL:
+				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)(void*))RawBehPtr;");
+				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)((void*){1});", AddressExpression, SourceExpression);
+				break;
+			default:
+				check(false);
+				break;
+			}
+
+			Context.Line("}");
+			return;
+		}
+		else
+		{
+			// This is the default script struct copy operator
+			Context.Line("{");
+			Context.Line("  auto* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(ObjectType));
+			Context.Line("  auto* d = (asCScriptObject*){0};", AddressExpression);
+			Context.Line("  auto* s = (asCScriptObject*){0};", SourceExpression);
+			Context.Line("  d->PerformCopy(s, objType, objType);");
+			Context.Line("}");
+			return;
+		}
+	}
+
+	// Script assignment operator
+	FCallScriptFunction ScriptCall(BehFunc, FCallScriptFunction::ELookupType::NoLookup);
+	ScriptCall.OverrideObjectAddress = AddressExpression;
+	ScriptCall.OverrideArguments.Add(SourceExpression);
+	ScriptCall.MakeCall(Context);
+}
+
+void FCopyConstructCall::CallCopyConstruct(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression)
+{
+	if (ObjectType->beh.copyconstruct == 0)
+	{
+		FDefaultConstructCall DefConstr(ObjectType);
+		DefConstr.CallDefaultConstruct(Context, AddressExpression);
+
+		FAssignCall Assg(ObjectType);
+		Assg.CallAssign(Context, AddressExpression, SourceExpression);
+
+		return;
+	}
+
+	check((ObjectType->GetFlags() & asOBJ_VALUE) != 0)
+	check(ObjectType->beh.copyconstruct != 0);
+
+	// Three possibilities:
+	// 1. We have native access to the type, so we can place the call inline.
+	// 2. The function is a system function. We know the signature so it's easy to call.
+	// 3. We are using a script struct, we should behave as CopyScript does.
+
+	// Native access:
+	asCScriptFunction* BehFunc = Context.GetEngine()->scriptFunctions[ObjectType->beh.copyconstruct];
+	FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+	auto NativeForm = FScriptFunctionNativeForm::GetNativeForm(BehFunc);
+
+	if (Usage.IsValid())
+	{
+		FResolvedNativeType NativeType;
+		NativeType.Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+
+		if (NativeType.Usage.IsValid())
+			NativeType.Usage.GetCppForm(NativeType.CppForm);
+
+		if (NativeForm != nullptr && NativeType.HasNativeForm() && NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::NativeCall))
+		{
+			FNativeFunctionContext CallContext;
+
+			FResolvedNativeType RefType;
+			RefType = NativeType;
+			RefType.Usage.bIsReference = true;
+
+			CallContext.CallingFunction = BehFunc;
+			CallContext.ArgumentTypes.Add(RefType);
+			CallContext.ArgumentValues.Add(FString::Printf(TEXT("*(%s*)%s"), *NativeType.CppForm.CppType, *SourceExpression));
+			CallContext.ObjectAddress = FString::Printf(TEXT("((%s*)%s)"), *NativeType.CppForm.CppType, *AddressExpression);
+			CallContext.ObjectType = NativeType;
+
+			if (NativeForm->CanCallNative(CallContext))
+			{
+				FNativeFunctionCall Call = NativeForm->GenerateCall(CallContext);
+				Context.Line("{0};", Call.CallCode);
+
+				if (Call.Header.Len() != 0)
+					Context.AddHeader(Call.Header);
+				if (NativeType.CppForm.CppHeader.Len() != 0)
+					Context.AddHeader(NativeType.CppForm.CppHeader);
+
+				return;
+			}
+		}
+	}
+
+	// System function:
+	if (BehFunc->sysFuncIntf != nullptr)
+	{
+		if ((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0)
+		{
+			Context.Line("{");
+
+			Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
+
+			if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
+			{
+				if (BehFunc->userData != 0
+					|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
+				{
+					Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
+				}
+			}
+
+			switch (BehFunc->sysFuncIntf->callConv)
+			{
+			case ICC_CDECL_OBJFIRST:
+			case ICC_CDECL_OBJLAST:
+				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  auto CastedBehPtr = (void(*)(void*,void*))RawBehPtr;");
+				Context.Line("  CastedBehPtr((void*){0}, (void*){1});", AddressExpression, SourceExpression);
+				break;
+			case ICC_THISCALL:
+				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)(void*))RawBehPtr;");
+				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)((void*){1});", AddressExpression, SourceExpression);
+				break;
+			default:
+				check(false);
+				break;
+			}
+
+			Context.Line("}");
+			return;
+		}
+		else
+		{
+			check(false);
+			return;
+		}
+	}
+
+	// Script assignment operator
+	FCallScriptFunction ScriptCall(BehFunc, FCallScriptFunction::ELookupType::NoLookup);
+	ScriptCall.OverrideObjectAddress = AddressExpression;
+	ScriptCall.OverrideArguments.Add(SourceExpression);
+	ScriptCall.MakeCall(Context);
+}
+
+FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, FStaticJITContext& JITContext, bool bIsRef)
+{
+	check(Context.ArgumentValues.Num() >= 1);
+	check(Context.ObjectAddress.Len() == 0);
+	check(!JITContext.bParmIsExecuted);
+
+	int32 TypeId;
+	if (Context.ArgumentValues.Num() == 2)
+		TypeId = Context.LastPushedTypeId;
+	else
+		Context.CallingFunction->GetParam(0, &TypeId);
+
+	auto DataType = JITContext.GetEngine()->GetDataTypeFromTypeId(TypeId);
+
+	// Align member into the parm struct
+	JITContext.ParmStructSize = Align(JITContext.ParmStructSize, DataType.GetAlignment());
+	int32 ParmOffset = JITContext.ParmStructSize;
+
+	FStaticJITContext::FPropertyInParm PropInParm;
+	PropInParm.Offset = ParmOffset;
+	PropInParm.TypeId = TypeId;
+	PropInParm.bIsRef = bIsRef;
+	PropInParm.SourceExpr = Context.ArgumentValues[0];
+	JITContext.PropertiesInParm.Add(PropInParm);
+
+	if (DataType.IsPrimitive() || DataType.IsEnumType())
+	{
+		switch (DataType.GetSizeInMemoryBytes())
+		{
+		case 1:
+			JITContext.Line("(asBYTE&)l_ParmStruct[{0}] = *(asBYTE*){1};", ParmOffset, Context.ArgumentValues[0]);
+		break;
+		case 2:
+			JITContext.Line("(asWORD&)l_ParmStruct[{0}] = *(asWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+		break;
+		case 4:
+			JITContext.Line("(asDWORD&)l_ParmStruct[{0}] = *(asDWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+		break;
+		case 8:
+			JITContext.Line("(asQWORD&)l_ParmStruct[{0}] = *(asQWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+		break;
+		}
+
+		JITContext.ParmStructSize += DataType.GetSizeInMemoryBytes();
+		return FNativeFunctionCall();
+	}
+
+	check(DataType.IsObject());
+
+	if (DataType.IsReferenceType())
+	{
+		JITContext.Line("(UObject*&)l_ParmStruct[{0}] = *(UObject**){1};", ParmOffset, Context.ArgumentValues[0]);
+		JITContext.ParmStructSize += 8;
+		return FNativeFunctionCall();
+	}
+
+	FCopyConstructCall CopyConstr((asCObjectType*)DataType.GetTypeInfo());
+	CopyConstr.CallCopyConstruct(JITContext,
+		FString::Printf(TEXT("(void*)&l_ParmStruct[%d]"), ParmOffset),
+		Context.ArgumentValues[0]);
+	JITContext.ParmStructSize += DataType.GetSizeInMemoryBytes();
+
+	return FNativeFunctionCall();
+}
+
+void CleanupPropertiesInParm(FNativeFunctionContext& Context, FStaticJITContext& JITContext)
+{
+	JITContext.bParmIsExecuted = true;
+	for (auto& PropInParm : JITContext.PropertiesInParm)
+	{
+		auto DataType = JITContext.GetEngine()->GetDataTypeFromTypeId(PropInParm.TypeId);
+
+		// Copy the value back into the original reference
+		if (PropInParm.bIsRef)
+		{
+			if (DataType.IsPrimitive() || DataType.IsEnumType())
+			{
+				switch (DataType.GetSizeInMemoryBytes())
+				{
+				case 1:
+					JITContext.Line("*(asBYTE*)({0}) = (asBYTE&)l_ParmStruct[{1}];", PropInParm.SourceExpr, PropInParm.Offset);
+				break;
+				case 2:
+					JITContext.Line("*(asWORD*)({0}) = (asWORD&)l_ParmStruct[{1}];", PropInParm.SourceExpr, PropInParm.Offset);
+				break;
+				case 4:
+					JITContext.Line("*(asDWORD*)({0}) = (asDWORD&)l_ParmStruct[{1}];", PropInParm.SourceExpr, PropInParm.Offset);
+				break;
+				case 8:
+					JITContext.Line("*(asQWORD*)({0}) = (asQWORD&)l_ParmStruct[{1}];", PropInParm.SourceExpr, PropInParm.Offset);
+				break;
+				}
+			}
+			else if (DataType.IsReferenceType())
+			{
+				JITContext.Line("*(UObject**)({0}) = (UObject*&)l_ParmStruct[{1}];", PropInParm.SourceExpr, PropInParm.Offset);
+			}
+			else
+			{
+				FAssignCall Assign((asCObjectType*)DataType.GetTypeInfo());
+				Assign.CallAssign(JITContext,
+					PropInParm.SourceExpr,
+					FString::Printf(TEXT("(void*)&l_ParmStruct[%d]"), PropInParm.Offset));
+			}
+		}
+
+		// Destruct the value in the parm struct if we have to
+		if (DataType.IsObject() && !DataType.IsReferenceType())
+		{
+			FDestructorCall Destructor((asCObjectType*)DataType.GetTypeInfo());
+			Destructor.CallDestroy(JITContext,
+				FString::Printf(TEXT("(void*)&l_ParmStruct[%d]"), PropInParm.Offset));
+		}
+	}
+}
+
+FNativeFunctionCall GenerateCustomCall_DelegateExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext)
+{
+	check(Context.ArgumentValues.Num() == 1);
+	check(Context.ObjectAddress.Len() == 0);
+	check(!JITContext.bParmIsExecuted);
+
+	JITContext.Line("((FScriptDelegate*){0})->ProcessDelegate<UObject>(&l_ParmStruct[0]);", Context.ArgumentValues[0]);
+	CleanupPropertiesInParm(Context, JITContext);
+	return FNativeFunctionCall();
+}
+
+FNativeFunctionCall GenerateCustomCall_MulticastExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext)
+{
+	check(Context.ArgumentValues.Num() == 1);
+	check(Context.ObjectAddress.Len() == 0);
+	check(!JITContext.bParmIsExecuted);
+
+	JITContext.Line("((FMulticastScriptDelegate*){0})->ProcessMulticastDelegate<UObject>(&l_ParmStruct[0]);", Context.ArgumentValues[0]);
+	CleanupPropertiesInParm(Context, JITContext);
+	return FNativeFunctionCall();
+}
+
+FNativeFunctionCall GenerateCustomCall_EventFunctionExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext)
+{
+	check(Context.ArgumentValues.Num() == 2);
+	check(Context.ObjectAddress.Len() == 0);
+	check(!JITContext.bParmIsExecuted);
+
+	JITContext.Line("UObject* EventObject = ((UObject*){0});", Context.ArgumentValues[0]);
+	JITContext.Line("UFunction* EventFunction = EventObject->FindFunctionChecked(*(FName*)({0}));", Context.ArgumentValues[1]);
+	JITContext.Line("EventObject->ProcessEvent(EventFunction, &l_ParmStruct[0]);");
+	CleanupPropertiesInParm(Context, JITContext);
+	return FNativeFunctionCall();
 }
 
 IMPL_BYTECODE(asBC_JitEntry)
@@ -2445,7 +2962,7 @@ IMPL_BYTECODE(asBC_PshVPtr)
 		{
 			auto& Expr = Context.PushStatic(2);
 			Expr.Expression = FString::Printf(TEXT("*(asQWORD*)%s"), *Context.VArg(0));
-			if (Context.bHasThisPointer && Context.VArg_Offset(0) == 0)
+			if (Context.VArg_ContainsNonNullPtr(0))
 				Expr.bGuaranteeNonNull = true;
 		}
 		else
@@ -3146,7 +3663,9 @@ IMPL_BYTECODE(asBC_TYPEID)
 	{
 		int32 TypeId = asBC_DWORDARG(Context.BC);
 		auto* TypeInfo = Context.GetEngine()->GetTypeInfoById(TypeId);
-		Context.LastPushedTypeInfo = nullptr;
+
+		Context.LastPushedTypeInfo = TypeInfo;
+		Context.LastPushedTypeId = TypeId;
 
 		auto& Expr = Context.PushStatic(1);
 		Expr.Expression = Context.ReferenceTypeId(TypeId);
@@ -3183,50 +3702,6 @@ IMPL_BYTECODE(asBC_ADDSi)
 	{
 		int32 TypeId = asBC_INTARG(Context.BC);
 		int32 Offset = asBC_SWORDARG0(Context.BC);
-
-		asCObjectType* ObjectType = (asCObjectType*)Context.GetEngine()->GetTypeInfoById(TypeId);
-		asCObjectType* InType = nullptr;
-		asCObjectProperty* ASProperty = ObjectType->GetPropertyByOffset(Offset, &InType);
-
-		// Try to turn this into a C++ offsetof() expression
-		FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(InType->GetTypeId());
-		if (Usage.IsValid())
-		{
-			UStruct* UnrealType = nullptr;
-			if (auto* UnrealClass = Usage.GetClass())
-				UnrealType = UnrealClass;
-			else if (auto* UnrealStruct = Usage.GetUnrealStruct())
-				UnrealType = UnrealStruct;
-
-			FAngelscriptType::FCppForm CppForm;
-			Usage.GetCppForm(CppForm);
-
-			if (CppForm.CppType.Len() != 0 && UnrealType != nullptr)
-			{
-				// Find the UProperty that represents this
-				for (TFieldIterator<UProperty> It(UnrealType); It; ++It)
-				{
-					UProperty* Property = *It;
-					if (Property->GetOffset_ForUFunction() == Offset
-						&& !Property->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected)
-						&& Property->HasAllPropertyFlags(CPF_NativeAccessSpecifierPublic))
-					{
-						FString ASName = ANSI_TO_TCHAR(ASProperty->name.AddressOf());
-						if (Property->GetNameCPP().Equals(ASName, ESearchCase::IgnoreCase))
-						{
-							if (CppForm.CppHeader.Len() != 0)
-								Context.AddHeader(CppForm.CppHeader);
-							CppForm.CppType.RemoveFromEnd(TEXT("*"));
-							return FString::Printf(TEXT("offsetof(%s, %s)"), *CppForm.CppType, *ASName);
-						}
-					}
-				}
-			}
-		}
-
-		// Script objects always have their properties in the same place
-		if ((InType->GetFlags() & asOBJ_SCRIPT_OBJECT) != 0)
-			return FString::Printf(TEXT("(short)%d"), Offset);
 
 		// Store a reference to the unknown property so we can look it up in the new place
 		return Context.ReferencePropertyOffset(Offset, TypeId);
@@ -4465,17 +4940,27 @@ IMPL_BYTECODE(asBC_FuncPtr)
 
 IMPL_BYTECODE(asBC_LoadThisR)
 {
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = asBC_INTARG(Context.BC);
+		int32 Offset = asBC_SWORDARG0(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		if (Context.ScriptFunction->objectType != nullptr)
 		{
-			Context.Line("(asPWORD&)l_valueRegister = ((asPWORD)l_This) + (short){0};", asBC_SWORDARG0(Context.BC));
+			Context.Line("(asPWORD&)l_valueRegister = ((asPWORD)l_This) + {0};",
+				OffsetExpr(Context));
 		}
 		else
 		{
-			Context.Line("(asPWORD&)l_valueRegister = (*(asPWORD*){0}) + (short){1};",
+			Context.Line("(asPWORD&)l_valueRegister = (*(asPWORD*){0}) + {1};",
 				Context.VAddress(0),
-				asBC_SWORDARG0(Context.BC));
+				OffsetExpr(Context));
 		}
 		return true;
 	}
@@ -4582,6 +5067,15 @@ IMPL_BYTECODE(asBC_MODu64)
 
 IMPL_BYTECODE(asBC_LoadRObjR)
 {
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = *(int*)(Context.BC+2);
+		int32 Offset = asBC_SWORDARG1(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
@@ -4593,7 +5087,7 @@ IMPL_BYTECODE(asBC_LoadRObjR)
 		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
-		Context.Line("  tmp = tmp + (short){0};", asBC_SWORDARG1(Context.BC));
+		Context.Line("  tmp = tmp + {0};", OffsetExpr(Context));
 		Context.Line("  *(asPWORD*)&l_valueRegister = tmp;");
 		Context.Line("}");
 		return true;
@@ -4607,11 +5101,20 @@ IMPL_BYTECODE(asBC_LoadRObjR)
 
 IMPL_BYTECODE(asBC_LoadVObjR)
 {
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = *(int*)(Context.BC+2);
+		int32 Offset = asBC_SWORDARG1(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
 		Context.Line("  asPWORD tmp = (asPWORD){0};", Context.VArg(0));
-		Context.Line("  tmp = tmp + (short){0};", asBC_SWORDARG1(Context.BC));
+		Context.Line("  tmp = tmp + {0};", OffsetExpr(Context));
 		Context.Line("  *(asPWORD*)&l_valueRegister = tmp;");
 		Context.Line("}");
 		return true;

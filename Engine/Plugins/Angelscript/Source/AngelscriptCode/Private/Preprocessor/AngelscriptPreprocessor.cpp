@@ -22,7 +22,12 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 
 #if WITH_EDITOR
 	if (FAngelscriptManager::bSimulateCooked)
+	{
 		PreprocessorFlags.Add(TEXT("EDITOR"), false);
+		PreprocessorFlags.Add(TEXT("RELEASE"), true);
+		PreprocessorFlags.Add(TEXT("TEST"), false);
+	}
+
 	if (FAngelscriptManager::bForcePreprocessEditorCode)
 		PreprocessorFlags.Add(TEXT("EDITOR"), true);
 #endif
@@ -346,15 +351,18 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			if (bIsRefArgument)
 			{
 				const bool bIsConstRefArgument = ArgumentTypes[ArgIndex].Contains(TEXT("const "));
-				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s, %s);"),
-					*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
-					*Arg,
-					bIsConstRefArgument ? TEXT("true") : TEXT("false"));
+				if (!bIsConstRefArgument)
+				{
+					PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s);"),
+						*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+						*Arg);
+					continue;
+				}
 			}
-			else
-				PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
-					*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
-					*Arg);
+
+			PushArgumentCode += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
+				*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+				*Arg);
 		}
 
 		bool bHaveReturn = ReturnType != TEXT("void");
@@ -382,11 +390,16 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			{
 				GeneratedReturn += FString::Printf(TEXT(" %s ReturnValue%s;"),
 					*ReturnType, *GetReturnInit(ReturnType));
-				GeneratedBody += FString::Printf(TEXT("__Evt_ReturnInto%s(ReturnValue);"),
-					*GetPushArgumentSuffix(ReturnType));
 			}
 
 			GeneratedBody += PushArgumentCode;
+
+			if (bHaveReturn)
+			{
+				GeneratedBody += FString::Printf(TEXT("__Evt_PushArgumentRef%s(ReturnValue);"),
+					*GetPushArgumentSuffix(ReturnType));
+			}
+
 			GeneratedBody += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			if (bHaveReturn)
 				GeneratedBody += TEXT(" return ReturnValue;");
@@ -1548,12 +1561,6 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 		bIsStatic ? TEXT("") : TEXT("final")
 		);
 
-	if (bHaveReturn)
-	{
-		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_ReturnInto%s(ReturnValue);"),
-			*ReturnType, *GetReturnInit(ReturnType), *GetPushArgumentSuffix(ReturnType));
-	}
-
 	for (int32 ArgIndex = 0, ArgCount = ArgumentNames.Num(); ArgIndex < ArgCount; ++ArgIndex)
 	{
 		const FString& Arg = ArgumentNames[ArgIndex];
@@ -1561,19 +1568,28 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 		if (bIsRefArgument)
 		{
 			const bool bIsConstRefArgument = ArgumentTypes[ArgIndex].Contains(TEXT("const "));
-			Code += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s, %s);"),
-				*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
-				*Arg,
-				bIsConstRefArgument ? TEXT("true") : TEXT("false"));
+			if (!bIsConstRefArgument)
+			{
+				Code += FString::Printf(TEXT(" __Evt_PushArgumentRef%s(%s);"),
+					*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+					*Arg);
+				continue;
+			}
 		}
-		else
-			Code += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
-				*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
-				*Arg);
+
+		Code += FString::Printf(TEXT(" __Evt_PushArgument%s(%s);"),
+			*GetPushArgumentSuffix(ArgumentTypes[ArgIndex]),
+			*Arg);
 	}
 
 	if (bIsStatic)
 		Code += FString::Printf(TEXT(" __Evt_PushArgument__UObject(WorldContext);"));
+
+	if (bHaveReturn)
+	{
+		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_PushArgumentRef%s(ReturnValue);"),
+			*ReturnType, *GetReturnInit(ReturnType), *GetPushArgumentSuffix(ReturnType));
+	}
 
 	Code += FString::Printf(TEXT(" __Evt_Execute(%s, %s);"), bIsStatic ? TEXT("GetCDOForCurrentModule()") : TEXT("this"), *GenerateStaticName(File, FunctionDesc->FunctionName));
 
@@ -2623,7 +2639,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					bInBlockComment = false;
 					bInComment = false;
 
-					PrevCommentEnd = ChunkEnd+1;
+					PrevCommentEnd = ChunkEnd+2;
 
 					// Skip next slash
 					ChunkEnd += 1;

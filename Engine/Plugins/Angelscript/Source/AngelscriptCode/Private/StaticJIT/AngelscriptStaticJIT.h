@@ -57,6 +57,7 @@ struct FStaticJITContext
 	FJITFile* File = nullptr;
 	bool bHasEnteredJIT = false;
 	asITypeInfo* LastPushedTypeInfo = nullptr;
+	int32 LastPushedTypeId = 0;
 
 	struct FVariableAsLocal
 	{
@@ -154,6 +155,7 @@ struct FStaticJITContext
 	FString VArg(int32 ArgumentIndex);
 	int32 VArg_Offset(int32 ArgumentIndex);
 	bool VArg_IsConstant(int32 ArgumentIndex);
+	bool VArg_ContainsNonNullPtr(int32 ArgumentIndex);
 
 	FString VAddress(short VariableOffset);
 
@@ -171,6 +173,18 @@ struct FStaticJITContext
 	TArray<FStackExpression> FloatingStackExpressions;
 	int32 LocalStackOffset = 0;
 	int32 LocalStackSize = 0;
+
+	int32 ParmStructSize = 0;
+	struct FPropertyInParm
+	{
+		int TypeId;
+		int32 Offset;
+		bool bIsRef;
+		FString SourceExpr;
+	};
+
+	TArray<FPropertyInParm> PropertiesInParm;
+	bool bParmIsExecuted = false;
 
 	FStackExpression& PushStatic(int32 DWords);
 	void Push(int32 DWords, const FString& Expression, bool bAssumeNonNull = false);
@@ -304,6 +318,9 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, int32 BCCount);
 	FString GetUniqueModuleName(FJITFile& File, asIScriptModule* Module);
 	FString GetUniqueSymbolName(const FString& SymbolName);
+
+	TMap<asCObjectType*, bool> CachedPotentiallyDifferent;
+	bool IsTypePotentiallyDifferent(asCObjectType* ObjectType);
 
 	void GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate);
 	void WriteOutputCode();

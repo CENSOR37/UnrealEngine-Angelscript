@@ -9,6 +9,7 @@
 #include "AngelscriptManager.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "as_datatype.h"
 #include "as_scriptfunction.h"
 #include "as_module.h"
 #include "as_scriptengine.h"
@@ -332,7 +333,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 			? TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME_UOBJECT")
 			: TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME"),
 		ANSI_TO_TCHAR(ScriptFunction->GetDeclarationStr(true, true, false, true, false).AddressOf()),
-		ScriptFunction->GetLineNumber(0, nullptr));
+		(ScriptFunction->GetLineNumber(0, nullptr) & 0xFFFFF));
 
 	// Create the local stack space
 	if (LocalStackSize > 0)
@@ -731,17 +732,40 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 		}
 		else if (DataType.IsObject())
 		{
+			FString NativeType;
 			if (LocalVar.LiteralType.Len() == 0)
 				LocalVar.LiteralType = TEXT("FUnknownValueType");
+			else
+				NativeType = LocalVar.LiteralType;
 
 			LocalVar.bIsReference = true;
 
 			int32 Align = DataType.GetAlignment();
-			if (Align > 4)
-				FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
 
-			FunctionHead += FString::Printf(TEXT("asDWORD MEM_%s[%d];\n"),
-				*LocalVar.LocalName, DataType.GetSizeInMemoryDWords());
+			if (NativeType.Len() != 0)
+			{
+				if (Align > 4)
+					FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
+				FunctionHead += FString::Printf(TEXT("asBYTE MEM_%s[sizeof(%s)];\n"),
+					*LocalVar.LocalName, *NativeType);
+			}
+			else
+			{
+				bool bPotentiallyDifferent = JIT->IsTypePotentiallyDifferent((asCObjectType*)DataType.GetTypeInfo());
+				if (bPotentiallyDifferent)
+				{
+					// Don't need to do alignment here, Unreal Alloca is always aligned to 16 bytes already
+					FunctionHead += FString::Printf(TEXT("asDWORD* MEM_%s = (asDWORD*)FMemory_Alloca(%s->size);\n"),
+						*LocalVar.LocalName, *ReferenceTypeInfo(DataType.GetTypeInfo()));
+				}
+				else
+				{
+					if (Align > 4)
+						FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
+					FunctionHead += FString::Printf(TEXT("asDWORD MEM_%s[%d];\n"),
+						*LocalVar.LocalName, DataType.GetSizeInMemoryDWords());
+				}
+			}
 
 			MarkOffset(Offset, DataType.GetSizeInMemoryDWords());
 
@@ -942,6 +966,9 @@ void FStaticJITContext::WriteOutFunction()
 
 	for (auto& StateVar : StateVars)
 		File->Content.Add(FString::Printf(TEXT("%s %s;\n"), *StateVar.Type, *StateVar.Name));
+
+	if (ParmStructSize != 0 || bParmIsExecuted)
+		File->Content.Add(FString::Printf(TEXT("alignas(16) asBYTE l_ParmStruct[%d];\n"), FMath::Max(ParmStructSize, 1)));
 
 	TArray<FEntryContent> ActualContent = MoveTemp(FunctionContent);
 	FunctionContent.Empty();
@@ -1159,8 +1186,52 @@ FString FStaticJITContext::ReferenceGlobalVariable(void* GlobalVar)
 
 FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 {
-	asCObjectProperty* Property = nullptr;
+	asCObjectType* ObjectType = (asCObjectType*)GetEngine()->GetTypeInfoById(TypeId);
 	asCObjectType* InType = nullptr;
+	asCObjectProperty* ASProperty = ObjectType->GetPropertyByOffset(Offset, &InType);
+
+	// Try to turn this into a C++ offsetof() expression
+	FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(InType->GetTypeId());
+	if (Usage.IsValid())
+	{
+		UStruct* UnrealType = nullptr;
+		if (auto* UnrealClass = Usage.GetClass())
+			UnrealType = UnrealClass;
+		else if (auto* UnrealStruct = Usage.GetUnrealStruct())
+			UnrealType = UnrealStruct;
+
+		FAngelscriptType::FCppForm CppForm;
+		Usage.GetCppForm(CppForm);
+
+		if (CppForm.CppType.Len() != 0 && UnrealType != nullptr)
+		{
+			// Find the UProperty that represents this
+			for (TFieldIterator<UProperty> It(UnrealType); It; ++It)
+			{
+				UProperty* Property = *It;
+				if (Property->GetOffset_ForUFunction() == Offset
+					&& !Property->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected)
+					&& Property->HasAllPropertyFlags(CPF_NativeAccessSpecifierPublic))
+				{
+					FString ASName = ANSI_TO_TCHAR(ASProperty->name.AddressOf());
+					if (Property->GetNameCPP().Equals(ASName, ESearchCase::IgnoreCase))
+					{
+						if (CppForm.CppHeader.Len() != 0)
+							AddHeader(CppForm.CppHeader);
+						CppForm.CppType.RemoveFromEnd(TEXT("*"));
+						return FString::Printf(TEXT("offsetof(%s, %s)"), *CppForm.CppType, *ASName);
+					}
+				}
+			}
+		}
+	}
+
+	// Script structs always have their properties in the same place
+	bool bPotentiallyDifferent = JIT->IsTypePotentiallyDifferent(InType);
+	if (!bPotentiallyDifferent)
+		return FString::Printf(TEXT("(short)%d"), Offset);
+
+	asCObjectProperty* Property = nullptr;
 	auto Ref = JIT->PrecompiledData->ReferenceProperty(Offset, TypeId, &Property, &InType);
 	void* PropertyId = (void*)Ref.OldReference;
 
@@ -1256,6 +1327,25 @@ bool FStaticJITContext::VArg_IsConstant(int32 ArgumentIndex)
 	{
 		if (Elem.Key == VariableOffset)
 			return Elem.Value.bIsConstant;
+	}
+
+	return false;
+}
+
+bool FStaticJITContext::VArg_ContainsNonNullPtr(int32 ArgumentIndex)
+{
+	int32 VariableOffset = VArg_Offset(ArgumentIndex);
+	if (bHasThisPointer && VariableOffset == 0)
+		return true;
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+		{
+			if (Elem.Value.bIsReference)
+				return true;
+			return false;
+		}
 	}
 
 	return false;
@@ -1487,6 +1577,80 @@ void FStaticJITContext::AddStateVar(const FString& InType, const FString& InName
 class asCScriptEngine* FStaticJITContext::GetEngine()
 {
 	return ScriptFunction->engine;
+}
+
+bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asCObjectType* ObjectType)
+{
+	int32 Flags = ObjectType->GetFlags();
+	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
+	{
+		if ((Flags & asOBJ_REF) != 0)
+		{
+			// C++ Reference types can always be different
+			return true;
+		}
+		else
+		{
+			bool* ExistingCheck = CachedPotentiallyDifferent.Find(ObjectType);
+			if (ExistingCheck != nullptr)
+				return *ExistingCheck;
+
+			FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+			UStruct* UnrealStruct = Usage.GetUnrealStruct();
+
+			bool bPotentialDifference = false;
+			if (UnrealStruct != nullptr)
+			{
+				// Hardcode a couple of struct types that we know won't change size
+				if (UnrealStruct != TBaseStructure<FVector>::Get()
+					&& UnrealStruct != TBaseStructure<FRotator>::Get()
+					&& UnrealStruct != TBaseStructure<FQuat>::Get()
+					&& UnrealStruct != TBaseStructure<FTransform>::Get()
+					&& UnrealStruct != TBaseStructure<FVector2D>::Get()
+					&& UnrealStruct != TBaseStructure<FLinearColor>::Get()
+					&& UnrealStruct != TBaseStructure<FVector4>::Get()
+					)
+				{
+					bPotentialDifference = true;
+				}
+			}
+
+			CachedPotentiallyDifferent.Add(ObjectType, bPotentialDifference);
+			return bPotentialDifference;
+		}
+	}
+	else
+	{
+		if ((Flags & asOBJ_REF) != 0)
+		{
+			// Angelscript reference types can always be different
+			return true;
+		}
+		else
+		{
+			// Recursively classify if the angelscript value type can be different
+			bool* ExistingCheck = CachedPotentiallyDifferent.Find(ObjectType);
+			if (ExistingCheck != nullptr)
+				return *ExistingCheck;
+
+			bool bPotentialDifference = false;
+			for (int32 i = 0, Count = ObjectType->properties.GetLength(); i < Count; ++i)
+			{
+				auto& DataType = ObjectType->properties[i]->type;
+				if (DataType.IsObject() && !DataType.IsReference() && !DataType.IsReferenceType())
+				{
+					if (IsTypePotentiallyDifferent((asCObjectType*)DataType.GetTypeInfo()))
+					{
+						bPotentialDifference = true;
+						break;
+					}
+				}
+			}
+
+			CachedPotentiallyDifferent.Add(ObjectType, bPotentialDifference);
+			return bPotentialDifference;
+		}
+	}
 }
 
 void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate)

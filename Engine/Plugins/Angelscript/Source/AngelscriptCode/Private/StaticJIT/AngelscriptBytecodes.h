@@ -132,6 +132,9 @@ struct FNativeFunctionContext
 	FResolvedNativeType ReturnType;
 	// Last TYPEID that was pushed. Useful for pre-resolving ? arguments
 	class asITypeInfo* LastPushedTypeInfo = nullptr;
+	int32 LastPushedTypeId = 0;
+	// Script function that we are generating a call for
+	class asCScriptFunction* CallingFunction = nullptr;
 
 	int32 AppendArgumentsTo(FString& CallCode, int32 ArgumentStart = 0);
 };

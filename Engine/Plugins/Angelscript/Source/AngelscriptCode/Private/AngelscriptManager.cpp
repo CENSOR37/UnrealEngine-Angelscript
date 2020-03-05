@@ -43,6 +43,7 @@ FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
 static FAngelscriptManager* GAngelscriptManager = nullptr;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
+bool FAngelscriptManager::bScriptDevelopmentMode = false;
 bool FAngelscriptManager::bTestErrors = false;
 bool FAngelscriptManager::bIsHotReloading = false;
 bool FAngelscriptManager::bForcePreprocessEditorCode = false;

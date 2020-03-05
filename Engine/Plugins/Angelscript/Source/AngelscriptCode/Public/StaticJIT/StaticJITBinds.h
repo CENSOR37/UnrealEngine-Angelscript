@@ -49,6 +49,14 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
 	static void BindTArrayIteratorCreate(FAngelscriptBinds& Binds);
 
+	static void BindDelegateIsBound();
+	static void BindMulticastIsBound();
+	static void BindDelegateExecute();
+	static void BindMulticastExecute();
+	static void BindEventFunctionExecute();
+	static void BindPushArg();
+	static void BindPushArgRef();
+
 	static const ANSICHAR* AllocateAnsiTypeName(const FString& TypeName);
 };
 
@@ -65,6 +73,13 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) FScriptFunctionNativeForm::BindTArrayIndex(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) FScriptFunctionNativeForm::BindTArrayIteratorCreate(Binds)
+#define SCRIPT_NATIVE_DELEGATE_ISBOUND() FScriptFunctionNativeForm::BindDelegateIsBound()
+#define SCRIPT_NATIVE_MULTICAST_ISBOUND() FScriptFunctionNativeForm::BindMulticastIsBound()
+#define SCRIPT_NATIVE_DELEGATE_EXECUTE() FScriptFunctionNativeForm::BindDelegateExecute()
+#define SCRIPT_NATIVE_MULTICAST_EXECUTE() FScriptFunctionNativeForm::BindMulticastExecute()
+#define SCRIPT_NATIVE_PUSH_ARG() FScriptFunctionNativeForm::BindPushArg()
+#define SCRIPT_NATIVE_PUSH_ARG_REF() FScriptFunctionNativeForm::BindPushArgRef()
+#define SCRIPT_NATIVE_EVENT_FUNCTION_EXECUTE() FScriptFunctionNativeForm::BindEventFunctionExecute()
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -81,5 +96,13 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) 
+
+#define SCRIPT_NATIVE_DELEGATE_ISBOUND() 
+#define SCRIPT_NATIVE_MULTICAST_ISBOUND() 
+#define SCRIPT_NATIVE_DELEGATE_EXECUTE() 
+#define SCRIPT_NATIVE_MULTICAST_EXECUTE() 
+#define SCRIPT_NATIVE_PUSH_ARG() 
+#define SCRIPT_NATIVE_PUSH_ARG_REF() 
+#define SCRIPT_NATIVE_EVENT_FUNCTION_EXECUTE() 
 
 #endif // AS_CAN_GENERATE_JIT

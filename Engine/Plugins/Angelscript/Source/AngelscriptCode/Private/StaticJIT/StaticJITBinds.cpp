@@ -206,7 +206,7 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		return (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
-	bool CanCallNative(const FNativeFunctionContext& Context) const override
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
 	{
 		if (bGuaranteed)
 			return true;
@@ -233,7 +233,7 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		}
 	}
 
-	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
 	{
 		check(Context.ObjectAddress.Len() != 0);
 
@@ -243,10 +243,12 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		{
 			check(Context.ArgumentValues.Num() == 0);
 
-			Call.CallCode = FString::Printf(TEXT("(%s*)%s"),
+			Call.CallCode = FString::Printf(TEXT("%s* CastedObject = (%s*)%s"),
+				*TargetType,
 				*TargetType,
 				*Context.ObjectAddress
 			);
+			Call.ReturnValue = TEXT("CastedObject");
 		}
 		else
 		{
@@ -262,7 +264,7 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 			NativeClassName.RemoveFromEnd(TEXT("*"));
 
 			Call.Header = CppForm.CppHeader;
-			Call.CallCode = FString::Printf(TEXT("*((void**)%s) = Cast<%s>(%s)"),
+			Call.CallCode = FString::Printf(TEXT("*((void**)%s) = Cast<%s>((UObject*)%s)"),
 				*Context.ArgumentValues[0],
 				*NativeClassName,
 				*Context.ObjectAddress
@@ -633,6 +635,236 @@ const ANSICHAR* FScriptFunctionNativeForm::AllocateAnsiTypeName(const FString& T
 	*Buffer = StringToArray<ANSICHAR, TCHAR>(&TypeName[0], TypeName.Len());
 	Buffer->Add('\0');
 	return Buffer->GetData();
+}
+
+struct FScriptNativeDelegateIsBound : public FScriptFunctionNativeForm
+{
+	FScriptNativeDelegateIsBound()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ReturnValueAddress.Len() == 0);
+		check(Context.ArgumentValues.Num() == 0);
+
+		JITContext.Line("FScriptDelegate* DelegateObj = (FScriptDelegate*){0};", Context.ObjectAddress);
+		JITContext.Line("bool bDelegateIsBound = DelegateObj->IsBound();");
+
+		FNativeFunctionCall Call;
+		Call.Header = TEXT("#include \"UObject/ScriptDelegates.h\"");
+		Call.ReturnValue = TEXT("bDelegateIsBound");
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindDelegateIsBound()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDelegateIsBound());
+}
+
+struct FScriptNativeMulticastIsBound : public FScriptFunctionNativeForm
+{
+	FScriptNativeMulticastIsBound()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ReturnValueAddress.Len() == 0);
+		check(Context.ArgumentValues.Num() == 0);
+
+		JITContext.Line("FMulticastScriptDelegate* DelegateObj = (FMulticastScriptDelegate*){0};", Context.ObjectAddress);
+		JITContext.Line("bool bDelegateIsBound = DelegateObj->IsBound();");
+
+		FNativeFunctionCall Call;
+		Call.Header = TEXT("#include \"UObject/ScriptDelegates.h\"");
+		Call.ReturnValue = TEXT("bDelegateIsBound");
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindMulticastIsBound()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeMulticastIsBound());
+}
+
+struct FScriptNativePushArg : public FScriptFunctionNativeForm
+{
+	FScriptNativePushArg()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, FStaticJITContext& JITContext, bool bIsRef);
+		return GenerateCustomCall_PushArg(Context, JITContext, false);
+	}
+};
+
+void FScriptFunctionNativeForm::BindPushArg()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativePushArg());
+}
+
+struct FScriptNativePushArgRef : public FScriptFunctionNativeForm
+{
+	FScriptNativePushArgRef()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, FStaticJITContext& JITContext, bool bIsRef);
+		return GenerateCustomCall_PushArg(Context, JITContext, true);
+	}
+};
+
+void FScriptFunctionNativeForm::BindPushArgRef()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativePushArgRef());
+}
+
+struct FScriptNativeDelegateExecute : public FScriptFunctionNativeForm
+{
+	FScriptNativeDelegateExecute()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern FNativeFunctionCall GenerateCustomCall_DelegateExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext);
+		return GenerateCustomCall_DelegateExecute(Context, JITContext);
+	}
+};
+
+void FScriptFunctionNativeForm::BindDelegateExecute()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDelegateExecute());
+}
+
+struct FScriptNativeMulticastExecute : public FScriptFunctionNativeForm
+{
+	FScriptNativeMulticastExecute()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern FNativeFunctionCall GenerateCustomCall_MulticastExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext);
+		return GenerateCustomCall_MulticastExecute(Context, JITContext);
+	}
+};
+
+void FScriptFunctionNativeForm::BindMulticastExecute()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeMulticastExecute());
+}
+
+struct FScriptNativeEventFunctionExecute : public FScriptFunctionNativeForm
+{
+	FScriptNativeEventFunctionExecute()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern FNativeFunctionCall GenerateCustomCall_EventFunctionExecute(FNativeFunctionContext& Context, FStaticJITContext& JITContext);
+		return GenerateCustomCall_EventFunctionExecute(Context, JITContext);
+	}
+};
+
+void FScriptFunctionNativeForm::BindEventFunctionExecute()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeEventFunctionExecute());
 }
 
 #endif // AS_CAN_GENERATE_JIT

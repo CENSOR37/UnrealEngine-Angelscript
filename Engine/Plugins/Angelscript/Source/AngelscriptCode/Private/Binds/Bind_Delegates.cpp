@@ -274,6 +274,7 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	{
 		return Delegate->IsBound();
 	});
+	SCRIPT_NATIVE_DELEGATE_ISBOUND();
 
 	Delegate_.Method("UObject GetUObject() const", [](FScriptDelegate* Delegate)
 	{
@@ -533,6 +534,7 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	{
 		return Delegate->IsBound();
 	});
+	SCRIPT_NATIVE_MULTICAST_ISBOUND();
 
 	Delegate_.Method("void Clear()", [](FMulticastScriptDelegate* Delegate)
 	{
@@ -858,6 +860,7 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 	{
 		return Delegate->IsBound();
 	});
+	SCRIPT_NATIVE_DELEGATE_ISBOUND();
 
 	Delegate_.Method("void Clear()",
 	[](FScriptDelegate* Delegate)
@@ -894,6 +897,7 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 	{
 		return Delegate->IsBound();
 	});
+	SCRIPT_NATIVE_MULTICAST_ISBOUND();
 
 	MulticastDelegate_.Method("void Clear()",
 	[](FMulticastScriptDelegate* Delegate)
