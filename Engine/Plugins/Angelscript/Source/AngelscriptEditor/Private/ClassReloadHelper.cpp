@@ -117,6 +117,10 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 		}
 	}
 
+	// Do a full-on garbage collection step to make sure old stuff is gone
+	// before we start reinstancing things we no longer need.
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+
 	// Call into unreal's standard reinstancing system to
 	// actually recreate objects using the old classes.
 	FBlueprintCompilationManager::ReparentHierarchies(ReloadClasses);

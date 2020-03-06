@@ -186,7 +186,6 @@ struct FAngelscriptPrecompiledProperty
 	// Angelscript data
 	FStringInArchive Name;
 	FAngelscriptPrecompiledDataType Type;
-	int32 ByteOffset;
 	bool bIsPrivate = false;
 	bool bIsProtected = false;
 
@@ -212,7 +211,6 @@ struct FAngelscriptPrecompiledProperty
 	{
 		Ar << Data.Name;
 		Ar << Data.Type;
-		Ar << Data.ByteOffset;
 		Ar << Data.bIsPrivate;
 		Ar << Data.bIsProtected;
 
@@ -250,9 +248,7 @@ struct FAngelscriptPrecompiledClass
 	// Angelscript data
 	FStringInArchive ClassName;
 	FStringInArchive Namespace;
-	int32 Size;
 	int32 Alignment;
-	int32 BasePropertyOffset;
 	int32 Flags;
 	TArray<FAngelscriptPrecompiledProperty, TPrecompiledAllocator<>> Properties;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Methods;
@@ -284,9 +280,7 @@ struct FAngelscriptPrecompiledClass
 	{
 		Ar << Data.ClassName;
 		Ar << Data.Namespace;
-		Ar << Data.Size;
 		Ar << Data.Alignment;
-		Ar << Data.BasePropertyOffset;
 		Ar << Data.Flags;
 		Ar << Data.Properties;
 		Ar << Data.Methods;
@@ -320,7 +314,8 @@ struct FAngelscriptPrecompiledClass
 	void InitFrom(FAngelscriptPrecompiledData& Context, class asCModule* Module, class asCObjectType* Type);
 
 	asCObjectType* Create(FAngelscriptPrecompiledData& Context, class asCModule* Module) const;
-	void ProcessProperties(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
+	void ProcessProperties(FAngelscriptPrecompiledData& Context, const struct FAngelscriptPrecompiledModule& Module, asCObjectType* Type) const;
+	void CreateFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 	void PreProcessFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 	void ProcessFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 };
@@ -399,6 +394,12 @@ struct FAngelscriptPrecompiledModule
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredEvents;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredDelegates;
 	FStringInArchive ScriptRelativeFilename;
+
+	// TRANSIENT:
+	mutable TArray<asCObjectType*, TInlineAllocator<16>> ClassTypes;
+	mutable TArray<bool, TInlineAllocator<16>> ClassTypesPropertiesProcessed;
+	void ProcessProperties(FAngelscriptPrecompiledData& Context, asITypeInfo* TypeInfo) const;
+	// END TRANSIENT
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledModule& Data)
 	{

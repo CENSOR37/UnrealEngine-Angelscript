@@ -22,6 +22,7 @@ double   TIMER_CreateParameters = 0.0;
 double TIMER_CreateFunctionSignature = 0.0;
 double TIMER_CreateClass = 0.0;
 double TIMER_ProcessProperties = 0.0;
+double TIMER_CreateFunctions = 0.0;
 double TIMER_PreProcessFunctions = 0.0;
 double   TIMER_AppendProperties = 0.0;
 double   TIMER_VirtualTableLookup = 0.0;
@@ -229,11 +230,24 @@ struct FAngelscriptBytecodeReferencer
 				StoreTypeId(asBC_INTARG(bc));
 			break;
 			case asBC_ADDSi:
+			case asBC_LoadThisR:
 			{
 				asCObjectProperty* Property = nullptr;
 				asCObjectType* InType = nullptr;
 				Context.ReferenceProperty(asBC_SWORDARG0(bc), asBC_INTARG(bc), &Property, &InType);
 				asBC_INTARG(bc) = InType->GetTypeId();
+			}
+			break;
+			case asBC_LoadRObjR:
+			case asBC_LoadVObjR:
+			{
+				asCObjectProperty* Property = nullptr;
+				asCObjectType* InType = nullptr;
+				Context.ReferenceProperty(
+					asBC_SWORDARG1(bc),
+					*(int*)(bc+2),
+					&Property, &InType);
+				*(int*)(bc+2) = InType->GetTypeId();
 			}
 			break;
 			case asBC_JitEntry:
@@ -307,17 +321,38 @@ struct FAngelscriptBytecodeReferencer
 				LoadTypeId(asBC_INTARG(bc+1));
 			break;
 			case asBC_ADDSi:
+			case asBC_LoadThisR:
 			{
 				int OldOffset = asBC_SWORDARG0(bc);
 				int OldTypeId = asBC_INTARG(bc);
 
 				short NewOffset = Context.GetPropertyOffset(OldOffset, OldTypeId);
 
-				LoadTypeId(asBC_INTARG(bc));
 				asBC_SWORDARG0(bc) = NewOffset;
+
+				// We don't use the typeid at runtime when running bytecode,
+				// so no need to look it up.
+				asBC_INTARG(bc) = -1;
 
 				break;
 			}
+			case asBC_LoadRObjR:
+			case asBC_LoadVObjR:
+			{
+				int OldOffset = asBC_SWORDARG1(bc);
+				int OldTypeId = *(int*)(bc+2);
+
+				short NewOffset = Context.GetPropertyOffset(OldOffset, OldTypeId);
+
+				asBC_SWORDARG1(bc) = NewOffset;
+
+				// We don't use the typeid at runtime when running bytecode,
+				// so no need to look it up.
+				*(int*)(bc+2) = -1;
+
+				break;
+			}
+			break;
 			}
 
 			// Advance bytecode pointer
@@ -482,7 +517,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 	bool bHasJITFunctions = false;
 	auto& JITDatabase = FJITDatabase::Get();
 	auto* JITFunctions = JITDatabase.Functions.Find(Guid);
-	if (JITFunctions != nullptr)
+	if (JITFunctions != nullptr && !FAngelscriptManager::bScriptDevelopmentMode)
 	{
 		Function->jitFunction = JITFunctions->VMEntry;
 		Function->jitFunction_ParmsEntry = JITFunctions->ParmsEntry;
@@ -601,7 +636,6 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 {
 	Name = Property->name.AddressOf();
 	Type.InitFrom(Context, Property->type);
-	ByteOffset = Property->byteOffset;
 	bIsPrivate = Property->isPrivate;
 	bIsProtected = Property->isProtected;
 
@@ -641,7 +675,6 @@ asCObjectProperty* FAngelscriptPrecompiledProperty::Create(FAngelscriptPrecompil
 	asCObjectProperty* Property = asNEW(asCObjectProperty)();
 	Property->name = *Name;
 	Type.Create(Context, Property->type);
-	Property->byteOffset = ByteOffset;
 	Property->isPrivate = bIsPrivate;
 	Property->isProtected = bIsProtected;
 
@@ -652,9 +685,7 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 {
 	ClassName = Type->GetName();
 	Namespace = Type->GetNamespace();
-	Size = Type->size;
 	Alignment = Type->alignment;
-	BasePropertyOffset = Type->basePropertyOffset;
 	Flags = (int32)Type->flags;
 
 	int32 PropCount = Type->properties.GetLength();
@@ -841,9 +872,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 	Type->name = *ClassName;
 	Type->nameSpace = Context.GetNamespace(Namespace);
 
-	Type->size = Size;
 	Type->alignment = Alignment;
-	Type->basePropertyOffset = BasePropertyOffset;
 	Type->flags = (asDWORD)Flags;
 
 	Type->module = Module;
@@ -853,7 +882,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 	return Type;
 }
 
-void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const
+void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData& Context, const FAngelscriptPrecompiledModule& PrecompiledModule, asCObjectType* Type) const
 {
 	FAngelscriptScopeTotalTimer Timer(TIMER_ProcessProperties);
 
@@ -861,6 +890,27 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 
 	Type->derivedFrom = (asCObjectType*)Context.GetTypeInfo(DerivedFrom);
 	Type->shadowType = Context.GetTypeInfo(ShadowType);
+
+	if (Type->shadowType != nullptr)
+		Type->basePropertyOffset = ((asCObjectType*)Type->shadowType)->size;
+	else
+		Type->basePropertyOffset = 0;
+
+	if (Type->derivedFrom != nullptr)
+	{
+		PrecompiledModule.ProcessProperties(Context, Type->derivedFrom);
+		Type->size = Type->derivedFrom->size;
+	}
+	else if (Type->shadowType != nullptr)
+	{
+		UClass* UnrealClass = (UClass*)Type->shadowType->GetUserData();
+		check(UnrealClass != nullptr);
+		Type->size = UnrealClass->GetPropertiesSize();
+	}
+	else
+	{
+		Type->size = 0;
+	}
 
 	int32 PropCount = Properties.Num();
 	Type->properties.SetLength(0);
@@ -871,13 +921,46 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	for (int32 i = 0; i < PropCount; ++i)
 	{
 		asCObjectProperty* Property = Properties[i].Create(Context);
+
 		Type->localProperties.PushLast(Property);
 		Type->properties.PushLast(Property);
 		Type->propertyTable.Add(Property);
 
 		if (auto* TypeInfo = Property->type.GetTypeInfo())
+		{
+			PrecompiledModule.ProcessProperties(Context, TypeInfo);
 			TypeInfo->AddRefInternal();
+		}
+
+		Type->size = Align(Type->size, Property->type.GetAlignment());
+		Property->byteOffset = Type->size;
+
+		if( Property->type.IsObject() )
+		{
+			if( (Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0 )
+				Type->size += Property->type.GetSizeInMemoryBytes();
+			else
+				Type->size += Property->type.GetSizeOnStackDWords()*4;
+		}
+		else if (Property->type.IsFuncdef())
+		{
+			Type->size += AS_PTR_SIZE*4;
+		}
+		else
+		{
+			Type->size += Property->type.GetSizeInMemoryBytes();
+		}
 	}
+
+	// Align the size of the type with its base alignment
+	Type->size = Align(Type->size, Type->alignment);
+}
+
+void FAngelscriptPrecompiledClass::CreateFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const
+{
+	FAngelscriptScopeTotalTimer Timer(TIMER_CreateFunctions);
+
+	auto* Module = (asCModule*)Type->GetModule();
 
 	// Create all functions
 	bool bIsStruct = (Type->flags & asOBJ_VALUE) != 0;
@@ -1061,18 +1144,6 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 				Type->propertyTable.Add(Property);
 			}
 		}
-
-		// Init properties from shadowed system type
-		if (Type->shadowType != nullptr)
-		{
-			auto& properties = ((asCObjectType*)Type->shadowType)->properties;
-			for (int32 i = 0, Count = properties.GetLength(); i < Count; ++i)
-			{
-				asCObjectProperty* Property = properties[i];
-				Type->properties.PushLast(Property);
-				Type->propertyTable.Add(Property);
-			}
-		}
 	}
 
 	// Create virtual functions for each virtual function table entry
@@ -1220,6 +1291,7 @@ asCEnumType* FAngelscriptPrecompiledEnum::Create(FAngelscriptPrecompiledData& Co
 	Type->name = *Name;
 	Type->flags = asOBJ_ENUM;
 	Type->size = 1;
+	Type->alignment = 1;
 
 	Type->module = Module;
 	Type->nameSpace = Context.GetNamespace(Namespace);
@@ -1396,15 +1468,42 @@ int32 FAngelscriptPrecompiledData::GetScriptSection()
 	return ScriptSectionIdx;
 }
 
+void FAngelscriptPrecompiledModule::ProcessProperties(FAngelscriptPrecompiledData& Context, asITypeInfo* TypeInfo) const
+{
+	int32 Flags = ((asCTypeInfo*)TypeInfo)->flags;
+
+	// C++ Objects don't need to process properties
+	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
+		return;
+
+	for (int32 i = 0, Count = ClassTypes.Num(); i < Count; ++i)
+	{
+		if (ClassTypes[i] == TypeInfo)
+		{
+			if (!ClassTypesPropertiesProcessed[i])
+			{
+				ClassTypesPropertiesProcessed[i] = true;
+				Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
+			}
+			return;
+		}
+	}
+
+	// If it's not in our current module's list of classes to process, that
+	// means our dependency ordering has already processed it for us.
+}
+
 void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
 {
 	asCModule* Module = (asCModule*)InModule;
+
+	Context.Engine->deferValidationOfTemplateTypes = true;
+	int32 InitialTemplateCount = Context.Engine->templateInstanceTypes.GetLength();
 
 	Context.ScriptRelativeFilename = &ScriptRelativeFilename;
 	Context.ScriptSectionIdx = -1;
 
 	// Create classes for this module
-	TArray<asCObjectType*> ClassTypes;
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
 	{
 		asCObjectType* Type = Classes[i].Create(Context, Module);
@@ -1416,8 +1515,16 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 		Enum.Create(Context, Module);
 
 	// Process properties for all classes we created
+	ClassTypesPropertiesProcessed.SetNumZeroed(ClassTypes.Num());
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
-		Classes[i].ProcessProperties(Context, ClassTypes[i]);
+	{
+		ClassTypesPropertiesProcessed[i] = true;
+		Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
+	}
+
+	// Create function objects for each class
+	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
+		Classes[i].CreateFunctions(Context, ClassTypes[i]);
 
 	// Allocate global variables
 	TArray<asCGlobalProperty*> GlobalProperties;
@@ -1461,6 +1568,28 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 
 	// Trigger steps normally performed by a call to Build()
 	Module->JITCompile();
+
+	// Do the delayed validation step for all template types we generated
+	Context.Engine->deferValidationOfTemplateTypes = false;
+	for( asUINT n = InitialTemplateCount, Count = Context.Engine->templateInstanceTypes.GetLength(); n < Count; n++ )
+	{
+		bool dontGarbageCollect = false;
+		asCObjectType *tmpl = Context.Engine->templateInstanceTypes[n];
+		if (tmpl->beh.templateCallback != 0)
+		{
+			asCScriptFunction *callback = Context.Engine->scriptFunctions[tmpl->beh.templateCallback];
+			if (callback && !Context.Engine->CallGlobalFunctionRetBool(tmpl, &dontGarbageCollect, callback->sysFuncIntf, callback))
+			{
+				check(false);
+			}
+			else
+			{
+				// If the callback said this template instance won't be garbage collected then remove the flag
+				if (dontGarbageCollect)
+					tmpl->flags &= ~asOBJ_GC;
+			}
+		}
+	}
 }
 
 asSNameSpace* FAngelscriptPrecompiledData::GetNamespace(const FStringInArchive& Namespace)
@@ -2105,15 +2234,13 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceProperty(
 	if (OutObjectType != nullptr)
 		*OutObjectType = FromType;
 
-	if ((FromType->GetFlags() & asOBJ_SCRIPT_OBJECT) != 0)
-	{
-		int64 PropertyId = GetPropertyReferenceId(Offset, 0);
-		return FAngelscriptPrecompiledReference{PropertyId};
-	}
-
 	int64 PropertyId = GetPropertyReferenceId(Offset, FromType->GetTypeId());
 	if (PropertyReferences.Contains(PropertyId))
-		return FAngelscriptPrecompiledReference{PropertyId};
+	{
+		check(PropertyReferences[PropertyId].Name == Property->name.AddressOf());
+		check(PropertyReferences[PropertyId].OldTypeId == FromType->GetTypeId());
+		return FAngelscriptPrecompiledReference{ PropertyId };
+	}
 
 	ReferenceTypeId(FromType->GetTypeId());
 
@@ -2127,7 +2254,7 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceProperty(
 
 int64 FAngelscriptPrecompiledData::GetPropertyReferenceId(int Offset, int TypeId)
 {
-	return ((int64)TypeId) | (((int64)Offset) << 32) | (int64)1;
+	return (((int64)TypeId) << 1) | (((int64)Offset) << 33) | (int64)1;
 }
 
 short FAngelscriptPrecompiledData::GetPropertyOffset(int OldOffset, int OldTypeId)
@@ -2138,7 +2265,7 @@ short FAngelscriptPrecompiledData::GetPropertyOffset(int OldOffset, int OldTypeI
 short FAngelscriptPrecompiledData::GetPropertyOffset(const FAngelscriptPrecompiledReference& Reference)
 {
 	if ((Reference.OldReference & 0xffffffff) == 1)
-		return (short)((Reference.OldReference & 0xffffffff00000000ll) >> 32);
+		return (short)((Reference.OldReference & 0xfffffffe00000000ll) >> 33);
 
 	// Check if it's in the cache
 	void** OffsetPtr = CachedPointerReferences.Find(Reference.OldReference);
@@ -2149,7 +2276,7 @@ short FAngelscriptPrecompiledData::GetPropertyOffset(const FAngelscriptPrecompil
 	FAngelscriptPropertyReference* Ref = PropertyReferences.Find(Reference.OldReference);
 	if (Ref == nullptr)
 	{
-		short UseOldOffset = (short)((Reference.OldReference & 0xffffffff00000000ll) >> 32);
+		short UseOldOffset = (short)((Reference.OldReference & 0xfffffffe00000000ll) >> 33);
 		CachedPointerReferences.Add(Reference.OldReference, (void*)(SIZE_T)UseOldOffset);
 		return UseOldOffset;
 	}
@@ -2175,7 +2302,7 @@ void FAngelscriptPrecompiledData::AddRefTo(const class asCDataType& DataType)
 
 void FAngelscriptPrecompiledData::PrepareToFinalizePrecompiledModules()
 {
-	if (FAngelscriptManager::Get().bScriptDevelopmentMode)
+	if (FAngelscriptManager::bScriptDevelopmentMode)
 		return;
 
 	FJITDatabase& Database = FJITDatabase::Get();
@@ -2705,6 +2832,7 @@ void FAngelscriptPrecompiledData::OutputTimingData()
 	FAngelscriptScopeTimer::OutputTime(TEXT("CreateFunctionSignature"), TIMER_CreateFunctionSignature);
 	FAngelscriptScopeTimer::OutputTime(TEXT("CreateClass"), TIMER_CreateClass);
 	FAngelscriptScopeTimer::OutputTime(TEXT("ProcessProperties"), TIMER_ProcessProperties);
+	FAngelscriptScopeTimer::OutputTime(TEXT("CreateFunctions"), TIMER_CreateFunctions);
 	FAngelscriptScopeTimer::OutputTime(TEXT("PreProcessFunctions"), TIMER_PreProcessFunctions);
 	FAngelscriptScopeTimer::OutputTime(TEXT(" -- AppendProperties"), TIMER_AppendProperties);
 	FAngelscriptScopeTimer::OutputTime(TEXT(" -- VirtualTableLookup"), TIMER_VirtualTableLookup);
