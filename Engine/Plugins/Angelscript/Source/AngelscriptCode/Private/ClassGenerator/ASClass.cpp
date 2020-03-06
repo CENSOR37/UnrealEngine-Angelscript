@@ -739,42 +739,6 @@ void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 	return Result;
 }
 
-void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class asITypeInfo* ScriptType)
-{
-	UObject* Object = FAngelscriptManager::AngelscriptToUObject(ScriptObject);
-
-	if (Object->HasAnyFlags(RF_SkipRuntimeConstruct))
-	{
-		UASClass* TopClass = UASClass::GetFirstASClass(Object);
-
-#if AS_CAN_HOTRELOAD
-		bool bIsInTree = false;
-		UASClass* CheckClass = TopClass;
-		while (CheckClass != nullptr)
-		{
-			if (CheckClass->ScriptTypePtr == ScriptType)
-			{
-				bIsInTree = true;
-				break;
-			}
-			CheckClass = Cast<UASClass>(CheckClass->GetSuperClass());
-		}
-
-		if (!bIsInTree)
-		{
-			Object->ClearFlags(RF_SkipRuntimeConstruct);
-			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
-			return;
-		}
-#endif
-
-		if (TopClass->ScriptTypePtr == ScriptType)
-		{
-			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
-		}
-	}
-}
-
 static FORCEINLINE_DEBUGGABLE void ExecuteDefaultsFunctions(UObject* Object, UASClass* Class)
 {
 	UASClass* DefaultsClass = Class;
@@ -818,6 +782,46 @@ static FORCEINLINE_DEBUGGABLE void ExecuteConstructFunction(UObject* Object, UAS
 		Context->Prepare(Class->ConstructFunction);
 		Context->SetObject(Object);
 		Context->Execute();
+	}
+}
+
+void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class asITypeInfo* ScriptType)
+{
+	UObject* Object = FAngelscriptManager::AngelscriptToUObject(ScriptObject);
+
+	if (Object->HasAnyFlags(RF_SkipRuntimeConstruct))
+	{
+		UASClass* TopClass = UASClass::GetFirstASClass(Object);
+
+#if AS_CAN_HOTRELOAD
+		bool bIsInTree = false;
+		UASClass* CheckClass = TopClass;
+		while (CheckClass != nullptr)
+		{
+			if (CheckClass->ScriptTypePtr == ScriptType)
+			{
+				bIsInTree = true;
+				break;
+			}
+			CheckClass = Cast<UASClass>(CheckClass->GetSuperClass());
+		}
+
+		if (!bIsInTree)
+		{
+			Object->ClearFlags(RF_SkipRuntimeConstruct);
+			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
+			return;
+		}
+#endif
+
+		if (TopClass->ScriptTypePtr == ScriptType)
+		{
+			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
+
+			// Run the defaults function now that we've finished constructing the childmost script class
+			if (!Object->HasAnyFlags(RF_CreateNoDefaults))
+				ExecuteDefaultsFunctions(Object, TopClass);
+		}
 	}
 }
 
@@ -910,10 +914,12 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 #endif
 
 	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct))
+	{
 		ExecuteConstructFunction(Object, Class);
 
-	if (!Object->HasAnyFlags(RF_CreateNoDefaults))
-		ExecuteDefaultsFunctions(Object, Class);
+		if (!Object->HasAnyFlags(RF_CreateNoDefaults))
+			ExecuteDefaultsFunctions(Object, Class);
+	}
 }
 
 static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
