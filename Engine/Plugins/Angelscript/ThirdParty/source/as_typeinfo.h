@@ -196,7 +196,9 @@ struct asSEnumValue
 class asCEnumType : public asCTypeInfo
 {
 public:
-	asCEnumType(asCScriptEngine *engine) : asCTypeInfo(engine) {}
+	asCEnumType(asCScriptEngine *engine) : asCTypeInfo(engine)
+	{
+	}
 	~asCEnumType();
 
 	asCArray<asSEnumValue*> enumValues;

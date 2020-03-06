@@ -5721,6 +5721,7 @@ int asCScriptEngine::RegisterEnum(const char *name)
 
 	st->flags = asOBJ_ENUM | asOBJ_SHARED;
 	st->size = 1;
+	st->alignment = 1;
 	st->name = name;
 	st->nameSpace = defaultNamespace;
 

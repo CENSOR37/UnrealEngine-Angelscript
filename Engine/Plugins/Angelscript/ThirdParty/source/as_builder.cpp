@@ -3494,7 +3494,7 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 
 		// Make sure the size of the struct is aligned with its alignment so it works in arrays and stuff
 		if (ot->alignment != 1)
-			ot->size += (ot->alignment - (ot->size & (ot->alignment - 1)));
+			ot->size = (ot->size + ot->alignment - 1) & ~(ot->alignment - 1);
 	};
 
 	for (n = 0; n < classDeclarations.GetLength(); n++)
@@ -4361,6 +4361,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 			if( isShared )
 				st->flags |= asOBJ_SHARED;
 			st->size      = 1;
+			st->alignment = 1;
 			st->name      = name;
 			st->nameSpace = ns;
 			st->module    = module;
