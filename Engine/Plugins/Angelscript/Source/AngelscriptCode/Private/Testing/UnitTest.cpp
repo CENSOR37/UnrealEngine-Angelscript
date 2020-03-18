@@ -47,13 +47,24 @@ void ReportError(FAngelscriptUnitTesting& Testing, const FString& Message)
 template <typename T>
 typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertEq(FAngelscriptBinds& Testing_, const char* TypeName)
 {
-	const FString Signature = FString::Printf(TEXT("void AssertEquals(const %s First, const %s Second, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T A, const T B, const FString& Message)
+	const FString Signature = FString::Printf(TEXT("void AssertEquals(const %s Left, const %s Right, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
+	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
 	{
 #if WITH_EDITOR
-		if (UNLIKELY(A != B))
+		if (UNLIKELY(Left != Right))
 		{
-			ReportError(Self, Message);
+			FString ErrorMessage = FString::Printf(
+				TEXT("Assertion failed (Left == Right)\n Left: `%s`\nRight: `%s`\nIn: %s"),
+				*LexToString(Left),
+				*LexToString(Right),
+				*Self.FunctionName
+			);
+
+			if (!Message.IsEmpty())
+			{
+				ErrorMessage += "\n" + Message;
+			}
+			ReportError(Self, ErrorMessage);
 		}
 #endif
 	});
@@ -62,13 +73,25 @@ typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAsser
 template <typename T>
 typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertNotEq(FAngelscriptBinds& Testing_, const char* TypeName)
 {
-	const FString Signature = FString::Printf(TEXT("void AssertNotEquals(const %s First, const %s Second, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T A, const T B, const FString& Message)
+	const FString Signature = FString::Printf(TEXT("void AssertNotEquals(const %s Left, const %s Right, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
+	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
 	{
 #if WITH_EDITOR
-		if (UNLIKELY(A == B))
+		if (UNLIKELY(Left == Right))
 		{
-			ReportError(Self, Message);
+			FString ErrorMessage = FString::Printf(
+				TEXT("Assertion failed (Left != Right)\n Left: `%s`\nRight: `%s`\nIn: %s"), 
+				*LexToString(Left), 
+				*LexToString(Right), 
+				*Self.FunctionName
+			);
+
+			if (!Message.IsEmpty())
+			{
+				ErrorMessage += "\n" + Message;
+			}
+
+			ReportError(Self, ErrorMessage);
 		}
 #endif
 	});
