@@ -53,7 +53,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float FastAsin(float Value)", FUNC_TRIVIAL(FMath::FastAsin));
 
 	FAngelscriptBinds::BindGlobalFunction("float RadiansToDegrees(const float& RadVal)", FUNC_TRIVIAL(FMath::RadiansToDegrees<float>));
-	FAngelscriptBinds::BindGlobalFunction("float DegreesToRadians(const float& RadVal)", FUNC_TRIVIAL(FMath::DegreesToRadians<float>));
+	FAngelscriptBinds::BindGlobalFunction("float DegreesToRadians(const float& DegVal)", FUNC_TRIVIAL(FMath::DegreesToRadians<float>));
 
 	FAngelscriptBinds::BindGlobalFunction("float ClampAngle(float AngleDegrees, float MinAngleDegrees, float MaxAngleDegrees)", FUNC_TRIVIAL(FMath::ClampAngle));
 
