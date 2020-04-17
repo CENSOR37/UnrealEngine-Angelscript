@@ -12,7 +12,7 @@
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
-struct FAngelscriptUnitTesting 
+struct FAngelscriptUnitTesting
 {
 	int ErrorCount;
 	FAngelscriptModuleDesc* Module;
@@ -45,20 +45,36 @@ void ReportError(FAngelscriptUnitTesting& Testing, const FString& Message)
 }
 
 template <typename T>
-typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertEq(FAngelscriptBinds& Testing_, const char* TypeName)
+FString FormatErrorMessage(const FString& Message, const T& Left, const T& Right, const FString& TypeName, const FString& FunctionName) {
+	bool bTypeIsPointer = TypeName.Contains("*");	
+	if (bTypeIsPointer) {
+		return FString::Printf(TEXT("%s\n Left: `%x`\nRight: `%x\nIn: %s"),
+			*Message,
+			*LexToString(Left),
+			*LexToString(Right),
+			*FunctionName);
+	}
+	else {
+		return FString::Printf(TEXT("%s\n Left: `%s`\nRight: `%s\nIn: %s"),
+			*Message,
+			*LexToString(Left),
+			*LexToString(Right),
+			*FunctionName);
+	}
+}
+
+template <typename T>
+typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertEq(FAngelscriptBinds& Testing_, const FString& TypeName)
 {
-	const FString Signature = FString::Printf(TEXT("void AssertEquals(const %s Left, const %s Right, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
+	const FString Signature = FString::Printf(TEXT("void AssertEquals(const %s Left, const %s Right, const FString& Message = \"\")"), *TypeName, *TypeName);
+
+	Testing_.Method(Signature, [&TypeName](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
 	{
 #if WITH_EDITOR
 		if (UNLIKELY(Left != Right))
 		{
-			FString ErrorMessage = FString::Printf(
-				TEXT("Assertion failed (Left == Right)\n Left: `%s`\nRight: `%s`\nIn: %s"),
-				*LexToString(Left),
-				*LexToString(Right),
-				*Self.FunctionName
-			);
+			FString ErrorMessage = FormatErrorMessage(
+				TEXT("Assertion failed (Left == Right)"), Left, Right, TypeName, Self.FunctionName);
 
 			if (!Message.IsEmpty())
 			{
@@ -71,20 +87,16 @@ typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAsser
 }
 
 template <typename T>
-typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertNotEq(FAngelscriptBinds& Testing_, const char* TypeName)
+typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAssertNotEq(FAngelscriptBinds& Testing_, const FString& TypeName)
 {
 	const FString Signature = FString::Printf(TEXT("void AssertNotEquals(const %s Left, const %s Right, const FString& Message = \"\")"), *FString(TypeName), *FString(TypeName));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
+	Testing_.Method(Signature, [&TypeName](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
 	{
 #if WITH_EDITOR
 		if (UNLIKELY(Left == Right))
 		{
-			FString ErrorMessage = FString::Printf(
-				TEXT("Assertion failed (Left != Right)\n Left: `%s`\nRight: `%s`\nIn: %s"), 
-				*LexToString(Left), 
-				*LexToString(Right), 
-				*Self.FunctionName
-			);
+			FString ErrorMessage = FormatErrorMessage(
+				TEXT("Assertion failed (Left != Right)"), Left, Right, TypeName, Self.FunctionName);
 
 			if (!Message.IsEmpty())
 			{
@@ -97,17 +109,14 @@ typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAsser
 	});
 }
 
-#define IMPL_ASSERT_EQ(Testing, Type) ImplAssertEq<Type>(Testing, #Type);
-#define IMPL_ASSERT_NOT_EQ(Testing, Type) ImplAssertNotEq<Type>(Testing, #Type);
-
-FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] 
+FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, []
 {
 	FBindFlags BindFlags;
 	BindFlags.bPOD = true;
 	auto Testing_ = FAngelscriptBinds::ValueClass<FAngelscriptUnitTesting>("FUnitTest", BindFlags);
 
 	Testing_.Method("void Error(const FString& Message)",
-	[](FAngelscriptUnitTesting& Self, const FString& Message) 
+	[](FAngelscriptUnitTesting& Self, const FString& Message)
 	{
 #if WITH_EDITOR
 		ReportError(Self, Message);
@@ -125,13 +134,15 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 #endif
 	});
 
-	IMPL_ASSERT_EQ(Testing_, int);
-	IMPL_ASSERT_EQ(Testing_, float);
-	IMPL_ASSERT_EQ(Testing_, bool);
+    ImplAssertEq<int>(Testing_, "int");
+	ImplAssertEq<float>(Testing_, "float");
+	ImplAssertEq<bool>(Testing_, "bool");
+	ImplAssertEq<UObject*>(Testing_, "UObject");
 
-	IMPL_ASSERT_NOT_EQ(Testing_, int);
-	IMPL_ASSERT_NOT_EQ(Testing_, float);
-	IMPL_ASSERT_NOT_EQ(Testing_, bool);
+	ImplAssertNotEq<int>(Testing_, "int");
+	ImplAssertNotEq<float>(Testing_, "float");
+	ImplAssertNotEq<bool>(Testing_, "bool");
+	ImplAssertNotEq<UObject*>(Testing_, "UObject");
 });
 
 
@@ -144,7 +155,7 @@ bool RunAngelscriptUnitTests(const TArray<TSharedRef<FAngelscriptModuleDesc>>& M
 	double UnitTestStartTime = FPlatformTime::Seconds();
 
 	UWorld* World = nullptr;
-	for (auto& Module : ModulesToTest) 
+	for (auto& Module : ModulesToTest)
 	{
 		if (Module->TestFunctions.Num() == 0)
 		{
@@ -167,11 +178,11 @@ bool RunAngelscriptUnitTests(const TArray<TSharedRef<FAngelscriptModuleDesc>>& M
 		T.Module = &(*Module);
 		T.ErrorCount = 0;
 		T.AngelscriptManager = AngelscriptManager;
-		for (auto F : Module->TestFunctions) 
+		for (auto F : Module->TestFunctions)
 		{
 			T.FunctionName = F->GetName();
-			
-			if (UnitTestCount++ == 0) 
+
+			if (UnitTestCount++ == 0)
 			{
 				UE_LOG(Angelscript, Log, TEXT("== Running unit tests =="));
 			}
@@ -232,14 +243,14 @@ void SaveUnitTestFunctions(const FAngelscriptModuleDesc& Module, TArray<asIScrip
 	}
 
 	// Find all 'void Test_<name>(FUnitTest& T)' functions declared in the module
-	auto IsTestFunction = [](asIScriptFunction* F) 
+	auto IsTestFunction = [](asIScriptFunction* F)
 	{
 		int TypeId;
 		asDWORD Flags;
 		int Result;
 		asITypeInfo* Type;
 
-		bool Match = 
+		bool Match =
 			(F->GetParamCount() == 1) &&
 			(FCStringAnsi::Strncmp("Test_", F->GetName(), 5) == 0) &&
 			((Result = F->GetParam(0, &TypeId, &Flags)) == asSUCCESS) &&
@@ -251,10 +262,10 @@ void SaveUnitTestFunctions(const FAngelscriptModuleDesc& Module, TArray<asIScrip
 		return Match;
 	};
 
-	for (asUINT i = 0, iEnd = ScriptModule->GetFunctionCount(); i < iEnd; ++i) 
+	for (asUINT i = 0, iEnd = ScriptModule->GetFunctionCount(); i < iEnd; ++i)
 	{
 		auto Function = ScriptModule->GetFunctionByIndex(i);
-		if (IsTestFunction(Function)) 
+		if (IsTestFunction(Function))
 		{
 			TestFunctions.Add(Function);
 		}
@@ -270,19 +281,10 @@ void SaveUnitTestFunctions(const FAngelscriptModuleDesc& Module, TArray<asIScrip
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAngelscriptUnitTests, "Angelscript.UnitTests", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-
 bool FAngelscriptUnitTests::RunTest(const FString& Parameters)
 {
 	auto ModulesToTest = FAngelscriptManager::Get().GetActiveModules();
 	return RunAngelscriptUnitTests(ModulesToTest, &FAngelscriptManager::Get());
 }
 
-#endif 
-
-#ifdef IMPL_ASSERT_EQ
-	#undef IMPL_ASSERT_EQ
-#endif
-
-#ifdef IMPL_ASSERT_NOT_EQ
-	#undef IMPL_ASSERT_NOT_EQ
 #endif
