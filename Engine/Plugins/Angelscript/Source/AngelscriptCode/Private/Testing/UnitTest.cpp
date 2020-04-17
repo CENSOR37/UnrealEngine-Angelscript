@@ -100,23 +100,20 @@ typename TEnableIf<TModels<CEqualityComparable, T>::Value, void>::Type ImplAsser
 	});
 }
 
-template <typename T>
-void ImplAssertSame(FAngelscriptBinds& Testing_, const char* AngelScriptType)
+void ImplAssertSame(FAngelscriptBinds& Testing_)
 {
-	static_assert(std::is_pointer<T>::value, "AssertSame only makes sense with pointers.");
-	check(!FString(AngelScriptType).Contains("*"));  // AngelScript, however, only has references.
-
-	const FString Signature = FString::Printf(TEXT("void AssertSame(const %s Left, const %s Right, const FString& Message = \"\")"),
-	                                          *FString(AngelScriptType), *FString(AngelScriptType));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
+	// Only UObject subclasses can be references in AngelScript.
+	const FString Signature = FString::Printf(TEXT(
+		"void AssertSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const UObject* Left, const UObject* Right, const FString& Message)
 	{
 #if WITH_EDITOR
 		if (UNLIKELY(Left != Right))
 		{
 			FString ErrorMessage = FString::Printf(
-				TEXT("Assertion failed (Left is same object as Right)\n Left: `%x`\nRight: `%x`\nIn: %s"),
-				*LexToString(Left),
-				*LexToString(Right),
+				TEXT("Assertion failed (Left is same object as Right)\n Left: `%s`\nRight: `%s`\nIn: %s"),
+				*Left->GetPathName(),
+				*Right->GetPathName(),
 				*Self.FunctionName
 			);
 
@@ -130,23 +127,19 @@ void ImplAssertSame(FAngelscriptBinds& Testing_, const char* AngelScriptType)
 	});
 }
 
-template <typename T>
-void ImplAssertNotSame(FAngelscriptBinds& Testing_, const char* AngelScriptType)
+void ImplAssertNotSame(FAngelscriptBinds& Testing_)
 {
-	static_assert(std::is_pointer<T>::value, "AssertNotSame only makes sense with pointers.");
-	check(!FString(AngelScriptType).Contains("*"));  // AngelScript, however, only has references.
-
-	const FString Signature = FString::Printf(TEXT("void AssertNotSame(const %s Left, const %s Right, const FString& Message = \"\")"),
-	                                          *FString(AngelScriptType), *FString(AngelScriptType));
-	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const T Left, const T Right, const FString& Message)
+	const FString Signature = FString::Printf(TEXT(
+		"void AssertNotSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+	Testing_.Method(Signature, [](FAngelscriptUnitTesting& Self, const UObject* Left, const UObject* Right, const FString& Message)
 	{
 #if WITH_EDITOR
 		if (UNLIKELY(Left == Right))
 		{
 			FString ErrorMessage = FString::Printf(
-				TEXT("Assertion failed (Left is not the same object as Right)\n Left: `%x`\nRight: `%x`\nIn: %s"),
-				*LexToString(Left),
-				*LexToString(Right),
+				TEXT("Assertion failed (Left is not the same object as Right)\n Left: `%s`\nRight: `%s`\nIn: %s"),
+				*Left->GetPathName(),
+				*Right->GetPathName(),
 				*Self.FunctionName
 			);
 
@@ -188,12 +181,12 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	ImplAssertEq<int>(Testing_, "int");
 	ImplAssertEq<float>(Testing_, "float");
 	ImplAssertEq<bool>(Testing_, "bool");
-	ImplAssertSame<UObject*>(Testing_, "UObject");
+	ImplAssertSame(Testing_);
 
 	ImplAssertNotEq<int>(Testing_, "int");
 	ImplAssertNotEq<float>(Testing_, "float");
 	ImplAssertNotEq<bool>(Testing_, "bool");
-	ImplAssertNotSame<UObject*>(Testing_, "UObject");
+	ImplAssertNotSame(Testing_);
 });
 
 
