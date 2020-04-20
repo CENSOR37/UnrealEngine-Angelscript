@@ -197,7 +197,6 @@ private:
 
 	/* Internal state of active modules. */
 	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> ActiveModules;
-	TMap<FString, TArray<TSharedRef<struct FAngelscriptModuleDesc>>> DependentsByRelativeFilename;
 
 	/* Global context pool of contexts that don't belong to a thread right now. */
 	friend struct FAngelscriptPooledContextBase;
@@ -863,9 +862,6 @@ struct FAngelscriptModuleDesc
 
 	/* Names of modules that should be imported into this module. */
 	TArray<FString> ImportedModules;
-
-	/* Relative filenames that this module is dependent on. */
-	TArray<FString> DependencyRelativeFilenames;
 
 	/* Internal angelscript data that get set during compillation. */
 	asIScriptModule* ScriptModule = nullptr;

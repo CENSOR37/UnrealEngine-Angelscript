@@ -704,30 +704,97 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	}
 	PreviouslyFailedReloadFiles.Empty();
 
-	// If we're reloading a file, all modules dependent on that file should also reload.
-	TArray<FString> DependenciesToReload;
-	for (const FString& ReloadFile : FileList)
+	// Build a set of all files which are dependent on any of the modified files,
+	// such that we can hot reload all of them.
+	TSet<FString> FilesToHotReload;
+	if (FileList.Num() > 0)
 	{
-		auto* Dependents = DependentsByRelativeFilename.Find(ReloadFile);
-		if (Dependents != nullptr)
+		FAngelscriptScopeTimer DependencyCheckTimer(TEXT("reload dependency check"));
+
+		FilesToHotReload.Reserve(ActiveModules.Num() * 2);
+
+		// Build a lookup table from relative file path -> module
+		
+		TMap<FString, FAngelscriptModuleDesc*> RelativeFileToModule;
+		RelativeFileToModule.Reserve(ActiveModules.Num() * 2);
+
+		for (auto& Module : ActiveModules)
 		{
-			for (auto DependentModule : *Dependents)
+			auto ModulePtr = &(Module.Value.Get());
+			for (const auto& Section : ModulePtr->Code)
 			{
-				for (auto& ModuleCode : DependentModule->Code)
+				RelativeFileToModule.Add(Section.RelativeFilename, ModulePtr);
+			}
+		}
+
+
+		// Book-keeping over the modules which have been visited when
+		// traversing the module dependencies.
+		TSet<FAngelscriptModuleDesc*> VisitedModules;
+		VisitedModules.Reserve(ActiveModules.Num());
+
+		// A job stack of modules which should be visited
+		TArray<FAngelscriptModuleDesc*> ModuleJobs;
+		ModuleJobs.Reserve(ActiveModules.Num());
+
+		// Push the modules for all changed files on the module job stack
+		for (auto& File : FileList)
+		{
+			FilesToHotReload.Add(File);
+			if (auto ModulePtr = RelativeFileToModule.Find(File))
+			{
+				ModuleJobs.AddUnique(*ModulePtr);
+				VisitedModules.Add(*ModulePtr);
+			}
+		}
+
+
+		// Build a reverse dependency map for module->dependent modules (non-recursive)
+		
+		TMap<FAngelscriptModuleDesc*, TArray<FAngelscriptModuleDesc*>> ReverseDeps;
+		if (ModuleJobs.Num() > 0)
+		{
+			ReverseDeps.Reserve(ActiveModules.Num());
+			for (auto& Module : ActiveModules)
+			{
+				auto ModulePtr = &(Module.Value.Get());
+				for (const FString& ImportedModule : Module.Value->ImportedModules)
 				{
-					DependenciesToReload.AddUnique(ModuleCode.RelativeFilename);
+					auto ImportedModulePtr = &(ActiveModules.Find(ImportedModule)->Get());
+					ReverseDeps.FindOrAdd(ImportedModulePtr).Add(ModulePtr);
+				}
+			}
+		}
+
+
+		// Add all files associated with the visited modules and recurse through
+		// the dependent modules.
+
+		while (ModuleJobs.Num() > 0)
+		{
+			auto ModulePtr = ModuleJobs.Pop(false);
+
+			for (const auto& Section : ModulePtr->Code)
+			{
+				FilesToHotReload.Add(Section.RelativeFilename);
+			}
+
+			if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
+			{
+				for (auto ModuleDepPtr : *DependentModulesPtr)
+				{
+					if (!VisitedModules.Contains(ModuleDepPtr))
+					{
+						VisitedModules.Add(ModuleDepPtr);
+						ModuleJobs.Push(ModuleDepPtr);
+					}
 				}
 			}
 		}
 	}
 
-	for (const FString& Dependency : DependenciesToReload)
-	{
-		FileList.AddUnique(Dependency);
-	}
-
 	// Mark all needed files for preprocessing
-	for (const FString& RelativePath : FileList)
+	for (const FString& RelativePath : FilesToHotReload)
 	{
 		UE_LOG(Angelscript, Log, TEXT("Hot reloading angelscript file %s."), *RelativePath);
 		Preprocessor.AddFile(RelativePath);
@@ -989,17 +1056,11 @@ void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscr
 		}
 
 		ActiveModules.Add(Module->ModuleName, Module);
-
-		// Mark dependencies for new modules
-		for (FString& Dependency : Module->DependencyRelativeFilenames)
-			DependentsByRelativeFilename.FindOrAdd(Dependency).AddUnique(Module);
 	}
 
 	// Update dependencies for discarded modules
 	for (auto OldModule : DiscardedModules)
 	{
-		for (FString& Dependency : OldModule->DependencyRelativeFilenames)
-			DependentsByRelativeFilename.FindOrAdd(Dependency).Remove(OldModule);
 		if (OldModule->ScriptModule)
 			CachedGlobalFunctions.Remove(OldModule->ScriptModule);
 	}
@@ -1381,7 +1442,6 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	{
 		if (ensure(ImportModule->ScriptModule != nullptr))
 		{
-			Module->DependencyRelativeFilenames.Append(ImportModule->DependencyRelativeFilenames);
 			ImportIntoModule(ScriptModule, ImportModule->ScriptModule);
 		}
 
@@ -1409,12 +1469,6 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 				Module->bCompileError = false;
 				Module->ScriptModule = ScriptModule;
 				Module->bLoadedPrecompiledCode = true;
-
-#if AS_CAN_HOTRELOAD
-				// Make sure we still note down code dependencies
-				for (auto& Section : Module->Code)
-					Module->DependencyRelativeFilenames.Add(Section.RelativeFilename);
-#endif
 
 				return;
 			}
@@ -1446,7 +1500,6 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	// Add all code we need
 	for (auto& Section : Module->Code)
 	{
-		Module->DependencyRelativeFilenames.Add(Section.RelativeFilename);
 		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_ANSI(*Section.Code));
 	}
 	

@@ -2479,7 +2479,6 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 			PruneClass->ComposeOntoClass = nullptr;
 	}
 	Manager.ActiveModules.Empty();
-	Manager.DependentsByRelativeFilename.Empty();
 	for (auto& CacheElem : Manager.CachedGlobalFunctions)
 		CacheElem.Value.ModuleDesc = nullptr;
 }
