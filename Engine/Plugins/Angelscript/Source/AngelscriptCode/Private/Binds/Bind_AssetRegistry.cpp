@@ -3,6 +3,8 @@
 
 #include "IAssetRegistry.h"
 #include "AssetRegistryModule.h"
+#include "Engine/Blueprint.h"
+
 
 IAssetRegistry& GetAssetRegistry()
 {
@@ -41,6 +43,49 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 			[](FName ClassName, TArray<FAssetData>& OutAssetData, bool bSearchSubClasses = false) -> bool {
 				return GetAssetRegistry().GetAssetsByClass(ClassName, OutAssetData, bSearchSubClasses);
 			}
+		);
+
+		// Gets the all Blueprint CDOs for a given ParentClass.
+		FAngelscriptBinds::BindGlobalFunction(
+			"void GetBlueprintCDOsByParentClass(UClass Class, TArray<UObject>& OutAssets)",
+			[](UClass* Class, TArray<UObject*>& OutAssets) -> void {
+
+			IAssetRegistry& AssetRegistry = GetAssetRegistry();
+
+			// Use the asset registry to get the set of all class names deriving from Base
+			TSet< FName > DerivedNames;
+			TArray<FName> BaseNames;
+			FName BaseClassName = Class->GetFName();
+			BaseNames.Add(BaseClassName);
+			TSet<FName> Excluded;
+
+			AssetRegistry.GetDerivedClassNames(BaseNames, Excluded, DerivedNames);
+
+			TArray< FAssetData > AssetList;
+			AssetRegistry.GetAssetsByClass(UBlueprint::StaticClass()->GetFName(), AssetList);
+			// Iterate over retrieved blueprint assets
+			for (const FAssetData& Asset : AssetList)
+			{
+				// Get the the class this blueprint generates (this is stored as a full path)
+				if (auto GeneratedClassPathPtr = Asset.TagsAndValues.Find(TEXT("GeneratedClass")))
+				{
+					// Convert path to just the name part
+					const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(*GeneratedClassPathPtr);
+					const FString ClassName = FPackageName::ObjectPathToObjectName(ClassObjectPath);
+
+					// Check if this class is in the derived set
+					if (DerivedNames.Contains(*ClassName))
+					{
+						UBlueprint* Blueprint = Cast<UBlueprint>(Asset.GetAsset());
+						UObject* BlueprintDefaultSubObject = Blueprint->GeneratedClass->GetDefaultObject();
+						if (BlueprintDefaultSubObject != nullptr)
+						{
+							OutAssets.Add(BlueprintDefaultSubObject);
+						}
+					}
+				}
+			}
+		}
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
