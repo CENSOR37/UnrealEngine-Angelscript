@@ -208,6 +208,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise2D(const FVector2D& Location)", FUNC_TRIVIAL(FMath::PerlinNoise2D));
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise3D(const FVector& Location)", FUNC_TRIVIAL(FMath::PerlinNoise3D));
 
+	FAngelscriptBinds::BindGlobalFunction("float GridSnap(float Location, float Grid)", FUNCPR_TRIVIAL(float, FMath::GridSnap, (float, float)));
+	FAngelscriptBinds::BindGlobalFunction("double GridSnap(double Location, double Grid)", FUNCPR_TRIVIAL(double, FMath::GridSnap, (double, double)));
+
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float EaseIn(const float& A, const float& B, float Alpha, float Exp)", [](const float& A, const float& B, float Alpha, float Exp)
 	{
