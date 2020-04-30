@@ -1,0 +1,22 @@
+#include "GameFramework/ProjectileMovementComponent.h"
+
+#include "AngelscriptManager.h"
+#include "AngelscriptType.h"
+#include "AngelscriptBinds.h"
+
+
+FAngelscriptBinds::FBind Bind_UProjectileMovementComponent([]
+{
+	FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass("UProjectileMovementComponent");
+
+	Binds.Method("const USceneComponent GetHomingTargetComponent() const",
+	[](const UProjectileMovementComponent* Component) -> const USceneComponent*
+	{
+		return Component->HomingTargetComponent.Get();
+	});
+	Binds.Method("void SetHomingTargetComponent(USceneComponent HomingTargetComponent)",
+	[](UProjectileMovementComponent* Component, USceneComponent* HomingTargetComponent) -> void
+	{
+		Component->HomingTargetComponent = HomingTargetComponent;
+	});
+});
