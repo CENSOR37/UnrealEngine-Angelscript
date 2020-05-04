@@ -13,10 +13,20 @@
 
 FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
 {
-	FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass("UPrimitiveComponent");
+	FAngelscriptBinds UPrimitiveComponent_ = FAngelscriptBinds::ExistingClass("UPrimitiveComponent");
 
-	Binds.Method("FVector GetBoundingBoxExtents() const", [](const UPrimitiveComponent* Component)->FVector
+	UPrimitiveComponent_.Method("FVector GetBoundingBoxExtents() const", [](const UPrimitiveComponent* Component)->FVector
 	{
 		return Component->GetCollisionShape().GetExtent();
+	});
+
+	UPrimitiveComponent_.Method("bool GetbSelectable() const", [](const UPrimitiveComponent* Component) -> bool
+	{
+		return Component->bSelectable;
+	});
+
+	UPrimitiveComponent_.Method("void SetbSelectable(bool bSelectable)", [](UPrimitiveComponent* Component, bool bSelectable)
+	{
+		Component->bSelectable = bSelectable;
 	});
 });
