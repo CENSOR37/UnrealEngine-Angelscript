@@ -24,13 +24,12 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Method("bool IsTransient() const", [](UObject* Object) { return Object->HasAnyFlags(RF_Transient); });
 	UObject_.Method("bool Modify(bool bAlwaysMarkDirty = true)", METHOD(UObject, Modify));
 
-	//UObject_.Property("FName FName", &UObject::NamePrivate);
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
 	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
 	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
 	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
-	UObject_.Method("FString GetName() const", METHODPR_TRIVIAL(FString, UObject, GetName, () const));
+	UObject_.Method("FName GetName() const", METHODPR_TRIVIAL(FName, UObject, GetFName, () const));
 
 	UObject_.Method("FString GetFullName(UObject StopOuter = nullptr) const", [](UObject* Object, UObject* StopOuter) -> FString
 	{

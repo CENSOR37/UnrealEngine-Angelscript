@@ -136,11 +136,42 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	FName_.Method("FName& opAssign(const FName& Other)", METHODPR_TRIVIAL(FName&, FName, operator=, (const FName&)));
 	FName_.Method("bool opEquals(const FName& Other) const", METHODPR_TRIVIAL(bool, FName, operator==, (const FName&) const));
 
+	FName_.Method("uint GetHash() const", [](const FName& Name) -> uint32
+	{
+		return GetTypeHash(Name);
+	});
+
 	FAngelscriptBinds::BindGlobalVariable("const FName NAME_None", &SCRIPT_NAME_None);
 
 	FToStringHelper::Register(TEXT("FName"), [](void* Ptr, FString& Str)
 	{
 		Str += ((FName*)Ptr)->ToString();
+	}, true);
+
+	auto FString_ = FAngelscriptBinds::ExistingClass("FString");
+	FString_.Method("FString opAdd_r(const FName& Value) const",
+	[](FString& Str, const FName& Value) -> FString
+	{
+		return Value.ToString() + Str;
+	});
+
+	FString_.Method("FString& opAddAssign_r(const FName& Value) const",
+	[](FString& Str, const FName& Value) -> FString&
+	{
+		Str = Value.ToString() + Str;
+		return Str;
+	});
+
+	FName_.Method("bool opEquals(const FString& Other) const",
+	[](const FName& Name, const FString& Str) -> bool
+	{
+		return Name == *Str;
+	});
+
+	FName_.Method("FString opImplConv() const",
+	[](const FName& Name) -> FString
+	{
+		return Name.ToString();
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("const FName& __STATIC_NAME(int Id)", FUNC_TRIVIAL(FAngelscriptManager::GetStaticName));
