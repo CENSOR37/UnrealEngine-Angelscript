@@ -1476,21 +1476,16 @@ int asCBuilder::CheckNameConflictMember(asCTypeInfo *t, const char *name, asCScr
 	if (!ot)
 		return 0;
 
-	// TODO: optimize: Improve linear search
-	asCArray<asCObjectProperty *> &props = ot->properties;
-	for( asUINT n = 0; n < props.GetLength(); n++ )
+	if (ot->GetFirstProperty(name) != nullptr)
 	{
-		if( props[n]->name == name )
+		if( code )
 		{
-			if( code )
-			{
-				asCString str;
-				str.Format(TXT_NAME_CONFLICT_s_OBJ_PROPERTY, name);
-				WriteError(str, code, node);
-			}
-
-			return -1;
+			asCString str;
+			str.Format(TXT_NAME_CONFLICT_s_OBJ_PROPERTY, name);
+			WriteError(str, code, node);
 		}
+
+		return -1;
 	}
 
 	asCArray<asCFuncdefType*> &funcdefs = ot->childFuncDefs;
@@ -1512,20 +1507,16 @@ int asCBuilder::CheckNameConflictMember(asCTypeInfo *t, const char *name, asCScr
 	// Property names must be checked against method names
 	if( isProperty )
 	{
-		asCArray<int> methods = ot->methods;
-		for( asUINT n = 0; n < methods.GetLength(); n++ )
+		if (ot->GetFirstMethod(name) != nullptr)
 		{
-			if( engine->scriptFunctions[methods[n]]->name == name )
+			if( code )
 			{
-				if( code )
-				{
-					asCString str;
-					str.Format(TXT_NAME_CONFLICT_s_METHOD, name);
-					WriteError(str, code, node);
-				}
-
-				return -1;
+				asCString str;
+				str.Format(TXT_NAME_CONFLICT_s_METHOD, name);
+				WriteError(str, code, node);
 			}
+
+			return -1;
 		}
 	}
 

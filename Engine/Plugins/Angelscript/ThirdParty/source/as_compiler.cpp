@@ -167,8 +167,7 @@ int asCCompiler::CompileDefaultConstructor(asCBuilder *in_builder, asCScriptCode
 	// Indicate construction is finished
 	if (outFunc->objectType->flags & asOBJ_REF)
 	{
-		byteCode.InstrSHORT(asBC_PSF, 0);
-		byteCode.Instr(asBC_RDSPtr);
+		byteCode.InstrSHORT(asBC_PshVPtr, (short)0);
 		byteCode.InstrPTR(asBC_FinConstruct, outFunc->objectType);
 	}
 
@@ -724,14 +723,6 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	// Add the code for the statement block
 	byteCode.AddCode(&bc);
 
-	// Indicate construction is finished
-	if (m_isConstructor && outFunc->objectType && outFunc->objectType->flags & asOBJ_REF)
-	{
-		byteCode.InstrSHORT(asBC_PSF, 0);
-		byteCode.Instr(asBC_RDSPtr);
-		byteCode.InstrPTR(asBC_FinConstruct, outFunc->objectType);
-	}
-
 	// Count total variable size
 	int varSize = GetVariableOffset((int)variableAllocations.GetLength()) - 1;
 	outFunc->scriptData->variableSpace = varSize;
@@ -754,6 +745,13 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	// This is the label that return statements jump to
 	// in order to exit the function
 	byteCode.Label(0);
+
+	// Indicate construction is finished
+	if (m_isConstructor && outFunc->objectType && outFunc->objectType->flags & asOBJ_REF)
+	{
+		byteCode.InstrSHORT(asBC_PshVPtr, (short)0);
+		byteCode.InstrPTR(asBC_FinConstruct, outFunc->objectType);
+	}
 
 	// Call destructors for function parameters
 	for( n = (int)variables->variables.GetLength() - 1; n >= 0; n-- )
@@ -4842,6 +4840,8 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	// Compile the initialization statement
 	asCByteCode initBC(engine);
 
+	asCArray<int> PreviousDelayedTempVariableDeallocs;
+	PreviousDelayedTempVariableDeallocs.SwapWith(DelayedTempVariableDeallocs);
 	bDelayTempVariableDeallocs = true;
 
 	LineInstr(&initBC, fnode->firstChild->tokenPos);
@@ -4937,10 +4937,8 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	bc->Label((short)afterLabel);
 
 	for (int i = 0; i < DelayedTempVariableDeallocs.GetLength(); ++i)
-	{
 		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
-	}
-	DelayedTempVariableDeallocs.SetLength(0);
+	PreviousDelayedTempVariableDeallocs.SwapWith(DelayedTempVariableDeallocs);
 
 	continueLabels.PopLast();
 	breakLabels.PopLast();
