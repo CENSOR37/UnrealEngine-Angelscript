@@ -8,7 +8,11 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
+#include "IAssetRegistry.h"
+#include "AssetRegistryModule.h"
+
 #include "ClassGenerator/ASClass.h"
+#include "Engine/SimpleConstructionScript.h"
 
 #include "Helper_ToString.h"
 
@@ -222,6 +226,7 @@ static bool IsPlayingPIE()
 /**
  * Bind global operations manipulating or finding UObjects.
  */
+static IAssetRegistry* GetBindAssetRegistry();
 FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	FAngelscriptBinds::BindGlobalFunction("UPackage GetTransientPackage()", FUNC_TRIVIAL(GetTransientPackage));
@@ -381,6 +386,11 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 							{
 								bWouldAssetBeLoaded = true;
 							}
+							else if (ActorBPClass->SimpleConstructionScript != nullptr
+								&& ActorBPClass->SimpleConstructionScript->FindSCSNode(Component->GetFName()) != nullptr)
+							{
+								bWouldAssetBeLoaded = true;
+							}
 						}
 					}
 				}
@@ -455,6 +465,21 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 			return nullptr;
 		}
 
+		// Make sure the asset manager knows that there is a dependency here that wasn't there in editor!
+		if (IsRunningCommandlet() && Asset != nullptr)
+		{
+			UPackage* PackageCausingLoad = ConstructingObject->GetOutermost();
+			UPackage* PackageOfObject = Asset->GetOutermost();
+			if (PackageCausingLoad != nullptr && PackageOfObject != nullptr)
+			{
+				if (IAssetRegistry* AssetRegistry = GetBindAssetRegistry())
+				{
+					extern ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage);
+					Hack_AddManualAssetDependency(*AssetRegistry, PackageCausingLoad->GetFName(), PackageOfObject->GetFName());
+				}
+			}
+		}
+
 		// Resolve a redirector if we loaded one
 		if (auto* Redirector = Cast<UObjectRedirector>(Asset))
 			Asset = Redirector->DestinationObject;
@@ -503,3 +528,11 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	});
 
 });
+
+IAssetRegistry* GetBindAssetRegistry()
+{
+	static auto* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>(FName(TEXT("AssetRegistry")));
+	static IAssetRegistry* AssetRegistry = AssetRegistryModule ? &AssetRegistryModule->Get() : nullptr;
+
+	return AssetRegistry;
+}

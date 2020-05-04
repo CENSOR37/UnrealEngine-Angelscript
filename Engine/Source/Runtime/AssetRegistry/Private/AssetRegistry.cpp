@@ -2892,6 +2892,29 @@ void UAssetRegistryImpl::GetSubClasses_Recursive(FName InClassName, TSet<FName>&
 	}
 }
 
+// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
+ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage)
+{
+	UAssetRegistryImpl& Impl = (UAssetRegistryImpl&)AssetRegistry;
+	Impl.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
+}
+
+void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
+{
+	FAssetIdentifier ReferencerId(ReferencerPackage);
+	FAssetIdentifier DependencyId(DependencyPackage);
+
+	FDependsNode* ReferencerNode = State.FindDependsNode(ReferencerId);
+	FDependsNode* DependencyNode = State.FindDependsNode(DependencyId);
+
+	if (ReferencerNode != nullptr && DependencyNode != nullptr)
+	{
+		DependencyNode->AddReferencer(ReferencerNode);
+		ReferencerNode->AddDependency(DependencyNode, EAssetRegistryDependencyType::Hard);
+	}
+}
+// END AS FIX
+
 void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap, bool bClearExisting, EAssetRegistryDependencyType::Type RecurseType, ShouldSetManagerPredicate ShouldSetManager)
 {
 	TSet<FDependsNode*> ExistingManagedNodes;

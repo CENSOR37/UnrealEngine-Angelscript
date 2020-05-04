@@ -356,5 +356,9 @@ private:
 	TSet<FName> AssetDataObjectPathsUpdatedOnLoad;
 #endif
 
+// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
+public:
+	void Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage);
+// END AS FIX
 };
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
