@@ -147,14 +147,14 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("FVector opSub(float Bias) const", METHODPR_TRIVIAL(FVector, FVector, operator-, (float) const));
 	FVector_.Method("FVector opNeg() const", METHODPR_TRIVIAL(FVector, FVector, operator-, () const));
 
-	FVector_.Method("FVector opMulAssign(float Scale) const", METHODPR_TRIVIAL(FVector, FVector, operator*=, (float)));
-	FVector_.Method("FVector opDivAssign(float Scale) const", METHODPR_TRIVIAL(FVector, FVector, operator/=, (float)));
+	FVector_.Method("FVector opMulAssign(float Scale)", METHODPR_TRIVIAL(FVector, FVector, operator*=, (float)));
+	FVector_.Method("FVector opDivAssign(float Scale)", METHODPR_TRIVIAL(FVector, FVector, operator/=, (float)));
 
-	FVector_.Method("FVector opMulAssign(const FVector& Other) const", METHODPR_TRIVIAL(FVector, FVector, operator*=, (const FVector&)));
-	FVector_.Method("FVector opDivAssign(const FVector& Other) const", METHODPR_TRIVIAL(FVector, FVector, operator/=, (const FVector&)));
+	FVector_.Method("FVector opMulAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator*=, (const FVector&)));
+	FVector_.Method("FVector opDivAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator/=, (const FVector&)));
 
-	FVector_.Method("FVector opAddAssign(const FVector& Other) const", METHODPR_TRIVIAL(FVector, FVector, operator+=, (const FVector&)));
-	FVector_.Method("FVector opSubAssign(const FVector& Other) const", METHODPR_TRIVIAL(FVector, FVector, operator-=, (const FVector&)));
+	FVector_.Method("FVector opAddAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator+=, (const FVector&)));
+	FVector_.Method("FVector opSubAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator-=, (const FVector&)));
 
 	FVector_.Method("float& opIndex(int32 Index)", METHODPR_TRIVIAL(float&, FVector, operator[], (int32)));
 	FVector_.Method("float opIndex(int32 Index) const", METHODPR_TRIVIAL(float, FVector, operator[], (int32) const));
