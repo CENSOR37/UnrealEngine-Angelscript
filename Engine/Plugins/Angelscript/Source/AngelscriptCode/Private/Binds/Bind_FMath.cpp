@@ -72,6 +72,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 #if AS_CAN_GENERATE_JIT
 	FAngelscriptBinds::BindGlobalFunction("float Lerp(const float& A, const float& B, const float& Alpha)", &FMath::Lerp<float, float>, "FMath::Lerp<float, float>", true);
 	FAngelscriptBinds::BindGlobalFunction("FVector Lerp(const FVector& A, const FVector& B, const float& Alpha)", &FMath::Lerp<FVector, float>, "FMath::Lerp<FVector, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector2D Lerp(const FVector2D& A, const FVector2D& B, const float& Alpha)", &FMath::Lerp<FVector2D, float>, "FMath::Lerp<FVector2D, float>", true);
 	FAngelscriptBinds::BindGlobalFunction("FVector VLerp(const FVector& A, const FVector& B, const FVector& Alpha)", &FMath::Lerp<FVector, FVector>, "FMath::Lerp<FVector, FVector>", true);
 	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float& Alpha)", &FMath::Lerp<FLinearColor, float>, "FMath::Lerp<FLinearColor, float>", true);
 #else
@@ -110,6 +111,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("FLinearColor CInterpTo(FLinearColor Current, FLinearColor Target, float DeltaTime, float InterpSpeed)", FUNC_TRIVIAL(FMath::CInterpTo));
 
+
+	FAngelscriptBinds::BindGlobalFunction("bool SphereAABBIntersection(const FVector& SphereCenter, const float RadiusSquared, const FBox& AABB)",
+		FUNCPR_TRIVIAL(bool, FMath::SphereAABBIntersection, (const FVector&, const float, const FBox&)));
 
 	FAngelscriptBinds::BindGlobalFunction("FVector LinePlaneIntersection(const FVector& Point1, const FVector& Point2, const FVector& PlaneOrigin, const FVector& PlaneNormal)",
 		FUNCPR_TRIVIAL(FVector, FMath::LinePlaneIntersection, (const FVector&, const FVector&, const FVector&, const FVector&)));
