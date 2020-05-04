@@ -174,6 +174,14 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 		return TEXT("bool");
 	}
 
+	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	{
+		auto* Property = NewObject<UBoolProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		Property->SetPropertyFlags(CPF_HasGetValueTypeHash);
+		Property->SetBoolSize(1, true, 255);
+		return Property;
+	}
+
 	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
 	{
 		bool* ValuePtr = (bool*)Data.StackPtr;
@@ -317,7 +325,7 @@ struct FInt8Type : TIntegralAngelscriptType<int8, UInt8Property>
 	}
 };
 
-struct FUInt8Type : TIntegralAngelscriptType<uint8, UInt8Property>
+struct FUInt8Type : TIntegralAngelscriptType<uint8, UByteProperty>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
