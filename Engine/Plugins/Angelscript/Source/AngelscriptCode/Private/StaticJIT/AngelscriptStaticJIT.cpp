@@ -763,7 +763,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 					if (Align > 4)
 						FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
 					FunctionHead += FString::Printf(TEXT("asDWORD MEM_%s[%d];\n"),
-						*LocalVar.LocalName, DataType.GetSizeInMemoryDWords());
+						*LocalVar.LocalName, FMath::Max(DataType.GetSizeInMemoryDWords(), 1));
 				}
 			}
 

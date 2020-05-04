@@ -3332,10 +3332,17 @@ IMPL_BYTECODE(asBC_FinConstruct)
 		Context.Line("{");
 		Context.Line("  asIScriptObject* Object = (asIScriptObject*){0};", Context.StackValue_At(0, 2));
 		Context.Line("  asITypeInfo* TypeInfo = (asITypeInfo*){0};", Context.ReferenceTypeInfo(TypeInfo));
+		Context.Pop(2);
 		Context.Line("  SCRIPT_FINISH_CONSTRUCT(Object, TypeInfo);");
 		Context.Line("}");
+
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 
 IMPL_BYTECODE(asBC_ALLOC)

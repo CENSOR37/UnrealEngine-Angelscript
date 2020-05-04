@@ -96,6 +96,7 @@ bool FAngelscriptPreprocessor::Preprocess()
 	FAngelscriptScopeTimer Timer(TEXT("preprocessing"));
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Can only preprocess once.")))
 		return false;
+	bIsPreprocessed = true;
 
 	// First step, parse into chunks
 	for (FFile& File : Files)
@@ -178,7 +179,6 @@ bool FAngelscriptPreprocessor::Preprocess()
 		File.Module->Code.Emplace(MoveTemp(Section));
 	}
 
-	bIsPreprocessed = true;
 	return !bHasError;
 }
 
@@ -377,7 +377,6 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += TEXT("}");
 
 			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("void AddUFunction(const FName& FunctionName) { _Inner.AddUFunction(FunctionName, __DelegateSignature(this)); }");
 
 			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) { _Inner.Unbind(Object, FunctionName); }");
 			GeneratedCode += TEXT("void UnbindObject(UObject Object) { _Inner.UnbindObject(Object); }");
@@ -423,7 +422,6 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += GeneratedBody;
 
 			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("void BindUFunction(const FName& BindFunctionName) { _Inner.BindUFunction(BindFunctionName, __DelegateSignature(this)); }");
 			GeneratedCode += TEXT("UObject GetUObject() const { return _Inner.GetUObject(); }");
 			GeneratedCode += TEXT("FName GetFunctionName() const { return _Inner.GetFunctionName(); }");
 
@@ -1031,10 +1029,16 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 #if WITH_ANGELSCRIPT_HAZE
 		else if (Spec.Name == PP_NAME_NetFunction)
 		{
+			if (FunctionDesc->bIsStatic)
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("Static UFUNCTION()s cannot be NetFunction"), *FunctionDesc->FunctionName));
+				bHasError = true;
+				continue;
+			}
 
 			if (FunctionDesc->bBlueprintOverride)
 			{
-				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot be both NetFunction and BlueprintOverride."), *FunctionDesc->FunctionName));
+				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot be both NetFunction and BlueprintOverride"), *FunctionDesc->FunctionName));
 				bHasError = true;
 				continue;
 			}
@@ -1069,7 +1073,14 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 
 			if (FunctionDesc->bBlueprintOverride)
 			{
-				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot be both NetFunction and BlueprintOverride."), *FunctionDesc->FunctionName));
+				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot both be BlueprintOverride and have network specifiers"), *FunctionDesc->FunctionName));
+				bHasError = true;
+				continue;
+			}
+
+			if (FunctionDesc->bIsStatic)
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("Static UFUNCTION()s cannot use network specifiers"), *FunctionDesc->FunctionName));
 				bHasError = true;
 				continue;
 			}
@@ -1605,16 +1616,13 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 			*Arg);
 	}
 
-	if (bIsStatic)
-		Code += FString::Printf(TEXT(" __Evt_PushArgument__UObject(WorldContext);"));
-
 	if (bHaveReturn)
 	{
 		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_PushArgumentRef%s(ReturnValue);"),
 			*ReturnType, *GetReturnInit(ReturnType), *GetPushArgumentSuffix(ReturnType));
 	}
 
-	Code += FString::Printf(TEXT(" __Evt_Execute(%s, %s);"), bIsStatic ? TEXT("GetCDOForCurrentModule()") : TEXT("this"), *GenerateStaticName(File, FunctionDesc->FunctionName));
+	Code += FString::Printf(TEXT(" __Evt_Execute(this, %s);"), *GenerateStaticName(File, FunctionDesc->FunctionName));
 
 	if (bHaveReturn)
 		Code += TEXT(" return ReturnValue;");
@@ -2717,6 +2725,13 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 	// Submit the last chunk in the file
 	SubmitChunk();
+
+	// Show an error if we never closed our preprocessor condition
+	if (IfDefStack.Num() != 0)
+	{
+		LineError(File, LineNumber, TEXT("Preceding preprocessor #if/#ifdef/#else was not closed, missing #endif."));
+		bHasError = true;
+	}
 }
 
 void FAngelscriptPreprocessor::ProcessReplacements(FFile& File, FChunk& Chunk)

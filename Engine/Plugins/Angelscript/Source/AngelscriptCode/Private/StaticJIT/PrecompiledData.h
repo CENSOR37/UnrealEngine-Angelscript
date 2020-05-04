@@ -195,7 +195,7 @@ struct FAngelscriptPrecompiledProperty
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
 	bool bBlueprintReadable;
 	bool bBlueprintWritable;
-	bool bVisible;
+	bool bEditConst;
 	bool bEditableOnDefaults;
 	bool bEditableOnInstance;
 	bool bInstancedReference;
@@ -221,7 +221,7 @@ struct FAngelscriptPrecompiledProperty
 			Ar << Data.MetaValues;
 			Ar << Data.bBlueprintReadable;
 			Ar << Data.bBlueprintWritable;
-			Ar << Data.bVisible;
+			Ar << Data.bEditConst;
 			Ar << Data.bEditableOnDefaults;
 			Ar << Data.bEditableOnInstance;
 			Ar << Data.bInstancedReference;

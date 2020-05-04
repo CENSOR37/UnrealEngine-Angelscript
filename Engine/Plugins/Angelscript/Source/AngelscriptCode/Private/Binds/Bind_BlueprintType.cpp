@@ -646,7 +646,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 		{
 			UFunction* Function = Class->FindFunctionByName(*DBFunc.UnrealPath);
 			if (Function == nullptr)
-				return;
+				continue;
 
 			if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent | FUNC_NetFuncFlags))
 				BindBlueprintEvent(ClassType.ToSharedRef(), Function, DBFunc);
@@ -790,8 +790,13 @@ bool IsEditorOnlyClass(UClass* Class)
 	FString ClassHeaderPath;
 	if (FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath))
 	{
-		if (ClassHeaderPath.Contains(TEXT("/Source/Editor/")) || ClassHeaderPath.Contains(TEXT("\\Source\\Editor\\")))
+		if (ClassHeaderPath.Contains(TEXT("/Source/Editor/"))
+			|| ClassHeaderPath.Contains(TEXT("\\Source\\Editor\\"))
+			|| ClassHeaderPath.Contains(TEXT("/Plugins/Editor/"))
+			|| ClassHeaderPath.Contains(TEXT("\\Plugins\\Editor\\")))
+		{
 			bIsEditor = true;
+		}
 	}
 
 	if (!bIsEditor && Class->GetSuperClass() != nullptr)

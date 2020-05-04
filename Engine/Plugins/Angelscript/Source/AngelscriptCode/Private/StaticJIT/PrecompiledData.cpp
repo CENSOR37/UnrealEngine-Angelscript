@@ -652,7 +652,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 
 		bBlueprintReadable = PropertyDesc->bBlueprintReadable;
 		bBlueprintWritable = PropertyDesc->bBlueprintWritable;
-		bVisible = PropertyDesc->bVisible;
+		bEditConst = PropertyDesc->bEditConst;
 		bEditableOnDefaults = PropertyDesc->bEditableOnDefaults;
 		bEditableOnInstance = PropertyDesc->bEditableOnInstance;
 		bInstancedReference = PropertyDesc->bInstancedReference;
@@ -927,20 +927,23 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 		Type->propertyTable.Add(Property);
 
 		if (auto* TypeInfo = Property->type.GetTypeInfo())
-		{
-			PrecompiledModule.ProcessProperties(Context, TypeInfo);
 			TypeInfo->AddRefInternal();
-		}
 
 		Type->size = Align(Type->size, Property->type.GetAlignment());
 		Property->byteOffset = Type->size;
 
 		if( Property->type.IsObject() )
 		{
-			if( (Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0 )
+			if ((Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0)
+			{
+				if (auto* TypeInfo = Property->type.GetTypeInfo())
+					PrecompiledModule.ProcessProperties(Context, TypeInfo);
 				Type->size += Property->type.GetSizeInMemoryBytes();
+			}
 			else
-				Type->size += Property->type.GetSizeOnStackDWords()*4;
+			{
+				Type->size += Property->type.GetSizeOnStackDWords() * 4;
+			}
 		}
 		else if (Property->type.IsFuncdef())
 		{
@@ -1268,6 +1271,37 @@ void FAngelscriptPrecompiledClass::ProcessFunctions(FAngelscriptPrecompiledData&
 			check(false);
 		}
 	}
+
+#if DO_CHECK
+	check(IsAligned(Type->size, Type->alignment));
+	if (Type->derivedFrom != nullptr)
+		check(Type->size >= Type->derivedFrom->size);
+	if (Type->shadowType != nullptr)
+		check(Type->size >= (int)Type->shadowType->GetSize());
+
+	int32 PropCount = Type->properties.GetLength();
+	for (int32 i = 0; i < PropCount; ++i)
+	{
+		asCObjectProperty* Property = Type->properties[i];
+		check(Property->byteOffset <= Type->size);
+		check(IsAligned(Property->byteOffset, Property->type.GetAlignment()));
+
+		int32 PropSize = 0;
+		if( Property->type.IsObject() )
+		{
+			if( (Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0 )
+				PropSize = Property->type.GetSizeInMemoryBytes();
+			else
+				PropSize = Property->type.GetSizeOnStackDWords()*4;
+		}
+		else if (Property->type.IsFuncdef())
+			PropSize = AS_PTR_SIZE*4;
+		else
+			PropSize = Property->type.GetSizeInMemoryBytes();
+
+		check(Property->byteOffset + PropSize <= Type->size);
+	}
+#endif
 }
 
 void FAngelscriptPrecompiledEnum::InitFrom(FAngelscriptPrecompiledData& Context, asCModule* Module, asCEnumType* Type)
@@ -1518,8 +1552,11 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 	ClassTypesPropertiesProcessed.SetNumZeroed(ClassTypes.Num());
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
 	{
-		ClassTypesPropertiesProcessed[i] = true;
-		Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
+		if (!ClassTypesPropertiesProcessed[i])
+		{
+			ClassTypesPropertiesProcessed[i] = true;
+			Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
+		}
 	}
 
 	// Create function objects for each class
@@ -2479,8 +2516,8 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 			PruneClass->ComposeOntoClass = nullptr;
 	}
 	Manager.ActiveModules.Empty();
-	for (auto& CacheElem : Manager.CachedGlobalFunctions)
-		CacheElem.Value.ModuleDesc = nullptr;
+	Manager.BoundBlueprintEventArgumentSpecializations.Empty();
+	Manager.ModulesByScriptModule.Empty();
 }
 
 FAngelscriptPrecompiledData::FAngelscriptPrecompiledData(asIScriptEngine* InEngine)
@@ -2720,7 +2757,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 
 				PropertyDesc->bBlueprintReadable = Property.bBlueprintReadable;
 				PropertyDesc->bBlueprintWritable = Property.bBlueprintWritable;
-				PropertyDesc->bVisible = Property.bVisible;
+				PropertyDesc->bEditConst = Property.bEditConst;
 				PropertyDesc->bEditableOnDefaults = Property.bEditableOnDefaults;
 				PropertyDesc->bEditableOnInstance = Property.bEditableOnInstance;
 				PropertyDesc->bInstancedReference = Property.bInstancedReference;

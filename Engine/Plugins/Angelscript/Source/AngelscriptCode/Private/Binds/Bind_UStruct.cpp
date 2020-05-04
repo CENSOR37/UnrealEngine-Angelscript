@@ -710,6 +710,7 @@ static void BindStructType(const FString& TypeName, UScriptStruct* Struct, FBind
 	// Register angelscript type
 	auto Type = MakeShared<FUStructType>(Struct, TypeName);
 	Type->ScriptTypeInfo = Binds.GetTypeInfo();
+	Type->ScriptTypeInfo->SetUserData(Struct);
 	FAngelscriptType::Register(Type);
 }
 

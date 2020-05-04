@@ -898,6 +898,13 @@ void FAssetRegistryGenerator::UpdateKeptPackages(const TArray<FName>& InKeptPack
 
 void FAssetRegistryGenerator::BuildChunkManifest(const TSet<FName>& InCookedPackages, const TSet<FName>& InDevelopmentOnlyPackages, FSandboxPlatformFile* InSandboxFile, bool bGenerateStreamingInstallManifest)
 {
+// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
+	if (bUseAssetManager)
+	{
+		UAssetManager::Get().UpdateManagementDatabase(true);
+	}
+// END AS FIX
+
 	// If we were asked to generate a streaming install manifest explicitly and we did not have bGenerateNoChunks set, we will generate chunks.
 	// Otherwise, we will defer to the config settings for the platform.
 	const UProjectPackagingSettings* PackagingSettings = Cast<UProjectPackagingSettings>(UProjectPackagingSettings::StaticClass()->GetDefaultObject());
