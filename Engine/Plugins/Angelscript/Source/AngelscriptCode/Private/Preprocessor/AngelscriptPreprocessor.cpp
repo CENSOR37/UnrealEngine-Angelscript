@@ -1644,6 +1644,7 @@ static FName PP_NAME_NotBlueprintable("NotBlueprintable");
 static FName PP_NAME_Blueprintable("Blueprintable");
 static FName PP_NAME_Abstract("Abstract");
 static FName PP_NAME_Config("Config");
+static FName PP_NAME_DefaultConfig("DefaultConfig");
 static FName PP_NAME_Interp("Interp");
 
 void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
@@ -1679,6 +1680,7 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 			ClassDesc->ConfigName = Spec.Value;
 		}
 		else if (Spec.Name == PP_NAME_HideCategories
+			|| Spec.Name == PP_NAME_DefaultConfig
 			|| Spec.Name == PP_NAME_ComponentWrapperClass)
 		{
 			ClassDesc->Meta.Add(Spec.Name, Spec.Value);

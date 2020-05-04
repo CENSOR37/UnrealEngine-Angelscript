@@ -66,6 +66,7 @@ static const FName NAME_EditFixedSize(TEXT("EditFixedSize"));
 static const FName NAME_DisplayName(TEXT("DisplayName"));
 static const FName NAME_Evt_ScriptName(TEXT("ScriptName"));
 
+static const FName NAME_Class_DefaultConfig(TEXT("DefaultConfig"));
 static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
 static const FName NAME_Actor_RootComponent(TEXT("RootComponent"));
 static const FName NAME_Actor_Attach(TEXT("Attach"));
@@ -2577,6 +2578,12 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	else
 	{
 		NewClass->ClassConfigName = SuperClass->ClassConfigName;
+	}
+
+	if ((NewClass->ClassFlags & CLASS_Config) != 0)
+	{
+		if (ClassDesc->Meta.Contains(NAME_Class_DefaultConfig))
+			NewClass->ClassFlags |= CLASS_DefaultConfig;
 	}
 
 	NewClass->PropertyLink = SuperClass->PropertyLink;
