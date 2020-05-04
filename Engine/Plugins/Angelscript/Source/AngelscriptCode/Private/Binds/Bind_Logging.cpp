@@ -30,10 +30,10 @@ FAngelscriptBinds::FBind Bind_Logging([]
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Text));
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("void Print(const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
+	FAngelscriptBinds::BindGlobalFunction("void Print(const FString& Text, float Duration = 5.f, FLinearColor Color = FLinearColor::LucBlue)",
 		[](const FString& Text, float Duration, FLinearColor Color)
 	{
-		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, true, Color, Duration);
+		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, /*bPrintToLog=*/ (Duration > 0.f), Color, Duration);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("void PrintFromObject(UObject WorldContextObject, const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
