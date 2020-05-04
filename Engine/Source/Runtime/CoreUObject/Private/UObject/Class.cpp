@@ -3141,10 +3141,10 @@ UObject* UClass::CreateDefaultObject()
 				{
 					PackageName = GetOutermost()->GetFName().ToString();
 					CDOName = GetDefaultObjectName().ToString();
-// HAZE FIX(LV): Fix angelscript compile during initial load.
+// AS FIX(LV): Fix angelscript compile during initial load.
 					if (bIsScriptClass)
 						NotifyRegistrationEvent(*PackageName, *CDOName, ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Added);
-// END HAZE FIX
+// AS HAZE FIX
 					NotifyRegistrationEvent(*PackageName, *CDOName, ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Started);
 					bDoNotify = true;
 				}
@@ -3154,7 +3154,9 @@ UObject* UClass::CreateDefaultObject()
 				ClassDefaultObject = StaticAllocateObject(this, GetOuter(), NAME_None, EObjectFlags(RF_Public|RF_ClassDefaultObject|RF_ArchetypeObject));
 				check(ClassDefaultObject);
 				// Blueprint CDOs have their properties always initialized.
-				const bool bShouldInitializeProperties = !HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic);
+// AS FIX(LV): Don't initialize properties on script CDOs from parent
+				const bool bShouldInitializeProperties = !HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) && !bIsScriptClass;
+// AS HAZE FIX
 				// Register the offsets of any sparse delegates this class introduces with the sparse delegate storage
 				for (TFieldIterator<UMulticastSparseDelegateProperty> SparseDelegateIt(this, EFieldIteratorFlags::ExcludeSuper, EFieldIteratorFlags::ExcludeDeprecated); SparseDelegateIt; ++SparseDelegateIt)
 				{
