@@ -29,6 +29,8 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 
 	auto UWorld_ = FAngelscriptBinds::ExistingClass("UWorld");
 	UWorld_.Method("bool IsGameWorld()", METHOD_TRIVIAL(UWorld, IsGameWorld));
+	UWorld_.Method("bool IsEditorWorld()", METHOD_TRIVIAL(UWorld, IsEditorWorld));
+	UWorld_.Method("bool IsPreviewWorld()", METHOD_TRIVIAL(UWorld, IsPreviewWorld));
 	UWorld_.Method("bool ServerTravel(const FString& FURL, bool bAbsolute, bool bShouldSkipGameNotify)", METHOD_TRIVIAL(UWorld, ServerTravel));
 	
 	UWorld_.Method("float GetTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetTimeSeconds));
@@ -40,8 +42,33 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return World->bStartup;
 	});
+	UWorld_.Method("bool IsTearingDown() const", [](UWorld* World) -> bool
+	{
+		return World->bIsTearingDown;
+	});
 
 	UWorld_.Property("EWorldType WorldType", &UWorld::WorldType);
 
-	FAngelscriptBinds::BindGlobalVariable("int GFrameNumber", &GFrameNumber);
+	FAngelscriptBinds::BindGlobalVariable("uint GFrameNumber", &GFrameNumber);
+
+	auto ULevel_ = FAngelscriptBinds::ExistingClass("ULevel");
+	ULevel_.Method("ALevelScriptActor GetLevelScriptActor() const", [](ULevel* Level) -> ALevelScriptActor*
+	{
+		return Level->LevelScriptActor;
+	});
+
+	ULevel_.Method("bool IsVisible() const", [](ULevel* Level) -> bool
+	{
+		return Level->bIsVisible;
+	});
+
+	ULevel_.Method("bool IsBeingRemoved() const", [](ULevel* Level) -> bool
+	{
+		return Level->bIsBeingRemoved;
+	});
+
+	ULevel_.Method("const TArray<AActor>& GetActors() const", [](ULevel* Level) -> const TArray<AActor*>&
+	{
+		return Level->Actors;
+	});
 });
