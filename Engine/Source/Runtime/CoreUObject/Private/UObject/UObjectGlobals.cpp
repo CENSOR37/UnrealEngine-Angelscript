@@ -2285,7 +2285,9 @@ UObject* StaticAllocateObject
 	bool bCreatingCDO = (InFlags & RF_ClassDefaultObject) != 0;
 
 	check(InClass);
-	check(GIsEditor || bCreatingCDO || !InClass->HasAnyClassFlags(CLASS_Abstract)); // this is a warning in the editor, otherwise it is illegal to create an abstract class, except the CDO
+// HAZE FIX(LV): Angelscript reload creates CreateNoDefaults objects that are abstract
+	check(GIsEditor || bCreatingCDO || !InClass->HasAnyClassFlags(CLASS_Abstract) || (InFlags & RF_CreateNoDefaults) != 0); // this is a warning in the editor, otherwise it is illegal to create an abstract class, except the CDO
+// END HAZE FIX
 	check(InOuter || (InClass == UPackage::StaticClass() && InName != NAME_None)); // only packages can not have an outer, and they must be named explicitly
 	check(bCreatingCDO || !InOuter || InOuter->IsA(InClass->ClassWithin));
 
