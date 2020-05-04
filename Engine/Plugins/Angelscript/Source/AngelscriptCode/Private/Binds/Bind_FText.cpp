@@ -1,5 +1,6 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptDocs.h"
 
 #include "Containers/UnrealString.h"
 #include "UObject/TextProperty.h"
@@ -96,4 +97,16 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", FUNC_TRIVIAL(FText::FromName));
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
 	}
+
+	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text)",
+	[](const FString& Namespace, const FString& Key, const FString& Text) -> FText
+	{
+		// Call the internal function directly here so we don't gather this line for localization
+		return FInternationalization::ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText(*Text, *Namespace, *Key);
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+	 "Function for using localization texts in Angelscript. Emulates NSLOCTEXT macro.\n"
+	 "Only string literals can be used as input arguments from Angelscript.\n"
+	 "Using variables (like FString) will run but will cause errors when strings are gathered for localization.")
+
 });
