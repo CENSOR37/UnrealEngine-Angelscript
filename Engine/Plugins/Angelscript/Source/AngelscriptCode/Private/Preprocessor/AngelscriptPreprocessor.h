@@ -198,7 +198,7 @@ private:
 	FString GenerateStaticName(FFile& File, const FString& Name);
 	FString MakeIdentifier(const FString& Str);
 
-	FString ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes);
+	FString ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst);
 	FString ExtractReturnType(FChunk& Chunk, FMacro& Macro);
 	void GenerateBlueprintEventWrapper(FFile& File, FChunk& Chunk, FMacro& Macro, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc);
 
