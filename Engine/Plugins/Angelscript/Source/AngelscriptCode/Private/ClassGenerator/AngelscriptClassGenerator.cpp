@@ -490,7 +490,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		{
 			const char* ParamName;
 			const char* ParamDefaultValue;
-			ScriptFunction->GetParam(i, nullptr, nullptr, &ParamName, &ParamDefaultValue);
+			asDWORD RefFlags = 0;
+			ScriptFunction->GetParam(i, nullptr, &RefFlags, &ParamName, &ParamDefaultValue);
 
 			auto Type = FAngelscriptTypeUsage::FromParam(ScriptFunction, i);
 			if (!Type.IsValid() || !Type.CanBeArgument() || !Type.CanCreateProperty())
@@ -511,8 +512,34 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			// Some types of arguments are forced to be outparam refs
 			if (Type.IsValid() && Type.Type->IsParamForcedOutParam() && Type.bIsConst)
 			{
-				ArgDesc.bForceOutParmInBlueprint = true;
-				ArgDesc.bForceRefParmInBlueprint = true;
+				ArgDesc.bInRefForceCopyOut = true;
+				ArgDesc.bBlueprintInRef = true;
+			}
+			else if (Type.bIsReference)
+			{
+				if ((RefFlags & asTM_INOUTREF) == asTM_INOUTREF)
+				{
+					if (Type.bIsConst)
+					{
+						ArgDesc.bBlueprintByValue = true;
+					}
+					else
+					{
+						ArgDesc.bBlueprintInRef = true;
+					}
+				}
+				else if ((RefFlags & asTM_OUTREF) != 0)
+				{
+					ArgDesc.bBlueprintOutRef = true;
+				}
+				else
+				{
+					ArgDesc.bBlueprintInRef = true;
+				}
+			}
+			else
+			{
+				ArgDesc.bBlueprintByValue = true;
 			}
 
 			// Object arguments named WorldContext are automatically marked
@@ -674,12 +701,38 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						auto& OverrideArg = FunctionDesc->Arguments[ArgumentIndex];
 						OverrideArg.ArgumentName = Property->GetName();
 
-						if (OverrideArg.Type.bIsReference && !Property->HasAnyPropertyFlags(CPF_ReferenceParm | CPF_OutParm))
-							OverrideArg.bForceByValueInBlueprint = true;
-						if (OverrideArg.Type.bIsReference && OverrideArg.Type.bIsConst && Property->HasAnyPropertyFlags(CPF_ReferenceParm | CPF_OutParm))
-							OverrideArg.bForceRefParmInBlueprint = true;
-						if (OverrideArg.Type.bIsReference && Property->HasAnyPropertyFlags(CPF_OutParm))
-							OverrideArg.bForceOutParmInBlueprint = true;
+						if (OverrideArg.Type.bIsReference)
+						{
+							if (Property->HasAnyPropertyFlags(CPF_ReferenceParm))
+							{
+								OverrideArg.bBlueprintByValue = false;
+								OverrideArg.bBlueprintInRef = true;
+								OverrideArg.bBlueprintOutRef = false;
+
+								if (Property->HasAnyPropertyFlags(CPF_OutParm))
+									OverrideArg.bInRefForceCopyOut = true;
+								else
+									ensure(false);
+							}
+							else if (Property->HasAnyPropertyFlags(CPF_OutParm))
+							{
+								OverrideArg.bBlueprintByValue = false;
+								OverrideArg.bBlueprintInRef = false;
+								OverrideArg.bBlueprintOutRef = true;
+							}
+							else
+							{
+								OverrideArg.bBlueprintByValue = true;
+								OverrideArg.bBlueprintInRef = false;
+								OverrideArg.bBlueprintOutRef = false;
+							}
+						}
+						else
+						{
+							OverrideArg.bBlueprintByValue = true;
+							OverrideArg.bBlueprintInRef = false;
+							OverrideArg.bBlueprintOutRef = false;
+						}
 					}
 
 					ArgumentIndex += 1;
@@ -1120,7 +1173,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 	{
 		const char* ParamName;
 		const char* ParamDefaultValue;
-		ScriptSignature->GetParam(i, nullptr, nullptr, &ParamName, &ParamDefaultValue);
+		asDWORD RefFlags;
+		ScriptSignature->GetParam(i, nullptr, &RefFlags, &ParamName, &ParamDefaultValue);
 
 		auto Type = FAngelscriptTypeUsage::FromParam(ScriptSignature, i);
 		if (!Type.IsValid() || !Type.CanBeArgument() || !Type.CanCreateProperty())
@@ -1140,8 +1194,34 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 		// Some types of arguments are forced to be outparam refs
 		if (Type.IsValid() && Type.Type->IsParamForcedOutParam() && Type.bIsConst)
 		{
-			ArgDesc.bForceOutParmInBlueprint = true;
-			ArgDesc.bForceRefParmInBlueprint = true;
+			ArgDesc.bInRefForceCopyOut = true;
+			ArgDesc.bBlueprintInRef = true;
+		}
+		else if (Type.bIsReference)
+		{
+			if ((RefFlags & asTM_INOUTREF) == asTM_INOUTREF)
+			{
+				if (Type.bIsConst)
+				{
+					ArgDesc.bBlueprintByValue = true;
+				}
+				else
+				{
+					ArgDesc.bBlueprintInRef = true;
+				}
+			}
+			else if ((RefFlags & asTM_OUTREF) != 0)
+			{
+				ArgDesc.bBlueprintOutRef = true;
+			}
+			else
+			{
+				ArgDesc.bBlueprintInRef = true;
+			}
+		}
+		else
+		{
+			ArgDesc.bBlueprintByValue = true;
 		}
 
 		FunctionDesc->Arguments.Add(ArgDesc);
@@ -2227,30 +2307,22 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 					NewProperty->SetPropertyFlags(CPF_BlueprintReadOnly);
 			}
 
-			if (PropDesc->bVisible)
+			if (!NewProperty->HasAnyPropertyFlags(CPF_BlueprintAssignable))
 			{
-				if (!NewProperty->HasAnyPropertyFlags(CPF_BlueprintAssignable))
+				if (PropDesc->bEditableOnInstance || PropDesc->bEditableOnDefaults)
 				{
-					if (PropDesc->bVisible)
-					{
-						NewProperty->SetPropertyFlags(CPF_Edit);
-						if (PropDesc->bEditableOnInstance || PropDesc->bEditableOnDefaults)
-						{
-							if (!PropDesc->bEditableOnInstance)
-								NewProperty->SetPropertyFlags(CPF_DisableEditOnInstance);
-							if (!PropDesc->bEditableOnDefaults)
-								NewProperty->SetPropertyFlags(CPF_DisableEditOnTemplate);
-						}
-						else
-						{
-							NewProperty->SetPropertyFlags(CPF_EditConst);
-						}
-					}
+					NewProperty->SetPropertyFlags(CPF_Edit);
+					if (!PropDesc->bEditableOnInstance)
+						NewProperty->SetPropertyFlags(CPF_DisableEditOnInstance);
+					if (!PropDesc->bEditableOnDefaults)
+						NewProperty->SetPropertyFlags(CPF_DisableEditOnTemplate);
+					if (PropDesc->bEditConst)
+						NewProperty->SetPropertyFlags(CPF_EditConst);
 				}
-				else if (PropDesc->Meta.Find(TEXT("BPCannotCallEvent")) || PropDesc->bIsPrivate || PropDesc->bIsProtected)
-				{
-					NewProperty->ClearPropertyFlags(CPF_BlueprintCallable);
-				}
+			}
+			else if (PropDesc->Meta.Find(TEXT("BPCannotCallEvent")) || PropDesc->bIsPrivate || PropDesc->bIsProtected)
+			{
+				NewProperty->ClearPropertyFlags(CPF_BlueprintCallable);
 			}
 
 			if (PropDesc->bInstancedReference)
@@ -3018,11 +3090,16 @@ UProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunctio
 	NewProperty->SetPropertyFlags(CPF_Parm);
 	NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
 
-	if (ArgDesc.Type.bIsReference && (!ArgDesc.Type.bIsConst || ArgDesc.bForceRefParmInBlueprint) && !ArgDesc.bForceByValueInBlueprint)
+	if (ArgDesc.bBlueprintOutRef)
 	{
-		if (!ArgDesc.Type.bIsConst || ArgDesc.bForceOutParmInBlueprint)
-			NewProperty->SetPropertyFlags(CPF_OutParm);
+		NewProperty->SetPropertyFlags(CPF_OutParm);
+		if (ArgDesc.Type.bIsConst)
+			NewProperty->SetPropertyFlags(CPF_ConstParm);
+	}
+	else if (ArgDesc.bBlueprintInRef)
+	{
 		NewProperty->SetPropertyFlags(CPF_ReferenceParm);
+		NewProperty->SetPropertyFlags(CPF_OutParm);
 		if (ArgDesc.Type.bIsConst)
 			NewProperty->SetPropertyFlags(CPF_ConstParm);
 	}
@@ -3123,6 +3200,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	UObject* CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
 		MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
 		RF_ArchetypeObject | RF_CreateNoDefaults);
+
 	Instances.Add(CDONoDefaults);
 
 	// Soft reloads preserve defaults-code, so we shouldn't take the new defaults code yet
@@ -3696,6 +3774,8 @@ void FAngelscriptClassGenerator::SoftReloadFunction(UFunction* Function)
 
 	for (int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
 		SoftReloadType(ASFunction->Arguments[i].Type);
+	for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
+		SoftReloadType(ASFunction->DestroyArguments[i].Type);
 	
 	SoftReloadType(ASFunction->ReturnArgument.Type);
 }
