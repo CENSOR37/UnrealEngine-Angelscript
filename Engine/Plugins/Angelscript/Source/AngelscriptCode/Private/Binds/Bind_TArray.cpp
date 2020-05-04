@@ -833,7 +833,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 			{
 				if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-					return true;
+					return false;
 			}
 		}
 
@@ -847,8 +847,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		else
 			FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
 
-		return false;
+		return true;
 	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Will first do a check if the object already is in the array.\n"
+		"Returns 'True' if the object is added.\n");
 
 	TArray_.Method("void Empty(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
 	{
