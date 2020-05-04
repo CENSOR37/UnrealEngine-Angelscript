@@ -293,6 +293,10 @@ void FAngelscriptManager::Initialize()
 	if (bUsePrecompiledData)
 		FAngelscriptPrecompiledData::OutputTimingData();
 #endif
+
+#if !UE_BUILD_SHIPPING
+	FCoreDelegates::OnGetOnScreenMessages.AddRaw(this, &FAngelscriptManager::GetOnScreenMessages);
+#endif
 }
 
 void FAngelscriptManager::StartHotReloadThread()
@@ -583,9 +587,9 @@ void FAngelscriptManager::InitialCompile()
 	}
 
 	// Don't allow commandlets to run if angelscript is not there
-	if (!bSuccess && IsRunningCommandlet())
+	if (!bSuccess && (IsRunningCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("as-exit-on-error"))))
 	{
-		UE_LOG(Angelscript, Error, TEXT("Cannot run commandlet when angelscript has failed to compile. Requesting exit."));
+		UE_LOG(Angelscript, Error, TEXT("Cannot run when angelscript has failed to compile. Requesting exit."));
 		FPlatformMisc::RequestExit(false);
 	}
 	else if (!bSuccess)
@@ -934,6 +938,7 @@ void FAngelscriptManager::Tick(float DeltaTime)
 		}
 	}
 #endif
+
 #if WITH_AS_DEBUGSERVER
 	if(DebugServer != nullptr)
 		DebugServer->Tick();
@@ -1065,6 +1070,20 @@ void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscr
 			CachedGlobalFunctions.Remove(OldModule->ScriptModule);
 	}
 }
+
+#if !UE_BUILD_SHIPPING
+void FAngelscriptManager::GetOnScreenMessages(TMultiMap<FCoreDelegates::EOnScreenMessageSeverity, FText>& OutMessages)
+{
+#if AS_CAN_HOTRELOAD
+	// This shouldn't be translated so... :) FromString it is.
+	const static FText CompileErrorText = FText::FromString(TEXT("ANGELSCRIPT HOT-RELOAD FAILED -- KEEPING OLD CODE"));
+
+	// If the previous hot-reload failed, display a useful message bejbi
+	if (PreviouslyFailedReloadFiles.Num())
+		OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, CompileErrorText);
+#endif
+}
+#endif
 
 TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScriptModule* Module)
 {

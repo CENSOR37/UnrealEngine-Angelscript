@@ -159,7 +159,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 		return Result;
 	}
 
-
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModule(asIScriptModule* Module);
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByFilename(const FString& Filename);
 
@@ -246,6 +245,10 @@ private:
 
 	void SwapInModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<struct FAngelscriptModuleDesc>>& DiscardedModules);
 	void UpdateGlobalFunctionCache(TSharedRef<struct FAngelscriptModuleDesc> Module);
+
+#if !UE_BUILD_SHIPPING
+	void GetOnScreenMessages(TMultiMap<FCoreDelegates::EOnScreenMessageSeverity, FText>& OutMessages);
+#endif
 
 	// Counter for temporary generated module names
 	int32 TempNameIndex = 0;
