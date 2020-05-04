@@ -166,16 +166,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	TSharedPtr<struct FAngelscriptEnumDesc> GetEnum(const FString& EnumName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 	TSharedPtr<struct FAngelscriptDelegateDesc> GetDelegate(const FString& DelegateName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 
-	// Find the global function in the current module.
-	//  Only works while executing a script function in an active context.
-	struct FGlobalFunction
-	{
-		TWeakObjectPtr<UObject> Object;
-		TWeakObjectPtr<UFunction> Function;
-	};
-
-	FGlobalFunction* FindGlobalFunction(FName FunctionName, bool bInInnerFrame = false);
-
 	// Captured diagnostic messages during compilation
 	struct FDiagnostic
 	{
@@ -189,13 +179,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	void ScriptCompileError(const FString& AbsoluteFilename, const FDiagnostic& Diagnostic);
 	void ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> Module, int32 LineNumber, const FString& Message, bool bIsError = true);
 
-	UObject* GetCDOForCurrentModule(asIScriptModule* Module);
+	UStruct* GetUnrealStructFromAngelscriptTypeId(int TypeId);
 
 private:
 	void SetOutdated(asIScriptModule* OldModule);
 
 	/* Internal state of active modules. */
 	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> ActiveModules;
+	TMap<asIScriptModule*, TSharedPtr<struct FAngelscriptModuleDesc>> ModulesByScriptModule;
 
 	/* Global context pool of contexts that don't belong to a thread right now. */
 	friend struct FAngelscriptPooledContextBase;
@@ -221,16 +212,6 @@ private:
 	/* Files that we soft reloaded but that we need to do a full reload on once we are able. */
 	TArray<FString> QueuedFullReloadFiles;
 
-	/* Map of global static functions by module. */
-	struct FGlobalFunctionMap
-	{
-		TSharedPtr<struct FAngelscriptModuleDesc> ModuleDesc;
-		TWeakObjectPtr<UObject> ClassDefaultObject;
-		TMap<FName, FGlobalFunction> Functions;
-	};
-
-	TMap<asIScriptModule*, FGlobalFunctionMap> CachedGlobalFunctions;
-
 	double NextHotReloadCheck = -1.0;
 
 	bool PerformHotReload(ECompileType CompileType, const TArray<FString>& FileList);
@@ -244,7 +225,6 @@ private:
 	void ResolveDeclaredImports(class asIScriptModule* Module);
 
 	void SwapInModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<struct FAngelscriptModuleDesc>>& DiscardedModules);
-	void UpdateGlobalFunctionCache(TSharedRef<struct FAngelscriptModuleDesc> Module);
 
 #if !UE_BUILD_SHIPPING
 	void GetOnScreenMessages(TMultiMap<FCoreDelegates::EOnScreenMessageSeverity, FText>& OutMessages);
@@ -474,14 +454,14 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property can be written in blueprint. */
 	bool bBlueprintWritable = false;
 
-	/* Whether the property is visible on the class. */
-	bool bVisible = false;
-
 	/* Whether the property can be edited on defaults. */
 	bool bEditableOnDefaults = false;
 
 	/* Whether the property can be edited on instances. */
 	bool bEditableOnInstance = false;
+
+	/* Whether the property is shown in details views but cannot be changed. */
+	bool bEditConst = false;
 
 	/* Whether the property is considered a component reference. */
 	bool bInstancedReference = false;
@@ -530,7 +510,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bEditableOnDefaults == bEditableOnDefaults
 			&& Other.bEditableOnInstance == bEditableOnInstance
 			&& Other.bAdvancedDisplay == bAdvancedDisplay
-			&& Other.bVisible == bVisible
+			&& Other.bEditConst == bEditConst
 			&& Other.bInstancedReference == bInstancedReference
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
@@ -558,14 +538,23 @@ struct FAngelscriptArgumentDesc
 	/* Angelscript type of the argument. */
 	FAngelscriptTypeUsage Type;
 
-	/* Whether to reduce this argument to a value type in blueprint. */
-	bool bForceByValueInBlueprint = false;
+	/* What kind of blueprint parameter to generate for this argument. */
+	bool bBlueprintByValue = false;
+	bool bBlueprintOutRef = false;
+	bool bBlueprintInRef = false;
 
-	/* Whether to force OutParm on this argument in blueprint. */
-	bool bForceOutParmInBlueprint = false;
+	/* If set, even an InRef parameter will have its value copied back. */
+	bool bInRefForceCopyOut = false;
 
-	/* Whether to force ReferenceParm on this argument in blueprint. */
-	bool bForceRefParmInBlueprint = false;
+	bool IsDefinitionEquivalent(const FAngelscriptArgumentDesc& Other) const
+	{
+		return Other.bBlueprintByValue == bBlueprintByValue
+			&& Other.bBlueprintOutRef == bBlueprintOutRef
+			&& Other.bBlueprintInRef == bBlueprintInRef
+			&& Other.bInRefForceCopyOut == bInRefForceCopyOut
+			&& Other.Type == Type
+			;
+	}
 };
 
 /**

@@ -223,7 +223,13 @@ FString GetSignatureStringForFunction(UFunction* Function)
 		{
 			if (Arguments.Len() != 0)
 				Arguments += TEXT(", ");
+
 			Arguments += Type.GetAngelscriptDeclaration();
+
+			// Hint that we should make this &in to match the signature
+			if ((Property->PropertyFlags & CPF_ReferenceParm) != 0 && (Property->PropertyFlags & CPF_ConstParm) != 0)
+				Arguments += TEXT("in");
+
 			Arguments += TEXT(" ");
 			Arguments += Property->GetName();
 		}
@@ -299,26 +305,6 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	}, Ops);
 
 	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", BindDelegateUFunction, Ops);
-	Delegate_.Method("void BindUFunction(const FName& FunctionName)",
-	[](FScriptDelegate* Delegate, const FName& InFunctionName)
-	{
-		auto* Global = FAngelscriptManager::Get().FindGlobalFunction(InFunctionName);
-		if (Global == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		UObject* InObject = Global->Object.Get();
-		UFunction* CallFunction = Global->Function.Get();
-		if (InObject == nullptr || CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		BindDelegateUFunction(Delegate, InObject, InFunctionName);
-	}, Ops);
 
 	BindDelegateEvent(Delegate_, Function, false);
 }
@@ -542,26 +528,6 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	});
 
 	Delegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName)", AddMulticastDelegateUFunction, Ops);
-	Delegate_.Method("void AddUFunction(const FName& FunctionName)",
-	[](FMulticastScriptDelegate* Delegate, const FName& InFunctionName)
-	{
-		auto* Global = FAngelscriptManager::Get().FindGlobalFunction(InFunctionName);
-		if (Global == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		UObject* InObject = Global->Object.Get();
-		UFunction* CallFunction = Global->Function.Get();
-		if (InObject == nullptr || CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		AddMulticastDelegateUFunction(Delegate, InObject, InFunctionName);
-	}, Ops);
 
 	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
 	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
@@ -968,44 +934,6 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 		Delegate->AddUnique(InnerDelegate);
 	});
 
-	MulticastDelegate_.Method("void AddUFunction(const FName& FunctionName, UDelegateFunction Signature)",
-	[](FMulticastScriptDelegate* Delegate, const FName& InFunctionName, UDelegateFunction* Signature)
-	{
-		if (Signature == nullptr)
-		{
-			FAngelscriptManager::Throw("Null signature passed to AddUFunction.");
-			return;
-		}
-
-		auto* Global = FAngelscriptManager::Get().FindGlobalFunction(InFunctionName, true);
-		if (Global == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		UObject* InObject = Global->Object.Get();
-		UFunction* CallFunction = Global->Function.Get();
-		if (InObject == nullptr || CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		if (!CallFunction->IsSignatureCompatibleWith(Signature))
-		{
-			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
-				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
-			return;
-		}
-
-		FScriptDelegate InnerDelegate;
-		InnerDelegate.BindUFunction(InObject, InFunctionName);
-
-		Delegate->AddUnique(InnerDelegate);
-	});
-
 	MulticastDelegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
 	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
 	{
@@ -1073,41 +1001,6 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 		if (CallFunction == nullptr)
 		{
 			FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
-			return;
-		}
-
-		if (!CallFunction->IsSignatureCompatibleWith(Signature))
-		{
-			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
-				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
-			return;
-		}
-
-		Delegate->BindUFunction(InObject, InFunctionName);
-	});
-
-	Delegate_.Method("void BindUFunction(const FName& FunctionName, UDelegateFunction Signature)",
-	[](FScriptDelegate* Delegate, const FName& InFunctionName, UDelegateFunction* Signature)
-	{
-		if (Signature == nullptr)
-		{
-			FAngelscriptManager::Throw("Null signature passed to BindUFunction.");
-			return;
-		}
-
-		auto* Global = FAngelscriptManager::Get().FindGlobalFunction(InFunctionName, true);
-		if (Global == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
-			return;
-		}
-
-		UObject* InObject = Global->Object.Get();
-		UFunction* CallFunction = Global->Function.Get();
-		if (InObject == nullptr || CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find global function with this name.");
 			return;
 		}
 

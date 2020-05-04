@@ -274,36 +274,6 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		return FindObject<UObject>(Outer, *Name);
 	});
 
-	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject GetCDOForCurrentModule()",
-	[]() -> UObject*
-	{
-		asIScriptContext* Context = asGetActiveContext();
-		if (!Context)
-		{
-			FAngelscriptManager::Throw("Context was nullptr.");
-			return nullptr;
-		}
-
-		asIScriptFunction* Function = Context->GetFunction(0);
-		if (!Function)
-		{
-			FAngelscriptManager::Throw("Function was nullptr.");
-			return nullptr;
-		}
-
-		asIScriptModule* Module = Function->GetModule();
-		if (!Module)
-		{
-			FAngelscriptManager::Throw("Module was nullptr.");
-			return nullptr;
-		}
-
-		auto* CDO = FAngelscriptManager::Get().GetCDOForCurrentModule(Module);
-		check(CDO);
-		return CDO;
-	});
-
 	auto AssetRef = FAngelscriptBinds::ReferenceClass("Asset");
 	AssetRef.Factory("Asset f(const FString& Path)", [](const FString& Path) -> UObject*
 	{

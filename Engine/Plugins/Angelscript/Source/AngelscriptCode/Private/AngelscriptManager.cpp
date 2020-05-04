@@ -8,6 +8,7 @@
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/MessageDialog.h"
 #include "Async/Async.h"
 #include "Engine/Engine.h"
 #include "UObject/Package.h"
@@ -1004,32 +1005,6 @@ void FAngelscriptManager::CheckForFileChanges()
 #endif
 }
 
-FAngelscriptManager::FGlobalFunction* FAngelscriptManager::FindGlobalFunction(FName FunctionName, bool bInInnerFrame)
-{
-	asIScriptContext* Context = asGetActiveContext();
-	if (Context == nullptr)
-	{
-		ensure(false);
-		return nullptr;
-	}
-
-	asIScriptFunction* Function = Context->GetFunction(bInInnerFrame ? 1 : 0);
-	if (Function == nullptr)
-	{
-		ensure(false);
-		return nullptr;
-	}
-
-	asIScriptModule* Module = Function->GetModule();
-	FGlobalFunctionMap* Functions = CachedGlobalFunctions.Find(Module);
-	if (Functions == nullptr)
-	{
-		return nullptr;
-	}
-
-	return Functions->Functions.Find(FunctionName);
-}
-
 void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<FAngelscriptModuleDesc>>& DiscardedModules)
 {
 	FAngelscriptScopeTimer PostTimer(TEXT("new module swap-in"));
@@ -1067,7 +1042,7 @@ void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscr
 	for (auto OldModule : DiscardedModules)
 	{
 		if (OldModule->ScriptModule)
-			CachedGlobalFunctions.Remove(OldModule->ScriptModule);
+			ModulesByScriptModule.Remove(OldModule->ScriptModule);
 	}
 }
 
@@ -1087,10 +1062,10 @@ void FAngelscriptManager::GetOnScreenMessages(TMultiMap<FCoreDelegates::EOnScree
 
 TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScriptModule* Module)
 {
-	FGlobalFunctionMap* Functions = CachedGlobalFunctions.Find(Module);
-	if (Functions == nullptr)
+	TSharedPtr<struct FAngelscriptModuleDesc>* FoundModule = ModulesByScriptModule.Find(Module);
+	if (FoundModule == nullptr)
 		return nullptr;
-	return Functions->ModuleDesc;
+	return *FoundModule;
 }
 
 TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilename(const FString& Filename)
@@ -1103,50 +1078,6 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilena
 	ModuleName = ModuleName.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
 
 	return GetModule(ModuleName);
-}
-
-void FAngelscriptManager::UpdateGlobalFunctionCache(TSharedRef<FAngelscriptModuleDesc> Module)
-{
-	if (Module->ScriptModule == nullptr)
-		return;
-
-	FGlobalFunctionMap& Functions = CachedGlobalFunctions.FindOrAdd(Module->ScriptModule);
-	Functions.ModuleDesc = Module;
-
-	// Imported modules
-	for (FString& ImportName : Module->ImportedModules)
-	{
-		auto OtherModule = GetModule(ImportName);
-		if (!OtherModule.IsValid())
-			continue;
-		if (OtherModule->ScriptModule == nullptr)
-			continue;
-	
-		FGlobalFunctionMap& OtherFunctions = CachedGlobalFunctions.FindOrAdd(OtherModule->ScriptModule);
-		Functions.Functions.Append(OtherFunctions.Functions);
-	}
-
-	// Declared functions
-	for (auto ClassDesc : Module->Classes)
-	{
-		if (ClassDesc->Class == nullptr)
-			continue;
-
-		if (ClassDesc->bIsStaticsClass)
-			Functions.ClassDefaultObject = ClassDesc->Class->GetDefaultObject();
-
-		for (auto FunctionDesc : ClassDesc->Methods)
-		{
-			if (!FunctionDesc->bIsStatic)
-				continue;
-			if (FunctionDesc->Function == nullptr)
-				continue;
-
-			Functions.Functions.Add(
-				FunctionDesc->Function->GetFName(),
-				{ ClassDesc->Class->GetDefaultObject(), FunctionDesc->Function });
-		}
-	}
 }
 
 ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules)
@@ -1396,11 +1327,14 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			}
 		}
 
-		// We keep a cache of all global functions so we can look them up faster at runtime
+		// Update the cache of script module to module desc
 		{
 			FAngelscriptScopeTimer PostTimer(TEXT("update global function cache"));
 			for (auto Module : Modules)
-				UpdateGlobalFunctionCache(Module);
+			{
+				if (Module->ScriptModule != nullptr)
+					ModulesByScriptModule.Add(Module->ScriptModule, Module);
+			}
 		}
 
 		// We changed some modules, so we should re-resolve all declared imports in all modules
@@ -1825,7 +1759,7 @@ bool FAngelscriptFunctionDesc::SignatureMatches(TSharedPtr<FAngelscriptFunctionD
 
 	for (int32 i = 0, ArgCount = Arguments.Num(); i < ArgCount; ++i)
 	{
-		if (Arguments[i].Type != OtherFunction->Arguments[i].Type)
+		if (!Arguments[i].IsDefinitionEquivalent(OtherFunction->Arguments[i]))
 			return false;
 		if (bCheckNames && Arguments[i].ArgumentName != OtherFunction->Arguments[i].ArgumentName)
 			return false;
@@ -1879,11 +1813,6 @@ void FAngelscriptManager::ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> 
 		ScriptCompileError(Module->Code[0].AbsoluteFilename, Diagnostic);
 	else
 		ScriptCompileError(Module->ModuleName, Diagnostic);
-}
-
-UObject* FAngelscriptManager::GetCDOForCurrentModule(asIScriptModule* Module)
-{
-	return CachedGlobalFunctions[Module].ClassDefaultObject.Get();
 }
 
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
@@ -2125,9 +2054,27 @@ void LogAngelscriptException(const ANSICHAR* ExceptionString)
 	}
 
 #if !WITH_EDITOR && WITH_ANGELSCRIPT_HAZE
+#if !DO_CHECK && UE_BUILD_TEST
+	// In test builds we still want to show an error for the first exception
+	static TSet<FString> ShownStacks;
+	if (Trace.Num() >= 2 && !ShownStacks.Contains(Trace[1]))
+	{
+		ShownStacks.Add(Trace[1]);
+
+		FText Title = FText::FromString(TEXT("Angelscript Exception"));
+		FString Message;
+		Message += FString::Printf(TEXT("Angelscript Exception: %s\n"), ANSI_TO_TCHAR(ExceptionString));
+		Message += TEXT("\n\n");
+		Message += FAngelscriptManager::FormatAngelscriptCallstack();
+		Message += TEXT("\n\nFurther exceptions on this line will not show popups.");
+		
+		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Message), &Title);
+	}
+#else
 	// In cooked, the first angelscript exception is a devEnsure,
 	// that way we can see them more easily.
 	devEnsure(false, TEXT("Angelscript Exception:\n\n%s"), ANSI_TO_TCHAR(ExceptionString));
+#endif
 #endif
 }
 
@@ -2432,6 +2379,23 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 #else
 	return false;
 #endif
+}
+
+UStruct* FAngelscriptManager::GetUnrealStructFromAngelscriptTypeId(int TypeId)
+{
+	auto* TypeInfo = (asCTypeInfo*)Engine->GetTypeInfoById(TypeId);
+	if (TypeInfo == nullptr)
+		return nullptr;
+	if (TypeInfo->GetSubTypeCount() != 0)
+		return nullptr;
+	void* UserData = (void*)TypeInfo->plainUserData;
+	if (UserData == FAngelscriptType::TAG_UserData_Delegate)
+		return nullptr;
+	if (UserData == FAngelscriptType::TAG_UserData_Multicast_Delegate)
+		return nullptr;
+	if ((TypeInfo->flags & asOBJ_ENUM) != 0)
+		return nullptr;
+	return (UStruct*)UserData;
 }
 
 DECLARE_MEMORY_STAT(TEXT("Angelscript Memory"), STAT_AngelscriptMemory, STATGROUP_Memory);
