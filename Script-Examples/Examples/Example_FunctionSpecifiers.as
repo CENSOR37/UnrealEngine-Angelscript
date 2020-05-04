@@ -19,6 +19,16 @@ class AExampleFunctionSpecifierActor : AActor
         return true;     
     }
 
+    /* This function will not be callable from outside anglescript
+	 * Some functions like Delegate or timer functions need to have a UFUNCTION to be callable
+	 * Add this to prevent the user from manually calling the functions
+    */
+	UFUNCTION(NotBlueprintCallable)
+	void ExampleNotCallable()
+	{
+
+	}
+
     // BlueprintEvent allows this function to be overridden in blueprint.
     //   Note that the function will not be callable from blueprint, only overridable,
     //   unless you also specify BlueprintCallable in the specifiers.
@@ -47,4 +57,16 @@ class AExampleFunctionSpecifierActor : AActor
     void Tick(float DeltaTime)
     {        
     }    
+
+   	/* This adds a button to the "Details" panel of the object
+	 * Use this to precalculate stuff in the editor and store it in UPROPERTY
+	 * To optimize loadingtimes for example. 
+	 * This function is not included in the final version of the game
+    */ 
+	UFUNCTION(CallInEditor)
+	void ExampleCallInEditorFunction()
+	{
+
+	}
+	
 }

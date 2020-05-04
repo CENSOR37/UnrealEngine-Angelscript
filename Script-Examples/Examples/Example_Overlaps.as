@@ -41,7 +41,7 @@ class UOverlapExampleComponent : UPrimitiveComponent
     void TriggeredOnBeginOverlap(
         UPrimitiveComponent OverlappedComponent, AActor OtherActor,
         UPrimitiveComponent OtherComponent, int OtherBodyIndex,
-        bool bFromSweep, FHitResult& Hit)
+        bool bFromSweep, const FHitResult&in Hit)
     {
         Print("Overlapping with component: "+OtherComponent.Name);
     }

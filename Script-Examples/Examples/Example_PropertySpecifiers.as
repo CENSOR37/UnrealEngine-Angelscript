@@ -1,3 +1,4 @@
+import Examples.Example_Enum;
 class AExamplePropertySpecifierActor : AActor
 {
     /* When declaring properties, Property Specifiers can be added to the declaration to control how 
@@ -24,10 +25,15 @@ class AExamplePropertySpecifierActor : AActor
     UPROPERTY(DefaultComponent, Attach = RootSceneComponent)
     UBillboardComponent DinoComponent;
 
+	// AttachSocket will attach to the specified socket, if valid
+	UPROPERTY(DefaultComponent, Attach = RootSceneComponent, AttachSocket = Face)
+    USceneComponent FaceAttachedComponent;
+
     /* ShowOnActor makes the component's properties visible when you select the actor,
      * not just when you select the component. 
+	 * 'ShowOnlyInnerProperties' will expand the properties to outer layer
      */
-    UPROPERTY(DefaultComponent, ShowOnActor)
+    UPROPERTY(DefaultComponent, ShowOnActor, meta = (ShowOnlyInnerProperties))
     USplineComponent SplineComponent;
 
     /* Category allows you to specifiy a category for the property
@@ -62,5 +68,20 @@ class AExamplePropertySpecifierActor : AActor
 	float ConditionalFloat;
 	UPROPERTY(meta = (InlineEditConditionToggle))
 	bool bEditConditionBool = true;
+
+    /* Using the meta EditCondition you can create a float assigned to an enum.
+	 * The 'EditConditionHides' will hide the propperty, else it will be grey 
+     */
+    UPROPERTY()
+	EExampleEnum ShowType = EExampleEnum::A;
+    UPROPERTY(meta = (EditCondition="ShowType == EExampleEnum::A"))
+    float ShownOnA = 1.0f;
+	 UPROPERTY(meta = (EditCondition="ShowType == EExampleEnum::B", EditConditionHides))
+    float ShownOnB = 1.0f;
+
+	// This will clamp the values in the editor window
+	UPROPERTY(meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	float ExampleClampedValue;
+
 }
    

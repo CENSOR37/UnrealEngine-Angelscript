@@ -68,9 +68,6 @@ class AExampleEventActor : AActor
 		// Bind the example function in this class to its example event.
 		ExampleEvent.AddUFunction(this, n"ExampleFunction");
 
-		// Global functions can also be bound by leaving off the object parameter.
-		ExampleEvent.AddUFunction(n"ExampleGlobalFunction");
-
 		// Execute the example event. This will call both functions bound above
 		// as well as any blueprint nodes binding to the event.
 		ExampleEvent.Broadcast(nullptr, 12.5f);
@@ -89,9 +86,3 @@ class AExampleEventActor : AActor
 		ExecuteExampleDelegate(ExampleLocalDelegate);
 	}
 };
-
-UFUNCTION()
-void ExampleGlobalFunction(UObject InObject, float InValue)
-{
-	Log("ExampleGlobalFunction: "+InValue);
-}
