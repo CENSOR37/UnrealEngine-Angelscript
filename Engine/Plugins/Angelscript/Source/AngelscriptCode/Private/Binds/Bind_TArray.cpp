@@ -742,20 +742,36 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			return;
 #endif
 
-		check((FirstIndexToSwap >= 0) && (SecondIndexToSwap >= 0));
-		check((Arr.Num() > FirstIndexToSwap) && (Arr.Num() > SecondIndexToSwap));
+		if (!Arr.IsValidIndex(FirstIndexToSwap) || !Arr.IsValidIndex(SecondIndexToSwap))
+		{
+			FAngelscriptManager::Throw("Array index out of bounds.");
+			return;
+		}
+
 		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, GetOperations()->NumBytesPerElement);
 	});
+	SCRIPT_BIND_DOCUMENTATION("Swap the element at index FirstIndexToSwap with the element at index SecondIndexToSwap.\n")
 
-	TArray_.Method("void SwapMemory(int32 FirstIndexToSwap, int32 SecondIndexToSwap)", [](FScriptArray& Arr, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
+	TArray_.Method("void MoveAssignFrom(TArray<T>& OtherArray)", [](FScriptArray& Arr, FScriptArray& OtherArray)
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckArrayIteratorDebug(Arr))
 			return;
+		if (!CheckArrayIteratorDebug(OtherArray))
+			return;
 #endif
 
-		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, GetOperations()->NumBytesPerElement);
+		if (&OtherArray == &Arr)
+		{
+			FAngelscriptManager::Throw("Cannot move assign an array into itself.");
+			return;
+		}
+
+		Arr.MoveAssign(OtherArray, GetOperations()->NumBytesPerElement);
 	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Perform a move-assign from the passed in array into this array.\n"
+		"The passed in array will be emptied in the process as its memory is moved over.");
 
 	TArray_.Method("bool IsValidIndex(int32 Index) const", [](FScriptArray& Arr, int32 Index)
 	{
