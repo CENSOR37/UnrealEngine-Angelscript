@@ -1294,7 +1294,7 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 		CondProp->PropertyName = EditConditionPropertyName;
 		CondProp->bBlueprintReadable = true;
 		CondProp->bBlueprintWritable = true;
-		CondProp->bVisible = true;
+		CondProp->bEditConst = false;
 		CondProp->bEditableOnDefaults = true;
 		CondProp->bEditableOnInstance = true;
 		CondProp->Meta.Add(NAME_InlineEditConditionToggle, TEXT("true"));
@@ -1744,6 +1744,9 @@ static FName PP_NAME_EditInline("EditInline");
 static FName PP_NAME_EditInlineDefaults("EditInlineDefaults");
 static FName PP_NAME_EditInstanceOnly("EditInstanceOnly");
 static FName PP_NAME_EditDefaultsOnly("EditDefaultsOnly");
+static FName PP_NAME_VisibleInstanceOnly("VisibleInstanceOnly");
+static FName PP_NAME_VisibleDefaultsOnly("VisibleDefaultsOnly");
+static FName PP_NAME_VisibleAnywhere("VisibleAnywhere");
 static FName PP_NAME_EditAnywhere("EditAnywhere");
 static FName PP_NAME_Transient("Transient");
 static FName PP_NAME_Replicated("Replicated");
@@ -1774,7 +1777,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	PropDesc->bBlueprintWritable = true;
 	PropDesc->bEditableOnDefaults = true;
 	PropDesc->bEditableOnInstance = true;
-	PropDesc->bVisible = true;
+	PropDesc->bEditConst = false;
 
 	bool bHadShowOnActor = false;
 
@@ -1803,38 +1806,49 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		}
 		else if (Spec.Name == PP_NAME_EditInstanceOnly)
 		{
-			PropDesc->bVisible = true;
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = true;
 		}
 		else if (Spec.Name == PP_NAME_EditDefaultsOnly)
 		{
-			PropDesc->bVisible = true;
 			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = false;
 		}
 		else if (Spec.Name == PP_NAME_EditAnywhere)
 		{
-			PropDesc->bVisible = true;
 			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = true;
 		}
 		else if (Spec.Name == PP_NAME_NotVisible)
 		{
-			PropDesc->bVisible = false;
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = false;
 		}
 		else if (Spec.Name == PP_NAME_NotEditable)
 		{
-			PropDesc->bVisible = false;
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = false;
 		}
 		else if (Spec.Name == PP_NAME_EditConst)
 		{
-			PropDesc->bVisible = true;
+			PropDesc->bEditConst = true;
+		}
+		else if (Spec.Name == PP_NAME_VisibleAnywhere)
+		{
+			PropDesc->bEditConst = true;
+			PropDesc->bEditableOnDefaults = true;
+			PropDesc->bEditableOnInstance = true;
+		}
+		else if (Spec.Name == PP_NAME_VisibleInstanceOnly)
+		{
+			PropDesc->bEditConst = true;
 			PropDesc->bEditableOnDefaults = false;
+			PropDesc->bEditableOnInstance = true;
+		}
+		else if (Spec.Name == PP_NAME_VisibleDefaultsOnly)
+		{
+			PropDesc->bEditConst = true;
+			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = false;
 		}
 #if !WITH_ANGELSCRIPT_HAZE
@@ -1915,7 +1929,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		{
 			if (!bHadShowOnActor)
 			{
-				PropDesc->bVisible = true;
+				PropDesc->bEditConst = false;
 				PropDesc->bEditableOnDefaults = true;
 				PropDesc->bEditableOnInstance = false;
 			}
@@ -1931,7 +1945,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_ShowOnActor)
 		{
 			bHadShowOnActor = true;
-			PropDesc->bVisible = true;
+			PropDesc->bEditConst = false;
 			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = true;
 			PropDesc->Meta.Add(PP_NAME_EditInline, TEXT("true"));
