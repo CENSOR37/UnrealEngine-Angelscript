@@ -27,6 +27,10 @@
 #include "EditorClassUtils.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
+// AS FIX (PG): Allow browsing to Angelscript classes
+#include "SourceCodeNavigation.h"
+// END AS FIX
+
 #define LOCTEXT_NAMESPACE "FGameModeInfoCustomizer"
 
 static FString GameModeCategory(LOCTEXT("GameModeCategory", "GameMode").ToString());
@@ -304,13 +308,22 @@ public:
 
 	bool CanSyncToClass(const UClass* Class) const
 	{
-		return (Class != NULL && Class->ClassGeneratedBy != NULL);
+		// AS FIX (PG): Allow browsing to Angelscript classes
+		return (Class != NULL && (Class->ClassGeneratedBy != NULL || Class->bIsScriptClass));
+		// END AS FIX
 	}
 
 	void SyncBrowserToClass(const UClass* Class)
 	{
 		if (CanSyncToClass(Class))
 		{
+			// AS FIX (PG): Allow browsing to Angelscript classes
+			if (Class->bIsScriptClass)
+			{
+				FSourceCodeNavigation::NavigateToClass(Class);
+				return;
+			}
+			// END AS FIX
 			UBlueprint* Blueprint = Cast<UBlueprint>(Class->ClassGeneratedBy);
 			if (ensure(Blueprint != NULL))
 			{
