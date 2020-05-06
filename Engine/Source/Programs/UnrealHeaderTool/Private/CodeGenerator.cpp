@@ -2742,7 +2742,7 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 				FString GenericPtrStr;
 
 				FString ReturnStr;
-				if (UProperty* Return = Function->GetReturnProperty())
+				if (FProperty* Return = Function->GetReturnProperty())
 				{
 					FUHTStringBuilder PropertyText;
 
@@ -2759,7 +2759,7 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 
 				int32 ParmCount=0;
 				FString ParamStr = TEXT("(");
-				for (UProperty* Property : TFieldRange<UProperty>(Function))
+				for (FProperty* Property : TFieldRange<FProperty>(Function))
 				{
 					if ((Property->PropertyFlags & (CPF_Parm | CPF_ReturnParm)) != CPF_Parm)
 					{

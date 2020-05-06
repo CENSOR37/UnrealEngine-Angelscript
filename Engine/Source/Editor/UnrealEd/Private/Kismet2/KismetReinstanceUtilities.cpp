@@ -1974,13 +1974,30 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 			}
 		}
 
+// AS FIX(LV): Allow class references to be replaced too
+		void OnObjectsReplaced_AllowClasses(const TMap<UObject*, UObject*>& InReplacedObjects)
+		{
+			for (const TPair<UObject*, UObject*>& Pair : InReplacedObjects)
+			{
+				UObject** ExistingReplace = ReplacedObjects.Find(Pair.Key);
+				if (ExistingReplace == nullptr || *ExistingReplace == nullptr)
+					ReplacedObjects.Add(Pair);
+			}
+		}
+// END AS FIX
+
 		TMap<UObject*, UObject*> ReplacedObjects;
 	} ObjectRemappingHelper;
 
 	FDelegateHandle OnObjectsReplacedHandle = FDelegateHandle();
 	if(GEditor)
 	{
-		OnObjectsReplacedHandle = GEditor->OnObjectsReplaced().AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced);
+// AS FIX(LV): Allow class references to be replaced too
+		if (bReplaceClassReferences)
+			OnObjectsReplacedHandle = GEditor->OnObjectsReplaced().AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced_AllowClasses);
+		else
+			OnObjectsReplacedHandle = GEditor->OnObjectsReplaced().AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced);
+// END AS FIX
 	}
 
 	auto UpdateObjectBeingDebugged = [](UObject* InOldObject, UObject* InNewObject)

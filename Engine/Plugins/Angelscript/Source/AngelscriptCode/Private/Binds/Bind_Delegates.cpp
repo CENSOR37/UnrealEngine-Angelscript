@@ -450,6 +450,8 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 void DeclareMulticastDelegate(UDelegateFunction* Function)
 {
 	FString Decl = CreateAngelscriptNameForDelegate(Function);
+	if (FAngelscriptType::GetByAngelscriptTypeName(Decl).IsValid())
+		return;
 
 	FAngelscriptType::Register(MakeShared<FMulticastScriptDelegateType>(Decl, Function));
 
@@ -509,12 +511,14 @@ void AddMulticastDelegateUFunction(FMulticastScriptDelegate* Delegate, UObject* 
 
 void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 {
+	auto Type = FAngelscriptType::GetByData(Function);
+	if (!Type.IsValid())
+		return;
+
 	FDelegateOps* Ops = new FDelegateOps;
 	Ops->SignatureFunction = Function;
 
-	FString Decl = CreateAngelscriptNameForDelegate(Function);
-
-	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
+	auto Delegate_ = FAngelscriptBinds::ExistingClass(Type->GetAngelscriptTypeName());
 
 	Delegate_.Method("bool IsBound() const", [](FMulticastScriptDelegate* Delegate)
 	{

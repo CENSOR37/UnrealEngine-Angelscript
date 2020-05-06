@@ -7652,9 +7652,9 @@ void FHeaderParser::CompileFunctionDeclaration(FClasses& AllClasses)
 	FString* WorldContextArg = MetaData.Find(TEXT("WorldContext"));
 	if (WorldContextArg != nullptr)
 	{
-		for (TFieldIterator<UProperty> It(TopFunction); It; ++It)
+		for (TFieldIterator<FProperty> It(TopFunction); It; ++It)
 		{
-			UProperty* Param = *It;
+			FProperty* Param = *It;
 			if (Param->GetName() == *WorldContextArg)
 			{
 				Param->PropertyFlags |= CPF_WorldContext;

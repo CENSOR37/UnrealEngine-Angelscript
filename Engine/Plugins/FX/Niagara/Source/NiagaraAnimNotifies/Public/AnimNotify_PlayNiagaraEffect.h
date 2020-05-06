@@ -59,7 +59,7 @@ public:
 
 	// Return FXSystemComponent created from SpawnEffect
 	UFUNCTION(BlueprintCallable, Category = "AnimNotify")
-	UFXSystemComponent* GetSpawnedEffect();
+	UFXSystemComponent* GetSpawnedEffect() const;
 
 protected:
 

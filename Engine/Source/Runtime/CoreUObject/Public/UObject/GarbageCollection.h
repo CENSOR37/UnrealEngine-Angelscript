@@ -390,8 +390,13 @@ struct COREUOBJECT_API FGCReferenceTokenStream
 	void PopEOS()
 	{
 		FGCReferenceInfo EndOfStream( GCRT_EndOfStream, 0 );
-		if( Tokens.Last() == EndOfStream )
-			Tokens.RemoveAt( Tokens.Num() - 1 );
+		if (Tokens.Last() == EndOfStream)
+		{
+			Tokens.RemoveAt(Tokens.Num() - 1);
+#if ENABLE_GC_OBJECT_CHECKS
+			TokenDebugInfo.RemoveAt(Tokens.Num() - 1);
+#endif
+		}
 	}
 // END HAZE FIX
 
