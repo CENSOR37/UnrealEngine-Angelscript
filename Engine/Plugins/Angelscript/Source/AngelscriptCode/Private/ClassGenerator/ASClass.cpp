@@ -101,7 +101,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				case -3:
 				{
 					void* Ptr = nullptr;
-					Stack.StepCompiledIn<UProperty>(&Ptr);
+					Stack.StepCompiledIn<FProperty>(&Ptr);
 
 					NewWorldContext = (UObject*)Ptr;
 					*(void**)VMArgs = Ptr;
@@ -111,7 +111,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				case -1:
 				{
 					void* Ptr = nullptr;
-					Stack.StepCompiledIn<UProperty>(&Ptr);
+					Stack.StepCompiledIn<FProperty>(&Ptr);
 
 					*(void**)VMArgs = Ptr;
 					VMArgs += 2;
@@ -121,7 +121,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				{
 					void* StackPtr = ArgStack + Arg.StackOffset;
 
-					uint8& RefValue = Stack.StepCompiledInRef<UProperty, uint8>(StackPtr);
+					uint8& RefValue = Stack.StepCompiledInRef<FProperty, uint8>(StackPtr);
 
 					*(void**)VMArgs = &RefValue;
 					VMArgs += 2;
@@ -132,7 +132,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					void* StackPtr = ArgStack + Arg.StackOffset;
 					Arg.Type.ConstructValue(StackPtr);
 
-					uint8& RefValue = Stack.StepCompiledInRef<UProperty, uint8>(StackPtr);
+					uint8& RefValue = Stack.StepCompiledInRef<FProperty, uint8>(StackPtr);
 					*(void**)VMArgs = &RefValue;
 					VMArgs += 2;
 				}
@@ -140,7 +140,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				case 1:
 				{
 					asDWORD Value = 0;
-					Stack.StepCompiledIn<UProperty>(&Value);
+					Stack.StepCompiledIn<FProperty>(&Value);
 
 					*(asDWORD*)VMArgs = Value;
 					VMArgs += 1;
@@ -149,14 +149,14 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				case 2:
 				{
 					asQWORD Value = 0;
-					Stack.StepCompiledIn<UProperty>(&Value);
+					Stack.StepCompiledIn<FProperty>(&Value);
 
 					*(asQWORD*)VMArgs = Value;
 					VMArgs += 2;
 				}
 				break;
 				default:
-					ASSUME(false);
+					UE_ASSUME(false);
 				break;
 			}
 
@@ -195,7 +195,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			*(asQWORD*)RESULT_PARAM = OutValue;
 		break;
 		default:
-			ASSUME(false);
+			UE_ASSUME(false);
 		break;
 		}
 
@@ -355,7 +355,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
 		break;
 		default:
-			ASSUME(false);
+			UE_ASSUME(false);
 		break;
 		}
 	}
@@ -442,7 +442,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			*(uint64*)RetPtr = Context->GetReturnQWord();
 		break;
 		default:
-			ASSUME(false);
+			UE_ASSUME(false);
 		break;
 		}
 	}
@@ -599,9 +599,9 @@ void UASFunction::FinalizeArguments()
 
 void UASClass::GetLifetimeScriptReplicationList(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-	for (TFieldIterator<UProperty> It(this, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+	for (TFieldIterator<FProperty> It(this, EFieldIteratorFlags::ExcludeSuper); It; ++It)
 	{
-		UProperty * Prop = *It;
+		FProperty * Prop = *It;
 		if (Prop != NULL && Prop->GetPropertyFlags() & CPF_Net)
 		{
 			OutLifetimeProps.AddUnique(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition()));
@@ -1381,7 +1381,7 @@ void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		asDWORD ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 
 		P_FINISH;
 
@@ -1397,7 +1397,7 @@ void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		check(Context->m_returnValueSize == 0);
 
 		asDWORD ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
 
 		P_FINISH;
@@ -1446,7 +1446,7 @@ void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		float ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 
 		P_FINISH;
 
@@ -1462,7 +1462,7 @@ void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		check(Context->m_returnValueSize == 0);
 
 		asDWORD ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
 
 		P_FINISH;
@@ -1511,7 +1511,7 @@ void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RE
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		asDWORD ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 
 		P_FINISH;
 
@@ -1527,7 +1527,7 @@ void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RE
 		check(Context->m_returnValueSize == 0);
 
 		asDWORD ArgumentValue;
-		Stack.StepCompiledIn<UProperty>(&ArgumentValue);
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
 		*(asBYTE*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asBYTE*)&ArgumentValue;
 
 		P_FINISH;

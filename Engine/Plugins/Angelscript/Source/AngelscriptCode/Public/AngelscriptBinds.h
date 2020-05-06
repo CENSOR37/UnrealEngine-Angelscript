@@ -159,6 +159,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), UserData);
 	}
 
+	template<typename C, typename Value, typename... Args>
+	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const&, void* UserData = nullptr)
+	{
+		return BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), UserData);
+	}
+
 	template<typename Value, typename... Args>
 	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), void* UserData = nullptr)
 	{
@@ -174,6 +180,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 
 	template<typename C, typename Value, typename... Args>
 	inline void Method(FBindString Signature, Value(C::*Fun)(Args...), FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
+	{
+		BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), UserData);
+		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);
+	}
+
+	template<typename C, typename Value, typename... Args>
+	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const&, FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
 	{
 		BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), UserData);
 		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);

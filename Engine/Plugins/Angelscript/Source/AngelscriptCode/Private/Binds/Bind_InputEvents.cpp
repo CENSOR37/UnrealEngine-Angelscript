@@ -346,66 +346,6 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		BIND_EKEYS(Gesture_Flick);
 		BIND_EKEYS(Gesture_Rotate);
 
-		// Motion Controllers
-		//		Left Controller
-		BIND_EKEYS(MotionController_Left_FaceButton1);
-		BIND_EKEYS(MotionController_Left_FaceButton2);
-		BIND_EKEYS(MotionController_Left_FaceButton3);
-		BIND_EKEYS(MotionController_Left_FaceButton4);
-		BIND_EKEYS(MotionController_Left_FaceButton5);
-		BIND_EKEYS(MotionController_Left_FaceButton6);
-		BIND_EKEYS(MotionController_Left_FaceButton7);
-		BIND_EKEYS(MotionController_Left_FaceButton8);
-
-		BIND_EKEYS(MotionController_Left_Shoulder);
-		BIND_EKEYS(MotionController_Left_Trigger);
-
-		BIND_EKEYS(MotionController_Left_Grip1);
-		BIND_EKEYS(MotionController_Left_Grip2);
-
-		BIND_EKEYS(MotionController_Left_Thumbstick);
-		BIND_EKEYS(MotionController_Left_Thumbstick_Up);
-		BIND_EKEYS(MotionController_Left_Thumbstick_Down);
-		BIND_EKEYS(MotionController_Left_Thumbstick_Left);
-		BIND_EKEYS(MotionController_Left_Thumbstick_Right);
-
-		//		Right Controller
-		BIND_EKEYS(MotionController_Right_FaceButton1);
-		BIND_EKEYS(MotionController_Right_FaceButton2);
-		BIND_EKEYS(MotionController_Right_FaceButton3);
-		BIND_EKEYS(MotionController_Right_FaceButton4);
-		BIND_EKEYS(MotionController_Right_FaceButton5);
-		BIND_EKEYS(MotionController_Right_FaceButton6);
-		BIND_EKEYS(MotionController_Right_FaceButton7);
-		BIND_EKEYS(MotionController_Right_FaceButton8);
-
-		BIND_EKEYS(MotionController_Right_Shoulder);
-		BIND_EKEYS(MotionController_Right_Trigger);
-
-		BIND_EKEYS(MotionController_Right_Grip1);
-		BIND_EKEYS(MotionController_Right_Grip2);
-
-		BIND_EKEYS(MotionController_Right_Thumbstick);
-		BIND_EKEYS(MotionController_Right_Thumbstick_Up);
-		BIND_EKEYS(MotionController_Right_Thumbstick_Down);
-		BIND_EKEYS(MotionController_Right_Thumbstick_Left);
-		BIND_EKEYS(MotionController_Right_Thumbstick_Right);
-		 
-		//   Motion Controller Axes
-		//		Left Controller
-		BIND_EKEYS(MotionController_Left_Thumbstick_X);
-		BIND_EKEYS(MotionController_Left_Thumbstick_Y);
-		BIND_EKEYS(MotionController_Left_TriggerAxis);
-		BIND_EKEYS(MotionController_Left_Grip1Axis);
-		BIND_EKEYS(MotionController_Left_Grip2Axis);
-
-		//		Right Controller
-		BIND_EKEYS(MotionController_Right_Thumbstick_X);
-		BIND_EKEYS(MotionController_Right_Thumbstick_Y);
-		BIND_EKEYS(MotionController_Right_TriggerAxis);
-		BIND_EKEYS(MotionController_Right_Grip1Axis);
-		BIND_EKEYS(MotionController_Right_Grip2Axis);
-
 		// PS4-specific
 		BIND_EKEYS(PS4_Special);
 

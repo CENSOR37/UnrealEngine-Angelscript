@@ -73,9 +73,9 @@ bool FAngelscriptArrayType::CanCreateProperty(const FAngelscriptTypeUsage& Usage
 	return Usage.SubTypes[0].CanCreateProperty();
 }
 
-UProperty* FAngelscriptArrayType::CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const 
+FProperty* FAngelscriptArrayType::CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const 
 {
-	auto* ArrayProp = NewObject<UArrayProperty>(Params.Outer, Params.PropertyName, RF_Public);
+	auto* ArrayProp = new FArrayProperty(Params.Outer, Params.PropertyName, RF_Public);
 
 	FPropertyParams InnerParams = Params;
 	InnerParams.Outer = ArrayProp;
@@ -85,12 +85,12 @@ UProperty* FAngelscriptArrayType::CreateProperty(const FAngelscriptTypeUsage& Us
 	return ArrayProp;
 }
 
-bool FAngelscriptArrayType::ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const
+bool FAngelscriptArrayType::ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const
 {
 	if (Usage.SubTypes.Num() != 1)
 		return false;
 
-	UArrayProperty* ArrayProp = Cast<UArrayProperty>(Property);
+	FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property);
 	if (ArrayProp == nullptr)
 		return false;
 
@@ -204,12 +204,12 @@ void FAngelscriptArrayType::SetArgument(const FAngelscriptTypeUsage& Usage, int3
 
 	if (Usage.bIsReference)
 	{
-		FScriptArray& Ref = Stack.StepCompiledInRef<UArrayProperty,FScriptArray>(Arg);
+		FScriptArray& Ref = Stack.StepCompiledInRef<FArrayProperty,FScriptArray>(Arg);
 		Context->SetArgAddress(ArgumentIndex, &Ref);
 	}
 	else
 	{
-		Stack.StepCompiledIn<UArrayProperty>(Arg);
+		Stack.StepCompiledIn<FArrayProperty>(Arg);
 		Context->SetArgObject(ArgumentIndex, Arg);
 	}
 }
@@ -1143,9 +1143,9 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	auto ArrayType = MakeShared<FAngelscriptArrayType>();
 	FAngelscriptType::Register(ArrayType);
-	FAngelscriptType::RegisterTypeFinder([ArrayType](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([ArrayType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UArrayProperty* ArrayProp = Cast<UArrayProperty>(Property);
+		FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property);
 		if (ArrayProp == nullptr)
 			return false;
 

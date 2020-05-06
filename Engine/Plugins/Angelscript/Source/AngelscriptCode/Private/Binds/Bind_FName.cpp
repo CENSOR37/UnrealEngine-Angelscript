@@ -1,10 +1,11 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "StaticJIT/StaticJITHelperFunctions.h"
 
 #include "Helper_PODType.h"
 #include "Helper_ToString.h"
 
-struct FNameType : TAngelscriptPODPropertyType<UNameProperty>
+struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -134,7 +135,7 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	});
 
 	FName_.Method("FName& opAssign(const FName& Other)", METHODPR_TRIVIAL(FName&, FName, operator=, (const FName&)));
-	FName_.Method("bool opEquals(const FName& Other) const", METHODPR_TRIVIAL(bool, FName, operator==, (const FName&) const));
+	FName_.Method("bool opEquals(const FName& Other) const", FUNC_TRIVIAL(FStaticJITHelperFunctions::FName_Equals));
 
 	FName_.Method("uint GetHash() const", [](const FName& Name) -> uint32
 	{

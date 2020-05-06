@@ -149,8 +149,8 @@ public:
 // that cannot be placed in this property (base class changed).
 				T* ReplaceObject = *ReplaceWith;
 
-				UProperty* Property = GetSerializedProperty();
-				if (auto* ObjectProperty = Cast<UObjectPropertyBase>(Property))
+				FProperty* Property = GetSerializedProperty();
+				if (auto* ObjectProperty = CastField<FObjectPropertyBase>(Property))
 				{
 					if (ObjectProperty->PropertyClass != nullptr)
 					{

@@ -446,7 +446,7 @@ void FAngelscriptDocs::DumpDocumentation(asIScriptEngine* Engine)
 
 			if (UnrealClass != nullptr)
 			{
-				UProperty* PropDesc = UnrealClass->FindPropertyByName(*Prop.Name);
+				FProperty* PropDesc = UnrealClass->FindPropertyByName(*Prop.Name);
 				if (PropDesc != nullptr)
 				{
 					Prop.Documentation = PropDesc->GetMetaData("ToolTip");
@@ -510,10 +510,10 @@ void FAngelscriptDocs::DumpDocumentation(asIScriptEngine* Engine)
 
 			if (Class != nullptr)
 			{
-				UProperty* PropDesc = Class->FindPropertyByName(*Prop.Name);
+				FProperty* PropDesc = Class->FindPropertyByName(*Prop.Name);
 				if (PropDesc != nullptr)
 				{
-					if (PropDesc->GetOuter() != Class)
+					if (PropDesc->GetOwnerClass() != Class)
 						continue;
 
 					Prop.Documentation = PropDesc->GetMetaData("ToolTip");

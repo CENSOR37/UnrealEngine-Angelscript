@@ -553,9 +553,9 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 	bool bAllTypesValid = true;
 
 	// Map all properties in the UFunction to FAngelscriptTypes
-	for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It )
+	for( TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It )
 	{
-		UProperty* Property = *It;
+		FProperty* Property = *It;
 		FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
 
 		if (!Type.IsValid() || !Type.CanCopy() || !Type.CanConstruct() || !Type.CanDestruct())

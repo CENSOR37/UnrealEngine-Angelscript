@@ -267,7 +267,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 
 	for (auto PropertyDesc : ClassData.NewClass->Properties)
 	{
-		// Check if this property should be added as a UProperty
+		// Check if this property should be added as a FProperty
 		bool bFound = false;
 
 		int32* ScriptIndexPtr = PropertyIndexMap.Find(PropertyDesc->PropertyName);
@@ -286,7 +286,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			auto PropertyType = PropertyTypes[ScriptIndex];
 			if (!PropertyType.IsValid())
 			{
-				// Emit an error, this type is not valid for usage as UProperty
+				// Emit an error, this type is not valid for usage as FProperty
 				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
 					TEXT("Property %s in class %s to reload has an invalid type to be a UPROPERTY()."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
 				ModuleData.ReloadReq = EReloadRequirement::Error;
@@ -689,9 +689,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					bTypeMismatch = true;
 
 				int32 ArgumentIndex = 0;
-				for( TFieldIterator<UProperty> It(ParentFunction); It && (It->PropertyFlags & CPF_Parm); ++It )
+				for( TFieldIterator<FProperty> It(ParentFunction); It && (It->PropertyFlags & CPF_Parm); ++It )
 				{
-					UProperty* Property = *It;
+					FProperty* Property = *It;
 					if (Property->PropertyFlags & CPF_ReturnParm)
 						continue;
 
@@ -861,7 +861,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			for (auto OldPropertyDesc : ClassData.OldClass->Properties)
 			{
 				if (PropertyDesc->PropertyName == OldPropertyDesc->PropertyName
-					&& OldPropertyDesc->bHasUProperty)
+					&& OldPropertyDesc->bHasUnrealProperty)
 				{
 					PreviousProperty = OldPropertyDesc;
 					bFound = true;
@@ -2242,7 +2242,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 
 	UStruct* InStruct = ClassDesc->Class ? ClassDesc->Class : ClassDesc->Struct;
 
-	// Add any properties from angelscript as UProperty to the class
+	// Add any properties from angelscript as FProperty to the class
 	for (int32 i = ScriptType->GetPropertyCount() - 1; i >= 0; --i)
 	{
 		const char* Name;
@@ -2270,9 +2270,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			Params.Outer = InStruct;
 			Params.PropertyName = ANSI_TO_TCHAR(Name);
 
-			UProperty* NewProperty = PropertyType.CreateProperty(Params);
+			FProperty* NewProperty = PropertyType.CreateProperty(Params);
 
-			PropDesc->bHasUProperty = true;
+			PropDesc->bHasUnrealProperty = true;
 
 #if WITH_EDITOR
 			for (auto& Elem : PropDesc->Meta)
@@ -2350,8 +2350,8 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				NewProperty->SetPropertyFlags(CPF_EditFixedSize);
 
 			// Add property to class children
-			NewProperty->Next = InStruct->Children;
-			InStruct->Children = NewProperty;
+			NewProperty->Next = InStruct->ChildProperties;
+			InStruct->ChildProperties = NewProperty;
 
 			// Link at the right place in the script 
 			// We set the properties size so the property links correctly,
@@ -2458,7 +2458,7 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	NewStruct->MinAlignment = ScriptType->alignment;
 	NewStruct->Bind();
 
-	// Add all properties from angelscript as UProperty to the class
+	// Add all properties from angelscript as FProperty to the class
 	int32 PropertiesSize = AddClassProperties(ClassDesc);
 	NewStruct->SetPropertiesSize(PropertiesSize);
 
@@ -2640,7 +2640,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 	NewClass->bHasASClassParent = ParentASClass != nullptr;
 
-	// Add all properties from angelscript as UProperty to the class
+	// Add all properties from angelscript as FProperty to the class
 	int32 PropertiesSize = AddClassProperties(ClassDesc);
 	int32 MinAlignment = SuperClass->GetMinAlignment();
 	check(PropertiesSize >= SuperClass->GetContainerSize());
@@ -2723,7 +2723,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 		AddFunctionReturnType(NewFunction, FunctionDesc->ReturnType);
 
-		UProperty* WorldContextProperty = nullptr;
+		FProperty* WorldContextProperty = nullptr;
 
 		// Generate a hidden world context argument for all static functions by default
 		if (FunctionDesc->bIsStatic)
@@ -2750,7 +2750,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 				ArgDesc.ArgumentName = TEXT("_World_Context");
 				ArgDesc.Type.Type = FAngelscriptType::GetByClass(UObject::StaticClass());
 
-				UProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc, false);
+				FProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc, false);
 				Prop->PropertyFlags |= CPF_WorldContext;
 				WorldContextProperty = Prop;
 
@@ -2769,10 +2769,10 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		}
 
 		// Add properties to the function for all arguments
-		TArray<UProperty*> ArgumentProperties;
+		TArray<FProperty*> ArgumentProperties;
 		for (auto& ArgDesc : FunctionDesc->Arguments)
 		{
-			UProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc);
+			FProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc);
 			ArgumentProperties.Add(Prop);
 
 			if (Prop->HasAnyPropertyFlags(CPF_OutParm))
@@ -2791,8 +2791,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			if (i == NewFunction->WorldContextIndex)
 				NewProperty->PropertyFlags |= CPF_WorldContext;
 
-			NewProperty->Next = NewFunction->Children;
-			NewFunction->Children = NewProperty;
+			NewProperty->Next = NewFunction->ChildProperties;
+			NewFunction->ChildProperties = NewProperty;
 		}
 
 #if WITH_EDITOR
@@ -2807,7 +2807,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			{
 				AdvParam.TrimStartAndEndInline();
 
-				for (UProperty* ArgProperty : ArgumentProperties)
+				for (FProperty* ArgProperty : ArgumentProperties)
 				{
 					if (ArgProperty->GetName() == AdvParam)
 					{
@@ -3018,10 +3018,10 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 	auto* ReturnProp = AddFunctionReturnType(NewFunction, FunctionDesc->ReturnType);
 
 	// Add properties to the function for all arguments
-	TArray<UProperty*> ArgumentProperties;
+	TArray<FProperty*> ArgumentProperties;
 	for (auto& ArgDesc : FunctionDesc->Arguments)
 	{
-		UProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc);
+		FProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc);
 		ArgumentProperties.Add(Prop);
 	}
 
@@ -3029,8 +3029,8 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 	for (int32 i = ArgumentProperties.Num() - 1; i >= 0; --i)
 	{
 		auto* NewProperty = ArgumentProperties[i];
-		NewProperty->Next = NewFunction->Children;
-		NewFunction->Children = NewProperty;
+		NewProperty->Next = NewFunction->ChildProperties;
+		NewFunction->ChildProperties = NewProperty;
 	}
 
 	// Link function
@@ -3039,7 +3039,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 	// Record offsets after linking
 	if (ReturnProp != nullptr)
 		NewFunction->ReturnValueOffset = ReturnProp->GetOffset_ForUFunction();
-	for (UProperty* ArgProp : ArgumentProperties)
+	for (FProperty* ArgProp : ArgumentProperties)
 		NewFunction->ParmsSize = ArgProp->GetOffset_ForUFunction() + ArgProp->GetSize();
 
 	// Tell unreal about the change
@@ -3052,7 +3052,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 		OnDelegateReload.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
 }
 
-UProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunction, const FAngelscriptTypeUsage& ReturnType)
+FProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunction, const FAngelscriptTypeUsage& ReturnType)
 {
 	auto* ASFunction = Cast<UASFunction>(NewFunction);
 
@@ -3064,14 +3064,14 @@ UProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunct
 		Params.Outer = NewFunction;
 		Params.PropertyName = TEXT("ReturnValue");
 
-		// Create uproperty for argument
-		UProperty* NewProperty = ReturnType.CreateProperty(Params);
+		// Create FProperty for argument
+		FProperty* NewProperty = ReturnType.CreateProperty(Params);
 		NewProperty->SetPropertyFlags(CPF_Parm | CPF_OutParm | CPF_ReturnParm);
 		NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
 
 		// Add property into function
-		NewProperty->Next = NewFunction->Children;
-		NewFunction->Children = NewProperty;
+		NewProperty->Next = NewFunction->ChildProperties;
+		NewFunction->ChildProperties = NewProperty;
 
 		// Store it in the function for easy lookup
 		if(ASFunction != nullptr)
@@ -3083,7 +3083,7 @@ UProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunct
 	return nullptr;
 }
 
-UProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunction, const FAngelscriptArgumentDesc& ArgDesc, bool bAddToArgList)
+FProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunction, const FAngelscriptArgumentDesc& ArgDesc, bool bAddToArgList)
 {
 	auto* ASFunction = Cast<UASFunction>(NewFunction);
 
@@ -3092,8 +3092,8 @@ UProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunctio
 	Params.Outer = NewFunction;
 	Params.PropertyName = *ArgDesc.ArgumentName;
 
-	// Create uproperty for argument
-	UProperty* NewProperty = ArgDesc.Type.CreateProperty(Params);
+	// Create FProperty for argument
+	FProperty* NewProperty = ArgDesc.Type.CreateProperty(Params);
 	NewProperty->SetPropertyFlags(CPF_Parm);
 	NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
 
@@ -3170,9 +3170,9 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& ModuleData, 
 
 		for (auto PropDesc : ClassDesc->Properties)
 		{
-			// Look up the old property so we know if we have a UProperty associated
+			// Look up the old property so we know if we have a FProperty associated
 			auto OldProperty = ClassData.OldClass->GetProperty(PropDesc->PropertyName);
-			PropDesc->bHasUProperty = OldProperty.IsValid() && OldProperty->bHasUProperty;
+			PropDesc->bHasUnrealProperty = OldProperty.IsValid() && OldProperty->bHasUnrealProperty;
 		}
 	}
 }
@@ -3224,21 +3224,21 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	FArchive ArDummy;
 	for (auto PropDesc : ClassDesc->Properties)
 	{
-		// Find UProperty for this
+		// Find FProperty for this
 		FName PropName = *PropDesc->PropertyName;
 
-		// Look up the old property so we know if we have a UProperty associated
+		// Look up the old property so we know if we have a FProperty associated
 		auto OldProperty = ClassData.OldClass->GetProperty(PropDesc->PropertyName);
-		PropDesc->bHasUProperty = OldProperty.IsValid() && OldProperty->bHasUProperty;
+		PropDesc->bHasUnrealProperty = OldProperty.IsValid() && OldProperty->bHasUnrealProperty;
 
 		// Could be a new property that's not in the class. No big deal.
-		if (!PropDesc->bHasUProperty)
+		if (!PropDesc->bHasUnrealProperty)
 			continue;
 
-		UProperty* Property = Class->FindPropertyByName(PropName);
+		FProperty* Property = Class->FindPropertyByName(PropName);
 
 		// Only re-link properties directly in this class
-		if (Property->GetOuter() != Class)
+		if (Property->GetOwnerClass() != Class)
 			continue;
 
 		Class->SetPropertiesSize(PropDesc->ScriptPropertyOffset);
@@ -3420,9 +3420,9 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 			if (UnrealStruct != nullptr)
 			{
-				for (TFieldIterator<UProperty> It(UnrealStruct); It; ++It)
+				for (TFieldIterator<FProperty> It(UnrealStruct); It; ++It)
 				{
-					UProperty* Property = *It;
+					FProperty* Property = *It;
 
 					FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
 					if (!Type.IsValid())
@@ -3878,7 +3878,7 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		if (PropDesc.IsValid())
 		{
 			PropertyType = PropDesc->PropertyType;
-			bAddedAsUnrealProperty = PropDesc->bHasUProperty;
+			bAddedAsUnrealProperty = PropDesc->bHasUnrealProperty;
 		}
 		else
 		{

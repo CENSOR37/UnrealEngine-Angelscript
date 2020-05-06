@@ -10,8 +10,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 	virtual bool CanQueryPropertyType() const;
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override;
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override;
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override;
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const;
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override;
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const;
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override;
 	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override;
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override;

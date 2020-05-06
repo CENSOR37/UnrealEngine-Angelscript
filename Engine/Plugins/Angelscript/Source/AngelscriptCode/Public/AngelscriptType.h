@@ -9,7 +9,7 @@ struct FASDebugValue;
 
 /**
  * FAngelscriptType holds all information necessary to
- * communicate types between their UClass/UProperty variants
+ * communicate types between their UClass/FProperty variants
  * and the methods angelscript needs to know about them.
  *
  * This will be subclassed by various Binds_*.cpp files
@@ -36,7 +36,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Find the angelscript type that implements the given Property.
 	//  This does not take into account any qualifiers or wrappers,
 	//  use FAngelscriptTypeUsage::FromProperty() to get the fully qualified type.
-	static TSharedPtr<FAngelscriptType> GetByProperty(UProperty* Property, bool bQueryTypeFinders = true);
+	static TSharedPtr<FAngelscriptType> GetByProperty(FProperty* Property, bool bQueryTypeFinders = true);
 
 	static TSharedPtr<FAngelscriptType>& GetScriptObject();
 	static void SetScriptObject(TSharedPtr<FAngelscriptType> Type);
@@ -64,7 +64,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	static void Register(TSharedRef<FAngelscriptType> Type);
 
 	// Register a 'type finder' function that can find FAngelscriptTypes for UProperties.
-	typedef TFunction<bool(UProperty*,FAngelscriptTypeUsage&)> FTypeFinder;
+	typedef TFunction<bool(FProperty*,FAngelscriptTypeUsage&)> FTypeFinder;
 	static void RegisterTypeFinder(FTypeFinder Finder);
 
 	/**
@@ -109,24 +109,24 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Get a data pointer that this type is associated with.
 	virtual void* GetData() const { return nullptr; }
 
-	// Whether this type can be queried for a UProperty implementation.
+	// Whether this type can be queried for a FProperty implementation.
 	virtual bool CanQueryPropertyType() const { return true; }
 
-	// Whether this type implements the specified UProperty
-	virtual bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const { return false; }
+	// Whether this type implements the specified FProperty
+	virtual bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const { return false; }
 
-	// Whether this supports created a UProperty for the type
+	// Whether this supports created a FProperty for the type
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
 
-	// Create a new UProperty that contains this type
+	// Create a new FProperty that contains this type
 	struct FPropertyParams
 	{
 		UStruct* Struct = nullptr;
-		UObject* Outer = nullptr;
+		FFieldVariant Outer;
 		FName PropertyName;
 	};
 
-	virtual UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const { ensure(false);  return nullptr; }
+	virtual FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const { ensure(false);  return nullptr; }
 
 	// Whether params of this type in UFUNCTIONS are forced outparam refs
 	virtual bool IsParamForcedOutParam() const { return false; }
@@ -137,7 +137,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Add reference to be collected for this type into the class
 	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const {}
 
-	// Whether this must always be created as a UProperty in a class, instead of allowing it to be angelscript-only
+	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
 
 	// Whether this property represents a trivial UObject pointer.
@@ -207,7 +207,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		bool bCanRead = true;
 		bool bCanWrite = true;
 	};
-	virtual bool BindProperty(const FAngelscriptTypeUsage& Usage, const FBindParams& Params, UProperty* NativeProperty) const { return false; }
+	virtual bool BindProperty(const FAngelscriptTypeUsage& Usage, const FBindParams& Params, FProperty* NativeProperty) const { return false; }
 
 	// Makes an angelscript default value from an unreal default value string
 	virtual bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& UnrealValue, FString& OutAngelscriptValue) const { return false; }
@@ -237,7 +237,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	virtual bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const { return false; }
 
 	// Get the debugger value for a variable of this type
-	virtual bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value, UProperty* NativeProperty) const
+	virtual bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value, FProperty* NativeProperty) const
 	{
 		return GetDebuggerValue(Usage, Address, Value);
 	}
@@ -298,7 +298,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	union
 	{
 		class asITypeInfo* ScriptClass;
-		class UProperty* UnrealProperty;
+		class FProperty* UnrealProperty;
 		int32 TypeIndex;
 	};
 
@@ -336,8 +336,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 		return !(*this == Other);
 	}
 
-	// Match a type usage to a UProperty
-	static FAngelscriptTypeUsage FromProperty(UProperty* Property);
+	// Match a type usage to a FProperty
+	static FAngelscriptTypeUsage FromProperty(FProperty* Property);
 
 	// Match a type usage to an angelscript Property
 	static FAngelscriptTypeUsage FromProperty(class asITypeInfo* ScriptType, int32 PropertyIndex);
@@ -364,14 +364,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	// Not all FAngelscriptTypes will be associated with a UStruct.
 	FORCEINLINE UStruct* GetUnrealStruct() const { return Type.IsValid() ? Type->GetUnrealStruct(*this) : nullptr; }
 
-	// Whether this supports created a UProperty for the type
+	// Whether this supports created a FProperty for the type
 	FORCEINLINE bool CanCreateProperty() const { return Type.IsValid() && Type->CanCreateProperty(*this); }
 
-	// Create a new UProperty that contains this type
-	FORCEINLINE UProperty* CreateProperty(const FAngelscriptType::FPropertyParams& Params) const { return Type->CreateProperty(*this, Params); }
+	// Create a new FProperty that contains this type
+	FORCEINLINE FProperty* CreateProperty(const FAngelscriptType::FPropertyParams& Params) const { return Type->CreateProperty(*this, Params); }
 
-	// Whether this type implements the specified UProperty
-	FORCEINLINE bool ImplementsProperty(UProperty* Property) const { return Type.IsValid() && Type->ImplementsProperty(*this, Property); }
+	// Whether this type implements the specified FProperty
+	FORCEINLINE bool ImplementsProperty(FProperty* Property) const { return Type.IsValid() && Type->ImplementsProperty(*this, Property); }
 
 	// Whether we need to emit any reference info
 	FORCEINLINE bool HasReferences() const { return Type.IsValid() && Type->HasReferences(*this); }
@@ -379,7 +379,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	// Add reference to be collected for this type into the class
 	FORCEINLINE void EmitReferenceInfo(class UASClass* Class, SIZE_T AtOffset) const { Type->EmitReferenceInfo(*this, Class, AtOffset); }
 
-	// Whether this must always be created as a UProperty in a class, instead of allowing it to be angelscript-only
+	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	FORCEINLINE bool RequiresProperty() const { return Type.IsValid() && Type->RequiresProperty(*this); }
 
 	// Whether we can copy values of this type from the engine level
@@ -477,7 +477,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Get the debugger value for a variable of this type
 	FORCEINLINE bool GetDebuggerValue(void* Address, struct FDebuggerValue& Value) const { return Type.IsValid() && Type->GetDebuggerValue(*this, Address, Value); }
-	FORCEINLINE bool GetDebuggerValue(void* Address, struct FDebuggerValue& Value, UProperty* NativeProperty) const { return Type.IsValid() && Type->GetDebuggerValue(*this, Address, Value, NativeProperty); }
+	FORCEINLINE bool GetDebuggerValue(void* Address, struct FDebuggerValue& Value, FProperty* NativeProperty) const { return Type.IsValid() && Type->GetDebuggerValue(*this, Address, Value, NativeProperty); }
 
 	// Get the debugger scope containing all members for a variable of this type
 	FORCEINLINE bool GetDebuggerScope(void* Address, struct FDebuggerScope& Scope) const { return Type.IsValid() && Type->GetDebuggerScope(*this, Address, Scope); }

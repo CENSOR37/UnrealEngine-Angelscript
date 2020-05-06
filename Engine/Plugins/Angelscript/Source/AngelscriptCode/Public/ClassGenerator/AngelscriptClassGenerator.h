@@ -173,8 +173,8 @@ private:
 	void SoftReloadType(FAngelscriptTypeUsage& Usage);
 
 	int32 AddClassProperties(TSharedPtr<FAngelscriptClassDesc> Class);
-	UProperty* AddFunctionReturnType(UFunction* NewFunction, const FAngelscriptTypeUsage& ReturnType);
-	UProperty* AddFunctionArgument(UFunction* NewFunction, const FAngelscriptArgumentDesc& ArgDesc, bool bAddToArgList = true);
+	FProperty* AddFunctionReturnType(UFunction* NewFunction, const FAngelscriptTypeUsage& ReturnType);
+	FProperty* AddFunctionArgument(UFunction* NewFunction, const FAngelscriptArgumentDesc& ArgDesc, bool bAddToArgList = true);
 
 	void LinkSoftReloadClasses(FModuleData& Module, FEnumData& Enum);
 	void LinkSoftReloadClasses(FModuleData& Module, FClassData& Class);

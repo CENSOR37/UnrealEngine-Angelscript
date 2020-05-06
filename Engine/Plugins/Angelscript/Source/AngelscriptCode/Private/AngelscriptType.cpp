@@ -138,7 +138,7 @@ TSharedPtr<FAngelscriptType> FAngelscriptType::GetByData(void* ForData)
 		return *Found;
 }
 
-TSharedPtr<FAngelscriptType> FAngelscriptType::GetByProperty(UProperty* Property, bool bQueryTypeFinders)
+TSharedPtr<FAngelscriptType> FAngelscriptType::GetByProperty(FProperty* Property, bool bQueryTypeFinders)
 {
 	auto& Database = FAngelscriptTypeDatabase::Get();
 
@@ -220,7 +220,7 @@ UClass* FAngelscriptTypeUsage::GetClass() const
 	return nullptr;
 }
 
-FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(UProperty* Property)
+FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 {
 	FAngelscriptTypeUsage Usage;
 
@@ -253,7 +253,7 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(UProperty* Property)
 	}
 
 	// Anything that is a UObject will be a handle to angelscript
-	if (Property->IsA<UObjectProperty>())
+	if (Property->IsA<FObjectProperty>())
 		Usage.bIsHandle = true;
 
 	return Usage;

@@ -6,7 +6,7 @@
 #include "AngelscriptType.h"
 
 #if WITH_EDITOR
-inline FAngelscriptType::FBindParams GetPropertyBindParams(UProperty* Property)
+inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 {
 	static const FName NAME_ScriptReadOnly("ScriptReadOnly");
 	static const FName NAME_ScriptReadWrite("ScriptReadWrite");

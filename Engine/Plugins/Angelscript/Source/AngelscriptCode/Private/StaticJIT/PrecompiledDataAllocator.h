@@ -74,6 +74,11 @@ public:
 			return DefaultCalculateSlackGrow(NumElements, NumAllocatedElements, NumBytesPerElement, false, Alignment);
 		}
 
+		FORCEINLINE int32 GetInitialCapacity() const
+		{
+			return 0;
+		}
+
 		FORCEINLINE int32 GetAllocatedSize(int32 NumAllocatedElements, int32 NumBytesPerElement) const
 		{
 			return NumAllocatedElements * NumBytesPerElement;

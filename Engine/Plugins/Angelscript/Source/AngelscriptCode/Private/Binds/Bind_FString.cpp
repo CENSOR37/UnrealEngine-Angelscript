@@ -6,7 +6,7 @@
 #include "Helper_CppType.h"
 #include "Helper_ToString.h"
 
-struct FStringType : TAngelscriptCppPropertyType<UStrProperty>
+struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -124,11 +124,11 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("bool RemoveFromStart(const FString& Prefix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR_TRIVIAL(bool, FString, RemoveFromStart, (const FString&,ESearchCase::Type)));
 	FString_.Method("bool RemoveFromEnd(const FString& Suffix, ESearchCase SearchCase = ESearchCase::IgnoreCase)", METHODPR_TRIVIAL(bool, FString, RemoveFromEnd, (const FString&,ESearchCase::Type)));
 
-	FString_.Method("FString Left(int Count)", METHOD_TRIVIAL(FString, Left));
-	FString_.Method("FString LeftChop(int Count)", METHOD_TRIVIAL(FString, LeftChop));
-	FString_.Method("FString Right(int Count)", METHOD_TRIVIAL(FString, Right));
-	FString_.Method("FString RightChop(int Count)", METHOD_TRIVIAL(FString, RightChop));
-	FString_.Method("FString Mid(int Start, int Count = -1)", METHOD_TRIVIAL(FString, Mid));
+	FString_.Method("FString Left(int Count)", METHODPR_TRIVIAL(FString, FString, Left, (int32) const &));
+	FString_.Method("FString LeftChop(int Count)", METHODPR_TRIVIAL(FString, FString, LeftChop, (int32) const &));
+	FString_.Method("FString Right(int Count)", METHODPR_TRIVIAL(FString, FString, Right, (int32) const &));
+	FString_.Method("FString RightChop(int Count)", METHODPR_TRIVIAL(FString, FString, RightChop, (int32) const &));
+	FString_.Method("FString Mid(int Start, int Count = -1)", METHODPR_TRIVIAL(FString, FString, Mid, (int32, int32) const &));
 
 	FString_.Method("bool Split(const FString& Needle, FString& OutLeft, FString& OutRight, "
 		"ESearchCase SearchCase = ESearchCase::IgnoreCase, ESearchDir SearchDir = ESearchDir::FromStart) const",
@@ -175,9 +175,9 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	});
 
 	// Whitespace handling
-	FString_.Method("FString LeftPad(int Count)", METHOD_TRIVIAL(FString, LeftPad));
-	FString_.Method("FString RightPad(int Count)", METHOD_TRIVIAL(FString, RightPad));
-	FString_.Method("FString TrimQuotes(bool& OutQuotesRemoved)", METHOD_TRIVIAL(FString, TrimQuotes));
+	FString_.Method("FString LeftPad(int Count) const", METHOD_TRIVIAL(FString, LeftPad));
+	FString_.Method("FString RightPad(int Count) const", METHOD_TRIVIAL(FString, RightPad));
+	FString_.Method("FString TrimQuotes(bool& OutQuotesRemoved) const", METHODPR_TRIVIAL(FString, FString, TrimQuotes, (bool*) const &));
 
 	FString_.Method("FString TrimStartAndEnd() const", [](const FString& Str) -> FString
 	{

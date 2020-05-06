@@ -190,7 +190,7 @@ struct FAngelscriptPrecompiledProperty
 	bool bIsProtected = false;
 
 	// Preprocessor data
-	bool bIsUProperty;
+	bool bIsUnrealProperty;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
 	bool bBlueprintReadable;
@@ -214,8 +214,8 @@ struct FAngelscriptPrecompiledProperty
 		Ar << Data.bIsPrivate;
 		Ar << Data.bIsProtected;
 
-		Ar << Data.bIsUProperty;
-		if (Data.bIsUProperty)
+		Ar << Data.bIsUnrealProperty;
+		if (Data.bIsUnrealProperty)
 		{
 			Ar << Data.MetaSpec;
 			Ar << Data.MetaValues;

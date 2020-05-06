@@ -81,9 +81,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		return Class != nullptr || Usage.ScriptClass != nullptr;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* Property = NewObject<UObjectProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new FObjectProperty(Params.Outer, Params.PropertyName, RF_Public);
 		if (Class != nullptr)
 			Property->PropertyClass = Class;
 		else
@@ -99,9 +99,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		UObjectProperty* ObjectProp = Cast<UObjectProperty>(Property);
+		FObjectProperty* ObjectProp = CastField<FObjectProperty>(Property);
 		if (ObjectProp == nullptr)
 			return false;
 
@@ -146,12 +146,12 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		UObject** ArgPtr = (UObject**)Data.StackPtr;
 		if (Usage.bIsReference)
 		{
-			UObject*& ObjRef = Stack.StepCompiledInRef<UObjectPropertyBase, UObject*>(ArgPtr);
+			UObject*& ObjRef = Stack.StepCompiledInRef<FObjectPropertyBase, UObject*>(ArgPtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UObjectPropertyBase>(ArgPtr);
+			Stack.StepCompiledIn<FObjectPropertyBase>(ArgPtr);
 			TSetAngelscriptArgument<UObject*>(Context, ArgumentIndex, *ArgPtr);
 		}
 	}
@@ -356,9 +356,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 				break;
 		}
 
-		for (TFieldIterator<UProperty> It(ObjClass); It; ++It)
+		for (TFieldIterator<FProperty> It(ObjClass); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
 				continue;
 
@@ -476,9 +476,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 				break;
 		}
 
-		for (TFieldIterator<UProperty> It(ObjClass); It; ++It)
+		for (TFieldIterator<FProperty> It(ObjClass); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
 				continue;
 
@@ -562,9 +562,9 @@ static void BindUClassLookup()
 {
 	// Register a type finder into the type system that
 	// can look up an ObjectProperty's inner angelscript type.
-	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UObjectProperty* ObjectProperty = Cast<UObjectProperty>(Property);
+		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
 		if (ObjectProperty == nullptr)
 			return false;
 
@@ -693,7 +693,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 		// Bind Properties from database
 		for (auto& DBProp : DBBind.Properties)
 		{
-			UProperty* Property = Class->FindPropertyByName(*DBProp.UnrealPath);
+			FProperty* Property = Class->FindPropertyByName(*DBProp.UnrealPath);
 			if (Property == nullptr)
 				continue;
 
@@ -710,7 +710,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 					{
 						Binds.Method(Decl, [](UObject* Object) -> void*
 						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 							return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
 						}, (void*)Property);
 					}
@@ -718,7 +718,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 					{
 						Binds.Method(Decl, [](UObject* Object) -> void*
 						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 							return Prop->ContainerPtrToValuePtr<void>(Object);
 						}, (void*)Property);
 					}
@@ -732,7 +732,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 					{
 						Binds.Method(Decl, [](UObject* Object, void* NewValue)
 						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
 						}, (void*)Property);
 					}
@@ -740,7 +740,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 					{
 						Binds.Method(Decl, [](UObject* Object, void* NewValue)
 						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
 						}, (void*)Property);
 					}
@@ -888,12 +888,12 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 {
 	UClass* Class = Type->GetClass(FAngelscriptTypeUsage::DefaultUsage);
 
-	for (TFieldIterator<UProperty> It(Class); It; ++It)
+	for (TFieldIterator<FProperty> It(Class); It; ++It)
 	{
-		UProperty* Property = *It;
+		FProperty* Property = *It;
 
 		// Parent properties will be inherited, not bound
-		if (Property->GetOuter() != Class)
+		if (Property->GetOwnerClass() != Class)
 			continue;
 
 		// Don't bind editor-only stuff in simulate cooked mode
@@ -972,7 +972,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				{
 					Binds.Method(Decl, [](UObject* Object) -> void*
 					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
 					}, (void*)Property);
 				}
@@ -980,7 +980,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				{
 					Binds.Method(Decl, [](UObject* Object) -> void*
 					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						return Prop->ContainerPtrToValuePtr<void>(Object);
 					}, (void*)Property);
 				}
@@ -995,7 +995,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				{
 					Binds.Method(Decl, [](UObject* Object, void* NewValue)
 					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
 					}, (void*)Property);
 				}
@@ -1003,7 +1003,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				{
 					Binds.Method(Decl, [](UObject* Object, void* NewValue)
 					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UProperty>();
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
 					}, (void*)Property);
 				}
@@ -1206,7 +1206,7 @@ struct FSubclassOfType : FUObjectType
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
 		if (Usage.SubTypes.Num() == 0)
 			return nullptr;
@@ -1214,7 +1214,7 @@ struct FSubclassOfType : FUObjectType
 		UClass* SubClass = Usage.SubTypes[0].GetClass();
 		check(SubClass);
 
-		auto* Property = NewObject<UClassProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new FClassProperty(Params.Outer, Params.PropertyName, RF_Public);
 		Property->PropertyClass = UClass::StaticClass();
 		Property->SetMetaClass(SubClass);
 

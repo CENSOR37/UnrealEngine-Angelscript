@@ -646,7 +646,7 @@ void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition Go
 		UClass* AssociatedClass = Type->GetClass(FAngelscriptTypeUsage::DefaultUsage);
 		if (AssociatedClass != nullptr)
 		{
-			UProperty* Property = AssociatedClass->FindPropertyByName(*GoTo.SymbolName);
+			FProperty* Property = AssociatedClass->FindPropertyByName(*GoTo.SymbolName);
 			if (Property != nullptr)
 			{
 				FSourceCodeNavigation::NavigateToProperty(Property);

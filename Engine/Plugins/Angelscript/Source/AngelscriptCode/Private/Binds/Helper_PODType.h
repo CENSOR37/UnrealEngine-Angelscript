@@ -73,16 +73,16 @@ struct TAngelscriptPODPropertyType : TAngelscriptPODType<typename PropertyType::
 {
 	typedef typename PropertyType::TCppType NativeType;
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
 		return Property->IsA<PropertyType>();
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return true; }
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
 	{
-		auto* Property = NewObject<PropertyType>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new PropertyType(Params.Outer, Params.PropertyName, RF_Public);
 		return Property;
 	}
 

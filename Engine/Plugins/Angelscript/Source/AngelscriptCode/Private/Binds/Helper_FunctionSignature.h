@@ -57,9 +57,9 @@ struct FAngelscriptFunctionSignature
 		Function = InFunction;
 
 		// Map all properties in the UFunction to FAngelscriptTypes
-		for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It )
+		for( TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It )
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 			FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
 
 			if (!Type.IsValid())
@@ -250,9 +250,9 @@ struct FAngelscriptFunctionSignature
 		// Map all properties in the UFunction to FAngelscriptTypes
 		if (bInitTypes)
 		{
-			for (TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
+			for (TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
 			{
-				UProperty* Property = *It;
+				FProperty* Property = *It;
 				FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
 
 				if (!Type.IsValid())

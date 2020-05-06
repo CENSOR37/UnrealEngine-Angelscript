@@ -472,8 +472,8 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property is transient. */
 	bool bTransient = false;
 
-	/* Whether a UProperty exists in the class for this property. */
-	bool bHasUProperty = false;
+	/* Whether an FProperty exists in the class for this property. */
+	bool bHasUnrealProperty = false;
 
 	/* Whether the property should be replicated. */
 	bool bReplicated = false;

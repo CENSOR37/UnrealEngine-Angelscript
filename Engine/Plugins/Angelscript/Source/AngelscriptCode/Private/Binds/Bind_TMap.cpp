@@ -370,7 +370,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override
 	{
 		// This should never be called, RequiresProperty() ensures that
-		// we always GC TMap<>s through UPropertys instead.
+		// we always GC TMap<>s through FPropertys instead.
 		check(false);
 	}
 
@@ -382,9 +382,9 @@ struct FAngelscriptMapType : public FAngelscriptType
 			&& Usage.SubTypes[1].CanCreateProperty();
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* MapProp = NewObject<UMapProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* MapProp = new FMapProperty(Params.Outer, Params.PropertyName, RF_Public);
 
 		{
 			FPropertyParams InnerParams = Params;
@@ -481,12 +481,12 @@ struct FAngelscriptMapType : public FAngelscriptType
 
 		if (Usage.bIsReference)
 		{
-			FScriptMap& Ref = Stack.StepCompiledInRef<UMapProperty,FScriptMap>(Arg);
+			FScriptMap& Ref = Stack.StepCompiledInRef<FMapProperty,FScriptMap>(Arg);
 			Context->SetArgAddress(ArgumentIndex, &Ref);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UMapProperty>(Arg);
+			Stack.StepCompiledIn<FMapProperty>(Arg);
 			Context->SetArgObject(ArgumentIndex, Arg);
 		}
 	}
@@ -981,9 +981,9 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	auto MapType = MakeShared<FAngelscriptMapType>();
 	FAngelscriptType::Register(MapType);
 
-	FAngelscriptType::RegisterTypeFinder([MapType](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([MapType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UMapProperty* MapProp = Cast<UMapProperty>(Property);
+		FMapProperty* MapProp = CastField<FMapProperty>(Property);
 		if (MapProp == nullptr)
 			return false;
 

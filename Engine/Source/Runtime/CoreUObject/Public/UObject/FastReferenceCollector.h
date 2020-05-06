@@ -790,17 +790,6 @@ private:
 						AddReferencedObjects(CurrentObject, ReferenceCollector);
 					}
 					break;
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-					case GCRT_AddReferencedObjects_WithData:
-					{
-						// Static AddReferencedObjects function call.
-						void(*AddReferencedObjects)(UObject*, FReferenceCollector&, void*) = (void(*)(UObject*, FReferenceCollector&, void*))TokenStream->ReadPointer(TokenStreamIndex);
-						TokenReturnCount = ReferenceInfo.ReturnCount;
-						void* Data = TokenStream->ReadPointer(TokenStreamIndex);
-						AddReferencedObjects(CurrentObject, ReferenceCollector, Data);
-					}
-					break;
-// END HAZE FIX
 					case GCRT_AddTMapReferencedObjects:
 					{
 						void*         Map = StackEntryData + ReferenceInfo.Offset;

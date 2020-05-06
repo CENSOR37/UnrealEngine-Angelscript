@@ -1205,10 +1205,10 @@ FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 
 		if (CppForm.CppType.Len() != 0 && UnrealType != nullptr)
 		{
-			// Find the UProperty that represents this
-			for (TFieldIterator<UProperty> It(UnrealType); It; ++It)
+			// Find the FProperty that represents this
+			for (TFieldIterator<FProperty> It(UnrealType); It; ++It)
 			{
-				UProperty* Property = *It;
+				FProperty* Property = *It;
 				if (Property->GetOffset_ForUFunction() == Offset
 					&& !Property->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected)
 					&& Property->HasAllPropertyFlags(CPF_NativeAccessSpecifierPublic))

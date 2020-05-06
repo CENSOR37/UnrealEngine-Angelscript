@@ -80,7 +80,7 @@ public:
 
 	struct FArgument
 	{
-		UProperty* Property = nullptr;
+		FProperty* Property = nullptr;
 		FAngelscriptTypeUsage Type;
 		int32 StackOffset = 0;
 		int32 PosInParmStruct = 0;
@@ -88,7 +88,7 @@ public:
 		int32 SizeOfVMValue = 0;
 
 		FArgument() {}
-		FArgument(UProperty* InProperty, const FAngelscriptTypeUsage& InType)
+		FArgument(FProperty* InProperty, const FAngelscriptTypeUsage& InType)
 			: Property(InProperty), Type(InType)
 		{
 		}

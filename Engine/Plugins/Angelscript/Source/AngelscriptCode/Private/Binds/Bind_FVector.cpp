@@ -15,9 +15,9 @@ struct FVectorType : TAngelscriptBaseStructType<FVector>
 		return TEXT("FVector");
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		UStructProperty* StructProp = Cast<UStructProperty>(Property);
+		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 		if (StructProp->Struct == GetStruct(Usage))
@@ -290,9 +290,9 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 
 	auto VectorType = MakeShared<FVectorType>();
 	FAngelscriptType::Register(VectorType);
-	FAngelscriptType::RegisterTypeFinder([VectorType](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([VectorType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UStructProperty* StructProp = Cast<UStructProperty>(Property);
+		FStructProperty* StructProp = Cast<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 

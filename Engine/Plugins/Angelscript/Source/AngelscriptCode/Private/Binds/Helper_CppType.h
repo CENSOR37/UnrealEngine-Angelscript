@@ -119,9 +119,9 @@ struct TAngelscriptCppPropertyType : public TAngelscriptCppType<typename Propert
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
 	{
-		return NewObject<PropertyType>(Params.Outer, Params.PropertyName, RF_Public);
+		return new PropertyType(Params.Outer, Params.PropertyName, RF_Public);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -163,7 +163,7 @@ struct TAngelscriptCppPropertyType : public TAngelscriptCppType<typename Propert
 		}
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
 		return Property->IsA<PropertyType>();
 	}

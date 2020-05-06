@@ -258,7 +258,7 @@ struct FAngelscriptSetType : public FAngelscriptType
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override
 	{
 		// This should never be called, RequiresProperty() ensures that
-		// we always GC TSet<>s through UPropertys instead.
+		// we always GC TSet<>s through FPropertys instead.
 		check(false);
 	}
 
@@ -269,9 +269,9 @@ struct FAngelscriptSetType : public FAngelscriptType
 		return Usage.SubTypes[0].CanCreateProperty() && Usage.SubTypes[0].CanHashValue();
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* SetProp = NewObject<USetProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* SetProp = new FSetProperty(Params.Outer, Params.PropertyName, RF_Public);
 
 		FPropertyParams InnerParams = Params;
 		InnerParams.Outer = SetProp;
@@ -346,12 +346,12 @@ struct FAngelscriptSetType : public FAngelscriptType
 
 		if (Usage.bIsReference)
 		{
-			FScriptSet& Ref = Stack.StepCompiledInRef<USetProperty,FScriptSet>(Arg);
+			FScriptSet& Ref = Stack.StepCompiledInRef<FSetProperty,FScriptSet>(Arg);
 			Context->SetArgAddress(ArgumentIndex, &Ref);
 		}
 		else
 		{
-			Stack.StepCompiledIn<USetProperty>(Arg);
+			Stack.StepCompiledIn<FSetProperty>(Arg);
 			Context->SetArgObject(ArgumentIndex, Arg);
 		}
 	}
@@ -645,9 +645,9 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	auto SetType = MakeShared<FAngelscriptSetType>();
 	FAngelscriptType::Register(SetType);
 
-	FAngelscriptType::RegisterTypeFinder([SetType](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([SetType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		USetProperty* SetProp = Cast<USetProperty>(Property);
+		FSetProperty* SetProp = CastField<FSetProperty>(Property);
 		if (SetProp == nullptr)
 			return false;
 

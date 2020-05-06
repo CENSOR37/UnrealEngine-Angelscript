@@ -438,13 +438,13 @@ void AActor::ResetInheritedComponentAttachment()
 
 	// Fix all default subobjects - if they have changed their base
 	// class the property may have ended up as null and we should fix it
-	for (TFieldIterator<UProperty> It(GetClass()); It; ++It)
+	for (TFieldIterator<FProperty> It(GetClass()); It; ++It)
 	{
-		UProperty* Prop = *It;
+		FProperty* Prop = *It;
 		if (!Prop->HasAllPropertyFlags(CPF_RuntimeGenerated | CPF_InstancedReference))
 			continue;
 
-		UObjectPropertyBase* ObjProp = Cast<UObjectPropertyBase>(Prop);
+		FObjectPropertyBase* ObjProp = CastField<FObjectPropertyBase>(Prop);
 		if (ObjProp == nullptr)
 			continue;
 

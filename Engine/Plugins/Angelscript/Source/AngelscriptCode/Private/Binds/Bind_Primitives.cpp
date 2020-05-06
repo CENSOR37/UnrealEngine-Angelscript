@@ -16,14 +16,14 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return true; }
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
 	{
-		auto* Property = NewObject<PropertyType>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new PropertyType(Params.Outer, Params.PropertyName, RF_Public);
 		Property->SetPropertyFlags(CPF_HasGetValueTypeHash);
 		return Property;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
 		return Property->IsA<PropertyType>();
 	}
@@ -137,7 +137,7 @@ struct TIntegralAngelscriptType : TNumericAngelscriptType<NativeType, PropertyTy
 	}
 };
 
-struct FIntType : TIntegralAngelscriptType<int32, UIntProperty>
+struct FIntType : TIntegralAngelscriptType<int32, FIntProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -152,7 +152,7 @@ struct FIntType : TIntegralAngelscriptType<int32, UIntProperty>
 	}
 };
 
-struct FUIntType : TIntegralAngelscriptType<uint32, UUInt32Property>
+struct FUIntType : TIntegralAngelscriptType<uint32, FUInt32Property>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -167,16 +167,16 @@ struct FUIntType : TIntegralAngelscriptType<uint32, UUInt32Property>
 	}
 };
 
-struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
+struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
 		return TEXT("bool");
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
 	{
-		auto* Property = NewObject<UBoolProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new FBoolProperty(Params.Outer, Params.PropertyName, RF_Public);
 		Property->SetPropertyFlags(CPF_HasGetValueTypeHash);
 		Property->SetBoolSize(1, true, 255);
 		return Property;
@@ -192,20 +192,20 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 
 		if (Usage.bIsReference)
 		{
-			bool& ObjRef = Stack.StepCompiledInRef<UBoolProperty, bool>(ValuePtr);
+			bool& ObjRef = Stack.StepCompiledInRef<FBoolProperty, bool>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UBoolProperty>(ValuePtr);
+			Stack.StepCompiledIn<FBoolProperty>(ValuePtr);
 			TSetAngelscriptArgument<bool>(Context, ArgumentIndex, *ValuePtr);
 		}
 	}
 
-	bool BindProperty(const FAngelscriptTypeUsage& Usage, const FBindParams& Params, UProperty* NativeProperty) const override
+	bool BindProperty(const FAngelscriptTypeUsage& Usage, const FBindParams& Params, FProperty* NativeProperty) const override
 	{
 		// We need to do some special stuff for bool properties with bitmasks
-		UBoolProperty* BoolProp = Cast<UBoolProperty>(NativeProperty);
+		FBoolProperty* BoolProp = CastField<FBoolProperty>(NativeProperty);
 		if (!ensure(BoolProp != nullptr))
 			return false;
 		if (BoolProp->IsNativeBool())
@@ -223,7 +223,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 			FString Decl = FString::Printf(TEXT("bool Get%s() const"), *PropName);
 			BindClass.Method(Decl, [](UObject* Object) -> bool
 			{
-				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UBoolProperty>();
+				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
 				return Prop->GetPropertyValue_InContainer(Object);
 			}, (void*)NativeProperty);
 		}
@@ -233,7 +233,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 			FString Decl = FString::Printf(TEXT("void Set%s(bool Value)"), *PropName);
 			BindClass.Method(Decl, [](UObject* Object, bool Value)
 			{
-				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<UBoolProperty>();
+				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
 				Prop->SetPropertyValue_InContainer(Object, Value);
 			}, (void*)NativeProperty);
 		}
@@ -250,9 +250,9 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 		return true;
 	}
 
-	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value, UProperty* NativeProperty) const override
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value, FProperty* NativeProperty) const override
 	{
-		UBoolProperty* BoolProp = Cast<UBoolProperty>(NativeProperty);
+		FBoolProperty* BoolProp = CastField<FBoolProperty>(NativeProperty);
 		if (!ensure(BoolProp != nullptr))
 			return false;
 		if (BoolProp->IsNativeBool())
@@ -269,7 +269,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, UBoolProperty>
 	}
 };
 
-struct FFloatType : TNumericAngelscriptType<float, UFloatProperty>
+struct FFloatType : TNumericAngelscriptType<float, FFloatProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -277,7 +277,7 @@ struct FFloatType : TNumericAngelscriptType<float, UFloatProperty>
 	}
 };
 
-struct FDoubleType : TNumericAngelscriptType<double, UDoubleProperty>
+struct FDoubleType : TNumericAngelscriptType<double, FDoubleProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{
@@ -285,7 +285,7 @@ struct FDoubleType : TNumericAngelscriptType<double, UDoubleProperty>
 	}
 };
 
-struct FInt64Type : TIntegralAngelscriptType<int64, UInt64Property>
+struct FInt64Type : TIntegralAngelscriptType<int64, FInt64Property>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
@@ -293,7 +293,7 @@ struct FInt64Type : TIntegralAngelscriptType<int64, UInt64Property>
 	}
 };
 
-struct FUInt64Type : TIntegralAngelscriptType<uint64, UUInt64Property>
+struct FUInt64Type : TIntegralAngelscriptType<uint64, FUInt64Property>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
@@ -301,7 +301,7 @@ struct FUInt64Type : TIntegralAngelscriptType<uint64, UUInt64Property>
 	}
 };
 
-struct FInt16Type : TIntegralAngelscriptType<int16, UInt16Property>
+struct FInt16Type : TIntegralAngelscriptType<int16, FInt16Property>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
@@ -309,7 +309,7 @@ struct FInt16Type : TIntegralAngelscriptType<int16, UInt16Property>
 	}
 };
 
-struct FUInt16Type : TIntegralAngelscriptType<uint16, UUInt16Property>
+struct FUInt16Type : TIntegralAngelscriptType<uint16, FUInt16Property>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
@@ -317,7 +317,7 @@ struct FUInt16Type : TIntegralAngelscriptType<uint16, UUInt16Property>
 	}
 };
 
-struct FInt8Type : TIntegralAngelscriptType<int8, UInt8Property>
+struct FInt8Type : TIntegralAngelscriptType<int8, FInt8Property>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
@@ -325,16 +325,16 @@ struct FInt8Type : TIntegralAngelscriptType<int8, UInt8Property>
 	}
 };
 
-struct FUInt8Type : TIntegralAngelscriptType<uint8, UByteProperty>
+struct FUInt8Type : TIntegralAngelscriptType<uint8, FByteProperty>
 {
 	virtual FString GetAngelscriptTypeName() const
 	{
 		return TEXT("uint8");
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		if (auto* ByteProp = Cast<UByteProperty>(Property))
+		if (auto* ByteProp = CastField<FByteProperty>(Property))
 		{
 			if (ByteProp->Enum == nullptr)
 				return true;

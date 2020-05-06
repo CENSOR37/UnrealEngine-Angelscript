@@ -134,8 +134,11 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float F)", FUNC_TRIVIAL(FMath::CeilToInt));
 	FAngelscriptBinds::BindGlobalFunction("float CeilToFloat(float F)", FUNC_TRIVIAL(FMath::CeilToFloat));
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(float F)", FUNC_TRIVIAL(FMath::IsNaN));
-	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float F)", FUNC_TRIVIAL(FMath::IsFinite));
+	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(float F)", FUNCPR_TRIVIAL(bool, FMath::IsNaN, (float)));
+	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float F)", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (float)));
+
+	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(double F)", FUNCPR_TRIVIAL(bool, FMath::IsNaN, (double)));
+	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(double F)", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (double)));
 
 	FAngelscriptBinds::BindGlobalFunction("float InvSqrt(float F)", FUNC_TRIVIAL(FMath::InvSqrt));
 	FAngelscriptBinds::BindGlobalFunction("float InvSqrtEst(float F)", FUNC_TRIVIAL(FMath::InvSqrtEst));
@@ -205,8 +208,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("int32 Square(int32 Value)", FUNC_TRIVIAL(FMath::Square<int32>));
 	FAngelscriptBinds::BindGlobalFunction("double Square(double Value)", FUNC_TRIVIAL(FMath::Square<double>));
 
-	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueClamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNC_TRIVIAL(FMath::GetMappedRangeValueClamped));
-	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueUnclamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNC_TRIVIAL(FMath::GetMappedRangeValueUnclamped));
+	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueClamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNCPR_TRIVIAL(float, FMath::GetMappedRangeValueClamped, (const FVector2D&, const FVector2D&, const float)));
+	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueUnclamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNCPR_TRIVIAL(float, FMath::GetMappedRangeValueUnclamped, (const FVector2D&, const FVector2D&, const float)));
 
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise1D(float X)", FUNC_TRIVIAL(FMath::PerlinNoise1D));
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise2D(const FVector2D& Location)", FUNC_TRIVIAL(FMath::PerlinNoise2D));

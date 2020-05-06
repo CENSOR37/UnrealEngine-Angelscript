@@ -101,9 +101,9 @@ struct FUStructType : FAngelscriptType
 		if (UsedStruct->StructFlags & STRUCT_AddStructReferencedObjects)
 			return true;
 
-		TArray<const UStructProperty*> EncounteredStructProps;
+		TArray<const FStructProperty*> EncounteredStructProps;
 
-		UProperty* Property = UsedStruct->PropertyLink;
+		FProperty* Property = UsedStruct->PropertyLink;
 		while( Property )
 		{
 			if (Property->ContainsObjectReference(EncounteredStructProps))
@@ -135,9 +135,9 @@ struct FUStructType : FAngelscriptType
 			return;
 		}
 
-		TArray<const UStructProperty*> EncounteredStructProps;
+		TArray<const FStructProperty*> EncounteredStructProps;
 
-		UProperty* Property = UsedStruct->PropertyLink;
+		FProperty* Property = UsedStruct->PropertyLink;
 		while( Property )
 		{
 			Property->EmitReferenceInfo(*Class, AtOffset, EncounteredStructProps);
@@ -150,11 +150,11 @@ struct FUStructType : FAngelscriptType
 		return IsValidType(Usage);
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
 		UScriptStruct* UsedStruct = GetStruct(Usage);
 
-		auto* StructProp = NewObject<UStructProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* StructProp = new FStructProperty(Params.Outer, Params.PropertyName, RF_Public);
 		StructProp->Struct = UsedStruct;
 
 		return StructProp;
@@ -165,9 +165,9 @@ struct FUStructType : FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		UStructProperty* StructProp = Cast<UStructProperty>(Property);
+		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 
@@ -289,12 +289,12 @@ struct FUStructType : FAngelscriptType
 
 		if (Usage.bIsReference)
 		{
-			uint8& RefValue = Stack.StepCompiledInRef<UStructProperty, uint8>(StructMemory);
+			uint8& RefValue = Stack.StepCompiledInRef<FStructProperty, uint8>(StructMemory);
 			Context->SetArgAddress(ArgumentIndex, &RefValue);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UStructProperty>(StructMemory);
+			Stack.StepCompiledIn<FStructProperty>(StructMemory);
 			Context->SetArgObject(ArgumentIndex, StructMemory);
 		}
 	}
@@ -380,9 +380,9 @@ struct FUStructType : FAngelscriptType
 
 		TSet<FString> FoundProperties;
 
-		for (TFieldIterator<UProperty> It(UsedStruct); It; ++It)
+		for (TFieldIterator<FProperty> It(UsedStruct); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 #if WITH_EDITOR
 			bool bMetaDebuggable = Property->HasMetaData(NAME_Struct_MetaDebuggable);
 #else
@@ -507,9 +507,9 @@ struct FUStructType : FAngelscriptType
 			}
 		}
 
-		for (TFieldIterator<UProperty> It(UsedStruct); It; ++It)
+		for (TFieldIterator<FProperty> It(UsedStruct); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 #if WITH_EDITOR
 			bool bMetaDebuggable = Property->HasMetaData(NAME_Struct_MetaDebuggable);
 #else
@@ -721,9 +721,9 @@ static void BindStructTypeLookups()
 
 	// Register a type finder into the type system that
 	// can look up a StructProperty's inner angelscript type.
-	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UStructProperty* StructProperty = Cast<UStructProperty>(Property);
+		FStructProperty* StructProperty = CastField<FStructProperty>(Property);
 		if (StructProperty == nullptr)
 			return false;
 
@@ -779,7 +779,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 		for (auto& DBProp : DBBind.Properties)
 		{
-			UProperty* Property = Struct->FindPropertyByName(*DBProp.UnrealPath);
+			FProperty* Property = Struct->FindPropertyByName(*DBProp.UnrealPath);
 			if (Property == nullptr)
 				continue;
 
@@ -852,9 +852,9 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		return false;
 
 	// If the class has any BlueprintVisible properties, also bind it
-	for (TFieldIterator<UProperty> It(Struct); It; ++It)
+	for (TFieldIterator<FProperty> It(Struct); It; ++It)
 	{
-		UProperty* Property = *It;
+		FProperty* Property = *It;
 		if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible))
 			return true;
 		if (Property->HasAnyPropertyFlags(CPF_Edit))
@@ -927,9 +927,9 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 		DBBind.bPassAsMemory = ScriptFlags & asOBJ_APP_CLASS_PASSMEM;
 
 		// Bind actual properties
-		for (TFieldIterator<UProperty> It(Struct); It; ++It)
+		for (TFieldIterator<FProperty> It(Struct); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 
 			FAngelscriptType::FBindParams Params = GetPropertyBindParams(Property);
 			Params.BindClass = &Binds;

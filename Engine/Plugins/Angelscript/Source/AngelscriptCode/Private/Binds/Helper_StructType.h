@@ -25,9 +25,9 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override
 	{
-		auto* StructProp = NewObject<UStructProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* StructProp = new FStructProperty(Params.Outer, Params.PropertyName, RF_Public);
 		StructProp->Struct = GetStruct(Usage);
 		return StructProp;
 	}
@@ -40,12 +40,12 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 
 		if (Usage.bIsReference)
 		{
-			NativeType& ObjRef = Stack.StepCompiledInRef<UStructProperty, NativeType>(ValuePtr);
+			NativeType& ObjRef = Stack.StepCompiledInRef<FStructProperty, NativeType>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UStructProperty>(ValuePtr);
+			Stack.StepCompiledIn<FStructProperty>(ValuePtr);
 			Context->SetArgObject(ArgumentIndex, ValuePtr);
 		}
 	}
@@ -70,9 +70,9 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 		}
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		UStructProperty* StructProp = Cast<UStructProperty>(Property);
+		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 		if (StructProp->Struct != GetStruct(Usage))
@@ -99,9 +99,9 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 		bool bHasMembers = false;
 		auto* Struct = GetStruct(Usage);
 
-		for (TFieldIterator<UProperty> It(Struct); It; ++It)
+		for (TFieldIterator<FProperty> It(Struct); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
 				continue;
 
@@ -130,9 +130,9 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 		NativeType& NativeValue = Usage.ResolvePrimitive<NativeType>(Address);
 		auto* Struct = GetStruct(Usage);
 
-		for (TFieldIterator<UProperty> It(Struct); It; ++It)
+		for (TFieldIterator<FProperty> It(Struct); It; ++It)
 		{
-			UProperty* Property = *It;
+			FProperty* Property = *It;
 			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
 				continue;
 

@@ -5,6 +5,7 @@
 
 #include "Kismet/KismetMathLibrary.h"
 #include "AngelscriptManager.h"
+#include "StaticJIT/StaticJITHelperFunctions.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"

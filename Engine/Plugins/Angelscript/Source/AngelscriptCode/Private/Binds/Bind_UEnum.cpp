@@ -9,6 +9,7 @@
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
 
+static const FName NAME_ENUM_UnderlyingType("UnderlyingType");
 struct FEnumType : FAngelscriptType
 {
 	UEnum* Enum;
@@ -58,9 +59,9 @@ struct FEnumType : FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		auto* EnumProp = Cast<UEnumProperty>(Property);
+		auto* EnumProp = CastField<FEnumProperty>(Property);
 		UEnum* PropertyEnum = nullptr;
 		if (EnumProp != nullptr)
 		{
@@ -68,7 +69,7 @@ struct FEnumType : FAngelscriptType
 		}
 		else
 		{
-			auto* ByteProp = Cast<UByteProperty>(Property);
+			auto* ByteProp = CastField<FByteProperty>(Property);
 			if (ByteProp != nullptr)
 				PropertyEnum = ByteProp->Enum;
 		}
@@ -80,15 +81,15 @@ struct FEnumType : FAngelscriptType
 		return PropertyEnum == UsedEnum;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
 		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
 		check(UsedEnum);
 
 		// TODO: Arrays of this won't work because of the uint32/uint8 difference between
 		// angelscript and unreal.
-		auto* EnumProp = NewObject<UEnumProperty>(Params.Outer, Params.PropertyName, RF_Public);
-		auto* ByteProp = NewObject<UByteProperty>(EnumProp, TEXT("UnderlyingType"));
+		auto* EnumProp = new FEnumProperty(Params.Outer, Params.PropertyName, RF_Public);
+		auto* ByteProp = new FByteProperty(EnumProp, NAME_ENUM_UnderlyingType, RF_Public);
 
 		EnumProp->UnderlyingProp = ByteProp;
 		EnumProp->Enum = UsedEnum;
@@ -128,12 +129,12 @@ struct FEnumType : FAngelscriptType
 		uint8* ValuePtr = (uint8*)Data.StackPtr;
 		if (Usage.bIsReference)
 		{
-			uint8& ObjRef = Stack.StepCompiledInRef<UEnumProperty, uint8>(ValuePtr);
+			uint8& ObjRef = Stack.StepCompiledInRef<FEnumProperty, uint8>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UEnumProperty>(ValuePtr);
+			Stack.StepCompiledIn<FEnumProperty>(ValuePtr);
 			Context->SetArgByte(ArgumentIndex, *ValuePtr);
 		}
 	}
@@ -309,18 +310,18 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 
 	// Register a type finder into the type system that
 	// can look up an EnumProperty's inner angelscript type.
-	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UEnumProperty* EnumProperty = Cast<UEnumProperty>(Property);
+		FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property);
 		if (EnumProperty != nullptr)
 		{
 			Usage.Type = FAngelscriptType::GetByData(EnumProperty->Enum);
-			if (EnumProperty->GetUnderlyingProperty()->IsA<UByteProperty>())
+			if (EnumProperty->GetUnderlyingProperty()->IsA<FByteProperty>())
 			{
 				Usage.TypeIndex = 1;
 				return true;
 			}
-			else if (EnumProperty->GetUnderlyingProperty()->IsA<UIntProperty>())
+			else if (EnumProperty->GetUnderlyingProperty()->IsA<FIntProperty>())
 			{
 				Usage.TypeIndex = 4;
 				return true;
@@ -331,7 +332,7 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 			}
 		}
 
-		UByteProperty* ByteProperty = Cast<UByteProperty>(Property);
+		FByteProperty* ByteProperty = CastField<FByteProperty>(Property);
 		if (ByteProperty != nullptr && ByteProperty->Enum != nullptr)
 		{
 			Usage.Type = FAngelscriptType::GetByData(ByteProperty->Enum);

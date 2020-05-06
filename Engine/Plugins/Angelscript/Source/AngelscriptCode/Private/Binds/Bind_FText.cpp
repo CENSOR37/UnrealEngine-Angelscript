@@ -8,7 +8,7 @@
 #include "Helper_CppType.h"
 #include "Helper_ToString.h"
 
-struct FTextType : TAngelscriptCppPropertyType<UTextProperty>
+struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 {
 	FString GetAngelscriptTypeName() const override
 	{

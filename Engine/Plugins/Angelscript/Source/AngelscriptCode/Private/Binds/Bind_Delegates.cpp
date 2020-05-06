@@ -70,9 +70,9 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* Prop = NewObject<UDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Prop = new FDelegateProperty(Params.Outer, Params.PropertyName, RF_Public);
 		Prop->SignatureFunction = GetSignature(Usage);
 		return Prop;
 	}
@@ -89,12 +89,12 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 
 		if (Usage.bIsReference)
 		{
-			FScriptDelegate& ObjRef = Stack.StepCompiledInRef<UDelegateProperty, FScriptDelegate>(ValuePtr);
+			FScriptDelegate& ObjRef = Stack.StepCompiledInRef<FDelegateProperty, FScriptDelegate>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UDelegateProperty>(ValuePtr);
+			Stack.StepCompiledIn<FDelegateProperty>(ValuePtr);
 			Context->SetArgObject(ArgumentIndex, ValuePtr);
 		}
 	}
@@ -117,9 +117,9 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		auto* DelegateProp = Cast<UDelegateProperty>(Property);
+		auto* DelegateProp = CastField<FDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
 			return false;
 		auto* Signature = GetSignatureMaybeTagged(Usage);
@@ -210,9 +210,9 @@ FString GetSignatureStringForFunction(UFunction* Function)
 	FString ReturnType = TEXT("void");
 	FString Arguments;
 
-	for (TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
+	for (TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
 	{
-		UProperty* Property = *It;
+		FProperty* Property = *It;
 		FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromProperty(Property);
 
 		if( Property->PropertyFlags & CPF_ReturnParm )
@@ -364,9 +364,9 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* Prop = NewObject<UMulticastInlineDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Prop = new FMulticastInlineDelegateProperty(Params.Outer, Params.PropertyName, RF_Public);
 		Prop->SignatureFunction = GetSignature(Usage);
 		Prop->SetPropertyFlags(CPF_BlueprintAssignable | CPF_BlueprintCallable);
 		return Prop;
@@ -384,12 +384,12 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 
 		if (Usage.bIsReference)
 		{
-			FMulticastScriptDelegate& ObjRef = Stack.StepCompiledInRef<UMulticastInlineDelegateProperty, FMulticastScriptDelegate>(ValuePtr);
+			FMulticastScriptDelegate& ObjRef = Stack.StepCompiledInRef<FMulticastInlineDelegateProperty, FMulticastScriptDelegate>(ValuePtr);
 			Context->SetArgAddress(ArgumentIndex, &ObjRef);
 		}
 		else
 		{
-			Stack.StepCompiledIn<UMulticastInlineDelegateProperty>(ValuePtr);
+			Stack.StepCompiledIn<FMulticastInlineDelegateProperty>(ValuePtr);
 			Context->SetArgObject(ArgumentIndex, ValuePtr);
 		}
 	}
@@ -412,9 +412,9 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		auto* DelegateProp = Cast<UMulticastInlineDelegateProperty>(Property);
+		auto* DelegateProp = CastField<FMulticastInlineDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
 			return false;
 		auto* Signature = GetSignatureMaybeTagged(Usage);
@@ -585,9 +585,9 @@ struct FScriptSparseDelegateType : public FAngelscriptType
 		return true;
 	}
 
-	UProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
-		auto* Prop = NewObject<UMulticastSparseDelegateProperty>(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Prop = new FMulticastSparseDelegateProperty(Params.Outer, Params.PropertyName, RF_Public);
 		Prop->SignatureFunction = GetSignature(Usage);
 		Prop->SetPropertyFlags(CPF_BlueprintAssignable | CPF_BlueprintCallable);
 		return Prop;
@@ -608,9 +608,9 @@ struct FScriptSparseDelegateType : public FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, UProperty* Property) const override
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
 	{
-		auto* DelegateProp = Cast<UMulticastSparseDelegateProperty>(Property);
+		auto* DelegateProp = CastField<FMulticastSparseDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
 			return false;
 		auto* Signature = GetSignature(Usage);
@@ -763,9 +763,9 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 			DeclareMulticastDelegate(Function);
 	}
 
-	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UDelegateProperty* DelegateProperty = Cast<UDelegateProperty>(Property);
+		FDelegateProperty* DelegateProperty = CastField<FDelegateProperty>(Property);
 		if (DelegateProperty == nullptr)
 			return false;
 
@@ -779,9 +779,9 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 		return false;
 	});
 
-	FAngelscriptType::RegisterTypeFinder([](UProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		UMulticastDelegateProperty* DelegateProperty = Cast<UMulticastDelegateProperty>(Property);
+		FMulticastDelegateProperty* DelegateProperty = CastField<FMulticastDelegateProperty>(Property);
 		if (DelegateProperty == nullptr)
 			return false;
 

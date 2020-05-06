@@ -642,7 +642,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 	if (Context.PropertyDesc.IsValid())
 	{
 		auto PropertyDesc = Context.PropertyDesc;
-		bIsUProperty = true;
+		bIsUnrealProperty = true;
 
 		for (auto Elem : PropertyDesc->Meta)
 		{
@@ -666,7 +666,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 	}
 	else
 	{
-		bIsUProperty = false;
+		bIsUnrealProperty = false;
 	}
 }
 
@@ -2741,7 +2741,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			// * Add properties into the class
 			for (FAngelscriptPrecompiledProperty& Property : Class.Properties)
 			{
-				if (!Property.bIsUProperty)
+				if (!Property.bIsUnrealProperty)
 					continue;
 
 				PropertyDesc = MakeShared<FAngelscriptPropertyDesc>();
