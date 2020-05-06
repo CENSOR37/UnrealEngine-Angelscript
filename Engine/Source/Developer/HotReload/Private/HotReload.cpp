@@ -1,4 +1,4 @@
-// Copyright 1998-2019 Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "CoreMinimal.h"
 #include "HAL/PlatformProcess.h"
@@ -1672,14 +1672,14 @@ void FHotReloadModule::StripModuleSuffixFromFilename(FString& InOutModuleFilenam
 		int32 SecondHyphenIndex = FirstHyphenIndex;
 		do
 		{
-			SecondHyphenIndex = InOutModuleFilename.Find(TEXT("-"), ESearchCase::IgnoreCase, ESearchDir::FromStart, SecondHyphenIndex + 1);
+			SecondHyphenIndex = InOutModuleFilename.Find(TEXT("-"), ESearchCase::CaseSensitive, ESearchDir::FromStart, SecondHyphenIndex + 1);
 			if (SecondHyphenIndex != INDEX_NONE)
 			{
 				// Make sure that the section between hyphens is the expected module name. This guards against cases where module name has a hyphen inside.
 				FString HotReloadedModuleName = InOutModuleFilename.Mid(FirstHyphenIndex + 1, SecondHyphenIndex - FirstHyphenIndex - 1);
 				if (HotReloadedModuleName == ModuleName)
 				{
-					InOutModuleFilename = InOutModuleFilename.Mid(0, SecondHyphenIndex);
+					InOutModuleFilename.MidInline(0, SecondHyphenIndex, false);
 					SecondHyphenIndex = INDEX_NONE;
 				}
 			}
@@ -1768,7 +1768,7 @@ bool FHotReloadModule::Tick(float DeltaTime)
 	if (GEditor)
 	{
 		// Don't try to do an IDE reload yet if we're PIE - wait until we leave
-		if (GEditor->bIsPlayWorldQueued || GEditor->PlayWorld)
+		if (GEditor->IsPlaySessionInProgress())
 		{
 			return true;
 		}
@@ -1934,6 +1934,7 @@ bool FHotReloadModule::StartCompilingModuleDLLs(const TArray< FModuleToRecompile
 
 	const TCHAR* BuildPlatformName = FPlatformMisc::GetUBTPlatform();
 	const TCHAR* BuildConfigurationName = FModuleManager::GetUBTConfiguration();
+	const TCHAR* BuildTargetName = FPlatformMisc::GetUBTTargetName();
 
 	RecompileModulesCallback = MoveTemp(InRecompileModulesCallback);
 
@@ -1962,10 +1963,6 @@ bool FHotReloadModule::StartCompilingModuleDLLs(const TArray< FModuleToRecompile
 	}
 
 	FString ExtraArg;
-#if UE_EDITOR
-	// When recompiling from the editor, we don't know the editor target name. Pass -TargetType=Editor to UBT to have it figure it out.
-	ExtraArg = TEXT( "-TargetType=Editor " );
-#endif
 
 	if (FPaths::IsProjectFilePathSet())
 	{
@@ -1978,9 +1975,9 @@ bool FHotReloadModule::StartCompilingModuleDLLs(const TArray< FModuleToRecompile
 		ExtraArg += TEXT( "-FailIfGeneratedCodeChanges " );
 	}
 
-	FString CmdLineParams = FString::Printf( TEXT( "%s %s %s %s%s -IgnoreJunk" ), 
+	FString CmdLineParams = FString::Printf( TEXT( "%s %s %s %s %s%s -IgnoreJunk" ), 
 		*ModuleArg, 
-		BuildPlatformName, BuildConfigurationName, 
+		BuildTargetName, BuildPlatformName, BuildConfigurationName,
 		*ExtraArg, *InAdditionalCmdLineArgs );
 
 	const bool bInvocationSuccessful = InvokeUnrealBuildToolForCompile(CmdLineParams, Ar);

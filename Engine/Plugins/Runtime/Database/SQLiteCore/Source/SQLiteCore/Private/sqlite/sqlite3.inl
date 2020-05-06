@@ -103377,7 +103377,7 @@ static int renameEditSql(
   ** with the new column name. All that remains is to construct and
   ** return the edited SQL string. */
   assert( nQuot>=nNew );
-  zOut = sqlite3DbMallocZero(db, nSql + pRename->nList*nQuot + 1);
+  zOut = sqlite3DbMallocZero(db, (u64)pRename->nList*nQuot + 1 + nSql);
   if( zOut ){
     int nOut = nSql;
     memcpy(zOut, zSql, nSql);
@@ -104867,7 +104867,7 @@ static void statGet(
     char *z;
     int i;
 
-    char *zRet = sqlite3MallocZero( (p->nKeyCol+1)*25 );
+    char *zRet = sqlite3MallocZero( ((u64)p->nKeyCol+1)*25 );
     if( zRet==0 ){
       sqlite3_result_error_nomem(context);
       return;
@@ -152274,7 +152274,7 @@ static YYACTIONTYPE yy_reduce(
 }
         break;
       case 212: /* case_operand ::= expr */
-{yymsp[0].minor.yy524 = yymsp[0].minor.yy524; /*A-overwrites-X*/}
+{ /*A-overwrites-X*/}
         break;
       case 215: /* nexprlist ::= nexprlist COMMA expr */
 {yymsp[-2].minor.yy434 = sqlite3ExprListAppend(pParse,yymsp[-2].minor.yy434,yymsp[0].minor.yy524);}
@@ -175238,7 +175238,7 @@ SQLITE_PRIVATE int sqlite3Fts3Incrmerge(Fts3Table *p, int nMerge, int nMin){
 
   rc = fts3IncrmergeHintLoad(p, &hint);
   while( rc==SQLITE_OK && nRem>0 ){
-    const i64 nMod = FTS3_SEGDIR_MAXLEVEL * p->nIndex;
+    const i64 nMod = (i64)FTS3_SEGDIR_MAXLEVEL * p->nIndex;
     sqlite3_stmt *pFindLevel = 0; /* SQL used to determine iAbsLevel */
     int bUseHint = 0;             /* True if attempting to append */
     int iIdx = 0;                 /* Largest idx in level (iAbsLevel+1) */
