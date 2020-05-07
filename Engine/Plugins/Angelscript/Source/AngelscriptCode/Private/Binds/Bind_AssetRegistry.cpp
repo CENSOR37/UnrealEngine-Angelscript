@@ -67,10 +67,11 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 			for (const FAssetData& Asset : AssetList)
 			{
 				// Get the the class this blueprint generates (this is stored as a full path)
-				if (auto GeneratedClassPathPtr = Asset.TagsAndValues.Find(TEXT("GeneratedClass")))
+				FString AssetClassName;
+				if (Asset.GetTagValue(FBlueprintTags::GeneratedClassPath, AssetClassName))
 				{
 					// Convert path to just the name part
-					const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(*GeneratedClassPathPtr);
+					const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(AssetClassName);
 					const FString ClassName = FPackageName::ObjectPathToObjectName(ClassObjectPath);
 
 					// Check if this class is in the derived set
