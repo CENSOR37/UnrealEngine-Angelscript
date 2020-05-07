@@ -449,7 +449,7 @@ void AActor::ResetInheritedComponentAttachment()
 			continue;
 
 		UObject* Value = ObjProp->GetObjectPropertyValue_InContainer(this);
-		if (Value != nullptr)
+		if (Value != nullptr && !Value->IsPendingKill())
 			continue;
 
 		if (ObjProp->PropertyClass == nullptr)
