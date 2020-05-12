@@ -1,8 +1,6 @@
 #pragma once
 
-#if WITH_EDITOR
 #include "Editor.h"
-#endif // WITH_EDITOR
 
 #include "EditorStatics.generated.h"
 
@@ -21,12 +19,10 @@ public:
 	UFUNCTION(ScriptCallable)
 	static float GetGridSize()
 	{
-#if WITH_EDITOR
 		if (GEditor)
 		{
 			return GEditor->GetGridSize();
 		}
-#endif // WITH_EDITOR
 		return 0.f;
 	}
 };
