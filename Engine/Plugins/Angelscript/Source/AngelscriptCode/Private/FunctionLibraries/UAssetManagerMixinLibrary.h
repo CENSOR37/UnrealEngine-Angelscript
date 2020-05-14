@@ -1,0 +1,60 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Engine/AssetManager.h"
+#include "UAssetManagerMixinLibrary.generated.h"
+
+UCLASS(MinimalAPI, Meta = (ScriptMixin = "UAssetManager"))
+class UAssetManagerMixinLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	/** Gets the FAssetData for a primary asset with the specified type/name, will only work for once that have been scanned for already. Returns true if it found a valid data */
+	UFUNCTION(ScriptCallable)
+	static bool GetPrimaryAssetData(UAssetManager* AssetManager, FPrimaryAssetId& PrimaryAssetId, FAssetData& AssetData)
+	{
+		return AssetManager->GetPrimaryAssetData(PrimaryAssetId, AssetData);
+	}
+
+	/** Gets list of all FAssetData for a primary asset type, returns true if any were found */
+	UFUNCTION(ScriptCallable)
+	static bool GetPrimaryAssetDataList(UAssetManager* AssetManager, FPrimaryAssetType PrimaryAssetType, TArray<FAssetData>& AssetDataList)
+	{
+		return AssetManager->GetPrimaryAssetDataList(PrimaryAssetType, AssetDataList);
+	}
+
+	/** Gets the in-memory UObject for a primary asset id, returning nullptr if it's not in memory. Will return blueprint class for blueprint assets. This works even if the asset wasn't loaded explicitly */
+	UFUNCTION(ScriptCallable)
+	static UObject* GetPrimaryAssetObject(UAssetManager* AssetManager, const FPrimaryAssetId& PrimaryAssetId)
+	{
+		return AssetManager->GetPrimaryAssetObject(PrimaryAssetId);
+	}
+
+	/** Sees if the passed in object is a registered primary asset, if so return it. Returns invalid Identifier if not found */
+	UFUNCTION(ScriptCallable)
+	static FPrimaryAssetId GetPrimaryAssetIdForObject(UAssetManager* AssetManager, UObject* Object)
+	{
+		return AssetManager->GetPrimaryAssetIdForObject(Object);
+	}
+
+	/** Gets list of all FPrimaryAssetId for a primary asset type, returns true if any were found */
+	UFUNCTION(ScriptCallable)
+	static bool GetPrimaryAssetIdList(UAssetManager* AssetManager, FPrimaryAssetType PrimaryAssetType, TArray<FPrimaryAssetId>& PrimaryAssetIdList)
+	{
+		return AssetManager->GetPrimaryAssetIdList(PrimaryAssetType, PrimaryAssetIdList);
+	}
+
+	/** Gets metadata for a specific asset type, returns false if not found */
+	UFUNCTION(ScriptCallable)
+	static bool GetPrimaryAssetTypeInfo(UAssetManager* AssetManager, FPrimaryAssetType PrimaryAssetType, FPrimaryAssetTypeInfo& AssetTypeInfo)
+	{
+		return AssetManager->GetPrimaryAssetTypeInfo(PrimaryAssetType, AssetTypeInfo);
+	}
+
+	/** Gets list of all primary asset types infos */
+	UFUNCTION(ScriptCallable)
+	static void GetPrimaryAssetTypeInfoList(UAssetManager* AssetManager, TArray<FPrimaryAssetTypeInfo>& AssetTypeInfoList)
+	{
+		AssetManager->GetPrimaryAssetTypeInfoList(AssetTypeInfoList);
+	}
+};
