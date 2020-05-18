@@ -59,6 +59,18 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 		Object->SaveConfig();
 	});
 
+	// Load config property changes from ini files
+	UObject_.Method("void LoadConfig()", [](UObject* Object)
+	{
+		Object->LoadConfig();
+	});
+
+	// Reload config property changes from ini files
+	UObject_.Method("void ReloadConfig()", [](UObject* Object)
+	{
+		Object->ReloadConfig();
+	});
+
 	// Ability to copy all properties from a different object
 	UObject_.Method("void CopyScriptPropertiesFrom(UObject OtherObject)",
 	[](UObject* Object, UObject* OtherObject)
