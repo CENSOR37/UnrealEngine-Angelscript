@@ -1677,6 +1677,7 @@ static FName PP_NAME_Abstract("Abstract");
 static FName PP_NAME_Config("Config");
 static FName PP_NAME_DefaultConfig("DefaultConfig");
 static FName PP_NAME_Interp("Interp");
+static FName PP_NAME_NoClear("NoClear");
 
 void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1932,6 +1933,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_Interp)
 		{
 			PropDesc->bInterp = true;
+		}
+		else if (Spec.Name == PP_NAME_NoClear)
+		{
+			PropDesc->bNoClear = true;
 		}
 		else if (Spec.Name == PP_NAME_DefaultComponent)
 		{

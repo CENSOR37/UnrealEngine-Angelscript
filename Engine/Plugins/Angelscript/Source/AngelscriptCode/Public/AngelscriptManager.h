@@ -490,6 +490,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property is exposed for Matinee or Sequencer to modify. */
 	bool bInterp = false;
 
+	/* Whether the property should not be clearable (disallow being set to None). */
+	bool bNoClear = false;
+
 	/* Whether the property is private in angelscript. */
 	bool bIsPrivate = false;
 
@@ -515,6 +518,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
 			&& Other.bInterp == bInterp
+			&& Other.bNoClear == bNoClear
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition
 			&& Other.bRepNotify == bRepNotify

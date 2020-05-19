@@ -2343,6 +2343,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if (PropDesc->bInterp)
 				NewProperty->SetPropertyFlags(CPF_Interp);
 
+			if (PropDesc->bNoClear)
+				NewProperty->SetPropertyFlags(CPF_NoClear);
+
 			if(PropDesc->Meta.Contains(NAME_ExposeOnSpawn))
 				NewProperty->SetPropertyFlags(CPF_ExposeOnSpawn);
 
