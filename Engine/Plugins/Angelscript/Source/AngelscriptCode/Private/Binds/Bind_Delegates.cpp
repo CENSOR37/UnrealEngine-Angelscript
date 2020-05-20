@@ -166,6 +166,100 @@ inline static FString CreateAngelscriptNameForDelegate(UDelegateFunction* Functi
 	return Decl;
 }
 
+bool CheckAngelscriptPropertyCompatibility(const FProperty* A, const FProperty* B)
+{
+	if (A == B)
+	{
+		return true;
+	}
+
+	if (!A || !B) //one of properties is null
+	{
+		return false;
+	}
+
+	if (A->GetSize() != B->GetSize())
+	{
+		return false;
+	}
+
+	if (A->GetOffset_ForGC() != B->GetOffset_ForGC())
+	{
+		return false;
+	}
+
+	if (!A->SameType(B))
+	{
+		if (auto* EnumFieldA = CastField<FEnumProperty>(A))
+		{
+			if (auto* ByteFieldB = CastField<FByteProperty>(B))
+			{
+				if (ByteFieldB->Enum == EnumFieldA->Enum)
+					return true;
+			}
+		}
+		else if (auto* EnumFieldB = CastField<FEnumProperty>(B))
+		{
+			if (auto* ByteFieldA = CastField<FByteProperty>(A))
+			{
+				if (ByteFieldA->Enum == EnumFieldB->Enum)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	return true;
+}
+
+// This mirrors UFunction::IsSignatureCompatibleWith except that it treats
+// enums properties of the same size as compatible regardless of the property style
+bool CheckAngelscriptDelegateCompatibility(UFunction* Signature, UFunction* CheckFunction)
+{
+	// Early out if they're exactly the same function
+	if (Signature == CheckFunction)
+	{
+		return true;
+	}
+
+	const uint64 IgnoreFlags = UFunction::GetDefaultIgnoredSignatureCompatibilityFlags();
+
+
+	// Run thru the parameter property chains to compare each property
+	TFieldIterator<FProperty> IteratorA(Signature);
+	TFieldIterator<FProperty> IteratorB(CheckFunction);
+
+	while (IteratorA && (IteratorA->PropertyFlags & CPF_Parm))
+	{
+		if (IteratorB && (IteratorB->PropertyFlags & CPF_Parm))
+		{
+			// Compare the two properties to make sure their types are identical
+			// Note: currently this requires both to be strictly identical and wouldn't allow functions that differ only by how derived a class is,
+			// which might be desirable when binding delegates, assuming there is directionality in the SignatureIsCompatibleWith call
+			FProperty* PropA = *IteratorA;
+			FProperty* PropB = *IteratorB;
+
+			// Check the flags as well
+			const uint64 PropertyMash = PropA->PropertyFlags ^ PropB->PropertyFlags;
+			if (!CheckAngelscriptPropertyCompatibility(PropA, PropB) || ((PropertyMash & ~IgnoreFlags) != 0))
+			{
+				// Type mismatch between an argument of A and B
+				return false;
+			}
+		}
+		else
+		{
+			// B ran out of arguments before A did
+			return false;
+		}
+		++IteratorA;
+		++IteratorB;
+	}
+
+	// They matched all the way thru A's properties, but it could still be a mismatch if B has remaining parameters
+	return !(IteratorB && (IteratorB->PropertyFlags & CPF_Parm));
+}
+
 void DeclareDelegate(UDelegateFunction* Function)
 {
 	FString Decl = CreateAngelscriptNameForDelegate(Function);
@@ -256,7 +350,7 @@ void BindDelegateUFunction(FScriptDelegate* Delegate, UObject* InObject, const F
 	}
 
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
-	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
+	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
@@ -495,7 +589,7 @@ void AddMulticastDelegateUFunction(FMulticastScriptDelegate* Delegate, UObject* 
 	}
 
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
-	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
+	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
@@ -675,7 +769,7 @@ void AddSparseDelegateUFunction(FSparseDelegate* Delegate, UObject* InObject, co
 	}
 
 	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
-	if (!CallFunction->IsSignatureCompatibleWith(Ops->SignatureFunction))
+	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
@@ -924,7 +1018,7 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 			return;
 		}
 
-		if (!CallFunction->IsSignatureCompatibleWith(Signature))
+		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
 		{
 			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
@@ -973,7 +1067,7 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 			return;
 		}
 
-		if (!CallFunction->IsSignatureCompatibleWith(Signature))
+		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
 		{
 			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
@@ -1008,7 +1102,7 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 			return;
 		}
 
-		if (!CallFunction->IsSignatureCompatibleWith(Signature))
+		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
 		{
 			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
