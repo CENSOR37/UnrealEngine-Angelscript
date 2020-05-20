@@ -46,8 +46,6 @@ enum class ECompileResult : uint8
 	FullyHandled,
 };
 
-DECLARE_MULTICAST_DELEGATE(FAngelScriptCompileDone);
-
 struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 {
 	static FAngelscriptManager& Get();
@@ -282,8 +280,6 @@ public:
 	void EmitDiagnostics(FDiagnostics& Diag, class FSocket* Client = nullptr);
 
 	void FindAllScriptFilenames(TArray<FString>& OutFilenames);
-
-	FAngelScriptCompileDone OnCompileDone;
 
 	friend struct FAngelscriptPrecompiledData;
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;

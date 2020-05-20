@@ -41,6 +41,18 @@ FAngelscriptComponentCreated& FAngelscriptCodeModule::GetComponentCreated()
 	return Delegate;
 }
 
+FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetPreCompile()
+{
+	static FAngelscriptCompilationDelegate Delegate;
+	return Delegate;
+}
+
+FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetPostCompile()
+{
+	static FAngelscriptCompilationDelegate Delegate;
+	return Delegate;
+}
+
 void FAngelscriptCodeModule::InitializeAngelscript()
 {
 	static bool bInitialized = false;

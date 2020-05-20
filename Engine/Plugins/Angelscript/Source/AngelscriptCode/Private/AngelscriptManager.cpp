@@ -14,6 +14,7 @@
 #include "UObject/Package.h"
 #include "Kismet/KismetSystemLibrary.h"
 
+#include "AngelscriptCodeModule.h"
 #include "AngelscriptInclude.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptDocs.h"
@@ -1082,6 +1083,10 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilena
 
 ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules)
 {
+	FAngelscriptCompilationDelegate& PreCompileDelegate = FAngelscriptCodeModule::GetPreCompile();
+	if (PreCompileDelegate.IsBound())
+		PreCompileDelegate.Broadcast();
+
 	// Create progress indicator
 	FScopedSlowTask SlowTask(3.f, FText::FromString(TEXT("Script Module Compilation")));
 	if (CompileType == ECompileType::FullReload && bIsInitialCompileFinished)
@@ -1365,8 +1370,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	if (!bShouldSwapInModules || bHadCompileErrors)
 		return bFullReloadRequired ? ECompileResult::ErrorNeedFullReload : ECompileResult::Error;
 
-	if (OnCompileDone.IsBound())
-		OnCompileDone.Broadcast();
+	FAngelscriptCompilationDelegate& PostCompileDelegate = FAngelscriptCodeModule::GetPostCompile();
+	if (PostCompileDelegate.IsBound())
+		PostCompileDelegate.Broadcast();
 
 	if (!bWasFullyHandled)
 		return ECompileResult::PartiallyHandled;

@@ -10,6 +10,7 @@ DECLARE_DELEGATE_RetVal_TwoParams(bool, FAngelscriptDebugCheckBreakOptions, cons
 DECLARE_DELEGATE_OneParam(FAngelscriptGetDebugBreakFilters, FAngelscriptDebugBreakFilters&);
 DECLARE_DELEGATE_TwoParams(FAngelscriptDebugObjectSuffix, UObject*, FString&);
 DECLARE_DELEGATE_OneParam(FAngelscriptComponentCreated, class UActorComponent*);
+DECLARE_MULTICAST_DELEGATE(FAngelscriptCompilationDelegate);
 
 class ANGELSCRIPTCODE_API FAngelscriptCodeModule : public FDefaultModuleImpl
 {
@@ -23,6 +24,8 @@ public:
 	static FAngelscriptGetDebugBreakFilters& GetDebugBreakFilters();
 	static FAngelscriptDebugObjectSuffix& GetDebugObjectSuffix();
 	static FAngelscriptComponentCreated& GetComponentCreated();
+	static FAngelscriptCompilationDelegate& GetPreCompile();
+	static FAngelscriptCompilationDelegate& GetPostCompile();
 
 	static void InitializeAngelscript();
 
