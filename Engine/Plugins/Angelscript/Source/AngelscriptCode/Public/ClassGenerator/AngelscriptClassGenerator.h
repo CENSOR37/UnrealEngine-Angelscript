@@ -205,6 +205,8 @@ private:
 	void SetScriptStaticClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UClass* Class);
 	void UpdateConstructAndDefaultsFunctions(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UASClass* Class);
 
+	asITypeInfo* GetNamespacedTypeInfoForClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, TSharedPtr<FAngelscriptModuleDesc> ModuleDesc) const;
+
 	FString GetUnrealName(bool bIsStruct, const FString& ClassName);
 	TSet<FString> UsedUnrealNames;
 };

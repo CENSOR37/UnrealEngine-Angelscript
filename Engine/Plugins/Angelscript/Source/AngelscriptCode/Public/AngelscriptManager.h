@@ -731,6 +731,9 @@ struct FAngelscriptClassDesc
 	/* Composable class */
 	TSharedPtr<FAngelscriptClassDesc> ComposeOntoClass;
 
+	/* This will be set when the class resides in a namespace that is NOT the modules default namespace. */
+	TOptional<FString> Namespace;
+
 	// Find the property descriptor by name
 	TSharedPtr<FAngelscriptPropertyDesc> GetProperty(const FString& PropName)
 	{

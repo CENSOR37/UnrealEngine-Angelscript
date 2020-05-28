@@ -477,6 +477,7 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 	TSharedRef<FAngelscriptClassDesc> ClassDesc = MakeShared<FAngelscriptClassDesc>();
 	ClassDesc->LineNumber = Chunk.FileLineNumber;
 	ClassDesc->ClassName = ClassName;
+	ClassDesc->Namespace = Chunk.Namespace;
 
 #if WITH_EDITOR
 	if (Chunk.Comment.Len() != 0)
@@ -2161,6 +2162,15 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		Chunk.FileLineNumber = ChunkLine;
 		Chunk.ChunkStartPos = ChunkStart;
 		Chunk.ChunkEndPos = ChunkEnd;
+
+		if (NamespaceStack.Num() > 0)
+		{
+			Chunk.Namespace = TOptional<FString>(FString::Join(NamespaceStack, TEXT("::")));
+		}
+		else
+		{
+			Chunk.Namespace = TOptional<FString>();
+		}
 
 		Chunk.Comment = ChunkComment.TrimStartAndEnd();
 		ChunkComment = TEXT("");

@@ -81,6 +81,7 @@ private:
 		TArray<FMacro> Macros;
 		TArray<FStreamReplace> Replacements;
 		TSharedPtr<FAngelscriptClassDesc> ClassDesc;
+		TOptional<FString> Namespace;
 		int32 FileLineNumber = -1;
 		int32 ChunkStartPos = -1;
 		int32 ChunkEndPos = -1;

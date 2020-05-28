@@ -1436,7 +1436,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 		// Store lookup for this class
 		if (!ClassDesc->bIsStaticsClass)
 		{
-			auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassData.NewClass->ClassName));
+			auto* ScriptType = GetNamespacedTypeInfoForClass(ClassData.NewClass, ModuleData.NewModule);
 			ClassData.NewClass->ScriptType = ScriptType;
 
 			check(!DataRefByNewScriptType.Contains(ScriptType));
@@ -3149,7 +3149,7 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& ModuleData, 
 	auto ClassDesc = ClassData.NewClass;
 	auto ModuleDesc = ModuleData.NewModule;
 
-	asITypeInfo* ScriptType = ModuleDesc->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassDesc->ClassName));
+	asITypeInfo* ScriptType = GetNamespacedTypeInfoForClass(ClassData.NewClass, ModuleData.NewModule);
 
 	if (!ClassData.NewClass->bIsStruct)
 	{
@@ -3250,7 +3250,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 	// The associated angelscript type should know which class it is so it can create objects
 	asITypeInfo* OldScriptType = ClassData.OldClass->ScriptType;
-	asITypeInfo* ScriptType = ModuleDesc->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassDesc->ClassName));
+	asITypeInfo* ScriptType = GetNamespacedTypeInfoForClass(ClassData.NewClass, ModuleData.NewModule);
 	Class->ScriptTypePtr = ScriptType;
 
 	Class->SetPropertiesSize(PropertiesSize);
@@ -4241,4 +4241,29 @@ void FAngelscriptClassGenerator::UpdateConstructAndDefaultsFunctions(TSharedPtr<
 		Class->ConstructFunction = nullptr;
 		Class->DefaultsFunction = nullptr;
 	}
+}
+
+asITypeInfo* FAngelscriptClassGenerator::GetNamespacedTypeInfoForClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, TSharedPtr<FAngelscriptModuleDesc> ModuleDesc) const
+{
+	asCScriptEngine* Engine = (asCScriptEngine*) FAngelscriptManager::Get().Engine;
+	asCModule* Module = (asCModule*) ModuleDesc->ScriptModule;
+
+	check(Engine != nullptr);
+	check(Module != nullptr);
+
+	asSNameSpace* NameSpace = nullptr;
+	if (ClassDesc->Namespace.IsSet())
+	{
+		NameSpace = Engine->FindNameSpace(TCHAR_TO_ANSI(*ClassDesc->Namespace.GetValue()));
+	}
+
+	// Default to the modules default namespace if we couldn't find the overridden namespace.
+	if (NameSpace == nullptr)
+	{
+		NameSpace = Module->defaultNamespace;
+	}
+
+	check(NameSpace != nullptr);
+
+	return Module->GetType(TCHAR_TO_ANSI(*ClassDesc->ClassName), NameSpace);
 }

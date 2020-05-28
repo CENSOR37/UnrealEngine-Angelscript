@@ -2726,6 +2726,15 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;
 			ClassDesc->StaticClassGlobalVariableName = Class.StaticClassGlobalVariableName.UnrealString();
 			ClassDesc->bPlaceable = Class.bPlaceable;
+			
+			if (Class.Namespace.Len() > 0)
+			{
+				ClassDesc->Namespace = TOptional<FString>(Class.Namespace.UnrealString());
+			}
+			else
+			{
+				ClassDesc->Namespace = TOptional<FString>();
+			}
 
 			if (Class.ComposeOntoClassModule.Len() != 0)
 				ComposeLookupClasses.Add({ ClassDesc, Class.ComposeOntoClassModule, Class.ComposeOntoClassName });
