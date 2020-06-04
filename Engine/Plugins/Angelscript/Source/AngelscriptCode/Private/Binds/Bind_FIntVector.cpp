@@ -11,6 +11,14 @@ struct FIntVectorType : TAngelscriptCppType<FIntVector>
 		return TEXT("FIntVector");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FIntVector(0);
+	}
+
+	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.CppType = GetAngelscriptTypeName();

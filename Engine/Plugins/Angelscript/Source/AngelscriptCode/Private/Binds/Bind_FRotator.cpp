@@ -14,6 +14,14 @@ struct FRotatorType : TAngelscriptBaseStructType<FRotator>
 		return TEXT("FRotator");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FRotator(0.f);
+	}
+
+	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
 		if (InValue == TEXT(""))

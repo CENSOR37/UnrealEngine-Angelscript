@@ -13,6 +13,14 @@ struct FVector2DType : TAngelscriptBaseStructType<FVector2D>
 		return TEXT("FVector2D");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FVector2D(0.f, 0.f);
+	}
+
+	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
 		FVector2D Value;

@@ -12,6 +12,14 @@ struct FVector4Type : TAngelscriptBaseStructType<FVector4>
 		return TEXT("FVector4");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FVector4(0.f, 0.f, 0.f, 0.f);
+	}
+
+	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.CppType = GetAngelscriptTypeName();

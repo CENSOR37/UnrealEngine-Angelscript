@@ -11,6 +11,11 @@ struct FQuatType : TAngelscriptBaseStructType<FQuat>
 		return TEXT("FQuat");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FQuat(0.f, 0.f, 0.f, 1.f);
+	}
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.CppType = GetAngelscriptTypeName();

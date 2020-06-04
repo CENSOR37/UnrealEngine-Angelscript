@@ -13,6 +13,11 @@ struct FLinearColorType : TAngelscriptBaseStructType<FLinearColor>
 		return TEXT("FLinearColor");
 	}
 
+	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
+	{
+		new(DestinationPtr) FLinearColor(0.f, 0.f, 0.f, 1.f);
+	}
+
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
 		FLinearColor Value;
