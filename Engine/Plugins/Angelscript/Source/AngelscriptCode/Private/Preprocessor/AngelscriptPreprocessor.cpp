@@ -388,7 +388,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 
 			if (bHaveReturn)
 			{
-				GeneratedReturn += FString::Printf(TEXT(" %s ReturnValue%s;"),
+				GeneratedReturn += FString::Printf(TEXT(" %s __ReturnValue%s;"),
 					*ReturnType, *GetReturnInit(ReturnType));
 			}
 
@@ -396,19 +396,19 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 
 			if (bHaveReturn)
 			{
-				GeneratedBody += FString::Printf(TEXT("__Evt_PushArgumentRef%s(ReturnValue);"),
+				GeneratedBody += FString::Printf(TEXT("__Evt_PushArgumentRef%s(__ReturnValue);"),
 					*GetPushArgumentSuffix(ReturnType));
 			}
 
 			GeneratedBody += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			if (bHaveReturn)
-				GeneratedBody += TEXT(" return ReturnValue;");
+				GeneratedBody += TEXT(" return __ReturnValue;");
 			GeneratedBody += TEXT("}");
 
 			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const {"), *ReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
-				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return ReturnValue; }");
+				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return __ReturnValue; }");
 			else
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return; }");
 			GeneratedCode += GeneratedBody;
@@ -416,7 +416,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const {"), *ReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
-				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return ReturnValue; }");
+				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return __ReturnValue; }");
 			else
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return; }");
 			GeneratedCode += GeneratedBody;
@@ -1619,14 +1619,14 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 
 	if (bHaveReturn)
 	{
-		Code += FString::Printf(TEXT(" %s ReturnValue%s; __Evt_PushArgumentRef%s(ReturnValue);"),
+		Code += FString::Printf(TEXT(" %s __ReturnValue%s; __Evt_PushArgumentRef%s(__ReturnValue);"),
 			*ReturnType, *GetReturnInit(ReturnType), *GetPushArgumentSuffix(ReturnType));
 	}
 
 	Code += FString::Printf(TEXT(" __Evt_Execute(this, %s);"), *GenerateStaticName(File, FunctionDesc->FunctionName));
 
 	if (bHaveReturn)
-		Code += TEXT(" return ReturnValue;");
+		Code += TEXT(" return __ReturnValue;");
 	Code += TEXT("}");
 
 	// Replace the macro in the chunk with the code
