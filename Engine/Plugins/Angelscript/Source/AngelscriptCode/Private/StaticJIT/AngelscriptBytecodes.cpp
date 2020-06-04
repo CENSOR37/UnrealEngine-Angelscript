@@ -4291,10 +4291,7 @@ IMPL_BYTECODE(asBC_MODf)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("{");
-		Context.Line("float IntegralPart;");
-		Context.Line("*(float*){0} = FMath::Modf(*(float*){1} / *(float*){2}, &IntegralPart);", Context.VArg(0), Context.VArg(1), Context.VArg(2));
-		Context.Line("}");
+		Context.Line("*(float*){0} = std::fmodf(*(float*){1}, *(float*){2});", Context.VArg(0), Context.VArg(1), Context.VArg(2));
 		return true;
 	}
 };
@@ -4341,10 +4338,7 @@ IMPL_BYTECODE(asBC_MODd)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("{");
-		Context.Line("double IntegralPart;");
-		Context.Line("*(double*){0} = FMath::Modf(*(double*){1} / *(double*){2}, &IntegralPart);", Context.VArg(0), Context.VArg(1), Context.VArg(2));
-		Context.Line("}");
+		Context.Line("*(double*){0} = std::fmod(*(double*){1}, *(double*){2});", Context.VArg(0), Context.VArg(1), Context.VArg(2));
 		return true;
 	}
 };
