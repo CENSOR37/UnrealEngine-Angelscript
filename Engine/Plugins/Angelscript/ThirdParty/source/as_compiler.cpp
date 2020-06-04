@@ -631,9 +631,10 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 
 	int stackPos = SetupParametersAndReturnVariable(in_parameterNames, in_func);
 
-	// set the compiler in a init default state that makes some variables accessable even though the are readonly
+	// When properties are marked as editable, you are allowed to write to them at certain locations in the script
 	static const asCString __InitDefaultsName("__InitDefaults");
-	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName;
+	static const asCString __ConstructionScript("ConstructionScript_Implementation");
+	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName || in_outFunc->name == __ConstructionScript;
 
 	//--------------------------------------------
 	// Compile the statement block

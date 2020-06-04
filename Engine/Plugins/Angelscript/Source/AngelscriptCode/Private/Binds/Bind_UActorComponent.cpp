@@ -194,12 +194,6 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 	{
 		ASGetAllComponents(Actor, ComponentClass, OutComponents);
 	});
-
-	Binds.Method("void SetbIsEditorOnly(bool bStatus)",
-		[](UActorComponent* Component, bool bStatus)
-	{
-		Component->bIsEditorOnly = bStatus;
-	});
 });
 
 FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late + 150, []
