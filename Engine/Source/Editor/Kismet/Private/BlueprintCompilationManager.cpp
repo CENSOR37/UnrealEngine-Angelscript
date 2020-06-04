@@ -3081,13 +3081,36 @@ void FBlueprintCompilationManager::FlushCompilationQueue(FUObjectSerializeContex
 
 void FBlueprintCompilationManager::FlushCompilationQueueAndReinstance()
 {
+// AS FIX (LV): Properly delay oncompiled broadcast until after reinstance here
 	if(BPCMImpl)
 	{
-		BPCMImpl->FlushCompilationQueueImpl(false, nullptr, nullptr, nullptr);
+		// We suppress normal compilation broadcasts because the old code path 
+		// did this after GC and we want to match the old behavior:
+		const bool bSuppressBroadcastCompiled = true;
+		TArray<UBlueprint*> CompiledBlueprints;
+		TArray<UBlueprint*> SkeletonCompiledBlueprints;
+		BPCMImpl->FlushCompilationQueueImpl(bSuppressBroadcastCompiled, &CompiledBlueprints, &SkeletonCompiledBlueprints, nullptr);
 		BPCMImpl->FlushReinstancingQueueImpl();
+
+		if ( GEditor)
+		{
+			// Make sure clients know they're being reinstanced as part of blueprint compilation. After this point
+			// compilation is completely done:
+			TGuardValue<bool> GuardTemplateNameFlag(GCompilingBlueprint, true);
+			GEditor->BroadcastBlueprintReinstanced();
+		}
+
+		for (UBlueprint* BP : SkeletonCompiledBlueprints)
+			BP->BroadcastChanged();
+		for (UBlueprint* BP : SkeletonCompiledBlueprints)
+			BP->BroadcastCompiled();
+
+		if (GEditor)
+			GEditor->BroadcastBlueprintCompiled();	
 
 		BPCMImpl->OldCDOs.Empty();
 	}
+// END AS FIX
 }
 
 void FBlueprintCompilationManager::CompileSynchronously(const FBPCompileRequest& Request)
