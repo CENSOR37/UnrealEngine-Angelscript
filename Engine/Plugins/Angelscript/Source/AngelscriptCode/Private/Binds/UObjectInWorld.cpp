@@ -4,7 +4,12 @@
 
 UWorld* UObjectInWorld::GetWorld() const
 {
-	return World;
+	if (World != nullptr)
+		return World;
+	else if (!HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+		return GetOuter()->GetWorld();
+	else
+		return nullptr;
 }
 
 void UObjectInWorld::SetWorld(UWorld* InWorld)

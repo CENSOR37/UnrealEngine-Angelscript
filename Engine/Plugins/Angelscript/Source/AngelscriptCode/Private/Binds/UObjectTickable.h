@@ -30,7 +30,7 @@ public:
 	void BP_Tick(float DeltaTime);
 
 	bool IsTickableWhenPaused() const override { return true; }
-	UWorld* GetTickableGameObjectWorld() const { return World; }
+	UWorld* GetTickableGameObjectWorld() const { return GetWorld(); }
 	bool IsTickable() const override { return !HasAnyFlags(RF_ClassDefaultObject); }
 
 	void Tick(float DeltaTime) override;
