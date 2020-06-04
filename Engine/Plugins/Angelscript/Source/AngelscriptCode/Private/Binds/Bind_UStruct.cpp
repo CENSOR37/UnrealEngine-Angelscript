@@ -934,7 +934,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 			FAngelscriptType::FBindParams Params = GetPropertyBindParams(Property);
 			Params.BindClass = &Binds;
 
-			if(!Params.bCanRead && !Params.bCanWrite)
+			if (!Params.bCanRead && !Params.bCanWrite && !Params.bCanEdit)
 				continue;
 
 			// Bind using angelscript type system otherwise
@@ -949,6 +949,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 				DBProp.UnrealPath = Property->GetName();
 				DBProp.bCanWrite = Params.bCanWrite;
 				DBProp.bCanRead = Params.bCanRead;
+				DBProp.bCanEdit = Params.bCanEdit;
 
 				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
 					DBBind.Properties.Add(DBProp);
@@ -965,7 +966,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 #endif
 
 			FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
-			Binds.Property(Declaration, Property->GetOffset_ForUFunction());
+			Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
 
 			// Simple declarations can be stored in the database by declaration
 			FAngelscriptPropertyBind DBProp;
@@ -1008,6 +1009,7 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/GameplayTags.GameplayTag"));
 	PassAsInt(TEXT("/Script/Engine.SourceEffectChainEntry"));
 	PassAsInt(TEXT("/Script/Engine.TimerHandle"));
+	PassAsInt(TEXT("/Script/Engine.CollisionProfileName"));
 	PassAsInt(TEXT("/Script/UMG.SlateChildSize"));
 	PassAsInt(TEXT("/Script/MeshDescription.PolygonID"));
 	PassAsInt(TEXT("/Script/MeshDescription.EdgeID"));
@@ -1039,5 +1041,7 @@ void HardCodeCallingMetaForUnrealStructs()
 
 	PassAsMemory(TEXT("/Script/MovieSceneCapture.FrameMetrics"));
 	PassAsInt(TEXT("/Script/MovieScene.OptionalMovieSceneBlendType"));
+
+	PassAsInt(TEXT("/Script/Engine.MaterialParameterInfo"));
 }
 #endif // AS_USE_BIND_DB

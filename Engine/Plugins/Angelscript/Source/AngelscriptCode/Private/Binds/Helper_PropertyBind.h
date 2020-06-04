@@ -30,40 +30,51 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 	{
 		Params.bCanRead = false;
 		Params.bCanWrite = false;
+		Params.bCanEdit = false;
 	}
 	else if (bHasScriptReadOnly)
 	{
 		Params.bCanRead = true;
 		Params.bCanWrite = false;
+		Params.bCanEdit = false;
 	}
 	else if(bHasScriptReadWrite)
 	{
 		Params.bCanRead = true;
 		Params.bCanWrite = true;
+		Params.bCanEdit = true;
 	}
 	else
 	{
 		Params.bCanRead = false;
 		Params.bCanWrite = false;
+		Params.bCanEdit = false;
 
-		if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible))
-		{
-			Params.bCanRead = true;
-			if (!Property->HasAnyPropertyFlags(CPF_BlueprintReadOnly))
-				Params.bCanWrite = true;
-		}
-
-		if (Property->HasAnyPropertyFlags(CPF_Edit))
-		{
-			Params.bCanRead = true;
-			if (!Property->HasAnyPropertyFlags(CPF_EditConst))
-				Params.bCanWrite = true;
-		}
+		// Since a lot of unreal components have visibility set only on components, but exposed sup params
+		// We need to make the component editable and readwrite to be able to change the params as expected
+		const bool bIsComponent = Property->HasAnyPropertyFlags(CPF_InstancedReference); 
 
 		if (Property->HasAnyPropertyFlags(CPF_BlueprintAssignable))
 		{
 			Params.bCanRead = true;
 			Params.bCanWrite = true;
+		}
+		else if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible))
+		{
+			Params.bCanRead = true;
+
+			if (bIsComponent)
+				Params.bCanWrite = true;
+			else if (!Property->HasAnyPropertyFlags(CPF_BlueprintReadOnly))
+				Params.bCanWrite = true;
+		}
+
+		if (Property->HasAnyPropertyFlags(CPF_Edit))
+		{
+			if(bIsComponent)
+				Params.bCanEdit = true;
+			else if (!Property->HasAnyPropertyFlags(CPF_EditConst))
+				Params.bCanEdit = true;
 		}
 	}
 

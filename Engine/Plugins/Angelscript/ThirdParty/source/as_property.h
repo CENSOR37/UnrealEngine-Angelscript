@@ -53,8 +53,8 @@ struct asSNameSpace;
 class asCObjectProperty
 {
 public:
-	asCObjectProperty() : byteOffset(0), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false) {}
-	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected) {}
+	asCObjectProperty() : byteOffset(0), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), exposedType(255) {}
+	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), exposedType(o.exposedType) {}
 	asCString   name;
 	asCDataType type;
 	int         byteOffset;
@@ -63,10 +63,42 @@ public:
 	bool        isCompositeIndirect;
 	bool        isPrivate;
 	bool        isProtected;
+	asUINT		exposedType;
 
 	inline const char* GetName() const
 	{
 		return name.AddressOf();
+	}
+
+	inline bool Editable() const
+	{	
+		return exposedType & (1 << 2);
+	}
+
+	inline bool Readable() const
+	{
+		return exposedType & (1 << 0);
+	}
+
+	inline bool Writeable() const
+	{
+		return exposedType & (1 << 1);
+	}
+
+	static asUINT GenerateExposedType(bool editable, bool readable, bool writeable)
+	{
+		asUINT accessMask = 0; // No access to start with
+
+		if (readable)
+			accessMask |= 1 << 0;
+
+		if (writeable)
+			accessMask |= 1 << 1;
+
+		if (editable)
+			accessMask |= 1 << 2;
+
+		return accessMask;
 	}
 };
 

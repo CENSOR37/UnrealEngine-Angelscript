@@ -406,6 +406,7 @@ protected:
 	bool isCompilingDefaultArg;
 	bool isProcessingDeferredParams;
 	int  noCodeOutput;
+	bool isProcessingInitDefault;
 
 
 	bool bDelayTempVariableDeallocs = false;

@@ -206,6 +206,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return BindExternMethod(Signature, asFUNCTION((typename TLambdaFuncPtr<T>::Type)Function), UserData);
 	}
 
+	template<typename T>
+	inline int Method(FBindString Signature, T Function, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
+	{
+		return BindExternMethod(Signature, asFUNCTION((typename TLambdaFuncPtr<T>::Type)Function), BindParams, UserData);
+	}
+
 	void GenericMethod(FBindString Signature, void(CDECL *Fun)(asIScriptGeneric*), void* UserData);
 
 	template<typename T>
@@ -223,6 +229,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	inline void Property(FBindString Signature, size_t Offset)
 	{
 		return BindProperty(Signature, Offset);
+	}
+
+	inline void Property(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams)
+	{
+		return BindProperty(Signature, Offset, BindParams);
 	}
 
 	template<typename Value, typename... Args>
@@ -396,7 +407,9 @@ private:
 	void BindStaticBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, void* UserData = nullptr);
 	void BindMethod(FBindString Signature, asSFuncPtr Ptr, void* UserData = nullptr);
 	int BindExternMethod(FBindString Signature, asSFuncPtr Ptr, void* UserData = nullptr);
+	int BindExternMethod(FBindString Signature, asSFuncPtr Ptr, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr);
 	void BindProperty(FBindString Signature, size_t Offset);
+	void BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams);
 
 	static void OnBind(int FunctionId, void* UserData);
 	static int PreviouslyBoundFunction;

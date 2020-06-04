@@ -228,14 +228,14 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 			}, (void*)NativeProperty);
 		}
 
-		if (Params.bCanWrite && !BindClass.HasSetter(NativeProperty->GetName()))
+		if ((Params.bCanWrite || Params.bCanEdit) && !BindClass.HasSetter(NativeProperty->GetName()))
 		{
 			FString Decl = FString::Printf(TEXT("void Set%s(bool Value)"), *PropName);
 			BindClass.Method(Decl, [](UObject* Object, bool Value)
 			{
 				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
 				Prop->SetPropertyValue_InContainer(Object, Value);
-			}, (void*)NativeProperty);
+			}, Params, (void*)NativeProperty);
 		}
 
 		return true;

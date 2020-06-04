@@ -86,6 +86,7 @@ asCCompiler::asCCompiler(asCScriptEngine *engine) : byteCode(engine)
 	isProcessingDeferredParams = false;
 	isCompilingDefaultArg = false;
 	noCodeOutput = 0;
+	isProcessingInitDefault = false;
 }
 
 asCCompiler::~asCCompiler()
@@ -630,6 +631,10 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 
 	int stackPos = SetupParametersAndReturnVariable(in_parameterNames, in_func);
 
+	// set the compiler in a init default state that makes some variables accessable even though the are readonly
+	static const asCString __InitDefaultsName("__InitDefaults");
+	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName;
+
 	//--------------------------------------------
 	// Compile the statement block
 
@@ -810,6 +815,9 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 			byteCode.AddCode(&tmpBC);
 		}
 	}
+
+	// No longer processing the function
+	isProcessingInitDefault = false;
 
 	// Check if the number of labels in the functions isn't too many to be handled
 	if( nextLabel >= (1<<15) )
@@ -2773,6 +2781,24 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 			Error(str, node);
 
 			PrintMatchingFuncs(funcs, node, objectType);
+		}
+	}
+	else if (funcs.GetLength() == 1)
+	{
+		// Some setter functions are only valid durint the InitDefault phase
+		asCScriptFunction *func = builder->GetFunctionDescription(funcs[0]);
+		if (!isProcessingInitDefault && func->IsSetterAndOnlyValidDuringInitDefaults())
+		{
+			if (!silent)
+			{
+				asCString str;
+				str.Format(TXT_METHOD_s_NOT_ACCESSABLE, func->GetDeclaration(true, false, false, true));
+				Error(str, node);
+			}
+
+			// Remote the function from the list
+			funcs.PopLast();
+			return 0;
 		}
 	}
 
@@ -5910,6 +5936,10 @@ bool asCCompiler::IsVariableInitialized(asCExprValue *type, asCScriptNode *node)
 	// Mark as initialized so that the user will not be bothered again
 	v->isInitialized = true;
 
+	// Don't write a warning for internal variables prefixed __
+	if (v->name.GetLength() >= 2 && v->name[0] == '_' && v->name[1] == '_')
+		return false;
+
 	// Write warning
 	asCString str;
 	str.Format(TXT_s_NOT_INITIALIZED, (const char *)v->name.AddressOf());
@@ -6023,7 +6053,7 @@ bool asCCompiler::IsLValue(asCExprValue &type)
 
 int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node)
 {
-	if( lvalue->dataType.IsReadOnly() )
+	if(!isProcessingInitDefault && lvalue->dataType.IsReadOnly() )
 	{
 		Error(TXT_REF_IS_READ_ONLY, node);
 		return -1;
@@ -9634,6 +9664,31 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			if( prop )
 			{
 				// Is the property access allowed?
+				bool makeConst = false;
+				if (isProcessingInitDefault)
+				{
+					if (!prop->Editable())
+					{
+						makeConst = true;
+
+						asCString str;
+						str.Format(TXT_PROPERTY_WITHOUT_EDITABLE_s, prop->name.AddressOf());
+						Error(str, errNode);
+					}
+				}
+				else
+				{
+					if (!prop->Readable())
+					{
+						asCString str;
+						str.Format(TXT_PROPERTY_WITHOUT_READABLE_s, prop->name.AddressOf());
+						Error(str, errNode);
+					}
+
+					if (!prop->Writeable())
+						makeConst = true;
+				}
+
 				if( prop->isPrivate && inType->derivedFrom != nullptr && prop->byteOffset < inType->derivedFrom->size)
 				{
 					if( engine->ep.privatePropAsProtected )
@@ -9698,7 +9753,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				}
 
 				// If the object reference is const, the property will also be const
-				ctx->type.dataType.MakeReadOnly(outFunc->IsReadOnly() || (prop->type.IsReadOnly() && !m_isConstructor));
+				ctx->type.dataType.MakeReadOnly(outFunc->IsReadOnly() || (prop->type.IsReadOnly() && !m_isConstructor) || makeConst);
 
 				found = true;
 			}

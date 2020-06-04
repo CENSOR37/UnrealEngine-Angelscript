@@ -903,7 +903,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		FAngelscriptType::FBindParams Params = GetPropertyBindParams(Property);
 		Params.BindClass = &Binds;
 
-		if(!Params.bCanRead && !Params.bCanWrite)
+		if(!Params.bCanRead && !Params.bCanWrite && !Params.bCanEdit)
 			continue;
 
 		// Bind using angelscript type system otherwise
@@ -936,6 +936,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			DBProp.UnrealPath = Property->GetName();
 			DBProp.bCanWrite = Params.bCanWrite;
 			DBProp.bCanRead = Params.bCanRead;
+			DBProp.bCanEdit = Params.bCanEdit;
 
 			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
 				DBProperties.Add(DBProp);
@@ -951,7 +952,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		if (bHasSetter || bHasGetter)
 		{
 			DBProp.bGeneratedGetter = !bHasGetter && Params.bCanRead;
-			DBProp.bGeneratedSetter = !bHasSetter && Params.bCanWrite;
+			DBProp.bGeneratedSetter = !bHasSetter && (Params.bCanWrite || Params.bCanEdit);
 
 			FString AccessorType;
 			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
@@ -997,7 +998,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					{
 						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
-					}, (void*)Property);
+					}, Params, (void*)Property);
 				}
 				else
 				{
@@ -1005,7 +1006,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					{
 						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
-					}, (void*)Property);
+					}, Params, (void*)Property);
 				}
 			}
 
@@ -1019,7 +1020,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		else
 		{
 			FString Declaration = FString::Printf(TEXT("%s %s"), *PropertyType, *PropertyName);
-			Binds.Property(Declaration, Property->GetOffset_ForUFunction());
+			Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
 
 			// Simple declarations can be stored in the database by declaration
 			DBProp.Declaration = Declaration;

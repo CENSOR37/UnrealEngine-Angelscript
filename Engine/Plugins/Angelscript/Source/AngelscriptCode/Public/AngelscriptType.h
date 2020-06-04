@@ -206,6 +206,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		FString NameOverride;
 		bool bCanRead = true;
 		bool bCanWrite = true;
+		bool bCanEdit = true;
 	};
 	virtual bool BindProperty(const FAngelscriptTypeUsage& Usage, const FBindParams& Params, FProperty* NativeProperty) const { return false; }
 

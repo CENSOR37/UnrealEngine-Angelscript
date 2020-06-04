@@ -160,6 +160,7 @@
 #define TXT_METHOD_CANT_HAVE_NAME_OF_CLASS          "The method cannot be named with the class name"
 #define TXT_METHOD_s_DOES_NOT_OVERRIDE              "Method '%s' marked as override but does not replace any base class or interface method"
 #define TXT_METHOD_s_s_HAS_NO_RETURN_TYPE           "Method '%s::%s' is missing the return type, nor is it the same name as object to be a constructor"
+#define TXT_METHOD_s_NOT_ACCESSABLE                 "Accessor function '%s' is bound for a property that is Editable but not Blueprint accessible. Function can only be used inside default statements."
 #define TXT_MISSING_IMPLEMENTATION_OF_s             "Missing implementation of '%s'"
 #define TXT_MISSING_DEFINITION_OF_s                 "Missing definition of '%s'"
 #define TXT_MIXIN_CANNOT_BE_DECLARED_AS_s           "Mixin class cannot be declared as '%s'"
@@ -235,6 +236,8 @@
 #define TXT_PROPERTY_HAS_NO_GET_ACCESSOR          "The property has no get accessor"
 #define TXT_PROPERTY_HAS_NO_SET_ACCESSOR          "The property has no set accessor"
 #define TXT_PROPERTY_WITHOUT_ACCESSOR             "Virtual property must have at least one get or set accessor"
+#define TXT_PROPERTY_WITHOUT_EDITABLE_s			  "Property '%s' is not Editable in C++. Add EditAnywhere or EditDefaultsOnly to allow access from default statements."
+#define TXT_PROPERTY_WITHOUT_READABLE_s			  "Property '%s' is not Blueprint accessible in C++ and can only be accessed from default statements. Add BlueprintReadOnly/BlueprintReadWrite to expose it."
 
 #define TXT_REF_CANT_BE_TO_LOCAL_VAR            "Resulting reference cannot be returned. Returned references must not refer to local variables."
 #define TXT_REF_CANT_BE_RETURNED_DEFERRED_PARAM "Resulting reference cannot be returned. There are deferred arguments that may invalidate it."

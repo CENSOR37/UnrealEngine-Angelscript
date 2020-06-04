@@ -3,6 +3,8 @@
 #include "AngelscriptManager.h"
 
 #include "AngelscriptInclude.h"
+#include "as_property.h"
+#include "as_scriptfunction.h"
 
 struct FBindFunction
 {
@@ -193,10 +195,27 @@ int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, v
 	return FunctionId;
 }
 
+int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, const FAngelscriptType::FBindParams& BindParams, void* UserData)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	const asUINT Access = asCScriptFunction::GenerateExposedType(BindParams.bCanEdit, BindParams.bCanRead, BindParams.bCanWrite);
+	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST, 0, 0, false, Access);
+	OnBind(FunctionId, UserData);
+
+	return FunctionId;
+}
+
 void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset);
+}
+
+void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	const asUINT Access = asCObjectProperty::GenerateExposedType(BindParams.bCanEdit, BindParams.bCanRead, BindParams.bCanWrite);
+	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset, 0, false, Access);
 }
 
 int FAngelscriptBinds::BindGlobalFunction(FBindString Signature, asSFuncPtr Function, void* UserData)

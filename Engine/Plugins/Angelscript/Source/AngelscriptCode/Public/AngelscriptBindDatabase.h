@@ -12,6 +12,7 @@ struct FAngelscriptPropertyBind
 	FString UnrealPath;
 	bool bCanWrite = false;
 	bool bCanRead = false;
+	bool bCanEdit = false;
 	bool bGeneratedGetter = false;
 	bool bGeneratedSetter = false;
 	bool bGeneratedHandle = false;
@@ -24,6 +25,7 @@ struct FAngelscriptPropertyBind
 		Archive << Data.UnrealPath;
 		Archive << Data.bCanWrite;
 		Archive << Data.bCanRead;
+		Archive << Data.bCanEdit;
 		Archive << Data.bGeneratedGetter;
 		Archive << Data.bGeneratedSetter;
 		Archive << Data.GeneratedName;

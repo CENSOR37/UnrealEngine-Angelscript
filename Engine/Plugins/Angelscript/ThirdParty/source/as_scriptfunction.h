@@ -155,6 +155,8 @@ public:
 	void                *GetAuxiliary() const;
 	bool IsNoOp() const;
 
+	static asUINT GenerateExposedType(bool editable, bool readable, bool writeable);
+
 	// Function signature
 	asITypeInfo         *GetObjectType() const;
 	const char          *GetObjectName() const;
@@ -162,6 +164,7 @@ public:
 	const char          *GetNamespace() const;
 	const char          *GetDeclaration(bool includeObjectName = true, bool includeNamespace = false, bool includeParamNames = false, bool forDisplay = false) const;
 	bool                 IsReadOnly() const;
+	bool                 IsSetterAndOnlyValidDuringInitDefaults() const;
 	bool                 IsPrivate() const;
 	bool                 IsProtected() const;
 	bool                 IsFinal() const;
@@ -286,6 +289,7 @@ public:
 	asCArray<asCString *>        defaultArgs;
 	asCObjectType               *objectType;
 	void* userData;
+	asUINT                       exposedType;
 
 	asCArray<int>				 parameterOffsets;
 	asCString                    hiddenArgumentDefault;

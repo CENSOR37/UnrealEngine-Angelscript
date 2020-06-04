@@ -366,6 +366,7 @@ asCScriptFunction::asCScriptFunction(asCScriptEngine *engine, asCModule *mod, as
 	vfTableIdx             = -1;
 	gcFlag                 = false;
 	userData               = 0;
+	exposedType            = 255;
 	id                     = 0;
 	nameSpace              = engine->nameSpaces[0];
 	objForDelegate         = 0;
@@ -618,6 +619,11 @@ const char *asCScriptFunction::GetNamespace() const
 bool asCScriptFunction::IsReadOnly() const
 {
 	return traits.GetTrait(asTRAIT_CONST);
+}
+
+bool asCScriptFunction::IsSetterAndOnlyValidDuringInitDefaults() const
+{
+	return exposedType == 1;
 }
 
 // interface
@@ -1729,6 +1735,14 @@ bool asCScriptFunction::IsNoOp() const
 	}
 
 	return true;
+}
+
+asUINT asCScriptFunction::GenerateExposedType(bool editable, bool readable, bool writeable)
+{
+	if (editable && !writeable)
+		return 1; // setter only valid in InitDefaults
+
+	return 255;
 }
 
 asCFuncdefType * asCScriptFunction::funcdefType = nullptr;
