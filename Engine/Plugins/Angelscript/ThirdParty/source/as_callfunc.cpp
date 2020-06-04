@@ -43,6 +43,12 @@
 #include "as_texts.h"
 #include "as_context.h"
 
+const char* PassingConventionWarning =
+	"Small struct %s of size %d DWORDS is passed or returned by value.\n"
+	"On gcc/clang-based platforms (linux, ps4), this will break unless the c++ parameter passing convention used for the struct is known.\n"
+	"To force known memory parameter passing, add a user-declared destructor to the struct to remove this warning.\n"
+	"If you are certain of the exact passing convention used (http://www.x86-64.org/documentation/abi.pdf), you can also add a Meta tag of PassAsMemory, PassAsInt or PassAsFloat to the USTRUCT.";
+
 BEGIN_AS_NAMESPACE
 
 // ref: Member Function Pointers and the Fastest Possible C++ Delegates
@@ -376,7 +382,9 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
 
 				asCString str;
-				str.Format("Native struct %s is returned by value, but doesn't have a calling convention tag. Please add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or PS4 will break.", func->returnType.Format(func->nameSpace).AddressOf());
+				str.Format(PassingConventionWarning,
+					func->returnType.Format(func->nameSpace).AddressOf(),
+					func->returnType.GetSizeInMemoryDWords());
 				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, str.AddressOf());
 			}
 #endif
@@ -478,7 +486,8 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
 
 				asCString str;
-				str.Format("Native struct %s of size %d is passed by value, but doesn't have a calling convention tag. Please either add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or declare an empty destructor to force memory passing.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
+				str.Format(PassingConventionWarning,
+					func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
 					func->parameterTypes[n].GetSizeInMemoryDWords());
 
 				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
@@ -493,7 +502,9 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
 
 				asCString str;
-				str.Format("Native struct %s is passed by value, but doesn't have a calling convention tag. Please either add Meta=() of PassAsInt, PassAsFloat or PassAsMemory, or declare an empty destructor to force memory passing.", func->parameterTypes[n].GetTypeInfo()->name.AddressOf());
+				str.Format(PassingConventionWarning,
+					func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
+					func->parameterTypes[n].GetSizeInMemoryDWords());
 				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, str.AddressOf());
 			}
 #endif
