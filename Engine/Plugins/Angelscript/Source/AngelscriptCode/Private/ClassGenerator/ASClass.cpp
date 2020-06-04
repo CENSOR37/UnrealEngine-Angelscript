@@ -106,6 +106,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					NewWorldContext = (UObject*)Ptr;
 					*(void**)VMArgs = Ptr;
 					VMArgs += 2;
+
+					devEnsure(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 				break;
 				case -1:
@@ -166,6 +168,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 		{
 			P_GET_OBJECT(UObject, ArgWorldContext);
 			NewWorldContext = ArgWorldContext;
+
+			devEnsure(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 
 		P_FINISH;
@@ -249,6 +253,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				FAngelscriptManager::CurrentWorldContext = WorldContext;
 				bChangedWorldContext = true;
 				check(IsInGameThread());
+
+				devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
 		}
 		else if (ASFunction->WorldContextIndex >= 0)
@@ -261,6 +267,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				FAngelscriptManager::CurrentWorldContext = WorldContext;
 				bChangedWorldContext = true;
 				check(IsInGameThread());
+
+				devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
 		}
 		else
@@ -382,6 +390,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			FAngelscriptManager::CurrentWorldContext = WorldContext;
 			bChangedWorldContext = true;
 			check(IsInGameThread());
+
+			devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 	}
 	else if (ASFunction->WorldContextIndex >= 0)
@@ -394,6 +404,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			FAngelscriptManager::CurrentWorldContext = WorldContext;
 			bChangedWorldContext = true;
 			check(IsInGameThread());
+
+			devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 	}
 	else
@@ -504,7 +516,7 @@ FORCEINLINE TReturnValue MakeRawJITCall_ReturnValue(UObject* Object, asIScriptFu
 	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
 	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, ScriptFunction);
 
-	TReturnValue ReturnValue;
+	TReturnValue ReturnValue{};
 	using TFuncPtr = bool(*)(FScriptExecution&, void*, void*);
 	((TFuncPtr)(JitFunction))(
 		Execution, &ReturnValue, Object
@@ -876,7 +888,7 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 		bool bCreatingCDO = false;
 
 		const bool bForceInit = Object->GetClass()->HasMetaData(META_NAME_SkipConstructorOptimization);
-		const bool bRequiresInit = bForceInit || (Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>());
+		const bool bRequiresInit = bForceInit || (Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>() && !Object->IsA<UActorComponent>());
 
 		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
 		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);
@@ -1176,6 +1188,9 @@ uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 1);
+
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			return 0;
 
 		return Context->GetReturnByte();
 	}
@@ -1623,7 +1638,10 @@ void UASFunction_ObjectReturn::RuntimeCallFunction(UObject* Object, FFrame& Stac
 		P_FINISH;
 		Context->Execute();
 
-		*(UObject**)RESULT_PARAM = (UObject*)Context->GetReturnAddress();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(UObject**)RESULT_PARAM = nullptr;
+		else
+			*(UObject**)RESULT_PARAM = (UObject*)Context->GetReturnAddress();
 	}
 }
 
@@ -1656,7 +1674,10 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == -1);
 
-		*(UObject**)Parms = (UObject*)Context->GetReturnAddress();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(UObject**)Parms = nullptr;
+		else
+			*(UObject**)Parms = (UObject*)Context->GetReturnAddress();
 	}
 }
 
@@ -1687,7 +1708,11 @@ void UASFunction_DWordReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 		P_FINISH;
 		Context->Execute();
 
-		*(asDWORD*)RESULT_PARAM = Context->GetReturnDWord();
+
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(asDWORD*)RESULT_PARAM = 0;
+		else
+			*(asDWORD*)RESULT_PARAM = Context->GetReturnDWord();
 	}
 }
 
@@ -1720,7 +1745,10 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 4);
 
-		*(asDWORD*)Parms = Context->GetReturnDWord();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(asDWORD*)Parms = 0;
+		else
+			*(asDWORD*)Parms = Context->GetReturnDWord();
 	}
 }
 
@@ -1751,7 +1779,10 @@ void UASFunction_FloatReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 		P_FINISH;
 		Context->Execute();
 
-		*(float*)RESULT_PARAM = Context->GetReturnFloat();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(float*)RESULT_PARAM = 0.f;
+		else
+			*(float*)RESULT_PARAM = Context->GetReturnFloat();
 	}
 }
 
@@ -1784,7 +1815,10 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 4);
 
-		*(float*)Parms = Context->GetReturnFloat();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(float*)Parms = 0.f;
+		else
+			*(float*)Parms = Context->GetReturnFloat();
 	}
 }
 
@@ -1815,7 +1849,10 @@ void UASFunction_ByteReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack,
 		P_FINISH;
 		Context->Execute();
 
-		*(asBYTE*)RESULT_PARAM = Context->GetReturnByte();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(asBYTE*)RESULT_PARAM = 0;
+		else
+			*(asBYTE*)RESULT_PARAM = Context->GetReturnByte();
 	}
 }
 
@@ -1848,6 +1885,9 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 1);
 
-		*(asBYTE*)Parms = Context->GetReturnByte();
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(asBYTE*)Parms = 0;
+		else
+			*(asBYTE*)Parms = Context->GetReturnByte();
 	}
 }

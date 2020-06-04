@@ -358,8 +358,6 @@ struct FAngelscriptGameThreadScopeWorldContext
 	FAngelscriptGameThreadScopeWorldContext(UObject* WorldContext)
 	{
 		check(IsInGameThread());
-		check(WorldContext != nullptr);
-
 		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
 		FAngelscriptManager::CurrentWorldContext = WorldContext;
 	}
@@ -382,7 +380,6 @@ struct FAngelscriptContext : public FAngelscriptPooledContextBase
 
 	FAngelscriptContext(UObject* WorldContext)
 	{
-		check(WorldContext != nullptr);
 		if (IsInGameThread())
 		{
 			PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
@@ -413,7 +410,7 @@ struct FAngelscriptGameThreadContext : public FAngelscriptPooledContextBase
 	FAngelscriptGameThreadContext(UObject* WorldContext)
 		: FAngelscriptPooledContextBase(FAngelscriptManager::GameThreadTLD)
 	{
-		check(IsInGameThread() && WorldContext != nullptr);
+		check(IsInGameThread());
 		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
 		FAngelscriptManager::CurrentWorldContext = WorldContext;
 	}
