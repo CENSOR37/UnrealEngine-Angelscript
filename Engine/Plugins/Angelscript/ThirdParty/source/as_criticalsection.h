@@ -111,21 +111,7 @@ protected:
 
 #elif defined(AS_WINDOWS_THREADS)
 
-END_AS_NAMESPACE
-#ifdef AS_XBOX360
-#include <xtl.h>
-#else
-#ifndef WIN32_LEAN_AND_MEAN
-  #define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef _WIN32_WINNT
-  #define _WIN32_WINNT 0x0600 // We need this to get the declaration for Windows Phone compatible Ex functions
-#endif
-#include <windows.h>
-#undef UpdateResource
-#undef InterlockedExchange
-#endif
-BEGIN_AS_NAMESPACE
+struct asOpaqueCRITICALSECTION { void* Opaque1[1]; long Opaque2[2]; void* Opaque3[3]; };
 
 // Undefine macros that cause problems in our code
 #undef GetObject
@@ -142,7 +128,7 @@ public:
 	bool TryEnter();
 
 protected:
-	CRITICAL_SECTION cs;
+	asOpaqueCRITICALSECTION cs;
 };
 
 class asCThreadReadWriteLock
@@ -173,8 +159,8 @@ protected:
 
 	// TODO: Allow use of SRWLOCK through configuration in as_config.h
 
-	CRITICAL_SECTION    writeLock;
-	HANDLE              readLocks;
+	asOpaqueCRITICALSECTION    writeLock;
+	void*              readLocks;
 };
 
 // This constant really should be a member of asCThreadReadWriteLock,

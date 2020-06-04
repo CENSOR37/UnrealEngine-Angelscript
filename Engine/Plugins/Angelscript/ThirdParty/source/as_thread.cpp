@@ -40,6 +40,10 @@
 #include "as_thread.h"
 #include "as_atomic.h"
 
+#ifdef AS_WINDOWS_THREADS
+#include <windows.h>
+#endif
+
 BEGIN_AS_NAMESPACE
 
 //=======================================================================
@@ -224,11 +228,11 @@ asCThreadCriticalSection::asCThreadCriticalSection()
 #elif defined AS_WINDOWS_THREADS
 #if defined(_MSC_VER) && (WINAPI_FAMILY & WINAPI_FAMILY_PHONE_APP)
 	// Only the Ex version is available on Windows Store
-	InitializeCriticalSectionEx(&cs, 4000, 0);
+	InitializeCriticalSectionEx((CRITICAL_SECTION*)&cs, 4000, 0);
 #else
 	// Only the non-Ex version is available on WinXP and older
 	// MinGW also only defines this version
-	InitializeCriticalSection(&cs);
+	InitializeCriticalSection((CRITICAL_SECTION*)&cs);
 #endif
 #endif
 }
@@ -238,7 +242,7 @@ asCThreadCriticalSection::~asCThreadCriticalSection()
 #if defined AS_POSIX_THREADS
 	pthread_mutex_destroy(&cs);
 #elif defined AS_WINDOWS_THREADS
-	DeleteCriticalSection(&cs);
+	DeleteCriticalSection((CRITICAL_SECTION*)&cs);
 #endif
 }
 
@@ -247,7 +251,7 @@ void asCThreadCriticalSection::Enter()
 #if defined AS_POSIX_THREADS
 	pthread_mutex_lock(&cs);
 #elif defined AS_WINDOWS_THREADS
-	EnterCriticalSection(&cs);
+	EnterCriticalSection((CRITICAL_SECTION*)&cs);
 #endif
 }
 
@@ -256,7 +260,7 @@ void asCThreadCriticalSection::Leave()
 #if defined AS_POSIX_THREADS
 	pthread_mutex_unlock(&cs);
 #elif defined AS_WINDOWS_THREADS
-	LeaveCriticalSection(&cs);
+	LeaveCriticalSection((CRITICAL_SECTION*)&cs);
 #endif
 }
 
@@ -265,7 +269,7 @@ bool asCThreadCriticalSection::TryEnter()
 #if defined AS_POSIX_THREADS
 	return !pthread_mutex_trylock(&cs);
 #elif defined AS_WINDOWS_THREADS
-	return TryEnterCriticalSection(&cs) ? true : false;
+	return TryEnterCriticalSection((CRITICAL_SECTION*)&cs) ? true : false;
 #else
 	return true;
 #endif
@@ -282,12 +286,12 @@ asCThreadReadWriteLock::asCThreadReadWriteLock()
 	// Only the Ex versions are available on Windows Store
 
 	// Create a semaphore to allow up to maxReaders simultaneous readers
-	readLocks = CreateSemaphoreExW(NULL, maxReaders, maxReaders, 0, 0, 0);
+	(HANDLE&)readLocks = CreateSemaphoreExW(NULL, maxReaders, maxReaders, 0, 0, 0);
 	// Create a critical section to synchronize writers
-	InitializeCriticalSectionEx(&writeLock, 4000, 0);
+	InitializeCriticalSectionEx((CRITICAL_SECTION*)&writeLock, 4000, 0);
 #else
-	readLocks = CreateSemaphoreW(NULL, maxReaders, maxReaders, 0);
-	InitializeCriticalSection(&writeLock);
+	(HANDLE&)readLocks = CreateSemaphoreW(NULL, maxReaders, maxReaders, 0);
+	InitializeCriticalSection((CRITICAL_SECTION*)&writeLock);
 #endif
 #endif
 }
@@ -297,8 +301,8 @@ asCThreadReadWriteLock::~asCThreadReadWriteLock()
 #if defined AS_POSIX_THREADS
 	pthread_rwlock_destroy(&lock);
 #elif defined AS_WINDOWS_THREADS
-	DeleteCriticalSection(&writeLock);
-	CloseHandle(readLocks);
+	DeleteCriticalSection((CRITICAL_SECTION*)&writeLock);
+	CloseHandle((HANDLE&)readLocks);
 #endif
 }
 
@@ -308,18 +312,18 @@ void asCThreadReadWriteLock::AcquireExclusive()
 	pthread_rwlock_wrlock(&lock);
 #elif defined AS_WINDOWS_THREADS
 	// Synchronize writers, so only one tries to lock out the readers
-	EnterCriticalSection(&writeLock);
+	EnterCriticalSection((CRITICAL_SECTION*)&writeLock);
 
 	// Lock all reader out from the semaphore. Do this one by one,
 	// so the lock doesn't have to wait until there are no readers at all.
 	// If we try to lock all at once it is quite possible the writer will
 	// never succeed.
 	for( asUINT n = 0; n < maxReaders; n++ )
-		WaitForSingleObjectEx(readLocks, INFINITE, FALSE);
+		WaitForSingleObjectEx((HANDLE&)readLocks, INFINITE, FALSE);
 
 	// Allow another writer to lock. It will only be able to
 	// lock the readers when this writer releases them anyway.
-	LeaveCriticalSection(&writeLock);
+	LeaveCriticalSection((CRITICAL_SECTION*)&writeLock);
 #endif
 }
 
@@ -329,7 +333,7 @@ void asCThreadReadWriteLock::ReleaseExclusive()
 	pthread_rwlock_unlock(&lock);
 #elif defined AS_WINDOWS_THREADS
 	// Release all readers at once
-	ReleaseSemaphore(readLocks, maxReaders, 0);
+	ReleaseSemaphore((HANDLE&)readLocks, maxReaders, 0);
 #endif
 }
 
@@ -339,7 +343,7 @@ void asCThreadReadWriteLock::AcquireShared()
 	pthread_rwlock_rdlock(&lock);
 #elif defined AS_WINDOWS_THREADS
 	// Lock a reader slot
-	WaitForSingleObjectEx(readLocks, INFINITE, FALSE);
+	WaitForSingleObjectEx((HANDLE&)readLocks, INFINITE, FALSE);
 #endif
 }
 
@@ -349,7 +353,7 @@ void asCThreadReadWriteLock::ReleaseShared()
 	pthread_rwlock_unlock(&lock);
 #elif defined AS_WINDOWS_THREADS
 	// Release the reader slot
-	ReleaseSemaphore(readLocks, 1, 0);
+	ReleaseSemaphore((HANDLE&)readLocks, 1, 0);
 #endif
 }
 

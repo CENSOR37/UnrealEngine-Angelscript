@@ -2444,14 +2444,7 @@ FAngelscriptScopeTimer::~FAngelscriptScopeTimer()
 
 void FAngelscriptScopeTimer::OutputTime(const TCHAR* Name, double Time)
 {
-#if UE_BUILD_TEST
-#if PLATFORM_WINDOWS
-	FString Line = FString::Printf(TEXT("%s took %.3f ms\n"), Name, Time * 1000);
-	OutputDebugStringW(*Line);
-#endif
-#else
 	UE_LOG(Angelscript, Log, TEXT("%s took %.3f ms"), Name, Time * 1000);
-#endif
 }
 #endif
 #if AS_PRINT_STATS && AS_PRECOMPILED_STATS
