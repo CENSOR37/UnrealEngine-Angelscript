@@ -21,6 +21,12 @@
 #pragma warning(disable : 4191)
 #endif
 
+#if !WITH_ANGELSCRIPT_HAZE
+#define AS_ENSURE ensureMsgf
+#else
+#define AS_ENSURE devEnsure
+#endif
+
 int32 AngelScriptOptimizeEditorCDOConstruction = 1;
 static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
 
@@ -107,7 +113,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					*(void**)VMArgs = Ptr;
 					VMArgs += 2;
 
-					devEnsure(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 				break;
 				case -1:
@@ -169,7 +175,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			P_GET_OBJECT(UObject, ArgWorldContext);
 			NewWorldContext = ArgWorldContext;
 
-			devEnsure(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+			AS_ENSURE(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 
 		P_FINISH;
@@ -254,7 +260,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				bChangedWorldContext = true;
 				check(IsInGameThread());
 
-				devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
 		}
 		else if (ASFunction->WorldContextIndex >= 0)
@@ -268,7 +274,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 				bChangedWorldContext = true;
 				check(IsInGameThread());
 
-				devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
 		}
 		else
@@ -391,7 +397,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			bChangedWorldContext = true;
 			check(IsInGameThread());
 
-			devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+			AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 	}
 	else if (ASFunction->WorldContextIndex >= 0)
@@ -405,7 +411,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			bChangedWorldContext = true;
 			check(IsInGameThread());
 
-			devEnsure(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+			AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 	}
 	else
