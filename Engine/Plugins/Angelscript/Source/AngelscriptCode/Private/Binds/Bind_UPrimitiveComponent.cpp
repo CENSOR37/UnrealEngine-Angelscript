@@ -20,6 +20,21 @@ FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
 		return Component->GetCollisionShape().GetExtent();
 	});
 
+	UPrimitiveComponent_.Method("FVector GetBoundsOrigin() const", [](const UPrimitiveComponent* Component)->FVector
+	{
+		return Component->Bounds.Origin;
+	});
+
+	UPrimitiveComponent_.Method("FVector GetBoundsExtent() const", [](const UPrimitiveComponent* Component)->FVector
+	{
+		return Component->Bounds.BoxExtent;
+	});
+
+	UPrimitiveComponent_.Method("float GetBoundsRadius() const", [](const UPrimitiveComponent* Component)->float
+	{
+		return Component->Bounds.SphereRadius;
+	});
+
 	UPrimitiveComponent_.Method("bool GetbSelectable() const", [](const UPrimitiveComponent* Component) -> bool
 	{
 		return Component->bSelectable;
