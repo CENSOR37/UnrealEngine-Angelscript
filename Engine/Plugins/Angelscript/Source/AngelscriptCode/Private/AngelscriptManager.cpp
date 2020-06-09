@@ -34,6 +34,7 @@
 #include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "Testing/DiscoverTests.h"
 #include "Testing/UnitTest.h"
 
 DEFINE_LOG_CATEGORY(Angelscript);
@@ -1479,7 +1480,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		Module->bCompileError = true;
 	}
 
-	SaveUnitTestFunctions(*Module, Module->TestFunctions);
+	DiscoverUnitTests(*Module, Module->UnitTestFunctions);
 }
 
 void FAngelscriptManager::ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModuleIntf)

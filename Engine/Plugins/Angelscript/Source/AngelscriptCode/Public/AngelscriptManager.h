@@ -855,10 +855,13 @@ struct FAngelscriptModuleDesc
 	/* Names of modules that should be imported into this module. */
 	TArray<FString> ImportedModules;
 
-	/* Internal angelscript data that get set during compillation. */
+	/* Internal angelscript data that get set during compilation. */
 	asIScriptModule* ScriptModule = nullptr;
 	bool bCompileError = false;
 	bool bLoadedPrecompiledCode = false;
+
+	/* All unit tests in this module. Maps function name -> function. */
+	TMap<FString, asIScriptFunction*> UnitTestFunctions;
 
 	// Find the class descriptor by name in this module
 	TSharedPtr<FAngelscriptClassDesc> GetClass(const FString& ClassName)
@@ -899,8 +902,14 @@ struct FAngelscriptModuleDesc
 	}
 
 	// TestFunctions are all functions in a module which match the signature 
-	// void Test_<name>(Testing& t)
-	TArray<asIScriptFunction*> TestFunctions;
+	// void Test_<name>(FUnitTest& t).
+	asIScriptFunction* GetUnitTestFunction(const FString& TestFunctionName) {
+		asIScriptFunction** Function = UnitTestFunctions.Find(TestFunctionName);
+		if (Function == nullptr) {
+			return nullptr;
+		}
+		return *Function;
+	}
 };
 
 /* Helper scope struct to print out performance information. */

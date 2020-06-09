@@ -1,0 +1,509 @@
+#include "Testing/AngelscriptTest.h"
+
+#include "AngelscriptBinds.h"
+#include "AngelscriptManager.h"
+#include "Misc/AutomationTest.h"
+
+#if WITH_EDITOR
+#include "UnrealEdMisc.h"
+#endif
+
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "EndAngelscriptHeaders.h"
+
+// We need the editor running both when we invoke tests through hot reloading
+// and through the automation system. If we don't have it, make asserts etc. do
+// nothing but make sure they're defined, since production AngelScript code could
+// - theoretically - call test code by accident.
+bool WithEditor() {
+#if WITH_EDITOR
+	return true;
+#else
+	return false;
+#endif
+}
+
+template <typename T>
+void BindAssertEq(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertEquals(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertEquals(Left, Right, Message);
+		}
+	});
+}
+
+template <typename T>
+void BindAssertNotEq(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertNotEquals(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertNotEquals(Left, Right, Message);
+		}
+	});
+}
+
+template <typename T>
+void BindAssertAlmostEq(FAngelscriptBinds& UnitTest, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertAlmostEquals(const %s Left, const %s Right, const %s AbsError=0.0001f, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType), *FString(AngelScriptType));
+	UnitTest.Method(
+		Signature, [](FAngelscriptTest& Self, const T Left, const T Right, const T AbsError, const FString& Message)
+		{
+			if (WithEditor())
+			{
+				Self.AssertAlmostEquals(Left, Right, AbsError, Message);
+			}
+		});
+}
+
+template <typename T>
+void BindAssertGreaterThan(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertGreaterThan(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertGreaterThan(Left, Right, Message);
+		}
+	});
+}
+
+template <typename T>
+void BindAssertLessThan(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertLessThan(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertLessThan(Left, Right, Message);
+		}
+	});
+}
+
+void BindAssertSame(FAngelscriptBinds& Testing)
+{
+	// Only UObject subclasses can be references in AngelScript.
+	const FString Signature = FString::Printf(TEXT(
+		"void AssertSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const UObject* Left, const UObject* Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertSame(Left, Right, Message);
+		}
+	});
+}
+
+void BindAssertNotSame(FAngelscriptBinds& Testing)
+{
+	const FString Signature = FString::Printf(TEXT(
+		"void AssertNotSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const UObject* Left, const UObject* Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertNotSame(Left, Right, Message);
+		}
+	});
+}
+
+void BindBasicAsserts(FAngelscriptBinds& Testing)
+{
+	Testing.Method("void Fail(const FString& Message)",
+					[](FAngelscriptTest& Self, const FString& Message)
+					{
+						if (WithEditor()) {
+							Self.Fail(Message);
+						}
+					});
+
+	Testing.Method("void AssertTrue(bool Expression, const FString& Message = \"\")",
+					[](FAngelscriptTest& Self, bool Expression, const FString& Message)
+					{
+						if (WithEditor()) {
+							Self.AssertTrue(Expression, Message);
+						}
+					});
+
+	Testing.Method("void AssertFalse(bool Expression, const FString& Message = \"\")",
+					[](FAngelscriptTest& Self, bool Expression, const FString& Message)
+					{
+						if (WithEditor()) {
+							Self.AssertFalse(Expression, Message);
+						}
+					});
+
+	Testing.Method("void AssertNull(const UObject Object, const FString& Message = \"\")",
+					[](FAngelscriptTest& Self, const UObject* Object,
+					   const FString& Message)
+					{
+						if (WithEditor()) {
+							Self.AssertNull(Object, Message);
+						}
+					});
+	Testing.Method("void AssertNotNull(const UObject Object, const FString& Message = \"\")",
+					[](FAngelscriptTest& Self, const UObject* Object,
+					   const FString& Message)
+					{
+						if (WithEditor()) {
+							Self.AssertNotNull(Object, Message);
+						}
+					});
+}
+
+void FAngelscriptTest::BindAsserts(FAngelscriptBinds& Binds)
+{
+	BindBasicAsserts(Binds);
+
+	BindAssertEq<int>(Binds, "int");
+	BindAssertEq<float>(Binds, "float");
+	BindAssertEq<double>(Binds, "double");
+	BindAssertEq<bool>(Binds, "bool");
+	BindAssertEq<FString>(Binds, "FString");
+	BindAssertEq<FVector>(Binds, "FVector");
+
+	BindAssertNotEq<int>(Binds, "int");
+	BindAssertNotEq<float>(Binds, "float");
+	BindAssertNotEq<double>(Binds, "double");
+	BindAssertNotEq<bool>(Binds, "bool");
+	BindAssertNotEq<FString>(Binds, "FString");
+	BindAssertNotEq<FVector>(Binds, "FVector");
+
+	BindAssertAlmostEq<float>(Binds, "float");
+	BindAssertAlmostEq<double>(Binds, "double");
+
+	BindAssertLessThan<int>(Binds, "int");
+	BindAssertLessThan<float>(Binds, "float");
+	BindAssertLessThan<double>(Binds, "double");
+
+	BindAssertGreaterThan<int>(Binds, "int");
+	BindAssertGreaterThan<float>(Binds, "float");
+	BindAssertGreaterThan<double>(Binds, "double");
+
+	BindAssertSame(Binds);
+	BindAssertNotSame(Binds);
+}
+
+class AssertFormatter
+{
+public:
+	AssertFormatter(const FString& FunctionName)
+		: FunctionName(FunctionName) {}
+
+	template<typename T>
+	FString AssertFailed(
+		const FString& AssertMessage, const FString& CustomMessage, const T Left, const T Right)
+	{
+		FString ErrorMessage = FString::Printf(
+			TEXT("%s\n Left: `%s`\nRight: `%s`\nIn: %s"),
+			*AssertMessage, *ToString(Left), *ToString(Right), *FunctionName);
+
+		if (!CustomMessage.IsEmpty())
+		{
+			ErrorMessage += "\n" + CustomMessage;
+		}
+		return ErrorMessage;
+	}
+
+	template<typename T>
+	FString AssertFailed(
+		const FString& AssertMessage, const FString& CustomMessage, const T Value)
+	{
+		FString ErrorMessage = FString::Printf(
+			TEXT("%s\n Got %s\nIn: %s"),
+			*AssertMessage, *ToString(Value), *FunctionName);
+
+		if (!CustomMessage.IsEmpty())
+		{
+			ErrorMessage += "\n" + CustomMessage;
+		}
+		return ErrorMessage;
+	}
+
+	FString AssertFailed(const FString& AssertMessage, const FString& CustomMessage)
+	{
+		FString ErrorMessage = FString::Printf(
+			TEXT("%s\nIn: %s"), *AssertMessage, *FunctionName);
+
+		if (!CustomMessage.IsEmpty())
+		{
+			ErrorMessage += "\n" + CustomMessage;
+		}
+		return ErrorMessage;
+	}
+
+private:
+	// LexToString can deal with basic types; add specializations below for complex types.
+	// ToString should return something that clearly represents the value as a string.
+	template<typename T>
+	FString ToString(T Value)
+	{
+		return LexToString(Value);
+	}
+
+	template<>
+	FString ToString(FVector Value) {
+		return Value.ToString();
+	}
+
+	template<>
+	FString ToString(const UObject* Value) {
+		return Value->GetPathName();
+	}
+
+private:
+	FString FunctionName;
+};
+
+FAngelscriptTest::FAngelscriptTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
+	: ErrorCount(0), Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
+{
+    Formatter = new AssertFormatter(TestFunction->GetName());
+}
+
+FAngelscriptTest::~FAngelscriptTest()
+{
+    delete Formatter;
+}
+
+void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
+{
+	UE_LOG(Angelscript, Log, TEXT("[RUN]    %s"), *QualifiedTestName());
+
+#if WITH_EDITOR
+	// Work around a bug (?) in editor shutdown. Saving the editor layout when executing
+	// a test is the wrong thing to do anyway.
+	FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
+#endif
+
+	AngelscriptContext->Prepare(TestFunction);
+	AngelscriptContext->SetArgObject(0, this);
+	switch (AngelscriptContext->Execute())
+	{
+		case asEXECUTION_EXCEPTION:
+		case asEXECUTION_ERROR:
+			ReportErrorOnCurrentLine("Test failed to execute or threw exception.");
+			break;
+		default:
+			break;
+	};
+}
+
+void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
+{
+	ErrorCount++;
+
+	if (Message.IsEmpty())
+	{
+		AngelscriptManager->Throw("The message can't be empty");
+		return;
+	}
+
+	const FString& Filename = Module->Code[0].AbsoluteFilename;
+
+	FAngelscriptManager::FDiagnostic Diagnostic;
+	Diagnostic.Row = Line;
+	Diagnostic.Column = Column;
+	Diagnostic.bIsError = true;
+	Diagnostic.bIsInfo = false;
+	Diagnostic.Message = FString::Printf(
+		TEXT("%s: %s\n%s (%d)"), *QualifiedTestName(), *Message, *Filename, Line);
+
+	// ScriptCompileError logs an error to the Unreal log, which is sufficient to break
+	// the test if we're running in the automation framework.
+	AngelscriptManager->ScriptCompileError(Filename, Diagnostic);
+}
+
+void FAngelscriptTest::ReportErrorOnCurrentLine(const FString& Message)
+{
+	int Line;
+	int Column;
+	if (!GetCurrentLineAndColumn(Line, Column))
+	{
+		return;
+	}
+	ReportError(Message, Line, Column);
+}
+
+bool FAngelscriptTest::GetCurrentLineAndColumn(int& Line, int& Column) const
+{
+	asIScriptContext* ActiveContext = asGetActiveContext();
+	if (ActiveContext == nullptr)
+	{
+		// This can for instance happen if you call this method in a latent action,
+		// when the test function has already returned.
+		UE_LOG(Angelscript, Error, TEXT(
+			"Tried to retrieve the current Angelscript line, "
+			"but not executing inside an Angelscript context."));
+		return false;
+	}
+
+	Line = ActiveContext->GetLineNumber(0, &Column);
+	return true;
+}
+
+void FAngelscriptTest::PrintResults(double ElapsedSecs) const
+{
+	if (Succeeded())
+	{
+		UE_LOG(Angelscript, Log, TEXT("[OK]     %s (%.4f ms)"),
+			   *QualifiedTestName(), ElapsedSecs * 1000.0);
+	}
+	else
+	{
+		UE_LOG(Angelscript, Log, TEXT("[FAILED] %s - %d errors (%.4f ms)"),
+			   *QualifiedTestName(), ErrorCount, ElapsedSecs * 1000.0);
+	}
+}
+
+FString FAngelscriptTest::QualifiedTestName() const
+{
+	return Module->ModuleName + "." + TestFunction->GetName();
+}
+
+void FAngelscriptTest::Fail(const FString& Message)
+{
+	ReportErrorOnCurrentLine(Message);
+}
+
+template <typename T>
+void FAngelscriptTest::AssertEquals(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left != Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left == Right)"),
+			Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertNotEquals(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left == Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left != Right)"),
+			Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertAlmostEquals(const T Left, const T Right, const T AbsError, const FString& Message)
+{
+	T Difference = FGenericPlatformMath::Abs(Left - Right);
+	if (UNLIKELY(Difference >= AbsError))
+	{
+		FString AssertMsg =
+			FString::Printf(TEXT("Assert failed |Left - Right| (%s) < %s"), *LexToString(Difference), *LexToString(AbsError));
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(AssertMsg, Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertGreaterThan(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left <= Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left > Right)"),
+			Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertLessThan(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left >= Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left < Right)"),
+			Message, Left, Right));
+	}
+}
+
+void FAngelscriptTest::AssertSame(const UObject* Left, const UObject* Right, const FString& Message)
+{
+	if (UNLIKELY(Left != Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Left is same object as Right)"),
+		    Message, Left, Right));
+	}
+}
+
+void FAngelscriptTest::AssertNotSame(const UObject* Left, const UObject* Right, const FString& Message)
+{
+	if (UNLIKELY(Left == Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Left is not the same object as Right)"),
+		    Message, Left, Right));
+	}
+}
+
+void FAngelscriptTest::AssertTrue(bool Expression, const FString& Message)
+{
+	if (UNLIKELY(!Expression))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Expected true, got false)"),
+			Message));
+	}
+}
+
+void FAngelscriptTest::AssertFalse(bool Expression, const FString& Message)
+{
+	if (UNLIKELY(Expression))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Expected false, got true)"),
+			Message));
+	}
+}
+
+void FAngelscriptTest::AssertNull(const UObject* Object, const FString& Message)
+{
+	if (UNLIKELY(Object != nullptr))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Expected nullptr)"),
+			Message, Object));
+	}
+}
+
+void FAngelscriptTest::AssertNotNull(const UObject* Object, const FString& Message)
+{
+	if (UNLIKELY(Object == nullptr))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assertion failed (Expected valid pointer, got nullptr)"),
+			Message));
+	}
+}
