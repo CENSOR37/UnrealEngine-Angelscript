@@ -194,8 +194,6 @@ private:
 
 	void ProcessComposableSettings(FFile& File, FChunk& Chunk);
 
-	void VerifyPropertySpecifiers(FFile& File, TSharedPtr<FAngelscriptClassDesc> ClassDesc);
-
 	FString GenerateStaticName(FFile& File, const FString& Name);
 	FString MakeIdentifier(const FString& Str);
 

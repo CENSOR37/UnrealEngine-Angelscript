@@ -39,6 +39,8 @@
 
 DEFINE_LOG_CATEGORY(Angelscript);
 
+static FName NAME_ReplicatedUsing("ReplicatedUsing");
+
 TArray<FName> FAngelscriptManager::StaticNames;
 TMap<FName, int32> FAngelscriptManager::StaticNamesByIndex;
 
@@ -861,6 +863,78 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	return true;
 }
 
+bool FAngelscriptManager::VerifyPropertySpecifiers(const TArray<TSharedRef<FAngelscriptModuleDesc>>& Modules)
+{
+	bool bPassedVerification = true;
+	for (const TSharedRef<FAngelscriptModuleDesc>& Module : Modules)
+	{
+		for (const TSharedRef<FAngelscriptClassDesc>& Class : Module->Classes)
+		{
+			for (const TSharedRef<FAngelscriptPropertyDesc>& Property : Class->Properties)
+			{
+				FString* RepNotifyFunc = Property->Meta.Find(NAME_ReplicatedUsing);
+				if (RepNotifyFunc != nullptr)
+				{
+					auto FuncDesc = Class->GetMethod(*RepNotifyFunc);
+					// First make sure we can find the method
+					if (!FuncDesc.IsValid())
+					{
+						ScriptCompileError(Module, Property->LineNumber,
+							FString::Printf(
+								TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s could not be found within the script class. (It also has to be UFUNCTION())"),
+								**RepNotifyFunc,
+								*Class->ClassName,
+								*Property->PropertyName
+							)
+						);
+						bPassedVerification = false;
+						continue;
+					}
+
+					//Having an ReplicatedUsing callback with 0 arguments is OK, we only need to verify the argument if we actually have one!
+					if (FuncDesc->Arguments.Num() > 0)
+					{
+						if (FuncDesc->Arguments.Num() > 1)
+						{
+							ScriptCompileError(Module, FuncDesc->LineNumber,
+								FString::Printf(TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s can not have more than 1 argument."),
+									**RepNotifyFunc,
+									*Class->ClassName,
+									*Property->PropertyName
+								)
+							);
+							bPassedVerification = false;
+							continue;
+						}
+
+						const FAngelscriptTypeUsage& FuncArgType = FuncDesc->Arguments[0].Type;
+						const FAngelscriptTypeUsage& PropType = Property->PropertyType;
+
+						// The type of the argument in the function has to be the same as the type of the variable we're replicating!
+						if (!FuncArgType.EqualsUnqualified(PropType))
+						{
+							ScriptCompileError(Module, FuncDesc->LineNumber,
+								FString::Printf(
+									TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s takes an argument of type '%s', but the value replicated is of type '%s'."),
+									**RepNotifyFunc, 
+									*Class->ClassName, 
+									*Property->PropertyName,
+									*FuncArgType.GetFriendlyTypeName(),
+									*PropType.GetFriendlyTypeName()
+								)
+							);
+							bPassedVerification = false;
+							continue;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return bPassedVerification;
+}
+
 void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 {
 	// If we used precompiled data we can't hot reload at all
@@ -1220,7 +1294,6 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 
 	TArray<TSharedRef<FAngelscriptModuleDesc>> DiscardedModules;
 
-
 	if (bShouldSwapInModules)
 	{
 		FAngelscriptClassGenerator ClassGenerator;
@@ -1240,80 +1313,97 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		// Perform the actual reload
 		auto ReloadReq = ClassGenerator.Setup();
 
-		// Emit diagnostics before we go into potentially very slow unreal reload
-		EmitDiagnostics();
-
-		// Update progress indicator
-		SlowTask.EnterProgressFrame(1.5f, FText::FromString(TEXT("Class Generation")));
-
-		switch (ReloadReq)
+		bool bVerifiedProperties = true;
+		if (GIsEditor || bScriptDevelopmentMode)
 		{
-		case FAngelscriptClassGenerator::EReloadRequirement::SoftReload:
-			SwapInModules(Modules, DiscardedModules);
-			ClassGenerator.PerformSoftReload();
-		break;
-		case FAngelscriptClassGenerator::EReloadRequirement::FullReloadSuggested:
-			if (CompileType == ECompileType::SoftReloadOnly)
-			{
-#if WITH_EDITOR
-				FString Msg =
-					TEXT("Performing a Soft Reload during PIE. New UPROPERTY()s and UFUNCTION()s won't show up")
-					TEXT(" until full reload. A Full Reload will be queued for after PIE ends.");
-				UE_LOG(Angelscript, Warning, TEXT("%s"), *Msg);
+			// Verify Unreal properties
+			bVerifiedProperties = VerifyPropertySpecifiers(Modules);
+		}
 
-				for (auto Module : Modules)
-				{
-					if (ClassGenerator.WantsFullReload(Module))
-					{
-						TArray<int32> Lines;
-						ClassGenerator.GetFullReloadLines(Module, Lines);
-						for (int32 ReloadLine : Lines)
-							ScriptCompileError(Module, ReloadLine, Msg, false);
-					}
-				}
-#endif
-				bWasFullyHandled = false;
-				SwapInModules(Modules, DiscardedModules);
-				ClassGenerator.PerformSoftReload();
-			}
-			else
-			{
-				SwapInModules(Modules, DiscardedModules);
-				ClassGenerator.PerformFullReload();
-			}
-		break;
-		case FAngelscriptClassGenerator::EReloadRequirement::FullReloadRequired:
-			if (CompileType == ECompileType::SoftReloadOnly)
-			{
-				FString Msg =
-					TEXT("Full Reload is required due to UPROPERTY() or UFUNCTION() changes, but cannot")
-					TEXT(" perform a full reload right now. Keeping old angelscript code active.");
-				UE_LOG(Angelscript, Error, TEXT("%s"), *Msg);
-
-				for (auto Module : Modules)
-				{
-					if (ClassGenerator.NeedsFullReload(Module))
-					{
-						TArray<int32> Lines;
-						ClassGenerator.GetFullReloadLines(Module, Lines);
-						for (int32 ReloadLine : Lines)
-							ScriptCompileError(Module, ReloadLine, Msg, true);
-					}
-				}
-				bShouldSwapInModules = false;
-				bFullReloadRequired = true;
-			}
-			else
-			{
-				SwapInModules(Modules, DiscardedModules);
-				ClassGenerator.PerformFullReload();
-			}
-		break;
-		case FAngelscriptClassGenerator::EReloadRequirement::Error:
-			UE_LOG(Angelscript, Error, TEXT("An error was encountered during angelscript hot reload. Keeping old angelscript code active."));
+		if (!bVerifiedProperties)
+		{
 			bShouldSwapInModules = false;
 			bHadCompileErrors = true;
-		break;
+		}
+		else
+		{
+			// Emit diagnostics before we go into potentially very slow unreal reload
+			EmitDiagnostics();
+
+			// Update progress indicator
+			SlowTask.EnterProgressFrame(1.5f, FText::FromString(TEXT("Class Generation")));
+
+			switch (ReloadReq)
+			{
+				case FAngelscriptClassGenerator::EReloadRequirement::SoftReload:
+					SwapInModules(Modules, DiscardedModules);
+					ClassGenerator.PerformSoftReload();
+					break;
+				case FAngelscriptClassGenerator::EReloadRequirement::FullReloadSuggested:
+					if (CompileType == ECompileType::SoftReloadOnly)
+					{
+#if WITH_EDITOR
+						FString Msg =
+							TEXT("Performing a Soft Reload during PIE. New UPROPERTY()s and UFUNCTION()s won't show up")
+								TEXT(" until full reload. A Full Reload will be queued for after PIE ends.");
+						UE_LOG(Angelscript, Warning, TEXT("%s"), *Msg);
+
+						for (auto Module : Modules)
+						{
+							if (ClassGenerator.WantsFullReload(Module))
+							{
+								TArray<int32> Lines;
+								ClassGenerator.GetFullReloadLines(Module, Lines);
+								for (int32 ReloadLine : Lines)
+									ScriptCompileError(Module, ReloadLine, Msg, false);
+							}
+						}
+#endif
+						bWasFullyHandled = false;
+						SwapInModules(Modules, DiscardedModules);
+						ClassGenerator.PerformSoftReload();
+					}
+					else
+					{
+						SwapInModules(Modules, DiscardedModules);
+						ClassGenerator.PerformFullReload();
+					}
+					break;
+				case FAngelscriptClassGenerator::EReloadRequirement::FullReloadRequired:
+					if (CompileType == ECompileType::SoftReloadOnly)
+					{
+						FString Msg =
+							TEXT("Full Reload is required due to UPROPERTY() or UFUNCTION() changes, but cannot")
+								TEXT(" perform a full reload right now. Keeping old angelscript code active.");
+						UE_LOG(Angelscript, Error, TEXT("%s"), *Msg);
+
+						for (auto Module : Modules)
+						{
+							if (ClassGenerator.NeedsFullReload(Module))
+							{
+								TArray<int32> Lines;
+								ClassGenerator.GetFullReloadLines(Module, Lines);
+								for (int32 ReloadLine : Lines)
+									ScriptCompileError(Module, ReloadLine, Msg, true);
+							}
+						}
+						bShouldSwapInModules = false;
+						bFullReloadRequired = true;
+					}
+					else
+					{
+						SwapInModules(Modules, DiscardedModules);
+						ClassGenerator.PerformFullReload();
+					}
+					break;
+				case FAngelscriptClassGenerator::EReloadRequirement::Error:
+					UE_LOG(Angelscript, Error,
+						TEXT("An error was encountered during angelscript hot reload. Keeping old angelscript code "
+							 "active."));
+					bShouldSwapInModules = false;
+					bHadCompileErrors = true;
+					break;
+			}
 		}
 	}
 

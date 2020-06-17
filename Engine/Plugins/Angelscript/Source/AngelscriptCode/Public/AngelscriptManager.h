@@ -78,6 +78,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	/* Perform a hot reload of the specified type if necessary. */
 	void CheckForHotReload(ECompileType CompileType);
 
+	/* Verify Unreal Property specifiers in a module. */
+	bool VerifyPropertySpecifiers(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
+
 	/* Manager ticks to detect hot reloads*/
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;

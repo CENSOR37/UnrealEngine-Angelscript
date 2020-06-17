@@ -361,6 +361,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	// Get the actual UClass* that corresponds to this. Will be nullptr if invalid or not an object handle.
 	UClass* GetClass() const;
 
+	// Checks if the unqualified type (doesn't compare const/reference/handle) is the same as 'Other'.
+	bool EqualsUnqualified(const FAngelscriptTypeUsage& Other) const;
+
+	FString GetFriendlyTypeName() const;
+
 	// get the UStruct that this angelscript type implements as a direct member.
 	// Not all FAngelscriptTypes will be associated with a UStruct.
 	FORCEINLINE UStruct* GetUnrealStruct() const { return Type.IsValid() ? Type->GetUnrealStruct(*this) : nullptr; }

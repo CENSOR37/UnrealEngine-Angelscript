@@ -411,6 +411,46 @@ bool FAngelscriptTypeUsage::operator==(const FAngelscriptTypeUsage& Other) const
 		&& bIsConst == Other.bIsConst;
 }
 
+bool FAngelscriptTypeUsage::EqualsUnqualified(const FAngelscriptTypeUsage& Other) const
+{
+	if (SubTypes.Num() != Other.SubTypes.Num())
+	{
+		return false;
+	}
+
+	for (int i = 0; i < SubTypes.Num(); i++)
+	{
+		if (!SubTypes[i].EqualsUnqualified(Other.SubTypes[i]))
+		{
+			return false;
+		}
+	}
+
+	return Type == Other.Type;
+}
+
+FString FAngelscriptTypeUsage::GetFriendlyTypeName() const
+{
+	if (SubTypes.Num() == 0)
+	{
+		return Type->GetAngelscriptTypeName(*this);
+	}
+
+	FString TypeName = Type->GetAngelscriptTypeName(*this) + "<";
+	for (int i = 0; i < SubTypes.Num(); i++)
+	{
+		TypeName += SubTypes[i].GetFriendlyTypeName();
+
+		if (i != SubTypes.Num() - 1)
+		{
+			TypeName += ", ";
+		}
+	}
+	TypeName += ">";
+
+	return TypeName;
+}
+
 TSharedPtr<FAngelscriptType>& FAngelscriptType::GetScriptObject()
 {
 	static TSharedPtr<FAngelscriptType> ScriptObjectType;
