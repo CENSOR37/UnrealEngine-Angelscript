@@ -28,10 +28,10 @@ struct FScriptConsoleVariable
 		return Variable->GetFloat();
 	}
 
-	float GetInt() const
+	int GetInt() const
 	{
 		if (Variable == nullptr)
-			return 0.f;
+			return 0;
 		return Variable->GetInt();
 	}
 };
