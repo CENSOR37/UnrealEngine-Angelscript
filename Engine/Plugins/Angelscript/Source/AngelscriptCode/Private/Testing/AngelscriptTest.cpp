@@ -28,14 +28,14 @@ template <typename T>
 void BindAssertEq(FAngelscriptBinds& Testing, const char* AngelScriptType)
 {
 	const FString Signature = FString::Printf(
-		TEXT("void AssertEquals(const %s Left, const %s Right, const FString& Message = \"\")"),
+		TEXT("void AssertEquals(const %s Expected, const %s Actual, const FString& Message = \"\")"),
 		*FString(AngelScriptType), *FString(AngelScriptType));
 	Testing.Method(Signature, [](
-		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+		FAngelscriptTest& Self, const T Expected, const T Actual, const FString& Message)
 	{
 		if (WithEditor())
 		{
-			Self.AssertEquals(Left, Right, Message);
+			Self.AssertEquals(Expected, Actual, Message);
 		}
 	});
 }
@@ -44,14 +44,14 @@ template <typename T>
 void BindAssertNotEq(FAngelscriptBinds& Testing, const char* AngelScriptType)
 {
 	const FString Signature = FString::Printf(
-		TEXT("void AssertNotEquals(const %s Left, const %s Right, const FString& Message = \"\")"),
+		TEXT("void AssertNotEquals(const %s Expected, const %s Actual, const FString& Message = \"\")"),
 		*FString(AngelScriptType), *FString(AngelScriptType));
 	Testing.Method(Signature, [](
-		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+		FAngelscriptTest& Self, const T Expected, const T Actual, const FString& Message)
 	{
 		if (WithEditor())
 		{
-			Self.AssertNotEquals(Left, Right, Message);
+			Self.AssertNotEquals(Expected, Actual, Message);
 		}
 	});
 }
@@ -60,14 +60,13 @@ template <typename T>
 void BindAssertAlmostEq(FAngelscriptBinds& UnitTest, const char* AngelScriptType)
 {
 	const FString Signature = FString::Printf(
-		TEXT("void AssertAlmostEquals(const %s Left, const %s Right, const %s AbsError=0.0001f, const FString& Message = \"\")"),
+		TEXT("void AssertAlmostEquals(const %s Expected, const %s Actual, const %s AbsError=0.0001f, const FString& Message = \"\")"),
 		*FString(AngelScriptType), *FString(AngelScriptType), *FString(AngelScriptType));
 	UnitTest.Method(
-		Signature, [](FAngelscriptTest& Self, const T Left, const T Right, const T AbsError, const FString& Message)
-		{
+		Signature, [](FAngelscriptTest& Self, const T Expected, const T Actual, const T AbsError, const FString& Message) {
 			if (WithEditor())
 			{
-				Self.AssertAlmostEquals(Left, Right, AbsError, Message);
+				Self.AssertAlmostEquals(Expected, Actual, AbsError, Message);
 			}
 		});
 }
@@ -108,13 +107,13 @@ void BindAssertSame(FAngelscriptBinds& Testing)
 {
 	// Only UObject subclasses can be references in AngelScript.
 	const FString Signature = FString::Printf(TEXT(
-		"void AssertSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+		"void AssertSame(const UObject Expected, const UObject Actual, const FString& Message = \"\")"));
 	Testing.Method(Signature, [](
-		FAngelscriptTest& Self, const UObject* Left, const UObject* Right, const FString& Message)
+		FAngelscriptTest& Self, const UObject* Expected, const UObject* Actual, const FString& Message)
 	{
 		if (WithEditor())
 		{
-			Self.AssertSame(Left, Right, Message);
+			Self.AssertSame(Expected, Actual, Message);
 		}
 	});
 }
@@ -122,13 +121,13 @@ void BindAssertSame(FAngelscriptBinds& Testing)
 void BindAssertNotSame(FAngelscriptBinds& Testing)
 {
 	const FString Signature = FString::Printf(TEXT(
-		"void AssertNotSame(const UObject Left, const UObject Right, const FString& Message = \"\")"));
+		"void AssertNotSame(const UObject Expected, const UObject Actual, const FString& Message = \"\")"));
 	Testing.Method(Signature, [](
-		FAngelscriptTest& Self, const UObject* Left, const UObject* Right, const FString& Message)
+		FAngelscriptTest& Self, const UObject* Expected, const UObject* Actual, const FString& Message)
 	{
 		if (WithEditor())
 		{
-			Self.AssertNotSame(Left, Right, Message);
+			Self.AssertNotSame(Expected, Actual, Message);
 		}
 	});
 }
@@ -177,37 +176,37 @@ void BindBasicAsserts(FAngelscriptBinds& Testing)
 					});
 }
 
-void FAngelscriptTest::BindAsserts(FAngelscriptBinds& Binds)
+void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 {
-	BindBasicAsserts(Binds);
+	BindBasicAsserts(T);
 
-	BindAssertEq<int>(Binds, "int");
-	BindAssertEq<float>(Binds, "float");
-	BindAssertEq<double>(Binds, "double");
-	BindAssertEq<bool>(Binds, "bool");
-	BindAssertEq<FString>(Binds, "FString");
-	BindAssertEq<FVector>(Binds, "FVector");
+	BindAssertEq<int>(T, "int");
+	BindAssertEq<float>(T, "float");
+	BindAssertEq<double>(T, "double");
+	BindAssertEq<bool>(T, "bool");
+	BindAssertEq<FString>(T, "FString");
+	BindAssertEq<FVector>(T, "FVector");
 
-	BindAssertNotEq<int>(Binds, "int");
-	BindAssertNotEq<float>(Binds, "float");
-	BindAssertNotEq<double>(Binds, "double");
-	BindAssertNotEq<bool>(Binds, "bool");
-	BindAssertNotEq<FString>(Binds, "FString");
-	BindAssertNotEq<FVector>(Binds, "FVector");
+	BindAssertNotEq<int>(T, "int");
+	BindAssertNotEq<float>(T, "float");
+	BindAssertNotEq<double>(T, "double");
+	BindAssertNotEq<bool>(T, "bool");
+	BindAssertNotEq<FString>(T, "FString");
+	BindAssertNotEq<FVector>(T, "FVector");
 
-	BindAssertAlmostEq<float>(Binds, "float");
-	BindAssertAlmostEq<double>(Binds, "double");
+	BindAssertAlmostEq<float>(T, "float");
+	BindAssertAlmostEq<double>(T, "double");
 
-	BindAssertLessThan<int>(Binds, "int");
-	BindAssertLessThan<float>(Binds, "float");
-	BindAssertLessThan<double>(Binds, "double");
+	BindAssertLessThan<int>(T, "int");
+	BindAssertLessThan<float>(T, "float");
+	BindAssertLessThan<double>(T, "double");
 
-	BindAssertGreaterThan<int>(Binds, "int");
-	BindAssertGreaterThan<float>(Binds, "float");
-	BindAssertGreaterThan<double>(Binds, "double");
+	BindAssertGreaterThan<int>(T, "int");
+	BindAssertGreaterThan<float>(T, "float");
+	BindAssertGreaterThan<double>(T, "double");
 
-	BindAssertSame(Binds);
-	BindAssertNotSame(Binds);
+	BindAssertSame(T);
+	BindAssertNotSame(T);
 }
 
 class AssertFormatter
@@ -218,11 +217,11 @@ public:
 
 	template<typename T>
 	FString AssertFailed(
-		const FString& AssertMessage, const FString& CustomMessage, const T Left, const T Right)
+		const FString& AssertMessage, const FString& CustomMessage, const T Expected, const T Actual)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\n Left: `%s`\nRight: `%s`\nIn: %s"),
-			*AssertMessage, *ToString(Left), *ToString(Right), *FunctionName);
+			TEXT("%s\n Expected: `%s`\Actual: `%s`\nIn: %s"),
+			*AssertMessage, *ToString(Expected), *ToString(Actual), *FunctionName);
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -354,8 +353,7 @@ void FAngelscriptTest::ReportErrorOnCurrentLine(const FString& Message)
 bool FAngelscriptTest::GetCurrentLineAndColumn(int& Line, int& Column) const
 {
 	asIScriptContext* ActiveContext = asGetActiveContext();
-	if (ActiveContext == nullptr)
-	{
+	if (ActiveContext == nullptr) {
 		// This can for instance happen if you call this method in a latent action,
 		// when the test function has already returned.
 		UE_LOG(Angelscript, Error, TEXT(
@@ -393,78 +391,78 @@ void FAngelscriptTest::Fail(const FString& Message)
 }
 
 template <typename T>
-void FAngelscriptTest::AssertEquals(const T Left, const T Right, const FString& Message)
+void FAngelscriptTest::AssertEquals(const T Expected, const T Actual, const FString& Message)
 {
-	if (UNLIKELY(Left != Right))
+	if (UNLIKELY(Expected != Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Left == Right)"),
-			Message, Left, Right));
+			TEXT("Assert failed (Expected == Actual)"),
+			Message, Expected, Actual));
 	}
 }
 
 template <typename T>
-void FAngelscriptTest::AssertNotEquals(const T Left, const T Right, const FString& Message)
+void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const FString& Message)
 {
-	if (UNLIKELY(Left == Right))
+	if (UNLIKELY(Expected == Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Left != Right)"),
-			Message, Left, Right));
+			TEXT("Assert failed (Expected != Actual)"),
+			Message, Expected, Actual));
 	}
 }
 
 template <typename T>
-void FAngelscriptTest::AssertAlmostEquals(const T Left, const T Right, const T AbsError, const FString& Message)
+void FAngelscriptTest::AssertAlmostEquals(const T Expected, const T Actual, const T AbsError, const FString& Message)
 {
-	T Difference = FGenericPlatformMath::Abs(Left - Right);
+	T Difference = FGenericPlatformMath::Abs(Expected - Actual);
 	if (UNLIKELY(Difference >= AbsError))
 	{
 		FString AssertMsg =
-			FString::Printf(TEXT("Assert failed |Left - Right| (%s) < %s"), *LexToString(Difference), *LexToString(AbsError));
-		ReportErrorOnCurrentLine(Formatter->AssertFailed(AssertMsg, Message, Left, Right));
+			FString::Printf(TEXT("Assert failed |Expected - Actual| (%s) < %s"), *LexToString(Difference), *LexToString(AbsError));
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(AssertMsg, Message, Expected, Actual));
 	}
 }
 
 template <typename T>
-void FAngelscriptTest::AssertGreaterThan(const T Left, const T Right, const FString& Message)
+void FAngelscriptTest::AssertGreaterThan(const T Expected, const T Actual, const FString& Message)
 {
-	if (UNLIKELY(Left <= Right))
+	if (UNLIKELY(Expected <= Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Left > Right)"),
-			Message, Left, Right));
+			TEXT("Assert failed (Expected > Actual)"),
+			Message, Expected, Actual));
 	}
 }
 
 template <typename T>
-void FAngelscriptTest::AssertLessThan(const T Left, const T Right, const FString& Message)
+void FAngelscriptTest::AssertLessThan(const T Expected, const T Actual, const FString& Message)
 {
-	if (UNLIKELY(Left >= Right))
+	if (UNLIKELY(Expected >= Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Left < Right)"),
-			Message, Left, Right));
+			TEXT("Assert failed (Expected < Actual)"),
+			Message, Expected, Actual));
 	}
 }
 
-void FAngelscriptTest::AssertSame(const UObject* Left, const UObject* Right, const FString& Message)
+void FAngelscriptTest::AssertSame(const UObject* Expected, const UObject* Actual, const FString& Message)
 {
-	if (UNLIKELY(Left != Right))
+	if (UNLIKELY(Expected != Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assertion failed (Left is same object as Right)"),
-		    Message, Left, Right));
+			TEXT("Assertion failed (Expected is same object as Actual)"),
+		    Message, Expected, Actual));
 	}
 }
 
-void FAngelscriptTest::AssertNotSame(const UObject* Left, const UObject* Right, const FString& Message)
+void FAngelscriptTest::AssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message)
 {
-	if (UNLIKELY(Left == Right))
+	if (UNLIKELY(Expected == Actual))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assertion failed (Left is not the same object as Right)"),
-		    Message, Left, Right));
+			TEXT("Assertion failed (Expected is not the same object as Actual)"),
+		    Message, Expected, Actual));
 	}
 }
 

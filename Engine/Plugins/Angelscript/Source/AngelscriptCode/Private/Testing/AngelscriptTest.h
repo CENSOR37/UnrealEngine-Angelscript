@@ -63,17 +63,17 @@ public:
     // These functions implement various asserts that ReportError if they fail.
 	void Fail(const FString& Message);
 	template <typename T>
-	void AssertEquals(const T Left, const T Right, const FString& Message);
+	void AssertEquals(const T Expected, const T Actual, const FString& Message);
 	template <typename T>
-	void AssertNotEquals(const T Left, const T Right, const FString& Message);
+	void AssertNotEquals(const T Expected, const T Actual, const FString& Message);
 	template <typename T>
-	void AssertAlmostEquals(const T Left, const T Right, const T AbsError, const FString& Message);
+	void AssertAlmostEquals(const T Expected, const T Actual, const T AbsError, const FString& Message);
 	template <typename T>
-	void AssertGreaterThan(const T Left, const T Right, const FString& Message);
+	void AssertGreaterThan(const T Expected, const T Actual, const FString& Message);
 	template <typename T>
-	void AssertLessThan(const T Left, const T Right, const FString& Message);
-	void AssertSame(const UObject* Left, const UObject* Right, const FString& Message);
-	void AssertNotSame(const UObject* Left, const UObject* Right, const FString& Message);
+	void AssertLessThan(const T Expected, const T Actual, const FString& Message);
+	void AssertSame(const UObject* Expected, const UObject* Actual, const FString& Message);
+	void AssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message);
 	void AssertTrue(bool Expression, const FString& Message);
 	void AssertFalse(bool Expression, const FString& Message);
 	void AssertNull(const UObject* Object, const FString& Message);
@@ -105,7 +105,7 @@ protected:
 	bool GetCurrentLineAndColumn(int& Line, int& Column) const;
 
 private:
-	// Reports error on the current Angelscript line. Can only be used while StartTest is running.
+	// Reports error on the current Angelscript line. Can only be used while Angelscript is executing.
 	void ReportErrorOnCurrentLine(const FString& Message);
 
 private:

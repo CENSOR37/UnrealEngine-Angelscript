@@ -15,12 +15,11 @@
 
 FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] {
 	FBindFlags BindFlags;
-	BindFlags.bPOD = true;
+	BindFlags.bPOD = false;
 
-	FAngelscriptBinds UnitTest =
-		FAngelscriptBinds::ValueClass<FAngelscriptTest>("FUnitTest", BindFlags);
+	FAngelscriptBinds T = FAngelscriptBinds::ValueClass<FAngelscriptTest>("FUnitTest", BindFlags);
 
-	FAngelscriptTest::BindAsserts(UnitTest);
+	FAngelscriptTest::BindAsserts(T);
 });
 
 bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelscriptModuleDesc> Module, asIScriptFunction* TestFunction)
