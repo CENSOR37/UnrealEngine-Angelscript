@@ -34,7 +34,8 @@ FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
 	FAngelscriptBinds::BindGlobalFunction("FString GetExtension(const FString& InPath, bool bIncludeDot = false)", &FPaths::GetExtension);
 	FAngelscriptBinds::BindGlobalFunction("FString GetCleanFilename(const FString& InPath)",
 		[](const FString& InPath) -> FString { return FPaths::GetCleanFilename(InPath); });
-	FAngelscriptBinds::BindGlobalFunction("FString GetBaseFilename(const FString& InPath, bool bRemovePath = true)", &FPaths::GetBaseFilename);
+	FAngelscriptBinds::BindGlobalFunction("FString GetBaseFilename(const FString& InPath, bool bRemovePath = true)",
+		[](const FString& InPath, bool bRemovePath) -> FString { return FPaths::GetBaseFilename(InPath, bRemovePath); });
 	FAngelscriptBinds::BindGlobalFunction("FString GetPath(const FString& InPath)",
 		[](const FString& InPath) -> FString { return FPaths::GetPath(InPath); });
 	FAngelscriptBinds::BindGlobalFunction("FString GetPathLeaf(const FString& InPath)",

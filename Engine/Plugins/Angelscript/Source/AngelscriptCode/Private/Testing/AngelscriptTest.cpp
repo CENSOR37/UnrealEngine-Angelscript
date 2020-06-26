@@ -220,7 +220,7 @@ public:
 		const FString& AssertMessage, const FString& CustomMessage, const T Expected, const T Actual)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\n Expected: `%s`\Actual: `%s`\nIn: %s"),
+			TEXT("%s\n Expected: `%s`\nActual: `%s`\nIn: %s"),
 			*AssertMessage, *ToString(Expected), *ToString(Actual), *FunctionName);
 
 		if (!CustomMessage.IsEmpty())
