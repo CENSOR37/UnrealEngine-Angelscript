@@ -2147,9 +2147,12 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		}
 		else
 		{
-			// Welp
-			if(!isStruct)
-				st = nullptr;
+			if (!isStruct)
+			{
+				asDELETE(st, asCObjectType);
+				WriteError(TXT_CANNOT_INHERIT_FROM_STRUCT, file, n);
+				return asINVALID_TYPE;
+			}
 		}
 
 		st->name = name;
