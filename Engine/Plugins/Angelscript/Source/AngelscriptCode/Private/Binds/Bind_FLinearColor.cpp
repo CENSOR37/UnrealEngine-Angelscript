@@ -168,7 +168,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 
 	static const FLinearColor LucBlue = FLinearColor(0.f, 0.66f, 1.f);
 	static const FLinearColor DPink = FLinearColor(0.92f, 0.33f, 0.47f);
-	static const FLinearColor Theal = FLinearColor(0.f, 0.5019f, 0.5019f);
+	static const FLinearColor Teal = FLinearColor(0.f, 0.5019f, 0.5019f);
 
 	static const FLinearColor Purple(0.662f, 0.0274f, 0.89411f);
 
@@ -187,7 +187,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Yellow", &FLinearColor::Yellow);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor LucBlue", &LucBlue);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor DPink", &DPink);
-		FAngelscriptBinds::BindGlobalVariable("FLinearColor Theal", &Theal);
+		FAngelscriptBinds::BindGlobalVariable("FLinearColor Teal", &Teal);
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Purple", &Purple);
 	}
