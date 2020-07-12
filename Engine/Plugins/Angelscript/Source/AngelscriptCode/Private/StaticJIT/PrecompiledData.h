@@ -114,6 +114,7 @@ struct FAngelscriptPrecompiledFunction
 	bool bNetMulticast;
 	bool bNetClient;
 	bool bNetServer;
+	bool bNetValidate;
 	bool bUnreliable;
 	bool bBlueprintAuthorityOnly;
 	bool bCanOverrideEvent;
@@ -161,6 +162,7 @@ struct FAngelscriptPrecompiledFunction
 			Ar << Data.bNetMulticast;
 			Ar << Data.bNetClient;
 			Ar << Data.bNetServer;
+			Ar << Data.bNetValidate;
 			Ar << Data.bUnreliable;
 			Ar << Data.bBlueprintAuthorityOnly;
 			Ar << Data.bCanOverrideEvent;

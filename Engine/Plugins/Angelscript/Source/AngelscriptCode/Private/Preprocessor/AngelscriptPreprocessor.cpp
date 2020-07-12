@@ -920,6 +920,7 @@ static FName PP_NAME_BlueprintPure("BlueprintPure");
 static FName PP_NAME_BlueprintEvent("BlueprintEvent");
 static FName PP_NAME_NetFunction("NetFunction");
 static FName PP_NAME_NetMulticast("NetMulticast");
+static FName PP_NAME_WithValidation("WithValidation");
 static FName PP_NAME_NetClient("Client");
 static FName PP_NAME_NetServer("Server");
 static FName PP_NAME_Unreliable("Unreliable");
@@ -1093,6 +1094,19 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 			FunctionDesc->bNetClient = Spec.Name == PP_NAME_NetClient;
 			FunctionDesc->bNetServer = Spec.Name == PP_NAME_NetServer;
 
+#if AS_ENFORCE_SERVER_RPC_VALIDATION
+			if (FunctionDesc->bNetServer)
+			{
+				// Ensure the function also has the WithValidation property
+				if (!Specs.FindByPredicate([](FSpecifier& CurSpec) -> bool { return CurSpec.Name == PP_NAME_WithValidation; }))
+				{
+					MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s is marked as Server but does not have the WithValidation property specified!"), *FunctionDesc->FunctionName));
+					bHasError = true;
+					continue;
+				}
+			}
+#endif
+
 			if (!bAlreadyHasWrapper)
 			{
 				// Set it as not blueprint overridable unless we also have BlueprintEvent
@@ -1103,6 +1117,20 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 
 				// Suffix the script function name so it doesn't collide
 				FunctionDesc->ScriptFunctionName += TEXT("_Implementation");
+			}
+		}
+		else if (Spec.Name == PP_NAME_WithValidation)
+		{
+			// Make sure the function also has the Server or Client property
+			if (Specs.FindByPredicate([](FSpecifier& CurSpec) -> bool { return CurSpec.Name == PP_NAME_NetServer || CurSpec.Name == PP_NAME_NetClient; }))
+			{
+				FunctionDesc->bNetValidate = true;
+			}
+			else
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s has the WithValidation property without the Server or Client property!"), *FunctionDesc->FunctionName));
+				bHasError = true;
+				continue;
 			}
 		}
 		else if (Spec.Name == PP_NAME_BlueprintAuthorityOnly)

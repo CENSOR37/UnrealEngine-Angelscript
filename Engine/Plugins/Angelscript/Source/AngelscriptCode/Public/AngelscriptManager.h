@@ -15,6 +15,10 @@
 #define AS_USE_BIND_DB (!WITH_EDITOR)
 #define AS_ITERATOR_DEBUGGING (WITH_EDITOR)
 
+#ifndef AS_ENFORCE_SERVER_RPC_VALIDATION
+#define AS_ENFORCE_SERVER_RPC_VALIDATION 0
+#endif
+
 #ifndef WITH_ANGELSCRIPT_HAZE
 #define WITH_ANGELSCRIPT_HAZE 0
 #endif
@@ -604,6 +608,9 @@ struct FAngelscriptFunctionDesc
 	/* Whether this function is a Server net function. */
 	bool bNetServer = false;
 
+	/* Whether this function should have a _Validate function. */
+	bool bNetValidate = false;
+
 	/* Whether to send as unreliable if a netfunction. */
 	bool bUnreliable = false;
 
@@ -644,6 +651,7 @@ struct FAngelscriptFunctionDesc
 	int32 LineNumber = 1;
 
 	bool SignatureMatches(TSharedPtr<FAngelscriptFunctionDesc> OtherFunction, bool bCheckNames = false) const;
+	bool ParametersMatches(TSharedPtr<FAngelscriptFunctionDesc> OtherFunction, bool bCheckNames = false) const;
 
 	bool IsDefinitionEquivalent(const FAngelscriptFunctionDesc& Other) const
 	{

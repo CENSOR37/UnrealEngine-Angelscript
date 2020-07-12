@@ -769,6 +769,41 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		}
 	}
 
+	// Analyze if any function needs validation (we do this after the loop above to ensure all functions have their Return type and other values initialized)
+	for (auto FunctionDesc : ClassData.NewClass->Methods)
+	{
+		if (FunctionDesc->bNetValidate)
+		{
+			auto ValidateFunction = ClassData.NewClass->GetMethod(FunctionDesc->FunctionName + "_Validate");
+			if (ValidateFunction)
+			{
+				if (ValidateFunction->ScriptFunction->GetReturnTypeId() != asTYPEID_BOOL)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ValidateFunction->LineNumber, FString::Printf(
+						TEXT("UFUNCTION() %s in class %s has a _Validate function that is returning a non-bool!"),
+						*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+				else if (!FunctionDesc->ParametersMatches(ValidateFunction))
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ValidateFunction->LineNumber, FString::Printf(
+						TEXT("UFUNCTION() %s in class %s has a _Validate function but the parameters don't match!"),
+						*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+			}
+			else
+			{
+				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+					TEXT("UFUNCTION() %s in class %s is marked as WithValidate but no _Validate function provided! Is it marked as UFUNCTION()?"),
+					*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+				ClassData.ReloadReq = EReloadRequirement::Error;
+			}
+		}
+	}
+
+	
+
 	UStruct* PrevStruct = nullptr;
 	if (ClassData.OldClass.IsValid())
 	{
@@ -2694,6 +2729,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			NewFunction->FunctionFlags |= FUNC_NetClient;
 		if (FunctionDesc->bNetServer)
 			NewFunction->FunctionFlags |= FUNC_NetServer;
+		if (FunctionDesc->bNetValidate)
+			NewFunction->FunctionFlags |= FUNC_NetValidate;
 		if (FunctionDesc->bBlueprintAuthorityOnly)
 			NewFunction->FunctionFlags |= FUNC_BlueprintAuthorityOnly;
 		if ((NewFunction->FunctionFlags & FUNC_NetFuncFlags) != 0)

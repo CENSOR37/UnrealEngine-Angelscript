@@ -3,7 +3,6 @@
 /*=============================================================================
 	ScriptCore.cpp: Kismet VM execution and support code.
 =============================================================================*/
-
 #include "CoreMinimal.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/CommandLine.h"
@@ -1834,7 +1833,32 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 // AS FIX(LV): Runtime generated classes (angelscript)
 	if (Function->FunctionFlags & FUNC_RuntimeGenerated)
 	{
-		Function->RuntimeCallEvent(this, Parms);
+		// If the RPC has a validation function in Angelscript we need to call that first
+		if (Function->FunctionFlags & FUNC_NetValidate)
+		{
+			FName ValidationFuncName = FName(*(Function->GetName() + TEXT("_Validate")));
+			UFunction* ValidateFunction = FindFunction(ValidationFuncName);
+			if (ValidateFunction)
+			{
+				ValidateFunction->RuntimeCallEvent(this, Parms);
+				void* RetPtr = (void*) ((SIZE_T) Parms + ValidateFunction->ReturnValueOffset);
+
+				// Check return value of _Validate function
+				if (*(uint8*) RetPtr != 0)
+				{
+					Function->RuntimeCallEvent(this, Parms);
+				}
+				else
+				{
+					RPC_ValidateFailed(*ValidationFuncName.ToString());
+				}
+			}
+		}
+		else
+		{
+			Function->RuntimeCallEvent(this, Parms);
+		}
+
 		return;
 	}
 // END AS FIX

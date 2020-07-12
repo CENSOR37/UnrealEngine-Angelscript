@@ -459,6 +459,7 @@ void FAngelscriptPrecompiledFunction::InitFrom(FAngelscriptPrecompiledData& Cont
 		bNetMulticast = FunctionDesc->bNetMulticast;
 		bNetClient = FunctionDesc->bNetClient;
 		bNetServer = FunctionDesc->bNetServer;
+		bNetValidate = FunctionDesc->bNetValidate;
 		bUnreliable = FunctionDesc->bUnreliable;
 		bBlueprintAuthorityOnly = FunctionDesc->bBlueprintAuthorityOnly;
 		bCanOverrideEvent = FunctionDesc->bCanOverrideEvent;
@@ -2856,6 +2857,7 @@ TSharedPtr<FAngelscriptFunctionDesc> FAngelscriptPrecompiledFunction::MakeDesc()
 	FunctionDesc->bNetMulticast = bNetMulticast;
 	FunctionDesc->bNetClient = bNetClient;
 	FunctionDesc->bNetServer = bNetServer;
+	FunctionDesc->bNetValidate = bNetValidate;
 	FunctionDesc->bUnreliable = bUnreliable;
 	FunctionDesc->bBlueprintAuthorityOnly = bBlueprintAuthorityOnly;
 	FunctionDesc->bCanOverrideEvent = bCanOverrideEvent;

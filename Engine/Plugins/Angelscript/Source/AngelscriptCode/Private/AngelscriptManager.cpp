@@ -1851,6 +1851,11 @@ bool FAngelscriptFunctionDesc::SignatureMatches(TSharedPtr<FAngelscriptFunctionD
 {
 	if (ReturnType != OtherFunction->ReturnType)
 		return false;
+	
+	return ParametersMatches(OtherFunction, bCheckNames);
+}
+bool FAngelscriptFunctionDesc::ParametersMatches(TSharedPtr<FAngelscriptFunctionDesc> OtherFunction, bool bCheckNames) const
+{
 	if (Arguments.Num() != OtherFunction->Arguments.Num())
 		return false;
 
