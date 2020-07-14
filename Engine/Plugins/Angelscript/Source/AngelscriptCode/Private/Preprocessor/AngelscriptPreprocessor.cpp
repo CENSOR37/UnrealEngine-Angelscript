@@ -1788,6 +1788,7 @@ static FName PP_NAME_Replicated("Replicated");
 static FName PP_NAME_ReplicationCondition("ReplicationCondition");
 static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
 static FName PP_NAME_EditFixedSize("EditFixedSize");
+static FName PP_NAME_NotReplicated("NotReplicated");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -1941,6 +1942,18 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 				MacroError(File, Macro, FString::Printf(TEXT("No function specified for ReplicatedUsing on property %s::%s."),
 					*ClassDesc->ClassName, *PropDesc->PropertyName));
 				bHasError = true;
+			}
+		}
+		else if (Spec.Name == PP_NAME_NotReplicated)
+		{
+			if (Chunk.Type != EChunkType::Struct)
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("The %s specifier is only allowed structs."), *PP_NAME_NotReplicated.ToString()));
+				bHasError = true;
+			}
+			else
+			{
+				PropDesc->bSkipReplication = true;
 			}
 		}
 #endif

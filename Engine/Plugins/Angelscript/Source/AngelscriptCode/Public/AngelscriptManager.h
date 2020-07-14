@@ -478,6 +478,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property should be replicated. */
 	bool bReplicated = false;
 
+	/* Whether the property should be skipped when replicating. */
+	bool bSkipReplication = false;
+
 	/* Specified replication condition. */
 	TEnumAsByte<ELifetimeCondition> ReplicationCondition = COND_None;
 
@@ -521,6 +524,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bNoClear == bNoClear
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition
+			&& Other.bSkipReplication == bSkipReplication
 			&& Other.bRepNotify == bRepNotify
 			&& Other.bIsPrivate == bIsPrivate
 			&& Other.bIsProtected == bIsProtected

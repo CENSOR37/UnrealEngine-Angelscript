@@ -660,6 +660,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 		bAdvancedDisplay = PropertyDesc->bAdvancedDisplay;
 		bTransient = PropertyDesc->bTransient;
 		bReplicated = PropertyDesc->bReplicated;
+		bSkipReplication = PropertyDesc->bSkipReplication;
 		bRepNotify = PropertyDesc->bRepNotify;
 		bConfig = PropertyDesc->bConfig;
 		bInterp = PropertyDesc->bInterp;
@@ -2779,6 +2780,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 					PropertyDesc->ReplicationCondition = (ELifetimeCondition)Property.ReplicationCondition;
 					PropertyDesc->bRepNotify = Property.bRepNotify;
 				}
+				PropertyDesc->bSkipReplication = Property.bSkipReplication;
 				PropertyDesc->bConfig = Property.bConfig;
 				PropertyDesc->bInterp = Property.bInterp;
 
