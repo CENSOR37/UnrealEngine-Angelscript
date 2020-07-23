@@ -1333,6 +1333,11 @@ void UASFunction::RuntimeCallEvent(UObject* Object, void* Parms)
 	AngelscriptCallDirect<true>(this, Object, Parms);
 }
 
+UFunction* UASFunction::GetRuntimeValidateFunction()
+{
+	return ValidateFunction;
+}
+
 void UASFunction_NotThreadSafe::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
 	AngelscriptCall<false>(this, Object, Stack, RESULT_PARAM);

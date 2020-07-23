@@ -1836,8 +1836,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		// If the RPC has a validation function in Angelscript we need to call that first
 		if (Function->FunctionFlags & FUNC_NetValidate)
 		{
-			FName ValidationFuncName = FName(*(Function->GetName() + TEXT("_Validate")));
-			UFunction* ValidateFunction = FindFunction(ValidationFuncName);
+			UFunction* ValidateFunction = Function->GetRuntimeValidateFunction();
 			if (ValidateFunction)
 			{
 				ValidateFunction->RuntimeCallEvent(this, Parms);
@@ -1850,7 +1849,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 				}
 				else
 				{
-					RPC_ValidateFailed(*ValidationFuncName.ToString());
+					RPC_ValidateFailed(*ValidateFunction->GetName());
 				}
 			}
 		}

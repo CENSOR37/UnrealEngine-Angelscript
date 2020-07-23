@@ -2690,6 +2690,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	int32 MinAlignment = SuperClass->GetMinAlignment();
 	check(PropertiesSize >= SuperClass->GetContainerSize());
 
+	TArray<UASFunction*> FunctionsWithValidate;
+
 	// Add any functions from angelscript as UFunction to the class
 	for (auto FunctionDesc : ClassDesc->Methods)
 	{
@@ -2737,7 +2739,10 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		if (FunctionDesc->bNetServer)
 			NewFunction->FunctionFlags |= FUNC_NetServer;
 		if (FunctionDesc->bNetValidate)
+		{
 			NewFunction->FunctionFlags |= FUNC_NetValidate;
+			FunctionsWithValidate.Add(NewFunction);
+		}
 		if (FunctionDesc->bBlueprintAuthorityOnly)
 			NewFunction->FunctionFlags |= FUNC_BlueprintAuthorityOnly;
 		if ((NewFunction->FunctionFlags & FUNC_NetFuncFlags) != 0)
@@ -2902,6 +2907,12 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			auto* LastArgProperty = NewFunction->Arguments.Last().Property;
 			NewFunction->ParmsSize = LastArgProperty->GetOffset_ForUFunction() + LastArgProperty->GetSize();
 		}
+	}
+
+	// Cache _Validate functions for all functions requiring validation
+	for (auto* Function : FunctionsWithValidate)
+	{
+		Function->ValidateFunction = NewClass->FindFunctionByName(FName(*(Function->GetName() + TEXT("_Validate"))));
 	}
 
 	NewClass->ContainerSize = PropertiesSize;

@@ -78,6 +78,9 @@ public:
 
 	class asIScriptFunction* ScriptFunction = nullptr;
 
+	// Cached pointer to RPC _Validate function (if applicable)
+	UFunction* ValidateFunction = nullptr;
+
 	struct FArgument
 	{
 		FProperty* Property = nullptr;
@@ -115,6 +118,7 @@ public:
 
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual UFunction* GetRuntimeValidateFunction() override;
 
 	static UASFunction* AllocateFunctionFor(UClass* InClass, FName ObjectName, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc);
 };
