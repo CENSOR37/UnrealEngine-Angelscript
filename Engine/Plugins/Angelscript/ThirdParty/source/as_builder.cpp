@@ -5083,7 +5083,10 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 					return 0;
 				}
 
-				WriteError(TXT_FUNCTION_ALREADY_EXIST, file, node);
+				if (func->funcType == asFUNC_SYSTEM)
+					WriteError(TXT_FUNCTION_ALREADY_EXIST_SYSTEM, file, node);
+				else
+					WriteError(TXT_FUNCTION_ALREADY_EXIST, file, node);
 				break;
 			}
 		}
@@ -5111,7 +5114,10 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 					return 0;
 				}
 
-				WriteError(TXT_FUNCTION_ALREADY_EXIST, file, node);
+				if (func->funcType == asFUNC_SYSTEM)
+					WriteError(TXT_FUNCTION_ALREADY_EXIST_SYSTEM, file, node);
+				else
+					WriteError(TXT_FUNCTION_ALREADY_EXIST, file, node);
 				break;
 			}
 		}

@@ -113,6 +113,7 @@
 #define TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC         "Float value truncated in implicit conversion to integer"
 #define TXT_FOUND_MULTIPLE_ENUM_VALUES            "Found multiple matching enum values"
 #define TXT_FUNCTION_ALREADY_EXIST                "A function with the same name and parameters already exists"
+#define TXT_FUNCTION_ALREADY_EXIST_SYSTEM         "A function with the same name and parameters already exists in C++. UFUNCTION(BlueprintOverride) is required to override C++ methods"
 #define TXT_FUNCTION_s_NOT_FOUND                  "Function '%s' not found"
 
 #define TXT_GET_SET_ACCESSOR_TYPE_MISMATCH_FOR_s "The property '%s' has mismatching types for the get and set accessors"

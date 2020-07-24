@@ -663,10 +663,20 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				}
 				else
 				{
-					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
-						TEXT("BlueprintOverride method %s in class %s does not exist in superclass %s."),
-						*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName, *CodeSuperClass->GetName()));
-					ClassData.ReloadReq = EReloadRequirement::Error;
+					if (auto* NonEvent = CodeSuperClass->FindFunctionByName(*FunctionDesc->FunctionName))
+					{
+						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+							TEXT("Method %s in parent class %s is not a BlueprintImplementableEvent or BlueprintNativeEvent in C++ and cannot be overridden."),
+							*NonEvent->GetName(), *NonEvent->GetOwnerClass()->GetName()));
+						ClassData.ReloadReq = EReloadRequirement::Error;
+					}
+					else
+					{
+						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+							TEXT("BlueprintOverride method %s in class %s does not exist in superclass %s, or is not a BlueprintImplementableEvent or BlueprintNativeEvent in C++."),
+							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName, *CodeSuperClass->GetName()));
+						ClassData.ReloadReq = EReloadRequirement::Error;
+					}
 				}
 			}
 			else
