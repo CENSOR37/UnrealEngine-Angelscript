@@ -1165,11 +1165,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	auto TArrayIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayIterator<class T>", ItFlags);
 	TArrayIterator_.Constructor("void f(TArray<T>& Array)", [](FArrayIterator& Iterator, FScriptArray& Array)
 	{
-		void* UserData = FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+		void* UserData = FAngelscriptManager::GetCurrentFunctionObjectType()->GetUserData();
 		check(UserData);
 
 		Iterator.Array = &Array;
-		Iterator.Stride = (int32)(SIZE_T)UserData;
+		Iterator.Stride = (uint32)(SIZE_T)UserData;
 		Iterator.Index = 0;
 		Iterator.bCanProceed = Array.Num() > 0;
 
@@ -1229,14 +1229,14 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 	TArrayIterator_.Method("T& Proceed()", [](FArrayIterator& Iterator) -> void*
 	{
-		int32 Num = Iterator.Array->Num();
+		uint32 Num = (uint32)Iterator.Array->Num();
 		if (Iterator.Index >= Num)
 		{
 			FAngelscriptManager::Throw("Iterator out of bounds.");
 			return nullptr;
 		}
 
-		int32 RetIndex = Iterator.Index;
+		uint32 RetIndex = Iterator.Index;
 		Iterator.Index += 1;
 		Iterator.bCanProceed = Iterator.Index < Num;
 
@@ -1250,7 +1250,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		FArrayIterator It;
 		It.Array = &Array;
-		It.Stride = Ops->NumBytesPerElement;
+		It.Stride = (uint32)Ops->NumBytesPerElement;
 		It.Index = 0;
 		It.bCanProceed = Array.Num() > 0;
 

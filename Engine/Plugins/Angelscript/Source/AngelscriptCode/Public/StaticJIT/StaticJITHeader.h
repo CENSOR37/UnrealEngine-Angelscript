@@ -176,6 +176,7 @@ FORCEINLINE OutT value_as(InT InValue)
 #define SCRIPT_DEBUG_CALLSTACK_LINE(InLineNumber) DebugCallstack.LineNumber = InLineNumber;
 #else
 #define SCRIPT_DEBUG_CALLSTACK_FRAME(FunctionName, LineNumber) 
+#define SCRIPT_DEBUG_CALLSTACK_FRAME_UOBJECT(FunctionName, LineNumber) 
 #define SCRIPT_DEBUG_CALLSTACK_LINE(LineNumber) 
 #endif
 

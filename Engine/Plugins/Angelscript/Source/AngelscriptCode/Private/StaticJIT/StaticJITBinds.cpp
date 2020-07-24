@@ -502,8 +502,8 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
 
 		JITContext.Line("FScriptArray* Arr = (FScriptArray*){0};", Context.ObjectAddress);
-		JITContext.Line("int32 Index = value_as<int32>({0});", Context.ArgumentValues[0]);
-		JITContext.Line("if (Index >= Arr->Num())");
+		JITContext.Line("uint32 Index = value_as<uint32>({0});", Context.ArgumentValues[0]);
+		JITContext.Line("if (Index >= (uint32)Arr->Num())");
 		JITContext.Line("{");
 		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
 		JITContext.Line(" return false;");
@@ -552,14 +552,14 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
 
 		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ObjectAddress);
-		JITContext.Line("int32 Num = It->Array->Num();");
+		JITContext.Line("uint32 Num = (uint32)It->Array->Num();");
 		JITContext.Line("if (It->Index >= Num)");
 		JITContext.Line("{");
 		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
 		JITContext.Line(" return false;");
 		JITContext.Line("}");
-		JITContext.Line("int32 RetIndex = It->Index;");
-		JITContext.Line("int32 NewIndex = RetIndex + 1;");
+		JITContext.Line("uint32 RetIndex = It->Index;");
+		JITContext.Line("uint32 NewIndex = RetIndex + 1;");
 		JITContext.Line("It->bCanProceed = NewIndex < Num;");
 		JITContext.Line("It->Index = NewIndex;");
 		JITContext.Line("void* ElementRef = (void*)((SIZE_T)It->Array->GetData() + (SIZE_T)(RetIndex * {0}));", Stride);

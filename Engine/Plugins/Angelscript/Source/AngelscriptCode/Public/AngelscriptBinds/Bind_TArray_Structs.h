@@ -5,8 +5,8 @@
 struct ANGELSCRIPTCODE_API FArrayIterator
 {
 	FScriptArray* Array;
-	int32 Stride;
-	int32 Index;
+	uint32 Stride;
+	uint32 Index;
 	bool bCanProceed;
 
 	FArrayIterator() {}

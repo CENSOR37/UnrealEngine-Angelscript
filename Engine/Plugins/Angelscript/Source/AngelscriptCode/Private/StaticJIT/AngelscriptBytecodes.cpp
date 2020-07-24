@@ -4610,7 +4610,7 @@ IMPL_BYTECODE(asBC_u64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(asQWWORD*){1});", Context.VArg(0), Context.VArg(1));
+		Context.Line("*(float*){0} = float(*(asQWORD*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -4628,7 +4628,7 @@ IMPL_BYTECODE(asBC_u64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(asQWWORD*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = double(*(asQWORD*){0});", Context.VArg(0));
 		return true;
 	}
 };
