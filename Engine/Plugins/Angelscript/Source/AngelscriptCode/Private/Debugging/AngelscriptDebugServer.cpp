@@ -777,6 +777,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		if (ScriptFunction->GetObjectType() != nullptr && ScriptFunction->IsReadOnly())
 			FuncDesc->SetBoolField(TEXT("const"), true);
 
+		if (((asCScriptFunction*)ScriptFunction)->IsSetterAndOnlyValidDuringInitDefaults())
+			FuncDesc->SetBoolField(TEXT("defaultsonly"), true);
+
 		const FString& Doc = FAngelscriptDocs::GetUnrealDocumentation(ScriptFunction->GetId());
 		if (Doc.Len() != 0)
 			FuncDesc->SetStringField(TEXT("doc"), Doc);
@@ -868,13 +871,20 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			int TypeId;
 			int Offset;
 			ScriptType->GetProperty(PropertyIndex, &Name, &TypeId, nullptr, nullptr, &Offset);
+			asCObjectProperty* ObjProp = ((asCObjectType*)ScriptType)->properties[PropertyIndex];
 
 			FString Decl = GetDecl(TypeId);
 
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
 			PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
 
+			if ((ObjProp->Writeable() || ObjProp->Readable()) && !ObjProp->Editable())
+				PropDesc.Add(MakeShared<FJsonValueString>(TEXT("NoEdit")));
+			else if (!(ObjProp->Writeable() || ObjProp->Readable()) && ObjProp->Editable())
+				PropDesc.Add(MakeShared<FJsonValueString>(TEXT("EditOnly")));
+
 			const FString& Doc = FAngelscriptDocs::GetUnrealDocumentationForProperty(ClassTypeId, Offset);
+
 			if (Doc.Len() != 0)
 				PropDesc.Add(MakeShared<FJsonValueString>(Doc));
 
