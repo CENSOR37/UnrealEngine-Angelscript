@@ -2687,6 +2687,9 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	if (ClassDesc->bAbstract)
 		NewClass->ClassFlags |= CLASS_Abstract; 
 
+	if (ClassDesc->bIsDeprecatedClass)
+		NewClass->ClassFlags |= CLASS_Deprecated;
+
 #if WITH_EDITOR
 	FString HideCategories = NewClass->GetMetaData(TEXT("HideCategories"));
 	if (!HideCategories.Contains(TEXT(" DefaultComponents")) && SuperClass->IsChildOf(AActor::StaticClass()))

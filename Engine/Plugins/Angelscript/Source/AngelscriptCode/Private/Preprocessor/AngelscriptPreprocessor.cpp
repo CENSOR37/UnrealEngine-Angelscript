@@ -1700,6 +1700,7 @@ static FName PP_NAME_NotPlaceable("NotPlaceable");
 static FName PP_NAME_NotBlueprintable("NotBlueprintable");
 static FName PP_NAME_Blueprintable("Blueprintable");
 static FName PP_NAME_Abstract("Abstract");
+static FName PP_NAME_Deprecated("Deprecated");
 static FName PP_NAME_Config("Config");
 static FName PP_NAME_DefaultConfig("DefaultConfig");
 static FName PP_NAME_Interp("Interp");
@@ -1732,6 +1733,10 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		else if (Spec.Name == PP_NAME_Abstract)
 		{
 			ClassDesc->bAbstract = true;
+		}
+		else if (Spec.Name == PP_NAME_Deprecated)
+		{
+			ClassDesc->bIsDeprecatedClass = true;
 		}
 		else if (Spec.Name == PP_NAME_Config)
 		{

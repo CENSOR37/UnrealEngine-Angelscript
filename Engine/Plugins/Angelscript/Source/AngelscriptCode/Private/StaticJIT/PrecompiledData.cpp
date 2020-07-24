@@ -812,6 +812,7 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 			CodeSuperClass.Empty();
 
 		bAbstract = ClassDesc->bAbstract;
+		bIsDeprecatedClass = ClassDesc->bIsDeprecatedClass;
 		SuperClass = ClassDesc->SuperClass;
 		ConfigName = ClassDesc->ConfigName;
 		StaticClassGlobalVariableName = ClassDesc->StaticClassGlobalVariableName;
@@ -2724,6 +2725,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			}
 
 			ClassDesc->bAbstract = Class.bAbstract;
+			ClassDesc->bIsDeprecatedClass = Class.bIsDeprecatedClass;
 			ClassDesc->ConfigName = Class.ConfigName.UnrealString();
 			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;
 			ClassDesc->StaticClassGlobalVariableName = Class.StaticClassGlobalVariableName.UnrealString();

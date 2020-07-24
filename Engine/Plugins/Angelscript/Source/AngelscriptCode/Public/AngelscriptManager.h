@@ -704,6 +704,9 @@ struct FAngelscriptClassDesc
 	/* Whether this class is abstract. */
 	bool bAbstract = false;
 
+	/* Whether this class is deprecated. */
+	bool bIsDeprecatedClass = false;
+
 	/* Name of the config file to use. */
 	FString ConfigName;
 

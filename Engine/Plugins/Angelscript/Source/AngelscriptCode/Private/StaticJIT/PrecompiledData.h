@@ -272,6 +272,7 @@ struct FAngelscriptPrecompiledClass
 	bool bSuperIsCodeClass;
 	bool bIsStaticsClass;
 	bool bAbstract;
+	bool bIsDeprecatedClass;
 	FStringInArchive ConfigName;
 	FStringInArchive StaticClassGlobalVariableName;
 	bool bPlaceable;
@@ -304,6 +305,7 @@ struct FAngelscriptPrecompiledClass
 			Ar << Data.CodeSuperClass;
 			Ar << Data.bSuperIsCodeClass;
 			Ar << Data.bAbstract;
+			Ar << Data.bIsDeprecatedClass;
 			Ar << Data.ConfigName;
 			Ar << Data.StaticClassGlobalVariableName;
 			Ar << Data.bPlaceable;
