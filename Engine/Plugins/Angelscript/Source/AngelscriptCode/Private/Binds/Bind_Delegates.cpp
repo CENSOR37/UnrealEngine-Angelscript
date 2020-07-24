@@ -853,12 +853,14 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
-		if (!Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
-			DeclareDelegate(Function);
-		else if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
+		if (!Function->HasAnyFunctionFlags(FUNC_Delegate))
+			continue;
+		if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
 			DeclareSparseDelegate(SparseFunction);
-		else 
+		else if (Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
 			DeclareMulticastDelegate(Function);
+		else
+			DeclareDelegate(Function);
 	}
 
 	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
@@ -976,12 +978,14 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
-		if (!Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
-			DeclareDelegateOperations(Function);
-		else if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
+		if (!Function->HasAnyFunctionFlags(FUNC_Delegate))
+			continue;
+		if (auto* SparseFunction = Cast<USparseDelegateFunction>(Function))
 			DeclareSparseDelegateOperations(SparseFunction);
-		else
+		else if (Function->HasAnyFunctionFlags(FUNC_MulticastDelegate))
 			DeclareMulticastDelegateOperations(Function);
+		else
+			DeclareDelegateOperations(Function);
 	}
 
 	// A way to look up the delegate signature from an arbitrary script delegate type,

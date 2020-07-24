@@ -409,6 +409,9 @@ void CallMixinWithSignature(asIScriptGeneric* Generic)
 }
 
 static const FName NAME_Event_DeprecatedFunction("DeprecatedFunction");
+static const FName NAME_Event_NotInAngelscript("NotInAngelscript");
+static const FName NAME_Event_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
+static const FName NAME_Event_ConstructionScript("UserConstructionScript");
 void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
 {
 
@@ -419,6 +422,14 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 #elif !AS_USE_BIND_DB
 	// Don't bind functions that are deprecated
 	if (Function->HasMetaData(NAME_Event_DeprecatedFunction))
+		return;
+
+	// Specifically excluded functions are not bound
+	if (Function->HasMetaData(NAME_Event_NotInAngelscript))
+		return;
+
+	// BlueprintInternalUseOnly functions are not bound, with the hardcoded exception of constructionscript
+	if (Function->HasMetaData(NAME_Event_BlueprintInternalUseOnly) && Function->GetFName() != NAME_Event_ConstructionScript)
 		return;
 
 	FAngelscriptFunctionSignature Signature(InType, Function);
@@ -497,6 +508,26 @@ void CallDelegateEvent(asIScriptGeneric* Generic)
 	auto* Function = Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 	void* Object = Generic->GetObject();
+	if (!TIsMulticast)
+	{
+		FScriptDelegate& ScriptDelegate = *(FScriptDelegate*)Object;
+		if (!ScriptDelegate.IsBound())
+		{
+			if (TErrorIfUnbound)
+				FAngelscriptManager::Throw("Executing unbound delegate.");
+			return;
+		}
+	}
+	else
+	{
+		FMulticastScriptDelegate& ScriptDelegate = *(FMulticastScriptDelegate*)Object;
+		if (!ScriptDelegate.IsBound())
+		{
+			if (TErrorIfUnbound)
+				FAngelscriptManager::Throw("Executing unbound delegate.");
+			return;
+		}
+	}
 
 	FScriptCall& Call = CurrentCall();
 	for (int32 Arg = 0; Arg < Sig->ArgCount; ++Arg)
@@ -514,31 +545,11 @@ void CallDelegateEvent(asIScriptGeneric* Generic)
 	if (!TIsMulticast)
 	{
 		FScriptDelegate& ScriptDelegate = *(FScriptDelegate*)Object;
-		if (!ScriptDelegate.IsBound())
-		{
-			if (TErrorIfUnbound)
-			{
-				FAngelscriptManager::Throw("Executing unbound delegate.");
-			}
-			Call.ResetArguments();
-			return;
-		}
-
 		Call.ExecuteDelegate(ScriptDelegate);
 	}
 	else
 	{
 		FMulticastScriptDelegate& ScriptDelegate = *(FMulticastScriptDelegate*)Object;
-		if (!ScriptDelegate.IsBound())
-		{
-			if (TErrorIfUnbound)
-			{
-				FAngelscriptManager::Throw("Executing unbound delegate.");
-			}
-			Call.ResetArguments();
-			return;
-		}
-
 		Call.ExecuteMulticastDelegate(ScriptDelegate);
 	}
 }
