@@ -32,7 +32,7 @@ FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
 	{
 		new(Address) FBox(ForceInit);
 	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBox_, "FBox", "ForceInit");
 
 	FBox_.Method("FBox opAdd(const FBox& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FBox&) const));
 	FBox_.Method("FBox& opAddAssign(const FBox& Other) const", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
