@@ -675,7 +675,6 @@ bool FProperty::PassCPPArgsByRef() const
 	return false;
 }
 
-
 void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::Type DeclarationType, const TCHAR* ArrayDimOverride, uint32 AdditionalExportCPPFlags
 	, bool bSkipParameterName, const FString* ActualCppType, const FString* ActualExtendedType, const FString* ActualParameterName) const
 {
@@ -684,9 +683,7 @@ void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::T
 
 	// export the property type text (e.g. FString; int32; TArray, etc.)
 	FString ExtendedTypeText;
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	const uint32 ExportCPPFlags = AdditionalExportCPPFlags | (bIsParameter ? CPPF_ArgumentOrReturnValue : 0) | (AdditionalExportCPPFlags & CPPF_NativeDefinition);
-// END HAZE FIX
+	const uint32 ExportCPPFlags = AdditionalExportCPPFlags | (bIsParameter ? CPPF_ArgumentOrReturnValue : 0);
 	FString TypeText;
 	if (ActualCppType)
 	{
@@ -702,10 +699,6 @@ void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::T
 		ExtendedTypeText = *ActualExtendedType;
 	}
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	const bool bWantImplementation = (AdditionalExportCPPFlags & CPPF_NativeDefinition) != 0;
-// END HAZE FIX
-
 	const bool bCanHaveRef = 0 == (AdditionalExportCPPFlags & CPPF_NoRef);
 	const bool bCanHaveConst = 0 == (AdditionalExportCPPFlags & CPPF_NoConst);
 	if (!CastField<const FBoolProperty>(this) && bCanHaveConst) // can't have const bitfields because then we cannot determine their offset and mask from the compiler
@@ -713,23 +706,9 @@ void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::T
 		const FObjectProperty* ObjectProp = CastField<FObjectProperty>(this);
 
 		// export 'const' for parameters
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		bool bIsConstParam   = bIsParameter && (HasAnyPropertyFlags(CPF_ConstParm) || (bIsInterfaceProp && !HasAllPropertyFlags(CPF_OutParm)));
-		bool bIsOnConstClass = ObjectProp && ObjectProp->PropertyClass && ObjectProp->PropertyClass->HasAnyClassFlags(CLASS_Const);
-		bool bShouldHaveRef = bCanHaveRef && 
-			!bWantImplementation ? HasAnyPropertyFlags(CPF_OutParm | CPF_ReferenceParm)
-			: (HasAnyPropertyFlags(CPF_ReferenceParm) || (!HasAnyPropertyFlags(CPF_ReturnParm) && HasAnyPropertyFlags(CPF_OutParm)));
-		if (bWantImplementation)
-		{
-			if (bIsOnConstClass)
-			{
-				bIsConstParam = false; // Not technically correct, workaround
-				bIsOnConstClass = false;
-			}
-			if (HasAnyPropertyFlags(CPF_ImplementationNonConstRef))
-				bIsConstParam = false;
-		}
-// END HAZE FIX
+		const bool bIsConstParam   = bIsParameter && (HasAnyPropertyFlags(CPF_ConstParm) || (bIsInterfaceProp && !HasAllPropertyFlags(CPF_OutParm)));
+		const bool bIsOnConstClass = ObjectProp && ObjectProp->PropertyClass && ObjectProp->PropertyClass->HasAnyClassFlags(CLASS_Const);
+		const bool bShouldHaveRef = bCanHaveRef && HasAnyPropertyFlags(CPF_OutParm | CPF_ReferenceParm);
 
 		const bool bConstAtTheBeginning = bIsOnConstClass || (bIsConstParam && !bShouldHaveRef);
 		if (bConstAtTheBeginning)
@@ -785,12 +764,9 @@ void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::T
 		else if( bIsParameter && HasAnyPropertyFlags(CPF_OutParm) )
 		{
 			// export as a reference
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-			const bool bShouldHaveRef = bCanHaveRef && (!bWantImplementation || !HasAnyPropertyFlags(CPF_ReturnParm));
 			Out.Logf(TEXT("%s%s%s %s%s"), *TypeText, *ExtendedTypeText
-				, bShouldHaveRef ? TEXT("&") : TEXT("")
+				, bCanHaveRef ? TEXT("&") : TEXT("")
 				, *NameCpp, ArrayStr);
-// END HAZE FIX
 		}
 
 		else
@@ -811,26 +787,7 @@ void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::T
 			}
 			else
 			{
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-				if (bWantImplementation)
-				{
-#if WITH_EDITOR || HACK_HEADER_GENERATOR
-					const bool bHaveNativeConst = bCanHaveConst && (HasAnyPropertyFlags(CPF_ImplementationConstRef) || HasMetaData(TEXT("NativeConst")));
-#else
-					const bool bHaveNativeConst = false;
-#endif
-					const bool bShouldHaveConst = bCanHaveConst
-						&& (HasAnyPropertyFlags(CPF_ImplementationConstRef) || bHaveNativeConst)
-						&& !HasAnyPropertyFlags(CPF_ConstParm)
-						&& (!HasAnyPropertyFlags(CPF_OutParm) || HasAnyPropertyFlags(CPF_ReturnParm));
-					Out.Logf(TEXT("%s%s%s%s %s"),
-						bShouldHaveConst ? TEXT("const ") : TEXT(""),
-						*TypeText, *ExtendedTypeText,
-						bCanHaveRef && HasAnyPropertyFlags(CPF_ImplementationConstRef | CPF_ImplementationNonConstRef) ? TEXT("&") : TEXT(""),
-						*NameCpp);
-				}
-				else if ( PassCPPArgsByRef() )
-// END HAZE FIX
+				if ( PassCPPArgsByRef() )
 				{
 					// export as a reference (const ref if it isn't an out parameter)
 					Out.Logf(TEXT("%s%s%s%s %s"),

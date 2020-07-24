@@ -4550,6 +4550,7 @@ void FHeaderParser::GetVarType(
 					VarProperty.RefQualifier = ERefQualifier::ConstRef;
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					Flags |= CPF_ImplementationNonConstRef;
 					Flags |= CPF_ImplementationConstRef;
 // END HAZE FIX
 				}
@@ -5009,6 +5010,11 @@ void FHeaderParser::GetVarType(
 		bNativeConst |= MatchIdentifier(TEXT("const"), ESearchCase::CaseSensitive);
 	}
 
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	if (bNativeConst)
+		Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
+
 	// Arrays are passed by reference but are only implicitly so; setting it explicitly could cause a problem with replicated functions
 	if (MatchSymbol(TEXT('&')))
 	{
@@ -5044,19 +5050,17 @@ void FHeaderParser::GetVarType(
 			break;
 		}
 
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		Flags |= CPF_ImplementationNonConstRef;
+// END HAZE FIX
+
 		if (Flags & CPF_ConstParm)
 		{
 			VarProperty.RefQualifier = ERefQualifier::ConstRef;
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-			Flags |= CPF_ImplementationConstRef;
-// END HAZE FIX
 		}
 		else
 		{
 			VarProperty.RefQualifier = ERefQualifier::NonConstRef;
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-			Flags |= CPF_ImplementationNonConstRef;
-// END HAZE FIX
 		}
 	}
 

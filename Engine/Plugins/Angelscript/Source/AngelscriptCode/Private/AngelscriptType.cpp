@@ -235,22 +235,11 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 	if (!Usage.Type.IsValid())
 		Usage.Type = FAngelscriptType::GetByProperty(Property, false);
 
-	if (Property->HasAnyPropertyFlags(CPF_ConstParm))
+	if (Property->HasAnyPropertyFlags(CPF_ConstParm | CPF_ImplementationConstRef))
 		Usage.bIsConst = true;
 
-	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm))
+	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm | CPF_ImplementationNonConstRef))
 		Usage.bIsReference = true;
-
-	if (Property->HasAnyPropertyFlags(CPF_ImplementationConstRef))
-	{
-		Usage.bIsReference = true;
-		Usage.bIsConst = true;
-	}
-	else if (Property->HasAnyPropertyFlags(CPF_ImplementationNonConstRef))
-	{
-		Usage.bIsReference = true;
-		Usage.bIsConst = false;
-	}
 
 	// Anything that is a UObject will be a handle to angelscript
 	if (Property->IsA<FObjectProperty>())

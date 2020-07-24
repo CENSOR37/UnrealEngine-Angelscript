@@ -2696,6 +2696,31 @@ void FNativeClassHeaderGenerator::ExportFunction(FOutputDevice& Out, FReferenceG
 	Out.Log(CurrentFunctionText);
 }
 
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+FString GetOriginalCppDeclaration(FProperty* Property)
+{
+	if (Property->ArrayDim != 1)
+		return FString();
+	if (CastField<const FInterfaceProperty>(Property) != nullptr)
+		return FString();
+
+	FString ExtendedTypeText;
+	FString TypeText = Property->GetCPPType(&ExtendedTypeText, CPPF_ArgumentOrReturnValue | CPPF_NativeDefinition);
+
+	const bool bIsRef = Property->HasAnyPropertyFlags(CPF_ImplementationNonConstRef);
+	const bool bIsConst = Property->HasAnyPropertyFlags(CPF_ImplementationConstRef);
+
+	if (bIsConst && bIsRef)
+		return FString::Printf(TEXT("const %s%s&"), *TypeText, *ExtendedTypeText);
+	else if (bIsConst)
+		return FString::Printf(TEXT("const %s%s"), *TypeText, *ExtendedTypeText);
+	else if (bIsRef)
+		return FString::Printf(TEXT("%s%s&"), *TypeText, *ExtendedTypeText);
+	else
+		return FString::Printf(TEXT("%s%s"), *TypeText, *ExtendedTypeText);
+}
+// END HAZE FIX
+
 void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Class)
 {
 	const FString ClassCPPName = FNameLookupCPP::GetNameCPP(Class);
@@ -2739,18 +2764,16 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 
 				EditorOnly(Function->HasAnyFunctionFlags(FUNC_EditorOnly));
 
+				bool bBindMethodPtr = true;
+
 				FString GenericPtrStr;
 
 				FString ReturnStr;
 				if (FProperty* Return = Function->GetReturnProperty())
 				{
-					FUHTStringBuilder PropertyText;
-
-					const FString* Dim = GArrayDimensions.Find(Return);
-					Return->ExportCppDeclaration( PropertyText, EExportedDeclaration::Parameter, Dim ? **Dim : NULL, CPPF_NativeDefinition, true);
-					ApplyAlternatePropertyExportText(Return, PropertyText, EExportingState::Normal);
-
-					ReturnStr = PropertyText;
+					ReturnStr = GetOriginalCppDeclaration(Return);
+					if (ReturnStr.Len() == 0)
+						bBindMethodPtr = false;
 				}
 				else
 				{
@@ -2767,17 +2790,13 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 					}
 
 					if( ParmCount++ )
-					{
 						ParamStr += TEXT(", ");
-					}
 
-					FUHTStringBuilder PropertyText;
-
-					const FString* Dim = GArrayDimensions.Find(Property);
-					Property->ExportCppDeclaration( PropertyText, EExportedDeclaration::Parameter, Dim ? **Dim : NULL, CPPF_NativeDefinition, true);
-					ApplyAlternatePropertyExportText(Property, PropertyText, EExportingState::Normal);
-
-					ParamStr += PropertyText;
+					FString ParamType = GetOriginalCppDeclaration(Property);
+					if (ParamType.Len() == 0)
+						bBindMethodPtr = false;
+					else
+						ParamStr += ParamType;
 				}
 
 				ParamStr += TEXT(")");
@@ -2805,8 +2824,6 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 						*TypeName, *FunctionImpl,
 						*ParamStr, *ReturnStr);
 				}
-
-				bool bBindMethodPtr = true;
 
 				// Custom thunks not supported for export
 				if (FunctionData.FunctionExportFlags & FUNCEXPORT_CustomThunk)
