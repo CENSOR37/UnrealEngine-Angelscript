@@ -78,8 +78,8 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	FText_.Method("bool IsCultureInvariant() const", METHOD_TRIVIAL(FText, IsCultureInvariant));
 	FText_.Method("bool IsInitializedFromString() const", METHOD_TRIVIAL(FText, IsInitializedFromString));
 	FText_.Method("bool IsFromStringTable() const", METHOD_TRIVIAL(FText, IsFromStringTable));
+	FText_.Method("bool IdenticalTo(const FText& Other) const", METHOD_TRIVIAL(FText, IdenticalTo));
 
-	// Bind operator overloads
 	FText_.Method("FText& opAssign(const FText& Other)", METHODPR_TRIVIAL(FText&, FText, operator=, (const FText&)));
 
 	FToStringHelper::Register(TEXT("FText"), [](void* Ptr, FString& Str)
