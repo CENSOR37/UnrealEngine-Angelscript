@@ -7,6 +7,7 @@
 
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
+#include "../AngelscriptDocs.h"
 
 struct FVectorType : TAngelscriptBaseStructType<FVector>
 {
@@ -170,10 +171,38 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("bool opEquals(const FVector& Other) const", METHODPR_TRIVIAL(bool, FVector, operator==, (const FVector&) const));
 	FVector_.Method("bool Equals(const FVector& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, Equals));
 
+
 	FVector_.Method("FVector CrossProduct(const FVector& Other) const", FUNC_TRIVIAL(FVector::CrossProduct));
 	FVector_.Method("float DotProduct(const FVector& Other) const", FUNC_TRIVIAL(FVector::DotProduct));
 
 	FVector_.Method("bool AllComponentsEqual(float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, AllComponentsEqual));
+
+	FVector_.Method("bool Parallel(const FVector& Normal2, float ParallelCosineThreshold = THRESH_NORMALS_ARE_PARALLEL) const", FUNC_TRIVIAL(FVector::Parallel));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "* See if two normal vectors are nearly parallel, meaning the angle between them is close to 0 degrees. \n"
+	 "* @param  Normal1 First normalized vector.\n"
+	 "* @param  Normal1 Second normalized vector.\n"
+	 "* @param  ParallelCosineThreshold Normals are parallel if absolute value of dot product (cosine of angle between them) is greater than or equal to this. For example: cos(1.0 degrees). \n"
+	 "* @return true if vectors are nearly parallel, false otherwise. \n"
+	)
+
+	FVector_.Method("bool Coincident(const FVector& Normal2, float ParallelCosineThreshold = THRESH_NORMALS_ARE_PARALLEL) const", FUNC_TRIVIAL(FVector::Coincident));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "* See if two normal vectors are coincident (nearly parallel and point in the same direction).\n"
+	 "* @param  Normal1 First normalized vector.\n"
+	 "* @param  Normal2 Second normalized vector.\n"
+	 "* @param  ParallelCosineThreshold Normals are coincident if dot product (cosine of angle between them) is greater than or equal to this. For example: cos(1.0 degrees).\n"
+	 "* @return true if vectors are coincident (nearly parallel and point in the same direction), false otherwise.\n"
+	)
+
+	FVector_.Method("bool Orthogonal(const FVector& Normal2, float OrthogonalCosineThreshold = THRESH_NORMALS_ARE_ORTHOGONAL) const", FUNC_TRIVIAL(FVector::Orthogonal));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "* See if two normal vectors are nearly orthogonal (perpendicular), meaning the angle between them is close to 90 degrees.\n"
+	 "* @param  Normal1 First normalized vector.\n"
+	 "* @param  Normal2 Second normalized vector.\n"
+	 "* @param  OrthogonalCosineThreshold Normals are orthogonal if absolute value of dot product (cosine of angle between them) is less than or equal to this. For example: cos(89.0 degrees).\n"
+	 "* @return true if vectors are orthogonal (perpendicular), false otherwise.\n"
+	)
 
 	FVector_.Method("float GetMax() const", METHOD_TRIVIAL(FVector, GetMax));
 	FVector_.Method("float GetAbsMax() const", METHOD_TRIVIAL(FVector, GetAbsMax));

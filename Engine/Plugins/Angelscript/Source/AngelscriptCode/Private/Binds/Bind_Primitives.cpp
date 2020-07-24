@@ -375,6 +375,8 @@ static float AS_KINDA_SMALL_NUMBER = KINDA_SMALL_NUMBER;
 static float AS_BIG_NUMBER = BIG_NUMBER;
 static float AS_EULERS_NUMBER = EULERS_NUMBER;
 static float AS_THRESH_VECTOR_NORMALIZED = THRESH_VECTOR_NORMALIZED;
+static float AS_THRESH_NORMALS_ARE_PARALLEL = THRESH_NORMALS_ARE_PARALLEL;
+static float AS_THRESH_NORMALS_ARE_ORTHOGONAL = THRESH_NORMALS_ARE_ORTHOGONAL;
 static float AS_DEG_TO_RAD = PI / 180;
 static float AS_RAD_TO_DEG = 180 / PI;
 
@@ -435,6 +437,8 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptBinds::BindGlobalVariable("const float KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float BIG_NUMBER", &AS_BIG_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
+	FAngelscriptBinds::BindGlobalVariable("const float THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
+	FAngelscriptBinds::BindGlobalVariable("const float THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
 	FAngelscriptBinds::BindGlobalVariable("const float RAD_TO_DEG", &AS_RAD_TO_DEG);
 	FAngelscriptBinds::BindGlobalVariable("const float DEG_TO_RAD", &AS_DEG_TO_RAD);
 
