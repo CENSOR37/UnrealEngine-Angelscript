@@ -726,7 +726,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 
 				if (DBProp.bGeneratedSetter)
 				{
-					FString Decl = FString::Printf(TEXT("void Set%s(%s Value) const"), *PropertyName, *PropertyType);
+					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *PropertyType);
 
 					if (DBProp.bGeneratedHandle)
 					{
@@ -943,9 +943,6 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			continue;
 		}
 
-		if (!Params.bCanWrite && !Usage.bIsHandle)
-			Usage.bIsConst = true;
-
 		FAngelscriptPropertyBind DBProp;
 		DBProp.UnrealPath = Property->GetName();
 
@@ -991,7 +988,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			// but we only have a getter declared.
 			if (DBProp.bGeneratedSetter)
 			{
-				FString Decl = FString::Printf(TEXT("void Set%s(%s Value) const"), *PropertyName, *AccessorType);
+				FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
 				if (DBProp.bGeneratedHandle)
 				{
 					Binds.Method(Decl, [](UObject* Object, void* NewValue)
