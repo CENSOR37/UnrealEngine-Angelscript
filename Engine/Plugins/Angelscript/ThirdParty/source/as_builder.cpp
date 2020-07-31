@@ -1408,6 +1408,17 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 	else
 		func->SetReadOnly(false);
 
+	// Check for additional function traits
+	while (n && n->nodeType == snIdentifier)
+	{
+		if (source.TokenEquals(n->tokenPos, n->tokenLength, PROPERTY_TOKEN))
+			func->SetProperty(true);
+		else
+			return asINVALID_DECLARATION;
+
+		n = n->next;
+	}
+
 	// If the caller expects a list pattern, check for the existence, else report an error if not
 	if( listPattern )
 	{
@@ -1621,6 +1632,33 @@ int asCBuilder::CheckNameConflict(const char *name, asCScriptNode *node, asCScri
 	}
 #endif
 
+	return 0;
+}
+
+// Returns a negative value on invalid property
+// -2 incorrect prefix
+// -3 invalid signature
+int asCBuilder::ValidatePropertyAccessorFunc(asCScriptFunction* func)
+{
+	if (!func->IsProperty())
+		return 0;
+
+	bool hasGetPrefix = func->name.StartsWith(AS_GET_PREFIX);
+	bool hasSetPrefix = func->name.StartsWith(AS_SET_PREFIX);
+
+	// A property accessor func must have the prefix one of the get/set prefixes
+	if (!hasGetPrefix && !hasSetPrefix)
+		return -2;
+
+	// A getter must return a non-void type and have at most 1 argument (indexed property)
+	if (hasGetPrefix && (func->returnType == asCDataType::CreatePrimitive(ttVoid, false) || func->parameterTypes.GetLength() > 1))
+		return -3;
+
+	// A setter must return a void and have 1 or 2 arguments (indexed property)
+	if (hasSetPrefix && (func->returnType != asCDataType::CreatePrimitive(ttVoid, false) || func->parameterTypes.GetLength() < 1 || func->parameterTypes.GetLength() > 2))
+		return -3;
+
+	// Everything is OK
 	return 0;
 }
 
@@ -3540,11 +3578,20 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 
 		for( asUINT j = 0; j < overrideValidations.GetLength(); j++ )
 		{
-			if( !overrideValidations[j] && (!hasBaseClass || !DoesMethodExist(ot->derivedFrom, ot->methods[j])) )
+			if( !overrideValidations[j])
 			{
-				asCString msg;
-				msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
-				WriteError(msg, decl->script, decl->node);
+				if ((!hasBaseClass || !DoesMethodExist(ot->derivedFrom, ot->methods[j])) )
+				{
+					asCString msg;
+					msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
+					WriteError(msg, decl->script, decl->node);
+				}
+				else if (hasBaseClass && ot->GetMethodByIndex(j, false)->IsProperty() && !ot->GetMethodByIndex(j, true)->IsProperty())
+				{
+					asCString msg;
+					msg.Format(TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
+					WriteError(msg, decl->script, decl->node);
+				}
 			}
 		}
 	}
@@ -4623,13 +4670,14 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	funcTraits.SetTrait(asTRAIT_CONST, false);
 	funcTraits.SetTrait(asTRAIT_FINAL, false);
 	funcTraits.SetTrait(asTRAIT_OVERRIDE, false);
+	funcTraits.SetTrait(asTRAIT_PROPERTY, false);
 
-	if( objType && n->next->next )
+	if( n->next->next )
 	{
 		asCScriptNode *decorator = n->next->next;
 
 		// Is this a const method?
-		if( decorator->tokenType == ttConst )
+		if( objType && decorator->tokenType == ttConst )
 		{
 			funcTraits.SetTrait(asTRAIT_CONST, true);
 			decorator = decorator->next;
@@ -4637,10 +4685,12 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 
 		while( decorator )
 		{
-			if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, FINAL_TOKEN) )
+			if( objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, FINAL_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_FINAL, true);
-			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, OVERRIDE_TOKEN) )
+			else if( objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, OVERRIDE_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_OVERRIDE, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, PROPERTY_TOKEN) ) // Property token can also appear on global functions
+				funcTraits.SetTrait(asTRAIT_PROPERTY, true);
 
 			decorator = decorator->next;
 		}
@@ -4951,6 +5001,29 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 			name = "~" + name;
 	}
 
+	// Validate virtual properties signature
+	if (funcTraits.GetTrait(asTRAIT_PROPERTY))
+	{
+		asCScriptFunction func(engine, module, asFUNC_SCRIPT);
+		func.name = name;
+		func.nameSpace = ns;
+		func.objectType = objType;
+		if (objType)
+			objType->AddRefInternal();
+		func.traits = funcTraits;
+		func.returnType = returnType;
+		func.parameterTypes = parameterTypes;
+
+		int r = ValidatePropertyAccessorFunc(&func);
+		if (r < 0)
+		{
+			asCString str;
+			WriteError(TXT_INVALID_SIG_FOR_PROP_ACCESSOR, file, node);
+		}
+
+		func.funcType = asFUNC_DUMMY;
+	}
+
 	isExistingShared = false;
 	int funcId = engine->GetNextScriptFunctionId();
 	if( !isInterface )
@@ -5243,7 +5316,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 
 int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file, asCObjectType *objType, bool isInterface, bool isGlobalFunction, asSNameSpace *ns, bool isExistingShared)
 {
-	if( engine->ep.propertyAccessorMode != 2 )
+	if( engine->ep.propertyAccessorMode < 2 )
 	{
 		WriteError(TXT_PROPERTY_ACCESSOR_DISABLED, file, node);
 		node->Destroy(engine);
@@ -5303,6 +5376,9 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 		funcTraits.SetTrait(asTRAIT_PRIVATE, isPrivate);
 		funcTraits.SetTrait(asTRAIT_PROTECTED, isProtected);
 
+		// Virtual property accessor methods are implicitly marked as property accessors
+		funcTraits.SetTrait(asTRAIT_PROPERTY, true);
+
 		// TODO: getset: Allow private for individual property accessors
 		// TODO: getset: If the accessor uses its own name, then the property should be automatically declared
 
@@ -5359,7 +5435,7 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 				paramNames.PushLast("value");
 				paramTypes.PushLast(emulatedType);
 				defaultArgs.PushLast(0);
-				name = "set_" + emulatedName;
+				name = AS_SET_PREFIX + emulatedName;
 			}
 		}
 

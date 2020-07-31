@@ -1695,6 +1695,12 @@ bool asCScriptFunction::IsShared() const
 }
 
 // internal
+bool asCScriptFunction::IsProperty() const
+{
+	return traits.GetTrait(asTRAIT_PROPERTY);
+}
+
+// internal
 bool asCScriptFunction::IsFinal() const
 {
 	return traits.GetTrait(asTRAIT_FINAL);

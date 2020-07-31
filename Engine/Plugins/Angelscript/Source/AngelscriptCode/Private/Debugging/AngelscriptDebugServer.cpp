@@ -836,6 +836,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		}
 
 		FuncDesc->SetArrayField(TEXT("args"), ArgDesc);
+		FuncDesc->SetBoolField(TEXT("isProperty"), ScriptFunction->IsProperty());
 
 		UFunction* UnrealFunction = FAngelscriptDocs::LookupAngelscriptFunction(ScriptFunction->GetId());
 		if (UnrealFunction != nullptr)

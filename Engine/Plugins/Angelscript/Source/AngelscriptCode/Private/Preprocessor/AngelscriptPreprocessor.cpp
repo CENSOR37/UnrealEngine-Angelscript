@@ -12,7 +12,6 @@
 
 #define XXH_PRIVATE_API
 #include "Hash/xxhash.h"
-
 FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	: RootDirectory(ScriptRootDir)
 {
@@ -339,7 +338,8 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 		TArray<FString> ArgumentNames;
 		TArray<FString> ArgumentTypes;
 		bool bConstMethod = false;
-		FString Arguments = ExtractArgumentList(Chunk, FakeMacro, ArgumentNames, ArgumentTypes, bConstMethod);
+		bool bPropertyMethod = false;
+		FString Arguments = ExtractArgumentList(Chunk, FakeMacro, ArgumentNames, ArgumentTypes, bConstMethod, bPropertyMethod);
 		FString ReturnType = ExtractReturnType(Chunk, FakeMacro);
 		ReturnType.RemoveFromStart(TEXT("delegate "));
 		ReturnType.RemoveFromStart(TEXT("event "));
@@ -1461,7 +1461,7 @@ void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Ch
 	}
 }
 
-FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst)
+FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst, bool& OutProperty)
 {
 	int32 Pos = Macro.NameEndPos;
 	int32 Len = Chunk.Content.Len();
@@ -1566,10 +1566,22 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 							&& FCString::Strncmp(&Chunk.Content[Pos], TEXT("const"), 5) == 0)
 						{
 							OutConst = true;
+							Pos += 5 - 1;
 						}
 					}
+					else if (SuffixChar == 'p')
+					{
+						if ((Len - Pos) >= 8 && FCString::Strncmp(&Chunk.Content[Pos], TEXT("property"), 8) == 0)
+						{
+							OutProperty = true;
+							Pos += 8 - 1;
+						}
+					}
+					else
+					{
+						break;
+					}
 
-					break;
 				}
 
 				// Skip to the end
@@ -1604,7 +1616,8 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 	TArray<FString> ArgumentNames;
 	TArray<FString> ArgumentTypes;
 	bool bConstMethod = false;
-	FString Arguments = ExtractArgumentList(Chunk, Macro, ArgumentNames, ArgumentTypes, bConstMethod);
+	bool bPropertyMethod = false;
+	FString Arguments = ExtractArgumentList(Chunk, Macro, ArgumentNames, ArgumentTypes, bConstMethod, bPropertyMethod);
 	FString ReturnType = ExtractReturnType(Chunk, Macro);
 
 	// Remove any visibility specifiers we may have in front of the return type
@@ -1617,9 +1630,10 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 
 	// Generate the actual function code for the wrapper
 	FString Code;
-	Code += FString::Printf(TEXT("%s %s(%s) %sfinal {"),
+	Code += FString::Printf(TEXT("%s %s(%s) %sfinal%s {"),
 		*ReturnTypeWithVisibility, *FunctionDesc->FunctionName, *Arguments,
-		bConstMethod ? TEXT("const ") : TEXT(""));
+		bConstMethod ? TEXT("const ") : TEXT(""),
+		bPropertyMethod ? TEXT(" property") : TEXT(""));
 
 	for (int32 ArgIndex = 0, ArgCount = ArgumentNames.Num(); ArgIndex < ArgCount; ++ArgIndex)
 	{

@@ -388,6 +388,9 @@ asCScriptNode *asCParser::ParseFunctionDefinition()
 	if( t1.type == ttConst )
 		node->AddChildLast(ParseToken(ttConst));
 
+	// Parse optional attributes
+	ParseMethodAttributes(node);
+
 	return node;
 }
 
@@ -2728,7 +2731,9 @@ bool asCParser::IsVarDecl()
 		{
 			GetToken(&t1);
 			RewindTo(&t);
-			if( t1.type == ttStartStatementBlock || t1.type == ttEnd )
+			if( t1.type == ttStartStatementBlock ||
+				t1.type == ttIdentifier || // Function decorator
+				t1.type == ttEnd)
 				return false;
 		}
 
@@ -2869,7 +2874,7 @@ bool asCParser::IsFuncDecl(bool isMethod)
 				for( ; ; )
 				{
 					GetToken(&t1);
-					if( !IdentifierIs(t1, FINAL_TOKEN) && !IdentifierIs(t1, OVERRIDE_TOKEN) )
+					if( !IdentifierIs(t1, FINAL_TOKEN) && !IdentifierIs(t1, OVERRIDE_TOKEN) && !IdentifierIs(t1, PROPERTY_TOKEN))
 					{
 						RewindTo(&t1);
 						break;
@@ -3019,11 +3024,12 @@ asCScriptNode *asCParser::ParseFunction(bool isMethod)
 		// Is the method a const?
 		if( t1.type == ttConst )
 			node->AddChildLast(ParseToken(ttConst));
-
-		// TODO: Should support abstract methods, in which case no statement block should be provided
-		ParseMethodOverrideBehaviors(node);
-		if( isSyntaxError ) return node;
 	}
+
+	// TODO: Should support abstract methods, in which case no statement block should be provided
+	ParseMethodAttributes(node); // Parses "property" keyword for global functions as well
+	if (isSyntaxError)
+		return node;
 
 	// External shared functions must be ended with ';'
 	GetToken(&t1);
@@ -3138,7 +3144,7 @@ asCScriptNode *asCParser::ParseVirtualPropertyDecl(bool isMethod, bool isInterfa
 
 				if( !isInterface )
 				{
-					ParseMethodOverrideBehaviors(accessorNode);
+					ParseMethodAttributes(accessorNode);
 					if( isSyntaxError ) return node;
 				}
 			}
@@ -4464,21 +4470,22 @@ asCScriptNode *asCParser::ParseTypedef()
 	return node;
 }
 
-void asCParser::ParseMethodOverrideBehaviors(asCScriptNode *funcNode)
+void asCParser::ParseMethodAttributes(asCScriptNode* funcNode)
 {
 	sToken t1;
 
-	for(;;)
+	for (;;)
 	{
 		GetToken(&t1);
 		RewindTo(&t1);
 
-		if( IdentifierIs(t1, FINAL_TOKEN) || IdentifierIs(t1, OVERRIDE_TOKEN) )
+		if (IdentifierIs(t1, FINAL_TOKEN) || IdentifierIs(t1, OVERRIDE_TOKEN) || IdentifierIs(t1, PROPERTY_TOKEN))
 			funcNode->AddChildLast(ParseIdentifier());
 		else
 			break;
 	}
 }
+
 #endif
 
 END_AS_NAMESPACE

@@ -66,6 +66,7 @@ struct FAngelscriptMethodBind
 	bool bStaticInUnreal = false;
 	bool bStaticInScript = false;
 	bool bGlobalScope = false;
+	bool bNotAngelscriptProperty = false;
 	int32 WorldContextArgument = -1;
 	FString ClassName;
 	FString ScriptName;
@@ -80,6 +81,7 @@ struct FAngelscriptMethodBind
 		Archive << Data.bStaticInUnreal;
 		Archive << Data.bStaticInScript;
 		Archive << Data.bGlobalScope;
+		Archive << Data.bNotAngelscriptProperty;
 		Archive << Data.WorldContextArgument;
 		Archive << Data.ClassName;
 		Archive << Data.ScriptName;

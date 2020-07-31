@@ -150,6 +150,8 @@ void FAngelscriptManager::Initialize()
 	Engine->SetEngineProperty(asEP_REQUIRE_ENUM_SCOPE, 1);
 	Engine->SetEngineProperty(asEP_ALWAYS_IMPL_DEFAULT_CONSTRUCT, 1);
 
+	Engine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, AS_PROPERTY_ACCESSOR_MODE);
+
 #if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
 	Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
 #endif

@@ -388,6 +388,17 @@ int asCString::FindLast(const char *str, int *count) const
 	return -1;
 }
 
+bool asCString::StartsWith(const char* str) const
+{
+	unsigned int len = strlen(str);
+	return len > length ? false : memcmp(AddressOf(), str, len) == 0;
+}
+bool asCString::EndsWith(const char* str) const
+{
+	unsigned int len = strlen(str);
+	return len > length ? false : memcmp(AddressOf() + (length - len), str, len) == 0;
+}
+
 //-----------------------------------------------------------------------------
 // Helper functions
 

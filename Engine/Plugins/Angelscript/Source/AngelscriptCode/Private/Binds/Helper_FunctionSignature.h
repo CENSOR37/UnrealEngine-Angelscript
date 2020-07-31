@@ -18,6 +18,7 @@ static const FName NAME_Signature_ScriptGlobalScope("ScriptGlobalScope");
 static const FName NAME_Signature_ToolTip("ToolTip");
 static const FName NAME_Signature_Category("Category");
 static const FName NAME_Signature_ScriptMixin("ScriptMixin");
+static const FName NAME_Signature_NotAngelscriptProperty("NotAngelscriptProperty");
 static const FName NAME_AS_Tooltip("ScriptTooltip");
 
 struct FAngelscriptFunctionSignature
@@ -38,6 +39,7 @@ struct FAngelscriptFunctionSignature
 	bool bStaticInUnreal = false;
 
 	bool bGlobalScope = false;
+	bool bNotAngelscriptProperty = false;
 	FString ScriptName;
 
 	UFunction* Function;
@@ -148,6 +150,8 @@ struct FAngelscriptFunctionSignature
 			}
 		}
 
+		bNotAngelscriptProperty = Function->HasMetaData(NAME_Signature_NotAngelscriptProperty);
+
 		// Figure out the namespace for static functions
 		bool bForceConst = false;
 		bStaticInUnreal = Function->HasAnyFunctionFlags(FUNC_Static);
@@ -243,6 +247,7 @@ struct FAngelscriptFunctionSignature
 		bStaticInUnreal = DBBind.bStaticInUnreal;
 		bStaticInScript = DBBind.bStaticInScript;
 		bGlobalScope = DBBind.bGlobalScope;
+		bNotAngelscriptProperty = DBBind.bNotAngelscriptProperty;
 		ClassName = DBBind.ClassName.Len() != 0 ? DBBind.ClassName : InType->GetAngelscriptTypeName();
 		bAllTypesValid = bInitTypes;
 		ScriptName = DBBind.ScriptName.Len() != 0 ? DBBind.ScriptName : InFunction->GetName();
@@ -285,6 +290,7 @@ struct FAngelscriptFunctionSignature
 		DBBind.bStaticInUnreal = bStaticInUnreal;
 		DBBind.bStaticInScript = bStaticInScript;
 		DBBind.bGlobalScope = bGlobalScope;
+		DBBind.bNotAngelscriptProperty = bNotAngelscriptProperty;
 		if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent))
 			DBBind.ScriptName = ScriptName;
 	}
@@ -299,6 +305,15 @@ struct FAngelscriptFunctionSignature
 				ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
 				ScriptFunction->hiddenArgumentDefault = "WorldContext";
 			}
+		}
+		
+		if (bNotAngelscriptProperty)
+		{
+			auto* ScriptFunction = (asCScriptFunction*) FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
+			if (ScriptFunction != nullptr)
+			{
+				ScriptFunction->SetProperty(false);
+			}	
 		}
 
 #if WITH_EDITOR

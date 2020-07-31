@@ -72,6 +72,9 @@ public:
 
 	int FindLast(const char *str, int *count = 0) const;
 
+	bool StartsWith(const char *str) const;
+	bool EndsWith(const char *str) const;
+
 	size_t Format(const char *fmt, ...);
 
 	int Compare(const char *str) const;

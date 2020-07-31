@@ -9843,8 +9843,8 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				auto* getFunc = accessorObj->GetFirstMethod(getName.AddressOf());
 				auto* setFunc = accessorObj->GetFirstMethod(setName.AddressOf());
 
-				ctx->shadowed_property_get = getFunc && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
-				ctx->shadowed_property_set = setFunc && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
+				ctx->shadowed_property_get = getFunc && getFunc->IsProperty() && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
+				ctx->shadowed_property_set = setFunc && setFunc->IsProperty() && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
 			}
 		}
 	}
@@ -12127,7 +12127,7 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		// Don't look for property accessors in script classes if the script
 		// property accessors have been disabled by the application
 		if( !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT) ||
-			engine->ep.propertyAccessorMode == 2 )
+			engine->ep.propertyAccessorMode >= 2 )
 		{
 			// Check if the object has any methods with the corresponding accessor name(s)
 			asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
@@ -12140,6 +12140,9 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				auto* f = VirtualFunction;
 				if (f->funcType == asFUNC_VIRTUAL)
 					f = ot->virtualFunctionTable[f->vfTableIdx];
+
+				if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
+					return;
 
 				if (arg)
 				{
@@ -12179,6 +12182,9 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				auto* f = VirtualFunction;
 				if (f->funcType == asFUNC_VIRTUAL)
 					f = ot->virtualFunctionTable[f->vfTableIdx];
+
+				if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
+					return;
 
 				if (arg)
 				{
@@ -12230,6 +12236,9 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 			if (arg && paramCount == 0)
 				continue;
 
+			if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
+				continue;
+
 			if (arg)
 			{
 				if (f->defaultArgs.GetLength() > 0 && f->defaultArgs[0] != nullptr) 
@@ -12277,6 +12286,9 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 
 			int paramCount = f->parameterTypes.GetLength();
 			if (paramCount < (arg ? 2 : 1))
+				continue;
+
+			if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
 				continue;
 
 			if (arg)
@@ -12712,6 +12724,14 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 
 void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode *node)
 {
+	if (ctx->property_set && !ctx->property_get)
+	{
+		// Raise error on missing accessor
+		Error(TXT_PROPERTY_HAS_NO_GET_ACCESSOR, node);
+		ctx->type.SetDummy();
+		return;
+	}
+
 	if (!ctx->property_get && ctx->shadowed_property_get)
 	{
 		asCString Msg = "Used property also has a ";
@@ -12721,20 +12741,13 @@ void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode 
 		Warning(Msg, node);
 		ctx->shadowed_property_get = 0;
 		ctx->shadowed_property_set = 0;
+		ctx->property_set = 0;
 		return;
 	}
 
 	// If no property accessor has been prepared then don't do anything
 	if( !ctx->property_get && !ctx->property_set )
 		return;
-
-	if( !ctx->property_get )
-	{
-		// Raise error on missing accessor
-		Error(TXT_PROPERTY_HAS_NO_GET_ACCESSOR, node);
-		ctx->type.SetDummy();
-		return;
-	}
 
 	asCExprValue objType = ctx->type;
 	asCScriptFunction *func = builder->GetFunctionDescription(ctx->property_get);
@@ -12994,8 +13007,8 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						auto* getFunc = accessorObj->GetFirstMethod(getName.AddressOf());
 						auto* setFunc = accessorObj->GetFirstMethod(setName.AddressOf());
 
-						ctx->shadowed_property_get = getFunc && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
-						ctx->shadowed_property_set = setFunc && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
+						ctx->shadowed_property_get = getFunc && getFunc->IsProperty() && getFunc->parameterTypes.GetLength() == 0 ? getFunc->GetId() : 0;
+						ctx->shadowed_property_set = setFunc && setFunc->IsProperty() && setFunc->parameterTypes.GetLength() == 1 ? setFunc->GetId() : 0;
 					}
 				}
 

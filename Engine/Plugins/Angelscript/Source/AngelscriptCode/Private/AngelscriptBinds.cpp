@@ -6,6 +6,10 @@
 #include "as_property.h"
 #include "as_scriptfunction.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_scriptfunction.h"
+#include "EndAngelscriptHeaders.h"
+
 struct FBindFunction
 {
 	int32 BindOrder;
@@ -147,11 +151,16 @@ asIScriptFunction* FAngelscriptBinds::GetPreviousBind()
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	if (UserData != nullptr)
+	asCScriptFunction* ScriptFunction = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
+	if (ScriptFunction != nullptr)
 	{
-		asIScriptFunction* ScriptFunction = Manager.Engine->GetFunctionById(FunctionId);
-		if(ScriptFunction != nullptr)
-			ScriptFunction->SetUserData(UserData);
+		if (UserData != nullptr)
+		{
+			ScriptFunction->SetUserData(UserData, 0);
+		}
+
+		// All C++ bound functions are implicitly treated as property accessors
+		ScriptFunction->SetProperty(true);
 	}
 	
 	PreviouslyBoundFunction = FunctionId;
