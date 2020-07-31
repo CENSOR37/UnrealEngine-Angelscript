@@ -422,8 +422,8 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += GeneratedBody;
 
 			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("UObject GetUObject() const { return _Inner.GetUObject(); }");
-			GeneratedCode += TEXT("FName GetFunctionName() const { return _Inner.GetFunctionName(); }");
+			GeneratedCode += TEXT("UObject GetUObject() const property { return _Inner.GetUObject(); }");
+			GeneratedCode += TEXT("FName GetFunctionName() const property { return _Inner.GetFunctionName(); }");
 
 			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
 		}
@@ -2918,7 +2918,7 @@ void FAngelscriptPreprocessor::PostProcessLiteralSettings(FFile& File)
 
 		const TCHAR* FormatStr =
 			TEXT("{Type} __Global_{Name};")
-			TEXT("{Type} Get{Name}()")
+			TEXT("{Type} Get{Name}() property")
 			TEXT("`{")
 			TEXT("	if (__Global_{Name} != nullptr)")
 			TEXT("		return __Global_{Name};")
