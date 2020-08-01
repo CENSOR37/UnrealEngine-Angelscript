@@ -1839,13 +1839,13 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 			UFunction* ValidateFunction = Function->GetRuntimeValidateFunction();
 			if (ValidateFunction)
 			{
-				ValidateFunction->RuntimeCallEvent(this, Parms);
-				void* RetPtr = (void*) ((SIZE_T) Parms + ValidateFunction->ReturnValueOffset);
+				uint8 RetValue = 0;
+				ValidateFunction->RuntimeCallEvent(this, Parms, &RetValue);
 
 				// Check return value of _Validate function
-				if (*(uint8*) RetPtr != 0)
+				if (RetValue != 0)
 				{
-					Function->RuntimeCallEvent(this, Parms);
+					Function->RuntimeCallEvent(this, Parms, (void*) ((SIZE_T) Parms + Function->ReturnValueOffset));
 				}
 				else
 				{
@@ -1855,7 +1855,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		}
 		else
 		{
-			Function->RuntimeCallEvent(this, Parms);
+			Function->RuntimeCallEvent(this, Parms, (void*)((SIZE_T) Parms + Function->ReturnValueOffset));
 		}
 
 		return;

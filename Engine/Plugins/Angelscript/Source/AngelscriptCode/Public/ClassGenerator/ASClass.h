@@ -117,7 +117,7 @@ public:
 	void OptimizedCall(UObject* Object);
 
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 	virtual UFunction* GetRuntimeValidateFunction() override;
 
 	static UASFunction* AllocateFunctionFor(UClass* InClass, FName ObjectName, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc);
@@ -129,7 +129,7 @@ class ANGELSCRIPTCODE_API UASFunction_NotThreadSafe : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -138,7 +138,7 @@ class ANGELSCRIPTCODE_API UASFunction_NoParams : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -147,7 +147,7 @@ class ANGELSCRIPTCODE_API UASFunction_DWordArg : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -156,7 +156,7 @@ class ANGELSCRIPTCODE_API UASFunction_FloatArg : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -165,7 +165,7 @@ class ANGELSCRIPTCODE_API UASFunction_ByteArg : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -174,7 +174,7 @@ class ANGELSCRIPTCODE_API UASFunction_ReferenceArg : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -183,7 +183,7 @@ class ANGELSCRIPTCODE_API UASFunction_ObjectReturn : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -192,7 +192,7 @@ class ANGELSCRIPTCODE_API UASFunction_DWordReturn : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -201,7 +201,7 @@ class ANGELSCRIPTCODE_API UASFunction_FloatReturn : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };
 
 UCLASS()
@@ -210,5 +210,5 @@ class ANGELSCRIPTCODE_API UASFunction_ByteReturn : public UASFunction
 	GENERATED_BODY()
 public:
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
-	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;
 };

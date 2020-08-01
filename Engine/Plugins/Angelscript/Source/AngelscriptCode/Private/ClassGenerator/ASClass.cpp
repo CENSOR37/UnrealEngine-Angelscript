@@ -307,7 +307,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 }
 
 template<bool TThreadSafe>
-static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction, UObject* Object, void* Parms)
+static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction, UObject* Object, void* Parms, void* RetPtr)
 {
 	AS_LLM_SCOPE
 
@@ -424,7 +424,6 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 
 	if (ASFunction->ReturnArgument.Property != nullptr)
 	{
-		void* RetPtr = (void*)((SIZE_T)Parms + ASFunction->ReturnArgument.PosInParmStruct);
 		switch (ASFunction->ReturnArgument.SizeOfParmValue)
 		{
 		case -1:
@@ -1328,9 +1327,9 @@ void UASFunction::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DEC
 	AngelscriptCall<true>(this, Object, Stack, RESULT_PARAM);
 }
 
-void UASFunction::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
-	AngelscriptCallDirect<true>(this, Object, Parms);
+	AngelscriptCallDirect<true>(this, Object, Parms, RetPtr);
 }
 
 UFunction* UASFunction::GetRuntimeValidateFunction()
@@ -1343,9 +1342,9 @@ void UASFunction_NotThreadSafe::RuntimeCallFunction(UObject* Object, FFrame& Sta
 	AngelscriptCall<false>(this, Object, Stack, RESULT_PARAM);
 }
 
-void UASFunction_NotThreadSafe::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_NotThreadSafe::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
-	AngelscriptCallDirect<false>(this, Object, Parms);
+	AngelscriptCallDirect<false>(this, Object, Parms, RetPtr);
 }
 
 void UASFunction_NoParams::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
@@ -1374,7 +1373,7 @@ void UASFunction_NoParams::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	}
 }
 
-void UASFunction_NoParams::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_NoParams::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1431,7 +1430,7 @@ void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	}
 }
 
-void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1496,7 +1495,7 @@ void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	}
 }
 
-void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1561,7 +1560,7 @@ void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RE
 	}
 }
 
-void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1595,7 +1594,7 @@ void UASFunction_ReferenceArg::RuntimeCallFunction(UObject* Object, FFrame& Stac
 	AngelscriptCall<false>(this, Object, Stack, RESULT_PARAM);
 }
 
-void UASFunction_ReferenceArg::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_ReferenceArg::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1656,7 +1655,7 @@ void UASFunction_ObjectReturn::RuntimeCallFunction(UObject* Object, FFrame& Stac
 	}
 }
 
-void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1672,7 +1671,7 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == -1);
 
-		*(UObject**)Parms = MakeRawJITCall_ReturnValue<UObject*>(Object, RealFunction);
+		*(UObject**)RetPtr = MakeRawJITCall_ReturnValue<UObject*>(Object, RealFunction);
 	}
 	else
 	{
@@ -1686,9 +1685,9 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.SizeOfParmValue == -1);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
-			*(UObject**)Parms = nullptr;
+			*(UObject**)RetPtr = nullptr;
 		else
-			*(UObject**)Parms = (UObject*)Context->GetReturnAddress();
+			*(UObject**)RetPtr = (UObject*) Context->GetReturnAddress();
 	}
 }
 
@@ -1727,7 +1726,7 @@ void UASFunction_DWordReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 }
 
-void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1743,7 +1742,7 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 4);
 
-		*(asDWORD*)Parms = MakeRawJITCall_ReturnValue<asDWORD>(Object, RealFunction);
+		*(asDWORD*)RetPtr = MakeRawJITCall_ReturnValue<asDWORD>(Object, RealFunction);
 	}
 	else
 	{
@@ -1757,9 +1756,9 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.SizeOfParmValue == 4);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
-			*(asDWORD*)Parms = 0;
+			*(asDWORD*)RetPtr = 0;
 		else
-			*(asDWORD*)Parms = Context->GetReturnDWord();
+			*(asDWORD*)RetPtr = Context->GetReturnDWord();
 	}
 }
 
@@ -1797,7 +1796,7 @@ void UASFunction_FloatReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 }
 
-void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1813,7 +1812,7 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 4);
 
-		*(float*)Parms = MakeRawJITCall_ReturnValue<float>(Object, RealFunction);
+		*(float*)RetPtr = MakeRawJITCall_ReturnValue<float>(Object, RealFunction);
 	}
 	else
 	{
@@ -1827,9 +1826,9 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.SizeOfParmValue == 4);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
-			*(float*)Parms = 0.f;
+			*(float*)RetPtr = 0.f;
 		else
-			*(float*)Parms = Context->GetReturnFloat();
+			*(float*)RetPtr = Context->GetReturnFloat();
 	}
 }
 
@@ -1867,7 +1866,7 @@ void UASFunction_ByteReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack,
 	}
 }
 
-void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr)
 {
 #if AS_CAN_HOTRELOAD
 	if (ScriptFunction == nullptr)
@@ -1883,7 +1882,7 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.PosInParmStruct == 0);
 		check(ReturnArgument.SizeOfParmValue == 1);
 
-		*(asBYTE*)Parms = MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
+		*(asBYTE*)RetPtr = MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
 	}
 	else
 	{
@@ -1897,8 +1896,8 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(ReturnArgument.SizeOfParmValue == 1);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
-			*(asBYTE*)Parms = 0;
+			*(asBYTE*)RetPtr = 0;
 		else
-			*(asBYTE*)Parms = Context->GetReturnByte();
+			*(asBYTE*)RetPtr = Context->GetReturnByte();
 	}
 }
