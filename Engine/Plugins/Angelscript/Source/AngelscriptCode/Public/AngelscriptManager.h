@@ -759,7 +759,7 @@ struct FAngelscriptClassDesc
 	{
 		for (auto PropDesc : Properties)
 		{
-			if (PropName == PropDesc->PropertyName)
+			if (PropName.Equals(PropDesc->PropertyName))
 			{
 				return PropDesc;
 			}
@@ -772,7 +772,7 @@ struct FAngelscriptClassDesc
 	{
 		for (auto FuncDesc : Methods)
 		{
-			if (FuncName == FuncDesc->FunctionName)
+			if (FuncName.Equals(FuncDesc->FunctionName))
 			{
 				return FuncDesc;
 			}
@@ -784,7 +784,7 @@ struct FAngelscriptClassDesc
 	{
 		for (auto FuncDesc : Methods)
 		{
-			if (FuncName == FuncDesc->ScriptFunctionName)
+			if (FuncName.Equals(FuncDesc->ScriptFunctionName))
 			{
 				return FuncDesc;
 			}
