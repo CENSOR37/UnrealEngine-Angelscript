@@ -53,6 +53,7 @@ private:
 		UStruct* ReplacedStruct = nullptr;
 		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
 		TArray<int32> ReloadReqLines;
+		bool bHasEvalTick = false;
 	};
 
 	struct FEnumData
@@ -198,9 +199,9 @@ private:
 	void FinalizeComponentClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 	void FinalizeObjectClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 
+	void InitClassTickSettings(FClassData& ClassData);
+	void InitDefaultObjects();
 	void InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData);
-	void InitDefaultActorObject(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc);
-	void InitDefaultComponentObject(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 
 	void SetScriptStaticClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UClass* Class);
 	void UpdateConstructAndDefaultsFunctions(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UASClass* Class);

@@ -1922,19 +1922,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		SlowTask.EnterProgressFrame(0.1f);
 
 		// Initialize default objects for all classes after reload
-		for (auto& ModuleData : Modules)
-		{
-			for (auto& ClassData : ModuleData.Classes)
-			{
-				if (!ClassData.NewClass->bIsStruct)
-				{
-					if (ShouldFullReload(ClassData))
-					{
-						InitDefaultObject(ModuleData, ClassData);
-					}
-				}
-			}
-		}
+		InitDefaultObjects();
 	}
 
 	if (bIsDoingFullReload)
@@ -4167,76 +4155,149 @@ void FAngelscriptClassGenerator::FinalizeObjectClass(TSharedPtr<FAngelscriptClas
 	ClassDesc->Class->ClassConstructor = &UASClass::StaticObjectConstructor;
 }
 
-void FAngelscriptClassGenerator::InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData)
+void FAngelscriptClassGenerator::InitClassTickSettings(FClassData& ClassData)
 {
-	auto ClassDesc = ClassData.NewClass;
-	UClass* NewClass = ClassDesc->Class;
+	auto& ClassDesc = ClassData.NewClass;
+	UASClass* NewClass = (UASClass*)ClassDesc->Class;
 	if (NewClass == nullptr)
 		return;
 
-	// Actors and components can have some special stuff added to them
+	if (ClassData.bHasEvalTick)
+	{
+		return;
+	}
+
+	if (!NewClass->IsChildOf(AActor::StaticClass()) && !NewClass->IsChildOf(UActorComponent::StaticClass()))
+	{
+		return;
+	}
+
+	UClass* ParentClass = NewClass->GetSuperClass();
+
+	bool bCanEverTick = false;
+	bool bStartWithTickEnabled = false;
+
+	if (UASClass* ParentASClass = Cast<UASClass>(ParentClass))
+	{
+		FModuleData* ParentModuleData;
+		FClassData* ParentClassData;
+		FDelegateData* ParentDelegateData;
+		if (GetDataFor((asITypeInfo*)ParentASClass->ScriptTypePtr, ParentModuleData, ParentClassData, ParentDelegateData))
+		{
+			check(ParentClassData);
+
+			if (!ParentClassData->bHasEvalTick)
+			{
+				// Make sure to update parents before this
+				InitClassTickSettings(*ParentClassData);
+			}
+		}
+
+		bCanEverTick = ParentASClass->bCanEverTick;
+		bStartWithTickEnabled = ParentASClass->bStartWithTickEnabled;
+	}
+	else // Parent must be C++ class
+	{
+		FTickFunction* ParentTickFunction;
+		if (NewClass->IsChildOf(AActor::StaticClass()))
+		{
+			ParentTickFunction = &ParentClass->GetDefaultObject<AActor>()->PrimaryActorTick;
+		}
+		else
+		{
+			check(NewClass->IsChildOf(UActorComponent::StaticClass()));
+			ParentTickFunction = &ParentClass->GetDefaultObject<UActorComponent>()->PrimaryComponentTick;
+		}
+
+		bCanEverTick = ParentTickFunction->bCanEverTick;
+		bStartWithTickEnabled = ParentTickFunction->bStartWithTickEnabled;
+	}
+
+	if (!bCanEverTick)
+	{
+		// If the class has a ReceiveTick or a Tick function, it can tick
+		auto TickDesc = ClassDesc->GetMethod(TEXT("Tick"));
+		if (!TickDesc.IsValid())
+			TickDesc = ClassDesc->GetMethod(TEXT("ReceiveTick"));
+
+		if (TickDesc.IsValid() && TickDesc->ScriptFunction != nullptr && (!TickDesc->bIsNoOp || (GIsEditor && !IsRunningCommandlet())))
+		{
+			bCanEverTick = true;
+			bStartWithTickEnabled = true;
+		}
+	}
+
+	NewClass->bCanEverTick = bCanEverTick;
+	NewClass->bStartWithTickEnabled = bStartWithTickEnabled;
+
+	ClassData.bHasEvalTick = true;
+}
+
+void FAngelscriptClassGenerator::InitDefaultObjects()
+{
+	// First do a prepass in which we figure out what the tick settings should be on each ASClass.
+	// This is needed to be done before we create CDOs based on AS classes, as otherwise BP CDOs can trigger CDO creation for other classes
+	//		, in which the tick settings haven't been figure out yet.
+	// Also need to make sure we figure it out in the correct order (class parents need to be figured out first), as class children needs to
+	//		enable tick if its parent has it enabled.
+	{
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				if (!ClassData.NewClass->bIsStruct)
+				{
+					if (ShouldFullReload(ClassData))
+					{
+						InitClassTickSettings(ClassData);
+					}
+				}
+			}
+		}
+	}
+
+	// Initialize default objects for all classes after reload
+	for (auto& ModuleData : Modules)
+	{
+		for (auto& ClassData : ModuleData.Classes)
+		{
+			if (!ClassData.NewClass->bIsStruct)
+			{
+				if (ShouldFullReload(ClassData))
+				{
+					InitDefaultObject(ModuleData, ClassData);
+				}
+			}
+		}
+	}
+}
+
+void FAngelscriptClassGenerator::InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData)
+{
+	auto ClassDesc = ClassData.NewClass;
+	UASClass* NewClass = (UASClass*)ClassDesc->Class;
+	if (NewClass == nullptr)
+		return;
+
+	// Set correct tick settings on the CDOs TickFunction
+	FTickFunction* TickFunction = nullptr;
 	if (NewClass->IsChildOf(AActor::StaticClass()))
-		InitDefaultActorObject(ModuleData, ClassDesc);
+	{
+		TickFunction = &NewClass->GetDefaultObject<AActor>()->PrimaryActorTick;
+	}
 	else if (NewClass->IsChildOf(UActorComponent::StaticClass()))
-		InitDefaultComponentObject(ClassDesc);
+	{
+		TickFunction = &NewClass->GetDefaultObject<UActorComponent>()->PrimaryComponentTick;
+	}
+
+	if (TickFunction)
+	{
+		// ASClass tick settings have already been set in InitClassTickSettings
+		TickFunction->bCanEverTick = NewClass->bCanEverTick;
+		TickFunction->bStartWithTickEnabled = NewClass->bStartWithTickEnabled;
+	}
 
 	NewClass->GetDefaultObject(true);
-}
-
-void FAngelscriptClassGenerator::InitDefaultActorObject(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
-{
-	// Make sure the class knows if it has a tick function or not
-	AActor* CDO = ClassDesc->Class->GetDefaultObject<AActor>();
-
-	FTickFunction* TickFunction = &CDO->PrimaryActorTick;
-	FTickFunction* ParentTickFunction = &ClassDesc->Class->GetSuperClass()->GetDefaultObject<AActor>()->PrimaryActorTick;
-	
-	TickFunction->bCanEverTick = ParentTickFunction->bCanEverTick;
-	TickFunction->bStartWithTickEnabled = ParentTickFunction->bStartWithTickEnabled;
-	if (!TickFunction->bCanEverTick)
-	{
-		// If the class has a ReceiveTick or a Tick function, it can tick
-		auto TickDesc = ClassDesc->GetMethod(TEXT("Tick"));
-		if(!TickDesc.IsValid())
-			TickDesc = ClassDesc->GetMethod(TEXT("ReceiveTick"));
-
-		if (TickDesc.IsValid() && TickDesc->ScriptFunction != nullptr && (!TickDesc->bIsNoOp || (GIsEditor && !IsRunningCommandlet())))
-		{
-			TickFunction->bCanEverTick = true;
-			TickFunction->bStartWithTickEnabled = true;
-		}
-	}
-
-	((UASClass*)ClassDesc->Class)->bCanEverTick = TickFunction->bCanEverTick;
-	((UASClass*)ClassDesc->Class)->bStartWithTickEnabled = TickFunction->bStartWithTickEnabled;
-}
-
-void FAngelscriptClassGenerator::InitDefaultComponentObject(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
-{
-	// Make sure the class knows if it has a tick function or not
-	UActorComponent* CDO = ClassDesc->Class->GetDefaultObject<UActorComponent>();
-
-	FTickFunction* TickFunction = &CDO->PrimaryComponentTick;
-	FTickFunction* ParentTickFunction = &ClassDesc->Class->GetSuperClass()->GetDefaultObject<UActorComponent>()->PrimaryComponentTick;
-
-	TickFunction->bCanEverTick = ParentTickFunction->bCanEverTick;
-	TickFunction->bStartWithTickEnabled = ParentTickFunction->bStartWithTickEnabled;
-	if (!TickFunction->bCanEverTick)
-	{
-		// If the class has a ReceiveTick or a Tick function, it can tick
-		auto TickDesc = ClassDesc->GetMethod(TEXT("Tick"));
-		if(!TickDesc.IsValid())
-			TickDesc = ClassDesc->GetMethod(TEXT("ReceiveTick"));
-
-		if (TickDesc.IsValid() && TickDesc->ScriptFunction != nullptr && (!TickDesc->bIsNoOp || (GIsEditor && !IsRunningCommandlet())))
-		{
-			TickFunction->bCanEverTick = true;
-			TickFunction->bStartWithTickEnabled = true;
-		}
-	}
-
-	((UASClass*)ClassDesc->Class)->bCanEverTick = TickFunction->bCanEverTick;
-	((UASClass*)ClassDesc->Class)->bStartWithTickEnabled = TickFunction->bStartWithTickEnabled;
 }
 
 void FAngelscriptClassGenerator::GetFullReloadLines(TSharedRef<FAngelscriptModuleDesc> Module, TArray<int32>& OutLines)
