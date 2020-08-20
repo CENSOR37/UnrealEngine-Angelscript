@@ -1,0 +1,200 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+#include "AngelscriptAttributeSet.h"
+
+#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "AbilitySystemComponent.h"
+
+#include "AngelscriptAbilitySystemComponent.generated.h"
+
+USTRUCT(BlueprintType)
+struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gameplay Effect Data")
+	FName Name;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gameplay Effect Data")
+	float OldValue;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gameplay Effect Data")
+	float NewValue;
+
+	FAngelscriptModifiedAttribute() : Name("Unnamed"), OldValue(0.0f), NewValue(0.0f) {}
+	FAngelscriptModifiedAttribute(FName InName, float InOldValue, float InNewValue) : Name(InName), OldValue(InOldValue), NewValue(InNewValue) {}
+};
+
+USTRUCT(BlueprintType)
+struct ANGELSCRIPTGAS_API FAngelscriptInputBindData
+{
+	GENERATED_BODY()
+
+	/** Defines command string that will be bound to Confirm Targeting */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
+	FName ConfirmTargetCommand;
+
+	/** Defines command string that will be bound to Cancel Targeting */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
+	FName CancelTargetCommand;
+
+	/** Returns enum to use for ability binds. E.g., "Ability1"-"Ability9" input commands will be bound to ability activations inside the AbiltiySystemComponent */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
+	FName EnumName;
+
+	/** If >=0, Confirm is bound to an entry in the enum */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
+	int32 ConfirmTargetInputID;
+
+	/** If >=0, Cancel is bound to an entry in the enum */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
+	int32 CancelTargetInputID;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeChangedDelegate, const FAngelscriptModifiedAttribute&, AttributeChangeData);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeSetRegisteredDelegate, class UAngelscriptAttributeSet*, NewAttributeSet);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOwnedTagUpdatedDelegate, const FGameplayTag&, Tag, bool, TagExists);
+
+UCLASS()
+class ANGELSCRIPTGAS_API UAngelscriptAbilitySystemComponent : public UAbilitySystemComponent
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(BlueprintPure, Category = "AbilitySystem")
+	AActor* GetAvatar() const;
+
+	UFUNCTION(BlueprintPure, Category = "AbilitySystem")
+	APlayerController* GetPlayerController() const;
+	
+	// Adds the attribute set type to the actor that owns this component. Ensures that attribute sets are never added twice.
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	UAngelscriptAttributeSet* RegisterAttributeSet(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass);
+	
+	// This could be called multiple times if we register attribute sets late. This needs to be a function so we can handle late adds.
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	void OnAttributeSetRegistered(UObject* InObject, FName InFunctionName);
+
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	void RegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName);
+	
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	void GetAndRegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutCurrentValue);
+	
+	UFUNCTION(BlueprintCallable, Category = "Attributes")
+	void BP_InitAbilityActorInfo(AActor* InOwnerActor, AActor* InAvatarActor);
+	
+	// This function will apply an attribute change without invoking all the callbacks! Do not use unless you have to and know what you are doing! It can be useful for clamping attribute values to max values for example. For all other scenarios, use the SetAttribute set of functions!
+	UFUNCTION(BlueprintCallable, Category = "Attributes")
+	void ModAttributeUnsafe(FGameplayAttribute GameplayAttribute, TEnumAsByte<EGameplayModOp::Type> ModifierOp, float ModifierMagnitude);
+
+	// Use these functions when you know that the attribute you are attempting to manipulate exists
+	UFUNCTION(BlueprintCallable, Category = "Attributes")
+	void SetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue);
+
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	float GetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
+
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	float GetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
+
+	// Use these functions when you are not sure if the attribute you are trying to manipulate will exist on the set.
+	UFUNCTION(BlueprintCallable, Category = "Attributes")
+	bool TrySetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue);
+
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	bool TryGetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutCurrentValue) const;
+
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	bool TryGetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutBaseValue) const;
+
+	// Ability functions
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void CancelAbility(TSubclassOf<UGameplayAbility> InAbilityClass);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void CancelAbilitiesByTags(const FGameplayTagContainer& WithTags, const FGameplayTagContainer& WithoutTags, UGameplayAbility* Ignore = nullptr);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void CancelAbilityByHandle(const FGameplayAbilitySpecHandle& AbilityHandle);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void ClearAbility(const FGameplayAbilitySpecHandle& Handle);
+
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	bool IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass);
+	
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	void GetActiveAbilitiesWithTags(const FGameplayTagContainer& GameplayTagContainer, TArray<UGameplayAbility*>& ActiveAbilities) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	bool ActivateAbilitiesUsingTags(const FGameplayTagContainer& GameplayTagContainer, bool bAllowRemoteActivation = true);
+
+	// Check if ability of class can be activated
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	bool CanActivateAbilityByClass(TSubclassOf<UGameplayAbility> InAbilityToActivate) const;
+
+	// Check if ability can be activated
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	bool CanActivateAbilitySpec(FGameplayAbilitySpecHandle AbilitySpecHandle);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void SetAbilitySpecSourceObject(FGameplayAbilitySpecHandle AbilitySpecHandle, UObject* NewSourceObject);
+
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	UObject* GetAbilitySpecSourceObject(FGameplayAbilitySpecHandle AbilitySpecHandle);
+
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	bool HasAbility(TSubclassOf<UGameplayAbility> InAbilityClass);
+
+	UFUNCTION(BlueprintPure, Category = "Abilities")
+	float GetCooldownTimeRemaining(TSubclassOf<UGameplayAbility> InAbilityClass);
+
+	UFUNCTION(BlueprintCallable, Category = "Ability Input Binding")
+	void BindInput(UInputComponent* InputComponent, FAngelscriptInputBindData BindData);
+
+	// Tag functions
+	UFUNCTION(BlueprintPure, Category = "Gameplay Tags")
+	bool HasGameplayTag(FGameplayTag TagToCheck) const;
+
+	// HasAllMatchingGameplayTags, but cannot have the same name so adding "Owned"
+	UFUNCTION(BlueprintPure, Category = "Gameplay Tags")
+	bool HasAllGameplayTags(const FGameplayTagContainer& TagContainer) const;
+
+	// HasAnyMatchingGameplayTags, but cannot have the same name so adding "Owned"
+	UFUNCTION(BlueprintPure, Category = "Gameplay Tags")
+	bool HasAnyGameplayTags(const FGameplayTagContainer& TagContainer) const;
+
+	// Override base so we can inject our delegate in there
+	void OnTagUpdated(const FGameplayTag& Tag, bool TagExists) override;
+
+/************************************************************************/
+/* Events                                                               */
+/************************************************************************/
+public:
+	// Called for all changes occurring on self
+	UPROPERTY(BlueprintAssignable, Category = "Ability System Callbacks")
+	FAttributeChangedDelegate OnAttributeChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "Gameplay Tag Callbacks")
+	FOwnedTagUpdatedDelegate OnOwnedTagUpdated;
+
+public:
+	UAngelscriptAbilitySystemComponent();
+
+protected:
+	virtual FGameplayAbilitySpecHandle GiveAbility_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject);
+	virtual void ClearAbility_Internal(const FGameplayAbilitySpecHandle& AbilitySpecHandle);
+	virtual void OnGameplayEffectEnded(const FActiveGameplayEffect& EndedGameplayEffect);
+
+private:
+	// For registrators that bind after we already initialized, we want to be able to call the callback instantly instead. So this should be private.
+	FAttributeSetRegisteredDelegate OnAttributeSetRegisteredDelegate;
+
+	void OnAttributeChangedTrampoline(const FOnAttributeChangeData& AttributeChangeData);
+};

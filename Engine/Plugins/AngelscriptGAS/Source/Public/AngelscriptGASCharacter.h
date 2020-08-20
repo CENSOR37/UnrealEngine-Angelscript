@@ -1,0 +1,38 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+#include "AngelscriptAbilitySystemComponent.h"
+#include "Runtime/Engine/Classes/GameFramework/Character.h"
+#include "GameplayAbilities/Public/AbilitySystemInterface.h"
+
+#include "AngelscriptGASCharacter.generated.h"
+
+UCLASS(abstract, meta = (ChildCanTick))
+class ANGELSCRIPTGAS_API AAngelscriptGASCharacter : public ACharacter, public IAbilitySystemInterface
+{
+	GENERATED_BODY()
+
+public:
+	AAngelscriptGASCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
+public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AbilitySystem")
+	UAngelscriptAbilitySystemComponent* AbilitySystem;
+
+public:
+	UFUNCTION(BlueprintImplementableEvent)
+	void SetupCharacterInput(class UInputComponent* PlayerInputComponent);
+
+	/************************************************************************/
+	/* APawn                                                                */
+	/************************************************************************/
+public:
+	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
+
+	/************************************************************************/
+	/* IAbilitySystemInterface                                              */
+	/************************************************************************/
+public:
+	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
+};
