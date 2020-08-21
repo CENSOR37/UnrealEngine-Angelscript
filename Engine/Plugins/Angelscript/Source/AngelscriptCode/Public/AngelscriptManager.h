@@ -291,7 +291,12 @@ public:
 	void EmitDiagnostics(class FSocket* Client = nullptr);
 	void EmitDiagnostics(FDiagnostics& Diag, class FSocket* Client = nullptr);
 
-	void FindAllScriptFilenames(TArray<FString>& OutFilenames);
+	struct FFilenamePair
+	{
+		FString AbsolutePath;
+		FString RelativePath;
+	};
+	void FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames);
 
 	friend struct FAngelscriptPrecompiledData;
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;

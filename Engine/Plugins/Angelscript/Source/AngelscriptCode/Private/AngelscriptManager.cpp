@@ -509,30 +509,67 @@ void FAngelscriptManager::BindScriptTypes()
 	FAngelscriptBinds::CallBinds();
 }
 
-void FAngelscriptManager::FindAllScriptFilenames(TArray<FString>& OutFilenames)
+void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames)
 {
-	TArray<FString> AllFiles;
-	IFileManager::Get().FindFilesRecursive(AllFiles, *GetScriptRootDirectory(), TEXT("*.as"), true, false);
-
-	OutFilenames.Reserve(AllFiles.Num());
-	for (const FString& ScriptFile : AllFiles)
+	struct FFindScriptFiles
 	{
-		/* Cooked builds skip a bunch of irrelevant script files here. */
-		if (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame())
+		static void FindScriptFiles(
+			IFileManager& FileManager,
+			const FString& RelativeRoot,
+			const FString& SearchDirectory,
+			const TCHAR* Pattern,
+			TArray<FFilenamePair>& OutFilenames,
+			bool bSkipDevelopmentScripts)
 		{
-			// Skip editor scripts
-			if (ScriptFile.Contains(TEXT("/Editor/")))
-				continue;
-			// Skip example scripts
-			if (ScriptFile.Contains(TEXT("/Examples/")))
-				continue;
-			// Skip dev-specific scripts
-			if (ScriptFile.Contains(TEXT("/Dev/")))
-				continue;
-		}
+			FString CurrentSearch = SearchDirectory / Pattern;
 
-		OutFilenames.Add(ScriptFile);
-	}
+			TArray<FString> LocalFiles;
+			FileManager.FindFiles(LocalFiles, *CurrentSearch, true, false);
+
+			for (const FString& FoundFile : LocalFiles)
+			{
+				OutFilenames.Add(FFilenamePair{
+					SearchDirectory / FoundFile,
+					RelativeRoot / FoundFile
+				});
+			}
+
+			TArray<FString> LocalDirs;
+			FString RecursiveDirSearch = SearchDirectory / TEXT("*");
+			FileManager.FindFiles(LocalDirs, *RecursiveDirSearch, false, true);
+
+			for (const FString& FoundDirectory : LocalDirs)
+			{
+				if (bSkipDevelopmentScripts)
+				{
+					if (FoundDirectory == TEXT("Editor"))
+						continue;
+					if (FoundDirectory == TEXT("Examples"))
+						continue;
+					if (FoundDirectory == TEXT("Dev"))
+						continue;
+				}
+
+				FindScriptFiles(
+					FileManager,
+					RelativeRoot / FoundDirectory,
+					SearchDirectory / FoundDirectory,
+					Pattern,
+					OutFilenames,
+					bSkipDevelopmentScripts
+				);
+			}
+		}
+	};
+
+	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame());
+	FFindScriptFiles::FindScriptFiles(
+		IFileManager::Get(),
+		TEXT(""),
+		GetScriptRootDirectory(),
+		TEXT("*.as"),
+		OutFilenames,
+		bSkipDevelopmentScripts);
 }
 
 void FAngelscriptManager::InitialCompile()
@@ -541,7 +578,7 @@ void FAngelscriptManager::InitialCompile()
 
 	bool bSuccess = true;
 	TArray<TSharedRef<FAngelscriptModuleDesc>> ModulesToCompile;
-	TArray<FString> Filenames;
+	TArray<FFilenamePair> Filenames;
 
 	if (PrecompiledData != nullptr && bUsePrecompiledData && !bScriptDevelopmentMode)
 	{
@@ -567,13 +604,8 @@ void FAngelscriptManager::InitialCompile()
 			/* Add all files from the script root recursively.*/
 			FindAllScriptFilenames(Filenames);
 
-			RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
-			for (FString& Filename : Filenames)
-			{
-				FString RelativePath = Filename;
-				MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
-				Preprocessor.AddFile(RelativePath);
-			}
+			for (FFilenamePair& Filename : Filenames)
+				Preprocessor.AddFile(Filename.RelativePath);
 		}
 
 		bSuccess = Preprocessor.Preprocess();
@@ -604,13 +636,8 @@ void FAngelscriptManager::InitialCompile()
 		bool bPreviousUseHotReloadCheckerThread = bUseHotReloadCheckerThread;
 
 		// Next hot-reload compiles everything, since it's hard to tell what needs reloading.
-		for (const FString& Filename : Filenames)
-		{
-			FString RelativePath = Filename;
-			MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
-
-			PreviouslyFailedReloadFiles.Add(RelativePath);
-		}
+		for (const FFilenamePair& Filename : Filenames)
+			PreviouslyFailedReloadFiles.Add(Filename.RelativePath);
 
 		// Prematurely start the hot reload thread since we will be using it in our modal window
 		bUseHotReloadCheckerThread = true;
@@ -1044,32 +1071,27 @@ void FAngelscriptManager::CheckForFileChanges()
 	FString RootDir = GetScriptRootDirectory();
 	auto& FileManager = IFileManager::Get();
 
-	TArray<FString> Filenames;
+	TArray<FFilenamePair> Filenames;
 	FindAllScriptFilenames(Filenames);
 
-	RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
-
-	for (FString& Filename : Filenames)
+	for (FFilenamePair& Filename : Filenames)
 	{
-		FString RelativePath = Filename;
-		MakePathRelativeTo_IgnoreCase(RelativePath, *RootDir);
+		FDateTime FileTime = FileManager.GetTimeStamp(*Filename.AbsolutePath);
 
-		FDateTime FileTime = FileManager.GetTimeStamp(*Filename);
-
-		FHotReloadState* FileState = FileHotReloadState.Find(RelativePath);
+		FHotReloadState* FileState = FileHotReloadState.Find(Filename.RelativePath);
 		if (FileState == nullptr)
 		{
 			// File didn't exist before, so definitely hot reload it
-			FileChangesDetectedForReload.Add(RelativePath);
+			FileChangesDetectedForReload.Add(Filename.RelativePath);
 
 			FHotReloadState NewState;
 			NewState.LastChange = FileTime;
-			FileHotReloadState.Add(RelativePath, NewState);
+			FileHotReloadState.Add(Filename.RelativePath, NewState);
 		}
 		else if (FileTime != FileState->LastChange)
 		{
 			// File on disk is newer, queue reload
-			FileChangesDetectedForReload.Add(RelativePath);
+			FileChangesDetectedForReload.Add(Filename.RelativePath);
 			FileState->LastChange = FileTime;
 		}
 	}
