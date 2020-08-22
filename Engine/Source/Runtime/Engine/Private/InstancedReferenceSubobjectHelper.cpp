@@ -58,6 +58,15 @@ UObject* FInstancedPropertyPath::Resolve(const UObject* Container) const
 			check(TargetIndex != INDEX_NONE);
 				
 			FScriptMapHelper MapHelper(MapProperty, ValuePtr);
+
+// AS FIX (LV): Fix instanced subobjects in maps causing nullptr exception
+			if (!MapHelper.IsValidIndex(TargetIndex))
+			{
+				CurrentProp = nullptr;
+				break;
+			}
+// END AS FIX
+
 			if(PropertyChain[ChainIndex].PropertyPtr == MapProperty->KeyProp)
 			{
 				ValuePtr = MapHelper.GetKeyPtr(TargetIndex);
@@ -340,6 +349,16 @@ void FFindInstancedReferenceSubobjectHelper::Duplicate(UObject* OldObject, UObje
 					const bool bNotHandledYet = !ReferenceReplacementMap.Contains(Obj);
 					if (bKeptByOld && bNotHandledYet)
 					{
+// AS FIX (LV):
+// We need to make sure we clear the loading flags from any subobject that we're going to overwrite
+// It's going to get discarded anyway, and the linker will complain otherwise.
+						UObject* OverwriteObject = StaticFindObjectFast(nullptr, NewObject, Obj->GetFName());
+						if (OverwriteObject != nullptr)
+						{
+							OverwriteObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad);
+						}
+// END AS FIX
+
 						UObject* NewEditInlineSubobject = StaticDuplicateObject(Obj, NewObject, Obj->GetFName());
 						ReferenceReplacementMap.Add(Obj, NewEditInlineSubobject);
 
