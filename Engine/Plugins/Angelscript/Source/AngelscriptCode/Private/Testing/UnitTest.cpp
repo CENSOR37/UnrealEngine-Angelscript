@@ -2,16 +2,71 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Testing/AngelscriptTest.h"
+#include "Testing/UnitTestGameState.h"
 
 #include "Engine/Engine.h"
-#include "Misc/AutomationTest.h"
 #include "GenericPlatform/GenericPlatformMath.h"
 #include "HAL/Platform.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/FeedbackContext.h"
 #include "Templates/Models.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
+
+void BindAdvanceTime(FAngelscriptBinds& T)
+{
+	T.Method("void AdvanceTime(float DeltaSecs)",
+		[](FAngelscriptTest& Self, float DeltaSecs)
+		{
+			if (!WithEditor())
+			{
+				return;
+			}
+			UWorld* World = GEngine->GetWorldFromContextObject(FAngelscriptManager::CurrentWorldContext, EGetWorldErrorMode::ReturnNull);
+			if (!World)
+			{
+				Self.Fail("Tried to advance time, but has no world");
+				return;
+			}
+
+			World->TimeSeconds += DeltaSecs;
+			World->UnpausedTimeSeconds += DeltaSecs;
+			World->RealTimeSeconds += DeltaSecs;
+			World->AudioTimeSeconds += DeltaSecs;
+		});
+}
+
+// This class picks up Angelscript errors that aren't coming through ReportError in FAngelscriptTest.
+// Otherwise a test would fail in the Unreal test framework but not on hot reload if a test used, say, Error().
+// We only need this for hot reload: if we run tests through Unreal it has its own similar output device.
+class FUnitTestHotReloadFeedbackContext : public FFeedbackContext
+{
+public:
+	FUnitTestHotReloadFeedbackContext() : NumErrors(0)
+	{
+	}
+
+	// FOutputDevice interface.
+	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
+	{
+		if (Verbosity == ELogVerbosity::Error)
+		{
+			// We just need to look for errors, the errors have already been printed to the log.
+			NumErrors++;
+		}
+	}
+
+	// Returns the number of errors in the log.
+	int GetNumErrors() const
+	{
+		return NumErrors;
+	}
+
+private:
+	int NumErrors;
+};
 
 FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] {
 	FBindFlags BindFlags;
@@ -20,13 +75,25 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	FAngelscriptBinds T = FAngelscriptBinds::ValueClass<FAngelscriptTest>("FUnitTest", BindFlags);
 
 	FAngelscriptTest::BindAsserts(T);
+
+	BindAdvanceTime(T);
 });
 
 bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelscriptModuleDesc> Module, asIScriptFunction* TestFunction)
 {
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"));
+
 	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
 	WorldContext.SetCurrentWorld(World);
+
+	FUnitTestHotReloadFeedbackContext LogDevice;
+	GLog->AddOutputDevice(&LogDevice);
+
+	// No map is ever loaded in unit tests, so set an empty game state to save us
+	// some nullptrs.
+	AUnitTestsGameState* TestGamestate = World->SpawnActor<AUnitTestsGameState>();
+	World->SetGameState(TestGamestate);
+	TestGamestate->GetServerWorldTimeSeconds();
 
 	FURL URL;
 	World->InitializeActorsForPlay(URL);
@@ -38,8 +105,15 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 
 	T.StartTest(Context);
 
-	GEngine->DestroyWorldContext(World);
+	GLog->RemoveOutputDevice(&LogDevice);
 	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
+
+	// Make sure to fail the test if we hit any AS errors outside the test framework.
+	if (T.Succeeded() && LogDevice.GetNumErrors() > 0)
+	{
+		T.FailTest();
+	}
 
 	double ElapsedSecs = FPlatformTime::Seconds() - TestStartTime;
 

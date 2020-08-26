@@ -79,6 +79,15 @@ public:
 	void AssertNull(const UObject* Object, const FString& Message);
 	void AssertNotNull(const UObject* Object, const FString& Message);
 
+public:
+	/**
+	 * Mark the test as failed.
+	 *
+	 * Only use this if you discover errors outside the test framework, and those errors
+	 * are already in the log.
+	 */
+	void FailTest();
+
 protected:
 	/**
 	 * Reports an error through the Angelscript manager.

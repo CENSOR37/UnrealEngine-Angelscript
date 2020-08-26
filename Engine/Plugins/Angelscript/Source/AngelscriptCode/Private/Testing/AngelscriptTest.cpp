@@ -186,6 +186,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertEq<bool>(T, "bool");
 	BindAssertEq<FString>(T, "FString");
 	BindAssertEq<FVector>(T, "FVector");
+	BindAssertEq<FRotator>(T, "FRotator");
 
 	BindAssertNotEq<int>(T, "int");
 	BindAssertNotEq<float>(T, "float");
@@ -193,6 +194,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertNotEq<bool>(T, "bool");
 	BindAssertNotEq<FString>(T, "FString");
 	BindAssertNotEq<FVector>(T, "FVector");
+	BindAssertNotEq<FRotator>(T, "FRotator");
 
 	BindAssertAlmostEq<float>(T, "float");
 	BindAssertAlmostEq<double>(T, "double");
@@ -212,8 +214,8 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 class AssertFormatter
 {
 public:
-	AssertFormatter(const FString& FunctionName)
-		: FunctionName(FunctionName) {}
+	AssertFormatter(const FString& TestName)
+		: TestName(TestName) {}
 
 	template<typename T>
 	FString AssertFailed(
@@ -221,7 +223,7 @@ public:
 	{
 		FString ErrorMessage = FString::Printf(
 			TEXT("%s\n Expected: `%s`\nActual: `%s`\nIn: %s"),
-			*AssertMessage, *ToString(Expected), *ToString(Actual), *FunctionName);
+			*AssertMessage, *ToString(Expected), *ToString(Actual), *TestName);
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -236,7 +238,7 @@ public:
 	{
 		FString ErrorMessage = FString::Printf(
 			TEXT("%s\n Got %s\nIn: %s"),
-			*AssertMessage, *ToString(Value), *FunctionName);
+			*AssertMessage, *ToString(Value), *TestName);
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -248,7 +250,7 @@ public:
 	FString AssertFailed(const FString& AssertMessage, const FString& CustomMessage)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\nIn: %s"), *AssertMessage, *FunctionName);
+			TEXT("%s\nIn: %s"), *AssertMessage, *TestName);
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -272,18 +274,23 @@ private:
 	}
 
 	template<>
+	FString ToString(const FRotator Value) {
+		return Value.ToString();
+	}
+
+	template<>
 	FString ToString(const UObject* Value) {
 		return Value->GetPathName();
 	}
 
 private:
-	FString FunctionName;
+	FString TestName;
 };
 
 FAngelscriptTest::FAngelscriptTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
 	: ErrorCount(0), Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
 {
-    Formatter = new AssertFormatter(TestFunction->GetName());
+    Formatter = new AssertFormatter(QualifiedTestName());
 }
 
 FAngelscriptTest::~FAngelscriptTest()
@@ -314,6 +321,11 @@ void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 	};
 }
 
+void FAngelscriptTest::FailTest()
+{
+	ErrorCount++;
+}
+
 void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
 {
 	ErrorCount++;
@@ -332,7 +344,7 @@ void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
 	Diagnostic.bIsError = true;
 	Diagnostic.bIsInfo = false;
 	Diagnostic.Message = FString::Printf(
-		TEXT("%s: %s\n%s (%d)"), *QualifiedTestName(), *Message, *Filename, Line);
+		TEXT("%s\n%s (%d)"), *Message, *Filename, Line);
 
 	// ScriptCompileError logs an error to the Unreal log, which is sufficient to break
 	// the test if we're running in the automation framework.
@@ -401,6 +413,30 @@ void FAngelscriptTest::AssertEquals(const T Expected, const T Actual, const FStr
 	}
 }
 
+template <>
+void FAngelscriptTest::AssertEquals(const FVector Expected, const FVector Actual, const FString& Message)
+{
+	FVector Diff = Expected - Actual;
+	if (UNLIKELY(Diff.Size() > 0.001))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (FVector (Expected - Actual).Size() <= 0.001"),
+			Message, Expected, Actual));
+	}
+}
+
+template <>
+void FAngelscriptTest::AssertEquals(const FRotator Expected, const FRotator Actual, const FString& Message)
+{
+	FRotator Diff = Expected - Actual;
+	if (UNLIKELY(FGenericPlatformMath::Abs(Diff.Pitch) > 0.001 || FGenericPlatformMath::Abs(Diff.Yaw) > 0.001 || FGenericPlatformMath::Abs(Diff.Roll) > 0.001))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (FRotator (Expected - Actual).Pitch|.Yaw|.Roll <= 0.001"),
+			Message, Expected, Actual));
+	}
+}
+
 template <typename T>
 void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const FString& Message)
 {
@@ -408,6 +444,30 @@ void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const F
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
 			TEXT("Assert failed (Expected != Actual)"),
+			Message, Expected, Actual));
+	}
+}
+
+template <>
+void FAngelscriptTest::AssertNotEquals(const FVector Expected, const FVector Actual, const FString& Message)
+{
+	FVector Diff = Expected - Actual;
+	if (UNLIKELY(Diff.Size() < 0.001))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (FVector (Expected - Actual).Size() => 0.001"),
+			Message, Expected, Actual));
+	}
+}
+
+template <>
+void FAngelscriptTest::AssertNotEquals(const FRotator Expected, const FRotator Actual, const FString& Message)
+{
+	FRotator Diff = Expected - Actual;
+	if (UNLIKELY(FGenericPlatformMath::Abs(Diff.Pitch) < 0.001 && FGenericPlatformMath::Abs(Diff.Yaw) < 0.001 && FGenericPlatformMath::Abs(Diff.Roll) < 0.001))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (FRotator (Expected - Actual).Pitch|.Yaw|.Roll => 0.001"),
 			Message, Expected, Actual));
 	}
 }
