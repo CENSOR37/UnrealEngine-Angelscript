@@ -927,6 +927,53 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 	});
 
+	TArray_.Method("void Copy(const TArray<T>& SourceArray, int32 SourceIndex, int32 Count, int TargetIndex = 0)",
+		[](FScriptArray& Arr, FScriptArray& SourceArray, int32 SourceIndex, int32 Count, int TargetIndex) 
+	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return;
+		if (!CheckArrayIteratorDebug(SourceArray))
+			return;
+#endif
+
+		if (&SourceArray == &Arr)
+		{
+			FAngelscriptManager::Throw("Cannot copy an array into itself.");
+			return;
+		}
+
+		if (Count < 0)
+		{
+			FAngelscriptManager::Throw("Count should not be negative.");
+			return;
+		}
+
+		if (SourceIndex < 0 || (SourceIndex + Count) > SourceArray.ArrayNum)
+		{
+			FAngelscriptManager::Throw("Source array out of bounds.");
+			return;
+		}
+
+		if (TargetIndex < 0 || (TargetIndex + Count) > Arr.ArrayNum)
+		{
+			FAngelscriptManager::Throw("Target array out of bounds.");
+			return;
+		}
+
+		auto* Ops = GetOperations();
+		for (int32 i = 0; i < Count; ++i)
+		{
+			auto SourceAddr = Ops->Get(SourceArray, i + SourceIndex);
+			auto DestinationAddr = Ops->Get(Arr, i + TargetIndex);
+
+			if (Ops->bNeedCopy)
+				Ops->Type.CopyValue(SourceAddr, DestinationAddr);
+			else
+				FMemory::Memcpy(DestinationAddr, SourceAddr, Ops->NumBytesPerElement);
+		}
+	});
+
 	TArray_.Method("void SetNumZeroed(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
 	{
 #if AS_ITERATOR_DEBUGGING
