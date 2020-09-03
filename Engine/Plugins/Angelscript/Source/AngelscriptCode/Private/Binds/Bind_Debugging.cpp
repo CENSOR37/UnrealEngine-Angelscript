@@ -1,3 +1,5 @@
+#include "Bind_Debugging.h"
+
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
@@ -18,10 +20,21 @@ static void ASDebugBreak()
 
 static int32 GEndPlayMapCount = 0;
 
+static TMap<FString, int32>& GetPoppedEnsures()
+{
+	static TMap<FString, int32> PoppedEnsures;
+	return PoppedEnsures;
+}
+
+void AngelscriptForgetSeenEnsures()
+{
+	GetPoppedEnsures().Empty();
+}
+
 static bool ASShouldBreakEnsure(const FString& Position)
 {
 #if DO_CHECK && !USING_CODE_ANALYSIS
-	static TMap<FString, int32> PoppedEnsures;
+	TMap<FString, int32>& PoppedEnsures = GetPoppedEnsures();
 	int32* PreviousPop = PoppedEnsures.Find(Position);
 	const bool bShouldBreak = (PreviousPop == nullptr) || (*PreviousPop != GEndPlayMapCount);
 	if (bShouldBreak)
@@ -48,7 +61,10 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		{
 			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
 			if(ASShouldBreakEnsure(Position))
+			{
+				UE_LOG(Angelscript, Error, TEXT("Ensure condition failed\n%s"), *Position);
 				ASDebugBreak();
+			}
 		}
 		return Condition;
 	});
@@ -62,7 +78,7 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
 			if (ASShouldBreakEnsure(Position))
 			{
-				UE_LOG(Angelscript, Error, TEXT("Ensure condition failed: %s"), *Message);
+				UE_LOG(Angelscript, Error, TEXT("Ensure condition failed: %s\n%s"), *Message, *Position);
 				ASDebugBreak();
 			}
 		}
@@ -75,6 +91,8 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 #if DO_CHECK
 		if (!Condition)
 		{
+			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
+			UE_LOG(Angelscript, Error, TEXT("Ensure condition failed\n%s"), *Position);
 			ASDebugBreak();
 		}
 #endif
@@ -88,11 +106,8 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		if (!Condition)
 		{
 			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
-			if (ASShouldBreakEnsure(Position))
-			{
-				UE_LOG(Angelscript, Error, TEXT("Ensure condition failed: %s"), *Message);
-				ASDebugBreak();
-			}
+			UE_LOG(Angelscript, Error, TEXT("Ensure condition failed: %s\n%s"), *Message, *Position);
+			ASDebugBreak();
 		}
 #endif
 		return Condition;

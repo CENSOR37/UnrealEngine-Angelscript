@@ -2,6 +2,7 @@
 
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "Binds/Bind_Debugging.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_EDITOR
@@ -308,6 +309,10 @@ void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 	FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
 #endif
 
+	// Make sure to forget if we hit any ensures - they should consistently fail the
+	// test even on hot reloads etc.
+	AngelscriptForgetSeenEnsures();
+
 	AngelscriptContext->Prepare(TestFunction);
 	AngelscriptContext->SetArgObject(0, this);
 	switch (AngelscriptContext->Execute())
@@ -320,7 +325,6 @@ void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 			break;
 	};
 }
-
 void FAngelscriptTest::FailTest()
 {
 	ErrorCount++;
