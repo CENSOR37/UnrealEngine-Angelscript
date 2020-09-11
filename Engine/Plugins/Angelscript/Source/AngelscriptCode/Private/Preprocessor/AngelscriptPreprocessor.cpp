@@ -5,6 +5,7 @@
 
 #include "Helper_CommentFormat.h"
 
+#include "AngelscriptSettings.h"
 #include "AngelscriptType.h"
 
 #include "Internationalization/Regex.h"
@@ -18,6 +19,12 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && (!IsRunningCommandlet() || FAngelscriptManager::bTestErrors) && !IsRunningGame());
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
+
+	auto AngelscriptSettings = UAngelscriptSettings::StaticClass()->GetDefaultObject<UAngelscriptSettings>();
+	for (auto& Flag : AngelscriptSettings->PreprocessorFlags)
+	{
+		PreprocessorFlags.Add(Flag, true);
+	}
 
 #if WITH_EDITOR
 	if (FAngelscriptManager::bSimulateCooked)
