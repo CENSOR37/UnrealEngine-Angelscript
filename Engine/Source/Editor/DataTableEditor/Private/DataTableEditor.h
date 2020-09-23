@@ -25,6 +25,9 @@ DECLARE_DELEGATE_OneParam(FOnRowHighlighted, FName /*Row name*/);
 class FDataTableEditor : public IDataTableEditor
 	, public FEditorUndoClient
 	, public FStructureEditorUtils::INotifyOnStructChanged
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+	, public FStructureEditorUtils::INotifyOnScriptStructChanged
+// END AS FIX
 	, public FDataTableEditorUtils::INotifyOnDataTableChanged
 {
 	friend class SDataTableListViewRow;
@@ -63,6 +66,12 @@ public:
 	// INotifyOnStructChanged
 	virtual void PreChange(const class UUserDefinedStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info) override;
 	virtual void PostChange(const class UUserDefinedStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info) override;
+	
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+	// INotifyOnScriptStructChanged
+	virtual void PreChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info) override;
+	virtual void PostChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info) override;
+// END AS FIX
 
 	// INotifyOnDataTableChanged
 	virtual void PreChange(const UDataTable* Changed, FDataTableEditorUtils::EDataTableChangeInfo Info) override;

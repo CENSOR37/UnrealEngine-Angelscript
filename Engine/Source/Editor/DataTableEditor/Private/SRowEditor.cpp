@@ -115,6 +115,25 @@ void SRowEditor::PostChange(const class UUserDefinedStruct* Struct, FStructureEd
 	}
 }
 
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+void SRowEditor::PreChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info)
+{
+	if (Struct && (GetScriptStruct() == Struct))
+	{
+		CleanBeforeChange();
+	}
+}
+
+void SRowEditor::PostChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info)
+{
+	if (Struct && (GetScriptStruct() == Struct))
+	{
+		RefreshNameList();
+		Restore();
+	}
+}
+// END AS FIX
+
 void SRowEditor::PreChange(const UDataTable* Changed, FDataTableEditorUtils::EDataTableChangeInfo Info)
 {
 	if ((Changed == DataTable.Get()) && (FDataTableEditorUtils::EDataTableChangeInfo::RowList == Info))

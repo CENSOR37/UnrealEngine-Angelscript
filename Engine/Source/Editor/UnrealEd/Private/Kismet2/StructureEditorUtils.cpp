@@ -914,7 +914,9 @@ FGuid FStructureEditorUtils::GetGuidFromPropertyName(const FName Name)
 struct FReinstanceDataTableHelper
 {
 	// TODO: shell we cache the dependency?
-	static TArray<UDataTable*> GetTablesDependentOnStruct(UUserDefinedStruct* Struct)
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+	static TArray<UDataTable*> GetTablesDependentOnStruct(UScriptStruct* Struct)
+// END AS FIX
 	{
 		TArray<UDataTable*> Result;
 		if (Struct)
@@ -953,5 +955,36 @@ void FStructureEditorUtils::BroadcastPostChange(UUserDefinedStruct* Struct)
 	}
 	FStructureEditorUtils::FStructEditorManager::Get().PostChange(Struct, FStructureEditorUtils::FStructEditorManager::ActiveChange);
 }
+
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+FStructureEditorUtils::EStructureEditorChangeInfo FStructureEditorUtils::FScriptStructEditorManager::ActiveChange =
+	FStructureEditorUtils::EStructureEditorChangeInfo::Unknown;
+
+FStructureEditorUtils::FScriptStructEditorManager& FStructureEditorUtils::FScriptStructEditorManager::Get()
+{
+	static TSharedRef<FScriptStructEditorManager> EditorManager(new FScriptStructEditorManager());
+	return *EditorManager;
+}
+
+void FStructureEditorUtils::BroadcastPreChange(UScriptStruct* Struct)
+{
+	FStructureEditorUtils::FScriptStructEditorManager::Get().PreChange(Struct, FStructureEditorUtils::FScriptStructEditorManager::ActiveChange);
+	TArray<UDataTable*> DataTables = FReinstanceDataTableHelper::GetTablesDependentOnStruct(Struct);
+	for (UDataTable* DataTable : DataTables)
+	{
+		DataTable->CleanBeforeStructChange();
+	}
+}
+
+void FStructureEditorUtils::BroadcastPostChange(UScriptStruct* Struct)
+{
+	TArray<UDataTable*> DataTables = FReinstanceDataTableHelper::GetTablesDependentOnStruct(Struct);
+	for (UDataTable* DataTable : DataTables)
+	{
+		DataTable->RestoreAfterStructChange();
+	}
+	FStructureEditorUtils::FScriptStructEditorManager::Get().PostChange(Struct, FStructureEditorUtils::FScriptStructEditorManager::ActiveChange);
+}
+// END AS FIX
 
 #undef LOCTEXT_NAMESPACE

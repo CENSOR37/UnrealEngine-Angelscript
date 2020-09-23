@@ -183,6 +183,21 @@ void FDataTableEditor::PostChange(const class UUserDefinedStruct* Struct, FStruc
 	}
 }
 
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+void FDataTableEditor::PreChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info)
+{
+}
+
+void FDataTableEditor::PostChange(const class UScriptStruct* Struct, FStructureEditorUtils::EStructureEditorChangeInfo Info)
+{
+	const UDataTable* Table = GetDataTable();
+	if (Struct && Table && (Table->GetRowStruct() == Struct))
+	{
+		HandlePostChange();
+	}
+}
+// END AS FIX
+
 void FDataTableEditor::SelectionChange(const UDataTable* Changed, FName RowName)
 {
 	const UDataTable* Table = GetDataTable();

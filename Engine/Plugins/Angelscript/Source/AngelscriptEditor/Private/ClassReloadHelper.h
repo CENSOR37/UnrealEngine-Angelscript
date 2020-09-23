@@ -138,4 +138,23 @@ struct FClassReloadHelper
 			ReloadState() = FReloadState();
 		});
 	}
+
+	static TArray<UDataTable*> GetTablesDependentOnStruct(UStruct* Struct)
+	{
+		TArray<UDataTable*> Result;
+		if (Struct)
+		{
+			TArray<UObject*> DataTables;
+			GetObjectsOfClass(UDataTable::StaticClass(), DataTables);
+			for (UObject* DataTableObj : DataTables)
+			{
+				UDataTable* DataTable = Cast<UDataTable>(DataTableObj);
+				if (DataTable && (Struct == DataTable->RowStruct))
+				{
+					Result.Add(DataTable);
+				}
+			}
+		}
+		return Result;
+	}
 };

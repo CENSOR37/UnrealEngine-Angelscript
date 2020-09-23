@@ -41,6 +41,23 @@ public:
 
 	typedef FStructEditorManager::ListenerType INotifyOnStructChanged;
 
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+	class FScriptStructEditorManager : public FListenerManager<UScriptStruct, EStructureEditorChangeInfo>
+	{
+	public:
+		UNREALED_API static FScriptStructEditorManager& Get();
+
+		class UNREALED_API ListenerType : public InnerListenerType<FScriptStructEditorManager>
+		{
+		};
+
+		/** The current reason why a structure is being updated */
+		UNREALED_API static EStructureEditorChangeInfo ActiveChange;
+	};
+
+	typedef FScriptStructEditorManager::ListenerType INotifyOnScriptStructChanged;
+// END AS FIX
+
 	template<class TElement>
 	struct FFindByNameHelper
 	{
@@ -175,5 +192,10 @@ public:
 
 	static void BroadcastPreChange(UUserDefinedStruct* Struct);
 	static void BroadcastPostChange(UUserDefinedStruct* Struct);
+
+// AS FIX (AH): Propagate ScriptStruct changes to editor tools
+	static void BroadcastPreChange(UScriptStruct* Struct);
+	static void BroadcastPostChange(UScriptStruct* Struct);
+// END AS FIX
 };
 

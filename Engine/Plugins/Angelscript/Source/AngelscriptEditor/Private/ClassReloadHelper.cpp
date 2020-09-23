@@ -3,6 +3,7 @@
 
 #include "Serialization/ArchiveReplaceObjectRef.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/StructureEditorUtils.h"
 #include "BlueprintCompilationManager.h"
 #include "K2Node.h"
 #include "K2Node_Event.h"
@@ -115,6 +116,18 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 			if (bHasDependency)
 				DependencyBPs.Add(BP);
 		}
+
+		for (auto& Struct : ReloadStructs)
+		{
+			FStructureEditorUtils::BroadcastPreChange(Struct.Key);
+
+			// Update struct pointers in DataTable with newly generated replacements.
+			TArray<UDataTable*> Tables = GetTablesDependentOnStruct(Struct.Key);
+			for (UDataTable* Table : Tables)
+			{
+				Table->RowStruct = Struct.Value;
+			}
+		}
 	}
 
 	// Do a full-on garbage collection step to make sure old stuff is gone
@@ -226,6 +239,11 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 		}
 
 		FBlueprintCompilationManager::FlushCompilationQueueAndReinstance();
+	}
+
+	for (auto& Struct : ReloadStructs)
+	{
+		FStructureEditorUtils::BroadcastPostChange(Struct.Value);
 	}
 
 	// We want to force-update all the property editing UI now that we've done this reload.
