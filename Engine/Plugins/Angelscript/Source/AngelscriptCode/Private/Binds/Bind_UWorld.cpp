@@ -46,6 +46,11 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return World->bIsTearingDown;
 	});
+	UWorld_.Method("void SetGameInstance(UGameInstance NewGI)", METHOD_TRIVIAL(UWorld, SetGameInstance));
+	UWorld_.Method("UGameInstance GetGameInstance() const", [](UWorld* World) -> UGameInstance*
+	{
+		return World->GetGameInstance();
+	});
 
 	UWorld_.Property("EWorldType WorldType", &UWorld::WorldType);
 
