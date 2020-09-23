@@ -9,33 +9,7 @@
 
 #include "AngelscriptAttributeSet.generated.h"
 
-/**
- *	DataTable that allows us to define meta data about attributes. Still a work in progress.
- */
-USTRUCT(BlueprintType)
-struct ANGELSCRIPTGAS_API FDynamicAttributeDifficultyDefaults : public FTableRowBase
-{
-	GENERATED_BODY()
-
-public:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Defaults")
-	float EasyDefaultValue;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Defaults")
-	float NormalDefaultValue;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Defaults")
-	float HardDefaultValue;
-
-public:
-	FDynamicAttributeDifficultyDefaults()
-		: EasyDefaultValue(0.0f)
-		, NormalDefaultValue(0.0f)
-		, HardDefaultValue(0.0f)
-	{
-	}
-};
-
+// We use this subtype to be able to reflect on the property it belongs to for replication etc.
 USTRUCT(BlueprintType)
 struct FAngelscriptGameplayAttributeData : public FGameplayAttributeData
 {

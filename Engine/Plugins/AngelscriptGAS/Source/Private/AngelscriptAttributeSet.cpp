@@ -163,7 +163,7 @@ bool UAngelscriptAttributeSet::TryGetAttributeBaseValue(FName AttributeName, flo
 
 FGameplayAttribute UAngelscriptAttributeSet::GetGameplayAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName)
 {
-	FGameplayAttribute Attribute; 
+	FGameplayAttribute Attribute;
 	ensureMsgf(TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute), TEXT("Attribute access failed! Make sure attribute class >%s< and attribute name >%s< are valid!"), *AttributeSetClass->GetName(), *AttributeName.ToString());
 	return Attribute;
 }

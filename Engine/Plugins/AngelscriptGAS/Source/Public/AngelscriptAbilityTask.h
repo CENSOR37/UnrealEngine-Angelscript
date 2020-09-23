@@ -1,0 +1,99 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+#include "GameplayAbilities/Public/Abilities/Tasks/AbilityTask.h"
+
+#include "AngelscriptAbilityTask.generated.h"
+
+UCLASS()
+class ANGELSCRIPTGAS_API UAngelscriptAbilityTask : public UAbilityTask
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
+	bool bShouldTick;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
+	bool bIsSimulatedTask;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
+	bool bAmISimulating;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
+	bool bIsPausableTask;
+
+public:
+	UFUNCTION(BlueprintImplementableEvent, Category = "Ability Task Callbacks")
+	void BP_Activate();
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Ability Task Callbacks")
+	void BP_TickTask(float DeltaTimeSecs);
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Ability Task Callbacks")
+	void BP_OnDestroy(bool bInOwnerFinished);
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Ability Task Callbacks")
+	void BP_InitSimulatedTask(UGameplayTasksComponent* InGameplayTasksComponent);
+
+	UFUNCTION(BlueprintNativeEvent, Category = "Ability Task Callbacks")
+	bool BP_IsWaitingOnRemotePlayerdata() const;
+
+	UFUNCTION(BlueprintNativeEvent, Category = "Ability Task Callbacks")
+	bool BP_IsWaitingOnAvatar() const;
+
+public:
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void BP_SetAbilitySystemComponent(UAbilitySystemComponent* InAbilitySystemComponent);
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	UAbilitySystemComponent* BP_GetAbilitySystemComponent();
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	FGameplayAbilitySpecHandle BP_GetAbilitySpecHandle(bool bInOwnerFinished) const;
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	UGameplayAbility* BP_GetAbility(bool bInOwnerFinished) const;
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool BP_IsPredictingClient() const;
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool BP_IsForRemoteClient() const;
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool BP_IsLocallyControlled() const;
+
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool BP_ShouldBroadcastAbilityTaskDelegates() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void BP_SetWaitingOnRemotePlayerData();
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void BP_ClearWaitingOnRemotePlayerData();
+
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void BP_SetWaitingOnAvatar();
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void BP_ClearWaitingOnAvatar();
+
+public:
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	static UAngelscriptAbilityTask* CreateAbilityTask(TSubclassOf<UAngelscriptAbilityTask> TaskType, UGameplayAbility* ThisAbility, FName NewInstanceName = NAME_None);
+
+public:
+	UAngelscriptAbilityTask(const FObjectInitializer& ObjectInitializer);
+
+/************************************************************************/
+/* UAbilityTask                                                         */
+/************************************************************************/
+public:
+	virtual void TickTask(float DeltaTime) override;
+	virtual void InitSimulatedTask(UGameplayTasksComponent& InGameplayTasksComponent) override;
+	virtual bool IsWaitingOnRemotePlayerdata() const override;
+	virtual bool IsWaitingOnAvatar() const override;
+
+protected:
+	virtual void Activate() override;
+	virtual void OnDestroy(bool bInOwnerFinished) override;
+};

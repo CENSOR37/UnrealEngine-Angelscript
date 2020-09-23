@@ -9,6 +9,7 @@
 
 #include "AngelscriptAbilitySystemComponent.generated.h"
 
+// @TODO: Maybe setup binds for these instead of wrapping them?
 USTRUCT(BlueprintType)
 struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
 {
@@ -27,6 +28,7 @@ struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
 	FAngelscriptModifiedAttribute(FName InName, float InOldValue, float InNewValue) : Name(InName), OldValue(InOldValue), NewValue(InNewValue) {}
 };
 
+// @TODO: Maybe setup binds for these instead of wrapping them?
 USTRUCT(BlueprintType)
 struct ANGELSCRIPTGAS_API FAngelscriptInputBindData
 {

@@ -1,0 +1,294 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+#include "GameplayAbilities/Public/GameplayEffect.h"
+#include "GameplayAbilities/Public/GameplayEffectExecutionCalculation.h"
+
+#include "GameplayEffectSpecMixinLibrary.generated.h"
+
+// Wrapper type for FTagContainerAggregator
+// @TODO: We should make a binding instead.
+USTRUCT(BlueprintType)
+struct FAngelscriptTagContainerAggregator
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tags")
+	FGameplayTagContainer CapturedActorTags;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tags")
+	FGameplayTagContainer CapturedSpecTags;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tags")
+	FGameplayTagContainer AggregatedTags;
+
+public:
+	FAngelscriptTagContainerAggregator()
+		: CapturedActorTags()
+		, CapturedSpecTags()
+		, AggregatedTags()
+	{
+	}
+
+	FAngelscriptTagContainerAggregator(const FTagContainerAggregator& SourceContainer)
+		: CapturedActorTags(SourceContainer.GetActorTags())
+		, CapturedSpecTags(SourceContainer.GetSpecTags())
+		, AggregatedTags(*SourceContainer.GetAggregatedTags())
+	{
+	}
+};
+
+UCLASS(Meta = (ScriptMixin = "FGameplayEffectSpec"))
+class ANGELSCRIPTGAS_API UGameplayEffectSpecMixinLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void SetContext(FGameplayEffectSpec& Spec, FGameplayEffectContextHandle NewEffectContextHandle)
+	{
+		Spec.SetContext(NewEffectContextHandle);
+	}
+	
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void SetByCallerMagnitude(FGameplayEffectSpec& Spec, FGameplayTag DataTag, float Magnitude)
+	{
+		Spec.SetSetByCallerMagnitude(DataTag, Magnitude);
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void SetLevel(FGameplayEffectSpec& Spec, float InLevel)
+	{
+		Spec.SetLevel(InLevel);
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void CaptureAttributeDataFromTarget(FGameplayEffectSpec& Spec, UAbilitySystemComponent* TargetAbilitySystemComponent)
+	{
+		Spec.CaptureAttributeDataFromTarget(TargetAbilitySystemComponent);
+	}
+
+	/** Fills out the modifier magnitudes inside the Modifier Specs */
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void CalculateModifierMagnitudes(FGameplayEffectSpec& Spec)
+	{
+		Spec.CalculateModifierMagnitudes();
+	}
+
+	/** Recapture attributes from source and target for cloning */
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void RecaptureAttributeDataForClone(FGameplayEffectSpec& Spec, UAbilitySystemComponent* OriginalASC, UAbilitySystemComponent* NewASC)
+	{
+		Spec.RecaptureAttributeDataForClone(OriginalASC, NewASC);
+	}
+
+	/** Recaptures source actor tags of this spec without modifying anything else */
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void RecaptureSourceActorTags(FGameplayEffectSpec& Spec)
+	{
+		Spec.RecaptureSourceActorTags();
+	}
+
+	/** Helper function to initialize all of the capture definitions required by the spec */
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void SetupAttributeCaptureDefinitions(FGameplayEffectSpec& Spec)
+	{
+		Spec.SetupAttributeCaptureDefinitions();
+	}
+
+	/** Helper function that returns the duration after applying relevant modifiers from the source and target ability system components */
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float CalculateModifiedDuration(FGameplayEffectSpec& Spec)
+	{
+		return Spec.CalculateModifiedDuration();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetModifiedAttributeMagnitude(FGameplayEffectSpec& Spec, const FGameplayAttribute& Attribute)
+	{
+		FGameplayEffectModifiedAttribute* ModAttributePointer = Spec.GetModifiedAttribute(Attribute); return ModAttributePointer ? ModAttributePointer->TotalMagnitude : 0.0f;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetDuration(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.GetDuration();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetPeriod(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.GetPeriod();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetChanceToApplyToTarget(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.GetChanceToApplyToTarget();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static FGameplayEffectContextHandle GetContext(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.GetContext();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetSetByCallerMagnitude(const FGameplayEffectSpec& Spec, FGameplayTag DataTag, float DefaultIfNotFound = 0.f)
+	{
+		return Spec.GetSetByCallerMagnitude(DataTag, true, DefaultIfNotFound);
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static FGameplayTagContainer GetAllGrantedTags(const FGameplayEffectSpec& Spec)
+	{
+		FGameplayTagContainer OutContainer; Spec.GetAllGrantedTags(OutContainer); return OutContainer;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static FGameplayTagContainer GetAllAssetTags(const FGameplayEffectSpec& Spec)
+	{
+		FGameplayTagContainer OutContainer; Spec.GetAllAssetTags(OutContainer); return OutContainer;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetLevel(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.GetLevel();
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void PrintAll(const FGameplayEffectSpec& Spec)
+	{
+		Spec.PrintAll();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static FString ToSimpleString(const FGameplayEffectSpec& Spec)
+	{
+		return Spec.ToSimpleString();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	static float GetModifierMagnitude(const FGameplayEffectSpec& Spec, int32 ModifierIdx, bool bFactorInStackCount)
+	{
+		return Spec.GetModifierMagnitude(ModifierIdx, bFactorInStackCount);
+	}
+	
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static FAngelscriptTagContainerAggregator GetCapturedSourceTags(const FGameplayEffectSpec& Spec) 
+	{
+		return FAngelscriptTagContainerAggregator(Spec.CapturedSourceTags); 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static FAngelscriptTagContainerAggregator GetCapturedTargetTags(const FGameplayEffectSpec& Spec) 
+	{
+		return FAngelscriptTagContainerAggregator(Spec.CapturedTargetTags); 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static FGameplayTagContainer GetDynamicGrantedTags(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.DynamicGrantedTags; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static FGameplayTagContainer GetDynamicAssetTags(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.DynamicAssetTags; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static int32 GetStackCount(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.StackCount; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static int32 GetCompletedSourceAttributeCapture(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.bCompletedSourceAttributeCapture; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static int32 GetCompletedTargetAttributeCapture(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.bCompletedTargetAttributeCapture; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static int32 GetDurationLocked(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.bDurationLocked; 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static TArray<FGameplayAbilitySpecDef> GetGrantedAbilitySpecs(const FGameplayEffectSpec& Spec) 
+	{
+		return Spec.GrantedAbilitySpecs; 
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
+	static void ApplyExecutorModifiersForDefinition(FGameplayEffectSpec& Spec, UClass* CalculationClass, const FGameplayEffectAttributeCaptureDefinition& InCaptureDef, float& ValueToModify)
+	{
+		if (Spec.Def)
+		{
+			// There is a big caveat here. If some gameplay effect has multiple executors of the same type, this will not work as intended. There is no way we can know which executor this is called from since it all goes via CDO.
+			// Since even adding an executor is rare, and we still haven't even seen an effect with two, having more than one executor of the same type should pretty much never happen. I have an ensure here to guard a bit more.
+			int32 NrCalcsOfWantedType = 0;
+			for (const FGameplayEffectExecutionDefinition& Execution : Spec.Def->Executions)
+			{
+				if (Execution.CalculationClass != CalculationClass)
+				{
+					continue;
+				}
+
+				NrCalcsOfWantedType++;
+				for (const FGameplayEffectExecutionScopedModifierInfo& Modifier : Execution.CalculationModifiers)
+				{
+					if (Modifier.CapturedAttribute == InCaptureDef)
+					{
+						float OutCalcMagnitide = 0.0f;
+						Modifier.ModifierMagnitude.AttemptCalculateMagnitude(Spec, OutCalcMagnitide);
+
+						switch (Modifier.ModifierOp)
+						{
+							case EGameplayModOp::Override:
+							{
+								ValueToModify = OutCalcMagnitide;
+								break;
+							}
+							case EGameplayModOp::Additive:
+							{
+								ValueToModify += OutCalcMagnitide;
+								break;
+							}
+							case EGameplayModOp::Division:
+							{
+								if (OutCalcMagnitide != 0.0f)
+								{
+									ValueToModify /= OutCalcMagnitide;
+								}
+								break;
+							}
+							case EGameplayModOp::Multiplicitive:
+							{
+								ValueToModify *= OutCalcMagnitide;
+								break;
+							}
+							default:
+							{
+								break;
+							}
+						}
+					}
+				}
+			}
+
+			ensureMsgf(NrCalcsOfWantedType <= 1, TEXT("More than one executor of wanted type detected! This is not allowed! Split them into multiple effects instead."));
+		}
+	}
+};
