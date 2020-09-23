@@ -14,6 +14,12 @@ FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [
 	SoftObjectPath_.Method("bool IsNull() const", METHOD_TRIVIAL(FSoftObjectPath, IsNull));
 	SoftObjectPath_.Method("bool IsAsset() const", METHOD_TRIVIAL(FSoftObjectPath, IsAsset));
 	SoftObjectPath_.Method("bool IsSubobject() const", METHOD_TRIVIAL(FSoftObjectPath, IsSubobject));
+	
+	SoftObjectPath_.Method("UObject TryLoad() const", [](FSoftObjectPath* Path) -> UObject* {
+		return Path->TryLoad();
+		});
+
+	SoftObjectPath_.Method("UObject ResolveObject() const", METHOD_TRIVIAL(FSoftObjectPath, ResolveObject));
 
 	FToStringHelper::Register(TEXT("FSoftObjectPath"), [](void* Ptr, FString& Str)
 	{
