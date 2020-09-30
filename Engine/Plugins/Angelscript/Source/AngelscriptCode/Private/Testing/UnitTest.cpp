@@ -31,10 +31,14 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 				return;
 			}
 
+			GFrameCounter++;
+
 			World->TimeSeconds += DeltaSecs;
 			World->UnpausedTimeSeconds += DeltaSecs;
 			World->RealTimeSeconds += DeltaSecs;
 			World->AudioTimeSeconds += DeltaSecs;
+
+			World->GetTimerManager().Tick(DeltaSecs);
 		});
 }
 
@@ -98,6 +102,9 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 	FURL URL;
 	World->InitializeActorsForPlay(URL);
 
+	// Cache global frame counter so we can "tick" it internally in tests.
+	const int GFrameCounterBefore = GFrameCounter;
+
 	double TestStartTime = FPlatformTime::Seconds();
 	FAngelscriptTest T(&(*Module), TestFunction, AngelscriptManager);
 
@@ -116,6 +123,9 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 	}
 
 	double ElapsedSecs = FPlatformTime::Seconds() - TestStartTime;
+
+	// Restore global frame counter
+	GFrameCounter = GFrameCounterBefore;
 
 	T.PrintResults(ElapsedSecs);
 	return T.Succeeded();
