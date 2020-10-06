@@ -232,7 +232,7 @@ struct FUStructType : FAngelscriptType
 			return true;
 
 		auto* Ops = GetOps(Usage);
-		return !Ops->HasZeroConstructor() || UsedStruct->GetPropertiesSize() > Ops->GetSize();
+		return !Ops->HasNoopConstructor() || UsedStruct->GetPropertiesSize() > Ops->GetSize();
 	}
 
 	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
