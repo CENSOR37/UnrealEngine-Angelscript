@@ -32,20 +32,6 @@ public:
 	 */
     void StartTest(FAngelscriptContext& AngelscriptContext);
 
-    /**
-     * Prints results of the current test run to the Unreal log.
-     * @param ElapsedSecs   Elapsed test time.
-     */
-	void PrintResults(double ElapsedSecs) const;
-
-    /**
-     * @return True if no errors were reported.
-     */
-	bool Succeeded() const
-	{
-		return ErrorCount == 0;
-	}
-
 	/**
 	 * @return ModuleName.Testname.
 	 */
@@ -69,9 +55,13 @@ public:
 	template <typename T>
 	void AssertAlmostEquals(const T Expected, const T Actual, const T AbsError, const FString& Message);
 	template <typename T>
-	void AssertGreaterThan(const T Expected, const T Actual, const FString& Message);
+	void AssertGreaterThan(const T Left, const T Right, const FString& Message);
 	template <typename T>
-	void AssertLessThan(const T Expected, const T Actual, const FString& Message);
+	void AssertGreaterThanOrEqual(const T Left, const T Right, const FString& Message);
+	template <typename T>
+	void AssertLessThan(const T Left, const T Right, const FString& Message);
+	template <typename T>
+	void AssertLessThanOrEqual(const T Left, const T Right, const FString& Message);
 	void AssertSame(const UObject* Expected, const UObject* Actual, const FString& Message);
 	void AssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message);
 	void AssertTrue(bool Expression, const FString& Message);
@@ -118,7 +108,6 @@ private:
 	void ReportErrorOnCurrentLine(const FString& Message);
 
 private:
-	int ErrorCount;
 	FAngelscriptModuleDesc* Module;
 	asIScriptFunction* TestFunction;
 	FAngelscriptManager* AngelscriptManager;

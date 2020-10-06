@@ -87,6 +87,21 @@ void BindAssertGreaterThan(FAngelscriptBinds& Testing, const char* AngelScriptTy
 		}
 	});
 }
+template <typename T>
+void BindAssertGreaterThanOrEqual(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertGreaterThanOrEqual(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertGreaterThanOrEqual(Left, Right, Message);
+		}
+	});
+}
 
 template <typename T>
 void BindAssertLessThan(FAngelscriptBinds& Testing, const char* AngelScriptType)
@@ -100,6 +115,22 @@ void BindAssertLessThan(FAngelscriptBinds& Testing, const char* AngelScriptType)
 		if (WithEditor())
 		{
 			Self.AssertLessThan(Left, Right, Message);
+		}
+	});
+}
+
+template <typename T>
+void BindAssertLessThanOrEqual(FAngelscriptBinds& Testing, const char* AngelScriptType)
+{
+	const FString Signature = FString::Printf(
+		TEXT("void AssertLessThanOrEqual(const %s Left, const %s Right, const FString& Message = \"\")"),
+		*FString(AngelScriptType), *FString(AngelScriptType));
+	Testing.Method(Signature, [](
+		FAngelscriptTest& Self, const T Left, const T Right, const FString& Message)
+	{
+		if (WithEditor())
+		{
+			Self.AssertLessThanOrEqual(Left, Right, Message);
 		}
 	});
 }
@@ -208,6 +239,14 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertGreaterThan<float>(T, "float");
 	BindAssertGreaterThan<double>(T, "double");
 
+	BindAssertLessThanOrEqual<int>(T, "int");
+	BindAssertLessThanOrEqual<float>(T, "float");
+	BindAssertLessThanOrEqual<double>(T, "double");
+
+	BindAssertGreaterThanOrEqual<int>(T, "int");
+	BindAssertGreaterThanOrEqual<float>(T, "float");
+	BindAssertGreaterThanOrEqual<double>(T, "double");
+
 	BindAssertSame(T);
 	BindAssertNotSame(T);
 }
@@ -289,7 +328,7 @@ private:
 };
 
 FAngelscriptTest::FAngelscriptTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
-	: ErrorCount(0), Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
+	: Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
 {
     Formatter = new AssertFormatter(QualifiedTestName());
 }
@@ -301,14 +340,11 @@ FAngelscriptTest::~FAngelscriptTest()
 
 void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 {
-	UE_LOG(Angelscript, Log, TEXT("[RUN]    %s"), *QualifiedTestName());
-
 #if WITH_EDITOR
 	// Work around a bug (?) in editor shutdown. Saving the editor layout when executing
 	// a test is the wrong thing to do anyway.
 	FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
 #endif
-
 	// Make sure to forget if we hit any ensures - they should consistently fail the
 	// test even on hot reloads etc.
 	AngelscriptForgetSeenEnsures();
@@ -319,21 +355,16 @@ void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 	{
 		case asEXECUTION_EXCEPTION:
 		case asEXECUTION_ERROR:
+			// TODO: this doesn't work for some reason; nullptrs in test functions does not trigger this line.
 			ReportErrorOnCurrentLine("Test failed to execute or threw exception.");
 			break;
 		default:
 			break;
 	};
 }
-void FAngelscriptTest::FailTest()
-{
-	ErrorCount++;
-}
 
 void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
 {
-	ErrorCount++;
-
 	if (Message.IsEmpty())
 	{
 		AngelscriptManager->Throw("The message can't be empty");
@@ -351,7 +382,7 @@ void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
 		TEXT("%s\n%s (%d)"), *Message, *Filename, Line);
 
 	// ScriptCompileError logs an error to the Unreal log, which is sufficient to break
-	// the test if we're running in the automation framework.
+	// the test if we're running in the automation framework or on hot reload.
 	AngelscriptManager->ScriptCompileError(Filename, Diagnostic);
 }
 
@@ -380,20 +411,6 @@ bool FAngelscriptTest::GetCurrentLineAndColumn(int& Line, int& Column) const
 
 	Line = ActiveContext->GetLineNumber(0, &Column);
 	return true;
-}
-
-void FAngelscriptTest::PrintResults(double ElapsedSecs) const
-{
-	if (Succeeded())
-	{
-		UE_LOG(Angelscript, Log, TEXT("[OK]     %s (%.4f ms)"),
-			   *QualifiedTestName(), ElapsedSecs * 1000.0);
-	}
-	else
-	{
-		UE_LOG(Angelscript, Log, TEXT("[FAILED] %s - %d errors (%.4f ms)"),
-			   *QualifiedTestName(), ErrorCount, ElapsedSecs * 1000.0);
-	}
 }
 
 FString FAngelscriptTest::QualifiedTestName() const
@@ -489,24 +506,46 @@ void FAngelscriptTest::AssertAlmostEquals(const T Expected, const T Actual, cons
 }
 
 template <typename T>
-void FAngelscriptTest::AssertGreaterThan(const T Expected, const T Actual, const FString& Message)
+void FAngelscriptTest::AssertGreaterThan(const T Left, const T Right, const FString& Message)
 {
-	if (UNLIKELY(Expected <= Actual))
+	if (UNLIKELY(Left <= Right))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Expected > Actual)"),
-			Message, Expected, Actual));
+			TEXT("Assert failed (Left > Right)"),
+			Message, Left, Right));
 	}
 }
 
 template <typename T>
-void FAngelscriptTest::AssertLessThan(const T Expected, const T Actual, const FString& Message)
+void FAngelscriptTest::AssertGreaterThanOrEqual(const T Left, const T Right, const FString& Message)
 {
-	if (UNLIKELY(Expected >= Actual))
+	if (UNLIKELY(Left < Right))
 	{
 		ReportErrorOnCurrentLine(Formatter->AssertFailed(
-			TEXT("Assert failed (Expected < Actual)"),
-			Message, Expected, Actual));
+			TEXT("Assert failed (Left >= Right)"),
+			Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertLessThan(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left >= Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left < Right)"),
+			Message, Left, Right));
+	}
+}
+
+template <typename T>
+void FAngelscriptTest::AssertLessThanOrEqual(const T Left, const T Right, const FString& Message)
+{
+	if (UNLIKELY(Left > Right))
+	{
+		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+			TEXT("Assert failed (Left <= Right)"),
+			Message, Left, Right));
 	}
 }
 

@@ -5,6 +5,8 @@
 #include "Testing/UnitTestGameState.h"
 
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "GameMapsSettings.h"
 #include "GenericPlatform/GenericPlatformMath.h"
 #include "HAL/Platform.h"
 #include "Misc/AutomationTest.h"
@@ -83,6 +85,28 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	BindAdvanceTime(T);
 });
 
+void ConfigureUnitTestWorld(UWorld* World)
+{
+	// No map is ever loaded in unit tests, so set an empty game state and game mode to save
+	// some nullptrs. Define a UnitTest game mode alias in your BaseEngine.ini if you want one.
+	AUnitTestsGameState* TestGamestate = World->SpawnActor<AUnitTestsGameState>();
+	UGameInstance* GameInstance = NewObject<UGameInstance>();
+	World->SetGameState(TestGamestate);
+	World->SetGameInstance(GameInstance);
+
+	// Try to retrieve the UnitTest game mode alias. If it isn't set, this .uproject hasn't configured
+	// it and we'll run without a game mode.
+	FString GameModeName = GetDefault<UGameMapsSettings>()->GetGameModeForName("UnitTest");
+	if (GameModeName == "UnitTest")
+	{
+		UE_LOG(Angelscript, Log, TEXT("Found no +GameModeClassAliases=(Name=\"UnitTest\"...) in any .ini, tests will run without a game mode."));
+		return;
+	}
+
+	FURL URL(nullptr, TEXT("/Game/MapThatDoesntExist?game=UnitTest"), ETravelType::TRAVEL_Absolute);
+	World->SetGameMode(URL);
+}
+
 bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelscriptModuleDesc> Module, asIScriptFunction* TestFunction)
 {
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"));
@@ -93,11 +117,7 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 	FUnitTestHotReloadFeedbackContext LogDevice;
 	GLog->AddOutputDevice(&LogDevice);
 
-	// No map is ever loaded in unit tests, so set an empty game state to save us
-	// some nullptrs.
-	AUnitTestsGameState* TestGamestate = World->SpawnActor<AUnitTestsGameState>();
-	World->SetGameState(TestGamestate);
-	TestGamestate->GetServerWorldTimeSeconds();
+	ConfigureUnitTestWorld(World);
 
 	FURL URL;
 	World->InitializeActorsForPlay(URL);
@@ -107,6 +127,7 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 
 	double TestStartTime = FPlatformTime::Seconds();
 	FAngelscriptTest T(&(*Module), TestFunction, AngelscriptManager);
+	UE_LOG(Angelscript, Log, TEXT("[RUN]    %s"), *T.QualifiedTestName());
 
 	FAngelscriptContext Context(World);
 
@@ -116,19 +137,21 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 
-	// Make sure to fail the test if we hit any AS errors outside the test framework.
-	if (T.Succeeded() && LogDevice.GetNumErrors() > 0)
-	{
-		T.FailTest();
-	}
-
 	double ElapsedSecs = FPlatformTime::Seconds() - TestStartTime;
+	bool bFailed = LogDevice.GetNumErrors() > 0;
+	if (bFailed)
+	{
+		UE_LOG(Angelscript, Log, TEXT("[FAILED] %s (%.4f ms)"), *T.QualifiedTestName(), ElapsedSecs * 1000.0);
+	}
+	else
+	{
+		UE_LOG(Angelscript, Log, TEXT("[OK]     %s (%.4f ms)"), *T.QualifiedTestName(), ElapsedSecs * 1000.0);
+	}
 
 	// Restore global frame counter
 	GFrameCounter = GFrameCounterBefore;
 
-	T.PrintResults(ElapsedSecs);
-	return T.Succeeded();
+	return !bFailed;
 }
 
 // This is the entry point for running the scripts on hot reload.

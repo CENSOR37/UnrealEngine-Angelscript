@@ -14,6 +14,7 @@ namespace UnrealBuildTool.Rules
 				"Core",
 				"CoreUObject",
 				"Engine",
+				"EngineSettings",
 				"Json",
 				"JsonUtilities",
 				"Landscape",
