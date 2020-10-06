@@ -78,6 +78,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 #else
 	FAngelscriptBinds::BindGlobalFunction("float Lerp(const float& A, const float& B, const float& Alpha)", &FMath::Lerp<float, float>);
 	FAngelscriptBinds::BindGlobalFunction("FVector Lerp(const FVector& A, const FVector& B, const float& Alpha)", &FMath::Lerp<FVector, float>);
+	FAngelscriptBinds::BindGlobalFunction("FVector2D Lerp(const FVector2D& A, const FVector2D& B, const float& Alpha)", &FMath::Lerp<FVector2D, float>);
 	FAngelscriptBinds::BindGlobalFunction("FVector VLerp(const FVector& A, const FVector& B, const FVector& Alpha)", &FMath::Lerp<FVector, FVector>);
 	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float& Alpha)", &FMath::Lerp<FLinearColor, float>);
 #endif
