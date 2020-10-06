@@ -131,3 +131,14 @@ UAngelscriptAbilityTask* UAngelscriptAbilityTask::CreateAbilityTask(TSubclassOf<
 	NewTask->InstanceName = NewInstanceName;
 	return NewTask;
 }
+
+UAngelscriptAbilityTask* UAngelscriptAbilityTask::CreateAbilityTaskAndRunIt(TSubclassOf<UAngelscriptAbilityTask> TaskType, UGameplayAbility* ThisAbility, FName NewInstanceName)
+{
+	UAngelscriptAbilityTask* NewTask = CreateAbilityTask(TaskType, ThisAbility, NewInstanceName);
+	if (NewTask)
+	{
+		NewTask->ReadyForActivation();
+	}
+
+	return NewTask;
+}

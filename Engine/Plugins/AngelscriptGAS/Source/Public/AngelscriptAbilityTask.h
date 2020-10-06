@@ -78,8 +78,13 @@ public:
 	void BP_ClearWaitingOnAvatar();
 
 public:
+	// If you create a task using this function from AS, you must start it manually using ReadyForActivation. This is useful if you want to set up properties on the task before you run it.
 	UFUNCTION(BlueprintCallable, Category = "Ability Task")
 	static UAngelscriptAbilityTask* CreateAbilityTask(TSubclassOf<UAngelscriptAbilityTask> TaskType, UGameplayAbility* ThisAbility, FName NewInstanceName = NAME_None);
+
+	// This method will both create the task and call ReadyForActivation on it for you immediately.
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	static UAngelscriptAbilityTask* CreateAbilityTaskAndRunIt(TSubclassOf<UAngelscriptAbilityTask> TaskType, UGameplayAbility* ThisAbility, FName NewInstanceName = NAME_None);
 
 public:
 	UAngelscriptAbilityTask(const FObjectInitializer& ObjectInitializer);
