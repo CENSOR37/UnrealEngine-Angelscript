@@ -1815,6 +1815,7 @@ static FName PP_NAME_ReplicationCondition("ReplicationCondition");
 static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
 static FName PP_NAME_EditFixedSize("EditFixedSize");
 static FName PP_NAME_NotReplicated("NotReplicated");
+static FName PP_NAME_Instanced("Instanced");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -2049,6 +2050,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			{
 				PropDesc->Meta.Add(Elem.Name, Elem.Value);
 			}
+		}
+		else if (Spec.Name == PP_NAME_Instanced)
+		{
+			PropDesc->bInstancedReference = true;
 		}
 		else
 		{
