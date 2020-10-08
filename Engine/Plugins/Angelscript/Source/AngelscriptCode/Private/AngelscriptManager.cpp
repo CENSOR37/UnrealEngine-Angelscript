@@ -1595,6 +1595,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	}
 
 	DiscoverUnitTests(*Module, Module->UnitTestFunctions);
+	DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
 }
 
 void FAngelscriptManager::ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModuleIntf)

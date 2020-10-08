@@ -1,0 +1,455 @@
+#include "AngelscriptBinds.h"
+#include "AngelscriptManager.h"
+#include "Concepts/EqualityComparable.h"
+#include "Containers/UnrealString.h"
+
+#if WITH_EDITOR
+#include "Editor/EditorPerformanceSettings.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#endif // WITH_EDITOR
+
+#include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "HAL/Platform.h"
+#include "Misc/AutomationTest.h"
+#include "Templates/Models.h"
+#include "Testing/AngelscriptTest.h"
+#include "Testing/LatentAutomationCommand.h"
+#include "Tests/AutomationCommon.h"
+#include "Internationalization/Regex.h"
+
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "EndAngelscriptHeaders.h"
+
+class FLatentCommandContext
+{
+public:
+	FLatentCommandContext(int DefinitionLine, int DefinitionColumn, const UWorld* World, float TimeoutSecs)
+		: bStarted(false), DefinitionLine(DefinitionLine), DefinitionColumn(DefinitionColumn), LatentActionStartedAt(0.0f), LastLoggedStatusAt(0.0f), World(World), TimeoutSecs(TimeoutSecs)
+	{
+	}
+
+	void StartAction()
+	{
+		// Action timeouts should not be affected by time dilation or pausing - a dev
+		// can pause a test to examine it. See documentation for UWorld::AudioTimeSeconds.
+		double Now = World->AudioTimeSeconds;
+		LatentActionStartedAt = Now;
+		LastLoggedStatusAt = Now;
+		bStarted = true;
+	}
+
+	bool Started() const
+	{
+		return bStarted;
+	}
+
+	bool TimedOut() const
+	{
+		double Elapsed = World->AudioTimeSeconds - LatentActionStartedAt;
+		return Elapsed > TimeoutSecs;
+	}
+
+	bool ShouldLogProgress()
+	{
+		double Elapsed = World->AudioTimeSeconds - LastLoggedStatusAt;
+		if (Elapsed > 1.0f)
+		{
+			LastLoggedStatusAt = World->AudioTimeSeconds;
+			return true;
+		}
+		return false;
+	}
+
+	void GetSavedLineAndColumn(int& Line, int& Column) const
+	{
+		Line = DefinitionLine;
+		Column = DefinitionColumn;
+	}
+
+private:
+	bool bStarted;
+
+	int DefinitionLine;
+	int DefinitionColumn;
+
+	double LatentActionStartedAt;
+	double LastLoggedStatusAt;
+
+	const UWorld* World;
+
+	float TimeoutSecs;
+};
+
+/**
+ * Integration tests have the same asserts as a unit test, but also adds
+ * latent automation commands.
+ */
+class FAngelscriptIntegrationTest : public FAngelscriptTest, public TSharedFromThis<FAngelscriptIntegrationTest>
+{
+public:
+	FAngelscriptIntegrationTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
+		: FAngelscriptTest(Module, TestFunction, AngelscriptManager)
+	{
+	}
+
+	~FAngelscriptIntegrationTest()
+	{
+		ForgetLatentCommands();
+	}
+
+	void ReportErrorInAction(const FString& Message, const FLatentCommandContext& Context)
+	{
+		int Line;
+		int Column;
+		Context.GetSavedLineAndColumn(Line, Column);
+		ReportError(Message, Line, Column);
+	}
+
+	FLatentCommandContext DefineLatentCommand(const UWorld* World, float TimeoutSecs)
+	{
+		int Line;
+		int Column;
+
+		if (!GetCurrentLineAndColumn(Line, Column))
+		{
+			UE_LOG(Angelscript, Error, TEXT(
+				"You cannot add latent actions inside other latent actions."));
+			return FLatentCommandContext(0, 0, World, TimeoutSecs);
+		}
+
+		return FLatentCommandContext(Line, Column, World, TimeoutSecs);
+	}
+
+	/**
+	 * Keep a latent command while the test is running in memory so it's not garbage collected.
+	 *
+	 * @param LatentCommand	The latent command to remember.
+	 */
+	void RememberLatentCommand(ULatentAutomationCommand* LatentCommand)
+	{
+		LatentCommand->AddToRoot();
+		LatentCommands.Add(LatentCommand);
+	}
+
+private:
+	void ForgetLatentCommands()
+	{
+		while (LatentCommands.Num() > 0)
+		{
+			ULatentAutomationCommand* LatentCommand = LatentCommands.Pop();
+			LatentCommand->RemoveFromRoot();
+		}
+	}
+
+	TArray<ULatentAutomationCommand*> LatentCommands;
+};
+
+// This struct keeps the state of one executing test in memory. All state related to the
+// test must be in here.
+struct FTestInMemory
+{
+	FTestInMemory(FTestInMemory& Other) = delete;
+
+	TSharedPtr<FAngelscriptIntegrationTest> Test;
+};
+
+// Copied from AutomationCommon.cpp. This heuristic must match the one in AutomationCommon.cpp
+// for now; otherwise we have to re-implement the map loading code in there.
+UWorld* GetTestWorld()
+{
+	const TIndirectArray<FWorldContext>& WorldContexts = GEngine->GetWorldContexts();
+	for (const FWorldContext& Context : WorldContexts)
+	{
+		if (((Context.WorldType == EWorldType::PIE) || (Context.WorldType == EWorldType::Game)) && (Context.World() != nullptr))
+		{
+			return Context.World();
+		}
+	}
+
+	return nullptr;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FEnsureWorldLoaded, FString, ModuleAndTestName, FString, MapName);
+
+bool FEnsureWorldLoaded::Update()
+{
+	UWorld* World = GetTestWorld();
+	if (!FString(MapName).EndsWith(World->GetName())) {
+		FString ErrorMessage = FString::Printf(TEXT("%s: Failed to load map %s: got %s"), *ModuleAndTestName, *MapName, *World->GetName());
+
+		// Report straight to the test framework here, we don't have a FAngelscriptIntegrationTest yet.
+		FAutomationTestFramework::Get().GetCurrentTest()->AddError(ErrorMessage);
+	}
+	return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FFreeTest, FTestInMemory*, Test);
+
+bool FFreeTest::Update()
+{
+	delete Test;
+	return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_THREE_PARAMETER(AngelscriptLatentCommand, FAngelscriptIntegrationTest&, T, FLatentCommandContext, Context, ULatentAutomationCommand&, LatentCommand);
+
+bool AngelscriptLatentCommand::Update()
+{
+	// The log device in the automation framework will pick up any Angelscript errors either from asserts or otherwise.
+	FAutomationTestBase* CurrentTest = FAutomationTestFramework::Get().GetCurrentTest();
+	if (CurrentTest == nullptr || CurrentTest->HasAnyErrors())
+	{
+		UE_LOG(Angelscript, Display, TEXT("Skipping: '%s'; the test has already failed"), *LatentCommand.Describe());
+		return true;
+	}
+
+	if (!Context.Started())
+	{
+		Context.StartAction();
+		LatentCommand.Before();
+
+		UE_LOG(Angelscript, Display, TEXT("Starting to wait for: '%s'"), *LatentCommand.Describe());
+	}
+
+	if (Context.ShouldLogProgress())
+	{
+		UE_LOG(Angelscript, Display, TEXT("Still waiting for %s"), *LatentCommand.Describe());
+	}
+
+	if (LatentCommand.Update())
+	{
+		UE_LOG(Angelscript, Display, TEXT("Satisfied: '%s'"), *LatentCommand.Describe());
+		LatentCommand.After();
+		return true;
+	}
+
+	if (Context.TimedOut())
+	{
+		if (LatentCommand.AllowsTimeout())
+		{
+			UE_LOG(Angelscript, Display, TEXT("Done checking for '%s'. (Timeout was allowed)"), *LatentCommand.Describe());
+		}
+		else
+		{
+			FString ErrorMessage = FString::Printf(TEXT("Timed out waiting for: '%s'."), *LatentCommand.Describe());
+			T.ReportErrorInAction(ErrorMessage, Context);
+		}
+		LatentCommand.After();
+		return true;
+	}
+	return false;
+}
+
+void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
+{
+	const FString Signature = FString::Printf(TEXT("void AddLatentAutomationCommand(ULatentAutomationCommand LatentCommand, float TimeoutSecs=5.0f)"));
+	T.Method(Signature, [](FAngelscriptIntegrationTest& Self, ULatentAutomationCommand& LatentCommand, float TimeoutSecs) {
+		if (!WithEditor())
+		{
+			return;
+		}
+
+		UWorld* TestWorld = GetTestWorld();
+
+		// Associate the latent command with our test.
+		LatentCommand.SetWorld(TestWorld);
+		LatentCommand.SetAssociatedTest(Self.AsShared());
+
+		// Add the latent command to the Unreal root set while the test runs. There will be zero refs to
+		// it when this function returns otherwise. There isn't really a rooted UObject we can attach
+		// to - that would be more elegant. Also remember which line and column this AngelscriptLatentCommand was made
+		// on so we can point back to it if there's an error later.
+		Self.RememberLatentCommand(&LatentCommand);
+		FLatentCommandContext Context = Self.DefineLatentCommand(TestWorld, TimeoutSecs);
+
+		if (TimeoutSecs > 15.0f)
+		{
+			Self.ReportErrorInAction("Latent command timeouts can't be longer than 15s. Try speeding up your test scenario.", Context);
+		}
+
+		ADD_LATENT_AUTOMATION_COMMAND(AngelscriptLatentCommand(Self, Context, LatentCommand));
+	});
+}
+
+FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::EOrder::Late, [] {
+	FBindFlags BindFlags;
+	BindFlags.bPOD = false;
+	auto T = FAngelscriptBinds::ValueClass<FAngelscriptIntegrationTest>("FIntegrationTest", BindFlags);
+
+	FAngelscriptTest::BindAsserts(T);
+
+	BindAddLatentAutomationCommand(T);
+});
+
+FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {
+	auto L = FAngelscriptBinds::ExistingClass("ULatentAutomationCommand");
+	L.Method("FIntegrationTest& GetCurrentTest()", [](ULatentAutomationCommand* Self) {
+		TSharedPtr<FAngelscriptIntegrationTest> T = Self->GetAssociatedTest();
+		ensureMsgf(T.IsValid(), TEXT("Latent command has no associated test."));
+
+		return T.Get();
+	});
+});
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(
+	FAngelscriptIntegrationTests, "Angelscript.IntegrationTests", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
+
+bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelscriptModuleDesc>* OutModule, asIScriptFunction** OutTestFunction, FString* OutMapObjectPath)
+{
+	FString ModuleName;
+	FString TestFunctionName;
+	if (!ModuleAndTestName.Split(".", &ModuleName, &TestFunctionName, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+	{
+		UE_LOG(Angelscript, Error, TEXT("Invalid module and test name: %s"), *ModuleAndTestName);
+		return false;
+	}
+
+	FAngelscriptManager* AngelscriptManager = &FAngelscriptManager::Get();
+	*OutModule = AngelscriptManager->GetModule(ModuleName);
+	if (*OutModule == nullptr)
+	{
+		UE_LOG(Angelscript, Error, TEXT("Was asked to run module %s, but it does not exist"), *ModuleName);
+		return false;
+	}
+
+	*OutTestFunction = (*OutModule)->GetIntegrationTestFunction(TestFunctionName);
+	if (*OutTestFunction == nullptr)
+	{
+		UE_LOG(Angelscript, Error, TEXT("Was asked to run test %s, but it does not exist"), *ModuleAndTestName);
+		return false;
+	}
+
+	// For the test IntegrationTest_TestFunction_Name_Whatever, the expected map name is /Game/Testing/TestFunction_Name_Whatever.
+	static const FRegexPattern TestNameMapPattern(TEXT("^IntegrationTest_([A-Za-z0-9]+?)$"));
+
+	FRegexMatcher MatchMapName(TestNameMapPattern, TestFunctionName);
+	if (!MatchMapName.FindNext())
+	{
+		// If this happens, DiscoverTests.cpp has different name rules than us.
+		UE_LOG(Angelscript, Error, TEXT("%s: malformed test name."), *TestFunctionName);
+		return false;
+	}
+	FString MapFilename = MatchMapName.GetCaptureGroup(1);
+	*OutMapObjectPath = TEXT("/Game/Testing/") + MapFilename;
+	return true;
+}
+
+struct FEditorState
+{
+#if WITH_EDITOR
+	EPlayNetMode NetMode;
+#endif // WITH_EDITOR
+};
+
+void MaybeConfigureEditor(FEditorState& OutOriginalState)
+{
+#if WITH_EDITOR
+	// To give the tests a predictable environment: ignore any user settings for the game server.
+	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+	PlayInSettings->GetPlayNetMode(OutOriginalState.NetMode);
+
+	// Integration tests must run in net-offline mode or the FExitGameCommand will fail and the
+	// test gamemode will malfunction.
+	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+
+	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
+	if (Settings->bThrottleCPUWhenNotForeground)
+	{
+		UE_LOG(Angelscript, Error, TEXT(
+			"bThrottleCPUWhenNotForeground is set: integration tests will run at 3 FPS in headless mode. "
+			"Please uncheck \"Use less CPU when in Background\" in Editor Preferences > Editor Performance "
+			"or edit the relevant .ini files."));
+	}
+#endif // WITH_EDITOR
+}
+
+void MaybeRestoreEditor(const FEditorState& OriginalState)
+{
+#if WITH_EDITOR
+	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);
+#endif // WITH_EDITOR
+}
+
+// Runs one test listed by GetTests.
+bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
+{
+	asIScriptFunction* TestFunction;
+	TSharedPtr<struct FAngelscriptModuleDesc> Module;
+	FString MapObjectPath;
+	if (!LookupIntegrationTest(ModuleAndTestName, &Module, &TestFunction, &MapObjectPath))
+	{
+		return false;
+	}
+
+	FString Unused;
+	if (!FPackageName::DoesPackageExist(MapObjectPath, nullptr, &Unused))
+	{
+		UE_LOG(Angelscript, Error, TEXT("Expected a map to exist at %s for %s."), *MapObjectPath, *ModuleAndTestName);
+		return false;
+	}
+	UWorld* World = GetTestWorld();
+	if (World != nullptr)
+	{
+		UE_LOG(Angelscript, Error, TEXT("A previous test failed to clean up a test world named %s."), *World->GetName());
+		UE_LOG(Angelscript, Error, TEXT("Refusing to even start test. You need to find the leaking test and fix it, unfortunately."));
+		return false;
+	}
+
+	FEditorState OriginalState;
+	MaybeConfigureEditor(OriginalState);
+
+	// Start loading the map. AutomationOpenMap will create a test world which we can use to
+	// set up the Angelscript context, even if the map load isn't complete.
+	AutomationOpenMap(MapObjectPath);
+	ADD_LATENT_AUTOMATION_COMMAND(FEnsureWorldLoaded(ModuleAndTestName, MapObjectPath));
+
+	World = GetTestWorld();
+	if (World == nullptr)
+	{
+		UE_LOG(Angelscript, Error, TEXT("Something went wrong loading the test map."));
+		MaybeRestoreEditor(OriginalState);
+		return false;
+	}
+
+	double TestStartTime = FPlatformTime::Seconds();
+	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
+
+	// Keep the test state in memory - latent actions will continue to run after this function returns.
+	// The test Angelscript code can enqueue latent actions here. The latent actions themselves cannot
+	// enqueue other latent actions, however. If they did, they would come after the test ends.
+	TSharedPtr<FAngelscriptIntegrationTest> Test(
+		new FAngelscriptIntegrationTest(&(*Module), TestFunction, &AngelscriptManager));
+	FTestInMemory* TestInMemory = new FTestInMemory{Test};
+
+	FAngelscriptContext AngelscriptContext(World);
+	Test->StartTest(AngelscriptContext);
+
+	// Enqueue latent actions to end the test after all test actions are finished.
+	ADD_LATENT_AUTOMATION_COMMAND(FExitGameCommand());
+	ADD_LATENT_AUTOMATION_COMMAND(FFreeTest(TestInMemory));
+
+	MaybeRestoreEditor(OriginalState);
+	return true;
+}
+
+// Returns the list of tests to execute independently.
+void FAngelscriptIntegrationTests::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
+{
+	auto ActiveModules = FAngelscriptManager::Get().GetActiveModules();
+	for (const TSharedRef<FAngelscriptModuleDesc>& Module : ActiveModules)
+	{
+		for (auto Element : Module->IntegrationTestFunctions)
+		{
+			FString ModuleAndTestName = Module->ModuleName + "." + Element.Key;
+			OutBeautifiedNames.Add(ModuleAndTestName);
+			OutTestCommands.Add(ModuleAndTestName);
+		}
+	}
+}
+
+#endif    // WITH_DEV_AUTOMATION_TESTS

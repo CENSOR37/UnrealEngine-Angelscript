@@ -891,6 +891,9 @@ struct FAngelscriptModuleDesc
 	/* All unit tests in this module. Maps function name -> function. */
 	TMap<FString, asIScriptFunction*> UnitTestFunctions;
 
+	/* All integration tests in this module. Maps function name -> function. */
+	TMap<FString, asIScriptFunction*> IntegrationTestFunctions;
+
 	// Find the class descriptor by name in this module
 	TSharedPtr<FAngelscriptClassDesc> GetClass(const FString& ClassName)
 	{
@@ -933,6 +936,15 @@ struct FAngelscriptModuleDesc
 	// void Test_<name>(FUnitTest& t).
 	asIScriptFunction* GetUnitTestFunction(const FString& TestFunctionName) {
 		asIScriptFunction** Function = UnitTestFunctions.Find(TestFunctionName);
+		if (Function == nullptr) {
+			return nullptr;
+		}
+		return *Function;
+	}
+
+	asIScriptFunction* GetIntegrationTestFunction(const FString& TestFunctionName) {
+		asIScriptFunction** Function =
+			IntegrationTestFunctions.Find(TestFunctionName);
 		if (Function == nullptr) {
 			return nullptr;
 		}
