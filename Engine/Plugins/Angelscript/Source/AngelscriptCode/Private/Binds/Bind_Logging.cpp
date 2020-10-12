@@ -14,7 +14,10 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	{
 		UE_LOG(Angelscript, Log, TEXT("[Information] %s"), *Text);
 	});
-
+	FAngelscriptBinds::BindGlobalFunction("void LogDisplay(const FString& Text)", [](const FString& Text)
+	{
+		UE_LOG(Angelscript, Display, TEXT("[Display] %s"), *Text);
+	});
 	FAngelscriptBinds::BindGlobalFunction("void Error(const FString& Text)", [](const FString& Text)
 	{
 		UE_LOG(Angelscript, Error, TEXT("%s"), *Text);
