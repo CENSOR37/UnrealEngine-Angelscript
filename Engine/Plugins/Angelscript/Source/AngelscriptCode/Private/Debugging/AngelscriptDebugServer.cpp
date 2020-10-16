@@ -26,9 +26,9 @@ bool FAngelscriptDebugServer::HandleConnectionAccepted(class FSocket* ClientSock
 	return true;
 }
 
-FAngelscriptDebugServer::FAngelscriptDebugServer()
+FAngelscriptDebugServer::FAngelscriptDebugServer(int Port)
 {
-	Listener = new FTcpListener(FIPv4Endpoint(FIPv4Address::Any, 27099));
+	Listener = new FTcpListener(FIPv4Endpoint(FIPv4Address::Any, Port));
 	Listener->OnConnectionAccepted().BindRaw(this, &FAngelscriptDebugServer::HandleConnectionAccepted);
 	UE_LOG(Angelscript, Log, TEXT("Angelscript debug server listening on %s"), *Listener->GetLocalEndpoint().ToText().ToString());
 }

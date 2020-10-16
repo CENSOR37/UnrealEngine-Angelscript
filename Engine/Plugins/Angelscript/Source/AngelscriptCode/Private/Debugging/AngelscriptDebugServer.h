@@ -307,7 +307,7 @@ public:
 	void GoToDefinition(const FAngelscriptGoToDefinition GoTo);
 
 public:
-	FAngelscriptDebugServer();
+	FAngelscriptDebugServer(int Port);
 	~FAngelscriptDebugServer();
 
 	void Tick();
