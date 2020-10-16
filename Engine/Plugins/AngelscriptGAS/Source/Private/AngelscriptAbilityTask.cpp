@@ -2,15 +2,39 @@
 
 UAngelscriptAbilityTask::UAngelscriptAbilityTask(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
-	, bShouldTick(true)
-	, bIsSimulatedTask(false)
-	, bAmISimulating(false)
-	, bIsPausableTask(false)
 {
-	bTickingTask = bShouldTick;
-	bSimulatedTask = bIsSimulatedTask;
-	bIsSimulating = bAmISimulating;
-	bIsPausable = bIsPausableTask;
+}
+
+bool UAngelscriptAbilityTask::GetIsTickingTask()
+{
+	return bTickingTask;
+}
+void UAngelscriptAbilityTask::SetIsTickingTask(bool bNewState)
+{
+	bTickingTask = bNewState;
+}
+
+bool UAngelscriptAbilityTask::GetIsPausable()
+{
+	return bIsPausable;
+}
+void UAngelscriptAbilityTask::SetIsPausable(bool bNewState)
+{
+	bIsPausable = bNewState;
+}
+
+bool UAngelscriptAbilityTask::GetIsSimulatedTask()
+{
+	return bSimulatedTask;
+}
+void UAngelscriptAbilityTask::SetIsSimulatedTask(bool bNewState)
+{
+	bSimulatedTask = bNewState;
+}
+
+bool UAngelscriptAbilityTask::GetIsSimulating()
+{
+	return bIsSimulating;
 }
 
 void UAngelscriptAbilityTask::Activate()

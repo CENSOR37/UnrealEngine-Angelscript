@@ -115,7 +115,10 @@ public:
 	// Ability functions
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
-
+	
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	bool TryActivateAbilitySpec(const FGameplayAbilitySpecHandle& Handle, bool bAllowRemoteActivation = true);
+	
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void CancelAbility(TSubclassOf<UGameplayAbility> InAbilityClass);
 

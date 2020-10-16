@@ -260,6 +260,11 @@ FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbility(TSubc
 	return GiveAbility_Internal(InAbilityClass, Level, OptionalSourceObject);
 }
 
+bool UAngelscriptAbilitySystemComponent::TryActivateAbilitySpec(const FGameplayAbilitySpecHandle& Handle, bool bAllowRemoteActivation)
+{
+	return TryActivateAbility(Handle, bAllowRemoteActivation);
+}
+
 FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbility_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject)
 {
 	ensureMsgf(InAbilityClass != nullptr, TEXT("Please provide a valid InAbilityClass to GiveAbility()"));

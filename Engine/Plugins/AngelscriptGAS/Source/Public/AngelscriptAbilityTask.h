@@ -12,19 +12,24 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTask : public UAbilityTask
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
-	bool bShouldTick;
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool GetIsTickingTask();
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void SetIsTickingTask(bool bNewState);
 
-	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
-	bool bIsSimulatedTask;
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool GetIsPausable();
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void SetIsPausable(bool bNewState);
 
-	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
-	bool bAmISimulating;
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool GetIsSimulatedTask();
+	UFUNCTION(BlueprintCallable, Category = "Ability Task")
+	void SetIsSimulatedTask(bool bNewState);
 
-	UPROPERTY(EditDefaultsOnly, Category = "Ability Task")
-	bool bIsPausableTask;
+	UFUNCTION(BlueprintPure, Category = "Ability Task")
+	bool GetIsSimulating();
 
-public:
 	UFUNCTION(BlueprintImplementableEvent, Category = "Ability Task Callbacks")
 	void BP_Activate();
 
