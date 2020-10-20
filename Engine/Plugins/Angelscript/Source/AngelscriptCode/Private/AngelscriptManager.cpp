@@ -189,7 +189,7 @@ void FAngelscriptManager::Initialize()
 	if ((!bUsePrecompiledData || bScriptDevelopmentMode) && FApp::HasProjectName())
 	{
 		int Port = 27099;
-		FParse::Value(FCommandLine::Get(), TEXT("as-debug-port"), Port);
+		FParse::Value(FCommandLine::Get(), TEXT("-as-debug-port="), Port);
 		DebugServer = new FAngelscriptDebugServer(Port);
 	}
 #endif
