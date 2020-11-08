@@ -117,8 +117,14 @@ public:
 	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
 	
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
+	void BP_SetRemoveAbilityOnEnd(FGameplayAbilitySpecHandle AbilitySpecHandle);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	bool TryActivateAbilitySpec(const FGameplayAbilitySpecHandle& Handle, bool bAllowRemoteActivation = true);
-	
+
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void CancelAbility(TSubclassOf<UGameplayAbility> InAbilityClass);
 
@@ -194,6 +200,7 @@ public:
 
 protected:
 	virtual FGameplayAbilitySpecHandle GiveAbility_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject);
+	virtual FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject);
 	virtual void ClearAbility_Internal(const FGameplayAbilitySpecHandle& AbilitySpecHandle);
 	virtual void OnGameplayEffectEnded(const FActiveGameplayEffect& EndedGameplayEffect);
 

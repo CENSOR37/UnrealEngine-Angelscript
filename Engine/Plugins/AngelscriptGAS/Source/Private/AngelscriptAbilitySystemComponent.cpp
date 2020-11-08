@@ -259,6 +259,14 @@ FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbility(TSubc
 {
 	return GiveAbility_Internal(InAbilityClass, Level, OptionalSourceObject);
 }
+FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject)
+{
+	return GiveAbilityAndActivateOnce_Internal(InAbilityClass, Level, OptionalSourceObject);
+}
+void UAngelscriptAbilitySystemComponent::BP_SetRemoveAbilityOnEnd(FGameplayAbilitySpecHandle AbilitySpecHandle)
+{
+	return SetRemoveAbilityOnEnd(AbilitySpecHandle);
+}
 
 bool UAngelscriptAbilitySystemComponent::TryActivateAbilitySpec(const FGameplayAbilitySpecHandle& Handle, bool bAllowRemoteActivation)
 {
@@ -275,6 +283,20 @@ FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbility_Inter
 		FGameplayAbilitySpec AbilitySpec = FGameplayAbilitySpec(InAbilityClass, Level);
 		AbilitySpec.SourceObject = OptionalSourceObject;
 		return Super::GiveAbility(AbilitySpec);
+	}
+
+	return FGameplayAbilitySpecHandle();
+}
+FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbilityAndActivateOnce_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject)
+{
+	ensureMsgf(InAbilityClass != nullptr, TEXT("Please provide a valid InAbilityClass to GiveAbilityAndActivateOnce()"));
+
+	// Don't allow crashing
+	if (InAbilityClass)
+	{
+		FGameplayAbilitySpec AbilitySpec = FGameplayAbilitySpec(InAbilityClass, Level);
+		AbilitySpec.SourceObject = OptionalSourceObject;
+		return Super::GiveAbilityAndActivateOnce(AbilitySpec);
 	}
 
 	return FGameplayAbilitySpecHandle();
