@@ -31,9 +31,10 @@ public:
 	 * Specified function must be a UFUNCTION() and takes a single FKey as its argument.
 	 */
 	UFUNCTION(ScriptCallable)
-	static void BindKey(UInputComponent* Component, const FKey& Key, EInputEvent KeyEvent, const FInputActionHandlerDynamicSignature& Delegate)
+	static void BindKey(UInputComponent* Component, const FKey& Key, EInputEvent KeyEvent, const FInputActionHandlerDynamicSignature& Delegate, bool bConsumeInput = true)
 	{
 		FInputKeyBinding KB(FInputChord(Key, false, false, false, false), KeyEvent);
+		KB.bConsumeInput = bConsumeInput;
 		KB.KeyDelegate = FInputActionUnifiedDelegate(Delegate);
 		Component->KeyBindings.Emplace(MoveTemp(KB));
 	}
