@@ -1,17 +1,19 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
-#include "Concepts/EqualityComparable.h"
-#include "Containers/UnrealString.h"
 
 #if WITH_EDITOR
 #include "Editor/EditorPerformanceSettings.h"
 #include "Settings/LevelEditorPlaySettings.h"
+#include "UnrealEdMisc.h"
 #endif // WITH_EDITOR
 
+#include "Containers/UnrealString.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "HAL/Platform.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Templates/Models.h"
 #include "Testing/AngelscriptTest.h"
 #include "Testing/LatentAutomationCommand.h"
@@ -342,6 +344,7 @@ struct FEditorState
 {
 #if WITH_EDITOR
 	EPlayNetMode NetMode;
+	bool bAutoRecompileBlueprints;
 #endif // WITH_EDITOR
 };
 
@@ -352,9 +355,22 @@ void MaybeConfigureEditor(FEditorState& OutOriginalState)
 	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
 	PlayInSettings->GetPlayNetMode(OutOriginalState.NetMode);
 
+	// Don't recompile unrelated blueprints before running tests (this could recompile stuff in
+	// dev folders, for instance, and we're not interested in those errors).
+	OutOriginalState.bAutoRecompileBlueprints = PlayInSettings->AutoRecompileBlueprints;
+	PlayInSettings->AutoRecompileBlueprints = false;
+
 	// Integration tests must run in net-offline mode or the FExitGameCommand will fail and the
 	// test gamemode will malfunction.
 	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("NullRHI")))
+	{
+		// Don't try to save the windows that get launched for integration tests. This is only a
+		// problem in headless mode. This setting needs to be false all the way to shutdown so
+		// we don't restore this one.
+		FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
+	}
 
 	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
 	if (Settings->bThrottleCPUWhenNotForeground)
@@ -372,6 +388,7 @@ void MaybeRestoreEditor(const FEditorState& OriginalState)
 #if WITH_EDITOR
 	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
 	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);
+	PlayInSettings->AutoRecompileBlueprints = OriginalState.bAutoRecompileBlueprints;
 #endif // WITH_EDITOR
 }
 

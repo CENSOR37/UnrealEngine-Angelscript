@@ -5,10 +5,6 @@
 #include "Binds/Bind_Debugging.h"
 #include "Misc/AutomationTest.h"
 
-#if WITH_EDITOR
-#include "UnrealEdMisc.h"
-#endif
-
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
@@ -340,11 +336,6 @@ FAngelscriptTest::~FAngelscriptTest()
 
 void FAngelscriptTest::StartTest(FAngelscriptContext& AngelscriptContext)
 {
-#if WITH_EDITOR
-	// Work around a bug (?) in editor shutdown. Saving the editor layout when executing
-	// a test is the wrong thing to do anyway.
-	FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
-#endif
 	// Make sure to forget if we hit any ensures - they should consistently fail the
 	// test even on hot reloads etc.
 	AngelscriptForgetSeenEnsures();
