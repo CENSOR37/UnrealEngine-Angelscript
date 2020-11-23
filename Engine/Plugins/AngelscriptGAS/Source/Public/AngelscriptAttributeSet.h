@@ -89,6 +89,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Angelscript|Attributes")
 	static bool TryGetGameplayAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, FGameplayAttribute& OutGameplayAttribute);
 
+	// Comapre two gameplay attributes whether or not they are equal
+	UFUNCTION(BlueprintPure, Category = "Angelscript|Attributes")
+	static bool CompareGameplayAttributes(const FGameplayAttribute& First, const FGameplayAttribute& Second);
+
 /************************************************************************/
 /* AttributeSet                                                         */
 /************************************************************************/

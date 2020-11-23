@@ -182,3 +182,8 @@ bool UAngelscriptAttributeSet::TryGetGameplayAttribute(TSubclassOf<UAngelscriptA
 
 	return false;
 }
+
+bool UAngelscriptAttributeSet::CompareGameplayAttributes(const FGameplayAttribute& First, const FGameplayAttribute& Second)
+{
+	return First == Second;
+}

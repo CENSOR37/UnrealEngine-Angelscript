@@ -93,4 +93,10 @@ public:
 	{
 		return FGameplayModifierEvaluatedData(InAttribute, InModOp, InMagnitude, FActiveGameplayEffectHandle());
 	}
+
+	UFUNCTION(ScriptCallable, Category = "Angelscript|Gameplay Effect Helpers")
+	static FGameplayEffectExecutionScopedModifierInfo MakeGameplayEffectExecutionScopedModifierInfo(const FGameplayEffectAttributeCaptureDefinition& InCaptureDef)
+	{
+		return FGameplayEffectExecutionScopedModifierInfo(InCaptureDef);
+	}
 };
