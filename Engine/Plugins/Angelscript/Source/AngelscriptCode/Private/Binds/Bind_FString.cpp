@@ -194,6 +194,9 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 		return Str.TrimEnd();
 	});
 
+	// Conversion
+	FString_.Method("bool ToBool() const", METHOD_TRIVIAL(FString, ToBool));
+
 	class FStringFactory : public asIStringFactory
 	{
 		const void* GetStringConstant(const char* Data, asUINT Length) override
@@ -358,6 +361,16 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 				Func(Value, *Str);
 			}, (void*)ToString.ToString);
 		}
+	}
+
+	// Static conversion
+	{
+		FAngelscriptBinds::FNamespace ns("FString");
+
+		FAngelscriptBinds::BindGlobalFunction("FString Join(const TArray<FString>& StringArray, const FString& Separator)",
+		[](const TArray<FString>& StringArray, const FString& Separator) {
+			return FString::Join(StringArray, *Separator);
+		});
 	}
 
 	FString_.Method("FString opAdd(const ?& Value) const",
