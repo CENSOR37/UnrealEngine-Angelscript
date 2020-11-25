@@ -1,0 +1,22 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/ObjectMacros.h"
+#include "Engine/DeveloperSettings.h"
+#include "AngelscriptTestSettings.generated.h"
+
+UCLASS(config=Editor, defaultconfig, meta=(DisplayName="Angelscript Test Settings"))
+class UAngelscriptTestSettings : public UDeveloperSettings
+{
+	GENERATED_UCLASS_BODY()
+
+public:
+	virtual FName GetContainerName() const override;
+	virtual FName GetCategoryName() const override;
+public:
+	/** Where integration test maps are stored. */
+	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
+	FString IntegrationTestMapRoot;
+};

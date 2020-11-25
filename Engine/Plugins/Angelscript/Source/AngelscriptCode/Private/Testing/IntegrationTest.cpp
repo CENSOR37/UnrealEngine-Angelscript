@@ -1,5 +1,7 @@
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptTestSettings.h"
 
 #if WITH_EDITOR
 #include "Editor/EditorPerformanceSettings.h"
@@ -293,6 +295,17 @@ FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds:
 
 		return T.Get();
 	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Retrieves the current test. You can only call this after the command has been\n"
+		"passed to T.AddLatentAutomationCommand() or after SetCurrentTest has been called.");
+	L.Method("void SetCurrentTest(FIntegrationTest& T)", [](ULatentAutomationCommand* Self, FAngelscriptIntegrationTest& T) {
+		UWorld* TestWorld = GetTestWorld();
+		Self->SetWorld(TestWorld);
+		Self->SetAssociatedTest(T.AsShared());
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Use this for commands that are not added with AddLatentAutomationCommand.\n"
+		"This could be the case if a latent command is a child to another command.\n");
 });
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -325,18 +338,9 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 		return false;
 	}
 
-	// For the test IntegrationTest_TestFunction_Name_Whatever, the expected map name is /Game/Testing/TestFunction_Name_Whatever.
-	static const FRegexPattern TestNameMapPattern(TEXT("^IntegrationTest_([A-Za-z0-9]+?)$"));
-
-	FRegexMatcher MatchMapName(TestNameMapPattern, TestFunctionName);
-	if (!MatchMapName.FindNext())
-	{
-		// If this happens, DiscoverTests.cpp has different name rules than us.
-		UE_LOG(Angelscript, Error, TEXT("%s: malformed test name."), *TestFunctionName);
-		return false;
-	}
-	FString MapFilename = MatchMapName.GetCaptureGroup(1);
-	*OutMapObjectPath = TEXT("/Game/Testing/") + MapFilename;
+	// For the test IntegrationTest_Whatever, the expected map name is {IntegrationTestMapRoot}/Whatever_IntegrationTest.umap.
+	FString MapRoot = GetDefault<UAngelscriptTestSettings>()->IntegrationTestMapRoot;
+	*OutMapObjectPath = MapRoot + TestFunctionName;
 	return true;
 }
 
