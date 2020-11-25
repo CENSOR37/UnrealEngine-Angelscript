@@ -344,3 +344,36 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 	auto ScriptEnumType = MakeShared<FEnumType>(nullptr);
 	FAngelscriptType::SetScriptEnum(ScriptEnumType);
 });
+
+FAngelscriptBinds::FBind Bind_EGetByNameFlags(FAngelscriptBinds::EOrder::Early, []
+{
+	auto EGetByNameFlags_ = FAngelscriptBinds::Enum("EGetByNameFlags");
+	EGetByNameFlags_["None"] = EGetByNameFlags::None;
+	EGetByNameFlags_["ErrorIfNotFound"] = EGetByNameFlags::ErrorIfNotFound;
+	EGetByNameFlags_["CaseSensitive"] = EGetByNameFlags::CaseSensitive;
+	EGetByNameFlags_["CheckAuthoredName"] = EGetByNameFlags::CheckAuthoredName;
+});
+
+FAngelscriptBinds::FBind Bind_UEnum((int32)FAngelscriptBinds::EOrder::Late, []
+{
+	auto UEnum_ = FAngelscriptBinds::ExistingClass("UEnum");
+	UEnum_.Method("FName GetNameByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetNameByIndex));
+	UEnum_.Method("int32 GetIndexByName(FName InName, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetIndexByName));
+	UEnum_.Method("FName GetNameByValue(int32 InValue) const", METHOD_TRIVIAL(UEnum, GetNameByValue));
+	UEnum_.Method("int64 GetValueByName(FName InName, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetValueByName));
+	UEnum_.Method("FString GetNameStringByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetNameStringByIndex));
+	UEnum_.Method("int32 GetIndexByNameString(const FString& SearchString, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetIndexByNameString));
+	UEnum_.Method("FString GetNameStringByValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, GetNameStringByValue));
+	UEnum_.Method("int64 GetValueByNameString(const FString& SearchString, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetValueByNameString));
+	UEnum_.Method("FText GetDisplayNameTextByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetDisplayNameTextByIndex));
+	UEnum_.Method("FText GetDisplayNameTextByValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, GetDisplayNameTextByValue));
+
+	UEnum_.Method("int64 GetMaxEnumValue() const", METHOD_TRIVIAL(UEnum, GetMaxEnumValue));
+	UEnum_.Method("int32 NumEnums() const", METHOD_TRIVIAL(UEnum, NumEnums));
+
+	UEnum_.Method("bool IsValidEnumValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, IsValidEnumValue));
+	UEnum_.Method("bool IsValidEnumName(FName InName) const", METHOD_TRIVIAL(UEnum, IsValidEnumName));
+
+	UEnum_.Method("bool ContainsExistingMax() const", METHOD_TRIVIAL(UEnum, ContainsExistingMax));
+	UEnum_.Method("FString GenerateEnumPrefix() const", METHOD_TRIVIAL(UEnum, GenerateEnumPrefix));
+});
