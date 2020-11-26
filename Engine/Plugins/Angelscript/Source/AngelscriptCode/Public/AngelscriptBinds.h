@@ -305,6 +305,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return BindGlobalFunction(Signature, asFUNCTION((typename TLambdaFuncPtr<T>::Type)Function), UserData);
 	}
 
+	template<typename T>
+	static inline int BindGlobalGenericFunction(FBindString Signature, T Function, void* UserData = nullptr)
+	{
+		return BindGlobalGenericFunction(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+	}
+
 	/**
 	 * Enum Binding
 	 */
@@ -381,6 +387,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int BindGlobalFunction(FBindString Signature, asSFuncPtr Function, void* UserData = nullptr);
 	static int BindGlobalFunction(FBindString Signature, asSFuncPtr Function, FBindString FuncName, bool bTrivial, void* UserData = nullptr);
 	static int BindGlobalFunctionDirect(FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv = asCALL_CDECL, void* UserData = nullptr);
+	static int BindGlobalGenericFunction(FBindString Signature, void(CDECL* Function)(asIScriptGeneric*), void* UserData = nullptr);
 	static void BindGlobalVariable(FBindString Signature, const void* Address);
 	static int BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv = asCALL_THISCALL, void* UserData = nullptr);
 

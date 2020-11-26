@@ -252,6 +252,15 @@ int FAngelscriptBinds::BindGlobalFunctionDirect(FBindString Signature, asSFuncPt
 	return FunctionId;
 }
 
+int FAngelscriptBinds::BindGlobalGenericFunction(FBindString Signature, void(CDECL* Function)(asIScriptGeneric*), void* UserData)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), asFUNCTION(Function), asCALL_GENERIC);
+	OnBind(FunctionId, UserData);
+
+	return FunctionId;
+}
+
 void FAngelscriptBinds::BindGlobalVariable(FBindString Signature, const void* Address)
 {
 	auto& Manager = FAngelscriptManager::Get();
