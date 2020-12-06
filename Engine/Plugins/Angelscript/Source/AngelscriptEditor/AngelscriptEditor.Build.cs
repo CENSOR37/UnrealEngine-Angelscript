@@ -14,11 +14,12 @@ namespace UnrealBuildTool.Rules
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"UnrealEd", 
+				"UnrealEd",
 				"AngelscriptCode",
 				"BlueprintGraph",
 				"Kismet",
 				"DirectoryWatcher",
+				"ApplicationCore",
 			});
 		}
 	}
