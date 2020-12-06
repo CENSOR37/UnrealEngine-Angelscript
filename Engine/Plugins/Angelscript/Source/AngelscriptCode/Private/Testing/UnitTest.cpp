@@ -2,6 +2,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Testing/AngelscriptTest.h"
+#include "Testing/AngelscriptTestSettings.h"
 #include "Testing/UnitTestGameState.h"
 
 #include "Engine/Engine.h"
@@ -88,7 +89,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 void ConfigureUnitTestWorld(UWorld* World)
 {
 	// No map is ever loaded in unit tests, so set an empty game state and game mode to save
-	// some nullptrs. Define a UnitTest game mode alias in your BaseEngine.ini if you want one.
+	// some nullptrs. The UnitTest game mode is defined in DefaultEngine.ini.
 	AUnitTestsGameState* TestGamestate = World->SpawnActor<AUnitTestsGameState>();
 	UGameInstance* GameInstance = NewObject<UGameInstance>();
 	World->SetGameState(TestGamestate);
@@ -159,6 +160,11 @@ bool RunAngelscriptUnitTests(
 	const TArray<TSharedRef<FAngelscriptModuleDesc>>& ActiveModules,
 	FAngelscriptManager* AngelscriptManager)
 {
+	if (!GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload) {
+		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
+		return true;
+	}
+
 	bool bAllTestsPass = true;
 #if WITH_EDITOR
 	for (const TSharedRef<FAngelscriptModuleDesc> &Module : ActiveModules)

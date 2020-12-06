@@ -19,4 +19,8 @@ public:
 	/** Where integration test maps are stored. */
 	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
 	FString IntegrationTestMapRoot;
+
+	/** Whether tests on hot reload is enabled. */
+	UPROPERTY(EditAnywhere, config, Category = UnitTests)
+	bool bRunUnitTestsOnHotReload;
 };
