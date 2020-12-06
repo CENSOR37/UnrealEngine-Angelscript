@@ -6,6 +6,7 @@
 #include "UObject/TextProperty.h"
 
 #include "Helper_CppType.h"
+#include "Helper_GetTypeInfo.h"
 #include "Helper_ToString.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -52,22 +53,13 @@ struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 	}
 };
 
-template <typename T>
-struct GetStaticTypeInfo
-{
-	static class asITypeInfo* TypeInfo;
-};
-
-template <typename T>
-asITypeInfo * GetStaticTypeInfo<T>::TypeInfo = nullptr;
-
 FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 {
 	// Register text type
 	auto FText_ = FAngelscriptBinds::ValueClass<FText>("FText", FBindFlags());
 	FAngelscriptType::Register(MakeShared<FTextType>());
 
-	GetStaticTypeInfo<FText>::TypeInfo = FText_.GetTypeInfo();
+	TGetStaticTypeInfo<FText>::TypeInfo = FText_.GetTypeInfo();
 
 	FText_.Constructor("void f()", [](FText* Address)
 	{
@@ -103,71 +95,29 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
+template <typename InternalType, typename ExternalType>
+FORCEINLINE static bool AddPrimitiveFormatOrderedArgument(FFormatOrderedArguments& OutFormatOrderedArguments, const void* Ptr)
+{
+	const InternalType Value = *reinterpret_cast<const ExternalType*>(Ptr);
+	OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
+	return true;
+}
+
 static bool AddFormatOrderedArgument(FFormatOrderedArguments& OutFormatOrderedArguments, const void* Ptr, int TypeId)
 {
 	// primitive types
 	switch (TypeId & asTYPEID_MASK_SEQNBR)
 	{
-	case asTYPEID_INT8:
-	{
-		const int32 Value = *reinterpret_cast<const int8*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_INT16:
-	{
-		const int32 Value = *reinterpret_cast<const int16*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_INT32:
-	{
-		const int32 Value = *reinterpret_cast<const int32*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_INT64:
-	{
-		const int64 Value = *reinterpret_cast<const int64*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_UINT8:
-	{
-		const uint32 Value = *reinterpret_cast<const uint8*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_UINT16:
-	{
-		const uint32 Value = *reinterpret_cast<const uint16*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_UINT32:
-	{
-		const uint32 Value = *reinterpret_cast<const uint32*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_UINT64:
-	{
-		const uint64 Value = *reinterpret_cast<const uint64*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_FLOAT:
-	{
-		const float Value = *reinterpret_cast<const float*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
-	case asTYPEID_DOUBLE:
-	{
-		const double Value = *reinterpret_cast<const double*>(Ptr);
-		OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
-		return true;
-	}
+	case asTYPEID_INT8:		return AddPrimitiveFormatOrderedArgument<int32, int8>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT16:	return AddPrimitiveFormatOrderedArgument<int32, int16>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT32:	return AddPrimitiveFormatOrderedArgument<int32, int32>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT64:	return AddPrimitiveFormatOrderedArgument<int64, int64>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT8:	return AddPrimitiveFormatOrderedArgument<uint32, uint8>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT16:	return AddPrimitiveFormatOrderedArgument<uint32, uint16>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT32:	return AddPrimitiveFormatOrderedArgument<uint32, uint32>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT64:	return AddPrimitiveFormatOrderedArgument<uint64, uint64>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT:	return AddPrimitiveFormatOrderedArgument<float, float>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_DOUBLE:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
 	}
 
 	// custom types
@@ -183,10 +133,10 @@ static bool AddFormatOrderedArgument(FFormatOrderedArguments& OutFormatOrderedAr
 		}
 
 		// ftext
-		if (TypeInfo == GetStaticTypeInfo<FText>::TypeInfo)
+		if (TypeInfo == TGetStaticTypeInfo<FText>::TypeInfo)
 		{
-			const FText* Value = reinterpret_cast<const FText*>(Ptr);
-			OutFormatOrderedArguments.Emplace(FFormatArgumentValue(*Value));
+			const FText& Value = *reinterpret_cast<const FText*>(Ptr);
+			OutFormatOrderedArguments.Emplace(FFormatArgumentValue(Value));
 			return true;
 		}
 
@@ -199,9 +149,9 @@ static bool AddFormatOrderedArgument(FFormatOrderedArguments& OutFormatOrderedAr
 	return false;
 }
 
-static void GenericFTextFormatHandler(asIScriptGeneric* Generic)
+static void Generic_TextFormat(asIScriptGeneric* Generic)
 {
-	const FText* Format = reinterpret_cast<FText*>(Generic->GetArgAddress(0));
+	const FText& Format = *reinterpret_cast<FText*>(Generic->GetArgAddress(0));
 
 	bool bSuccess = true;
 	FFormatOrderedArguments FormatOrderedArguments;
@@ -210,8 +160,8 @@ static void GenericFTextFormatHandler(asIScriptGeneric* Generic)
 		bSuccess &= AddFormatOrderedArgument(FormatOrderedArguments, Generic->GetArgAddress(i), Generic->GetArgTypeId(i));
 	}
 
-	FText* OutText = reinterpret_cast<FText*>(Generic->GetAddressOfReturnLocation());
-	*OutText = bSuccess ? FText::Format(FTextFormat(*Format), FormatOrderedArguments) : FText();
+	const FText OutText = bSuccess ? FText::Format(Format, FormatOrderedArguments) : FText();
+	new (Generic->GetAddressOfReturnLocation()) FText(OutText);
 }
 
 FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, []
@@ -223,11 +173,11 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", FUNC_TRIVIAL(FText::FromName));
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
 
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &GenericFTextFormatHandler);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &GenericFTextFormatHandler);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &GenericFTextFormatHandler);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &GenericFTextFormatHandler);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &GenericFTextFormatHandler);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_TextFormat);
 	}
 
 	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text)",

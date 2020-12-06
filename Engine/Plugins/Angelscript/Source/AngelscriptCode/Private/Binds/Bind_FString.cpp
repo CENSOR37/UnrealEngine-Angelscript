@@ -4,6 +4,7 @@
 #include "Containers/UnrealString.h"
 
 #include "Helper_CppType.h"
+#include "Helper_GetTypeInfo.h"
 #include "Helper_ToString.h"
 
 struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
@@ -68,11 +69,82 @@ struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
 	}
 };
 
+template <typename InternalType, typename ExternalType>
+FORCEINLINE static bool AddPrimitiveFormatOrderedArgument(FStringFormatOrderedArguments& OutFormatOrderedArguments, const void* Ptr)
+{
+	const InternalType Value = *reinterpret_cast<const ExternalType*>(Ptr);
+	OutFormatOrderedArguments.Emplace(FStringFormatArg(Value));
+	return true;
+}
+
+static bool AddFormatOrderedArgument(FStringFormatOrderedArguments& OutFormatOrderedArguments, const void* Ptr, int TypeId)
+{
+	// primitive types
+	switch (TypeId & asTYPEID_MASK_SEQNBR)
+	{
+	case asTYPEID_INT8:		return AddPrimitiveFormatOrderedArgument<int32, int8>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT16:	return AddPrimitiveFormatOrderedArgument<int32, int16>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT32:	return AddPrimitiveFormatOrderedArgument<int32, int32>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_INT64:	return AddPrimitiveFormatOrderedArgument<int64, int64>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT8:	return AddPrimitiveFormatOrderedArgument<uint32, uint8>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT16:	return AddPrimitiveFormatOrderedArgument<uint32, uint16>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT32:	return AddPrimitiveFormatOrderedArgument<uint32, uint32>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_UINT64:	return AddPrimitiveFormatOrderedArgument<uint64, uint64>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT:	return AddPrimitiveFormatOrderedArgument<double, float>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_DOUBLE:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
+	}
+
+	// custom types
+	asITypeInfo* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+	if (ensure(TypeInfo != nullptr))
+	{
+		// enum
+		if ((TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
+		{
+			const uint32 Value = *reinterpret_cast<const uint8*>(Ptr);
+			OutFormatOrderedArguments.Emplace(FStringFormatArg(Value));
+			return true;
+		}
+
+		// fstring
+		if (TypeInfo == TGetStaticTypeInfo<FString>::TypeInfo)
+		{
+			const FString& Value = *reinterpret_cast<const FString*>(Ptr);
+			OutFormatOrderedArguments.Emplace(FStringFormatArg(Value));
+			return true;
+		}
+
+		const FString Message = FString::Printf(TEXT("Invalid argument type passed to FText::Format: %s"), ANSI_TO_TCHAR(TypeInfo->GetName()));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
+		return false;
+	}
+
+	FAngelscriptManager::Throw("Invalid argument type passed to FText::Format");
+	return false;
+}
+
+static void Generic_FormatString(asIScriptGeneric* Generic)
+{
+	const FString& Format = *reinterpret_cast<FString*>(Generic->GetArgAddress(0));
+
+	bool bSuccess = true;
+	FStringFormatOrderedArguments FormatOrderedArguments;
+	for (int i = 1; bSuccess && i < Generic->GetArgCount(); ++i)
+	{
+		bSuccess &= AddFormatOrderedArgument(FormatOrderedArguments, Generic->GetArgAddress(i), Generic->GetArgTypeId(i));
+	}
+
+	const FString OutString = bSuccess ? FString::Format(*Format, FormatOrderedArguments) : FString();
+	new (Generic->GetAddressOfReturnLocation()) FString(OutString);
+}
+
 FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 {
 	// Register string type
 	auto FString_ = FAngelscriptBinds::ValueClass<FString>("FString", FBindFlags());
 	FAngelscriptType::Register(MakeShared<FStringType>());
+
+	TGetStaticTypeInfo<FString>::TypeInfo = FString_.GetTypeInfo();
 
 	FString_.Constructor("void f()", [](FString* Address)
 	{
@@ -371,6 +443,12 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		[](const TArray<FString>& StringArray, const FString& Separator) {
 			return FString::Join(StringArray, *Separator);
 		});
+
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0)", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1)", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_FormatString);
 	}
 
 	FString_.Method("FString opAdd(const ?& Value) const",
