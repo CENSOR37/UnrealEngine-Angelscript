@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Components/InputComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "InputComponentScriptMixinLibrary.generated.h"
 
 /**
@@ -130,4 +131,95 @@ public:
 		PlayerController->PopInputComponent(Component);
 	}
 
+	UFUNCTION(ScriptCallable)
+	static UPlayerInput* GetPlayerInput(APlayerController* PlayerController)
+	{
+		return PlayerController->PlayerInput;
+	}
+
+};
+
+UCLASS(Meta = (ScriptMixin = "UPlayerInput"))
+class UPlayerInputScriptMixinLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(ScriptCallable)
+	static void AddActionMapping(UPlayerInput* PlayerInput, const FInputActionKeyMapping& KeyMapping)
+	{
+		PlayerInput->AddActionMapping(KeyMapping);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void RemoveActionMapping(UPlayerInput* PlayerInput, const FInputActionKeyMapping& KeyMapping)
+	{
+		PlayerInput->RemoveActionMapping(KeyMapping);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void AddAxisMapping(UPlayerInput* PlayerInput, const FInputAxisKeyMapping& KeyMapping)
+	{
+		PlayerInput->AddAxisMapping(KeyMapping);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void RemoveAxisMapping(UPlayerInput* PlayerInput, const FInputAxisKeyMapping& KeyMapping)
+	{
+		PlayerInput->RemoveAxisMapping(KeyMapping);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void ForceRebuildingKeyMaps(UPlayerInput* PlayerInput, const bool bRestoreDefaults = false)
+	{
+		PlayerInput->ForceRebuildingKeyMaps(bRestoreDefaults);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const TArray<FInputActionKeyMapping>& GetKeysForAction(UPlayerInput* PlayerInput, const FName ActionName)
+	{
+		return PlayerInput->GetKeysForAction(ActionName);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const TArray<FInputAxisKeyMapping>& GetKeysForAxis(UPlayerInput* PlayerInput, const FName AxisName)
+	{
+		return PlayerInput->GetKeysForAxis(AxisName);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const TArray<FInputActionKeyMapping>& GetEngineDefinedActionMappings(UPlayerInput* PlayerInput, const FName ActionName)
+	{
+		return PlayerInput->GetEngineDefinedActionMappings();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const TArray<FInputAxisKeyMapping>& GetEngineDefinedAxisMappings(UPlayerInput* PlayerInput, const FName AxisName)
+	{
+		return PlayerInput->GetEngineDefinedAxisMappings();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void InvertAxis(UPlayerInput* PlayerInput, const FName AxisName)
+	{
+		PlayerInput->InvertAxis(AxisName);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void SetMouseSensitivity(UPlayerInput* PlayerInput, const float Sensitivity)
+	{
+		PlayerInput->SetMouseSensitivity(Sensitivity);
+	}
+
+	UFUNCTION(ScriptCallable)
+	static float GetMouseSensitivityX(UPlayerInput* PlayerInput)
+	{
+		return PlayerInput->GetMouseSensitivityX();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static float GetMouseSensitivityY(UPlayerInput* PlayerInput)
+	{
+		return PlayerInput->GetMouseSensitivityY();
+	}
 };
