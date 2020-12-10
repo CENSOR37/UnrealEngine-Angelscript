@@ -51,16 +51,16 @@ DEFINE_LOG_CATEGORY(LogBlueprint);
 //////////////////////////////////////////////////////////////////////////
 // Static Helpers
 
+#if WITH_EDITOR
 /**
  * Updates the blueprint's OwnedComponents, such that they reflect changes made 
  * natively since the blueprint was last saved (a change in AttachParents, etc.)
  * 
  * @param  Blueprint	The blueprint whose components you wish to vet.
  */
-static void ConformNativeComponents(UBlueprint* Blueprint)
+void UBlueprint::ConformNativeComponents()
 {
-#if WITH_EDITOR
-	if (UClass* const BlueprintClass = Blueprint->GeneratedClass)
+	if (UClass* const BlueprintClass = GeneratedClass)
 	{
 		if (AActor* BlueprintCDO = Cast<AActor>(BlueprintClass->ClassDefaultObject))
 		{
@@ -117,8 +117,9 @@ static void ConformNativeComponents(UBlueprint* Blueprint)
 			}
 		}
 	}
-#endif // #if WITH_EDITOR
 }
+
+#endif // WITH_EDITOR
 
 
 //////////////////////////////////////////////////////////////////////////
@@ -439,14 +440,11 @@ void UBlueprint::Serialize(FArchive& Ar)
 	if (Ar.IsLoading())
 	{
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
-		for (UClass* ClassIt = ParentClass; (ClassIt != NULL) && !(ClassIt->HasAnyClassFlags(CLASS_Native) || ClassIt->bIsScriptClass); ClassIt = ClassIt->GetSuperClass())
+		for (UClass* ClassIt = ParentClass; ClassIt && !(ClassIt->HasAnyClassFlags(CLASS_Native) || ClassIt->bIsScriptClass); ClassIt = ClassIt->GetSuperClass())
 	// END HAZE FIX
 		{
-			if (!ensure(ClassIt->ClassGeneratedBy != nullptr))
-			{
-				UE_LOG(LogBlueprint, Error, TEXT("Cannot preload parent blueprint from null ClassGeneratedBy field (for '%s')"), *ClassIt->GetName());
-			}
-			else if (ClassIt->ClassGeneratedBy->HasAnyFlags(RF_NeedLoad))
+			// In some cases, a non-native parent class may not have an associated Blueprint asset - we consider that to be ok here since we're just preloading.
+			if (ClassIt->ClassGeneratedBy && ClassIt->ClassGeneratedBy->HasAnyFlags(RF_NeedLoad))
 			{
 				ClassIt->ClassGeneratedBy->GetLinker()->Preload(ClassIt->ClassGeneratedBy);
 			}
@@ -600,25 +598,7 @@ bool UBlueprint::Rename( const TCHAR* InName, UObject* NewOuter, ERenameFlags Fl
 		return false;
 	}
 
-	bool bSuccess = Super::Rename( InName, NewOuter, Flags );
-
-	// Finally, do a compile, but only if the new name differs from before
-	if(bSuccess && !(Flags & REN_Test) && !(Flags & REN_DoNotDirty) && InName && InName != OldName)
-	{
-		// Gather all blueprints that currently depend on this one.
-		TArray<UBlueprint*> Dependents;
-		FBlueprintEditorUtils::FindDependentBlueprints(this, Dependents);
-
-		FKismetEditorUtilities::CompileBlueprint(this);
-
-		// Recompile dependent blueprints after compiling this one. Otherwise, we can end up with a GLEO during the internal package save, which will include referencers as well.
-		for (UBlueprint* DependentBlueprint : Dependents)
-		{
-			FKismetEditorUtilities::CompileBlueprint(DependentBlueprint);
-		}
-	}
-
-	return bSuccess;
+	return Super::Rename( InName, NewOuter, Flags );
 }
 
 void UBlueprint::PostDuplicate(bool bDuplicateForPIE)
@@ -913,11 +893,11 @@ void UBlueprint::SetObjectBeingDebugged(UObject* NewObject)
 			return;
 		}
 
-		DebuggingWorldRegistrationHelper(OldObject, NULL);
+		DebuggingWorldRegistrationHelper(OldObject, nullptr);
 	}
 
 	// Note that we allow macro Blueprints to bypass this check
-	if ((NewObject != NULL) && !GCompilingBlueprint && BlueprintType != BPTYPE_MacroLibrary)
+	if ((NewObject != nullptr) && !GCompilingBlueprint && BlueprintType != BPTYPE_MacroLibrary)
 	{
 		// You can only debug instances of this!
 		if (!ensureMsgf(
@@ -926,7 +906,7 @@ void UBlueprint::SetObjectBeingDebugged(UObject* NewObject)
 				this->GeneratedClass ? *(this->GeneratedClass->GetName()) : TEXT("NULL"), 
 				NewObject->GetClass() ? *(NewObject->GetClass()->GetName()) : TEXT("NULL")))
 		{
-			NewObject = NULL;
+			NewObject = nullptr;
 		}
 	}
 
@@ -934,10 +914,23 @@ void UBlueprint::SetObjectBeingDebugged(UObject* NewObject)
 	CurrentObjectBeingDebugged = NewObject;
 
 	// Register the new object
-	if (NewObject != NULL)
+	if (NewObject != nullptr)
 	{
+		ObjectPathToDebug = NewObject->GetPathName();
 		DebuggingWorldRegistrationHelper(NewObject, NewObject);
 	}
+	else
+	{
+		ObjectPathToDebug = FString();
+	}
+}
+
+void UBlueprint::UnregisterObjectBeingDebugged()
+{
+	// This is implemented as a set to null and restore of ObjectPathToDebug, so subclasses have their overrides called properly
+	FString LastPath = ObjectPathToDebug;
+	SetObjectBeingDebugged(nullptr);
+	ObjectPathToDebug = LastPath;
 }
 
 void UBlueprint::SetWorldBeingDebugged(UWorld *NewWorld)
@@ -1069,7 +1062,7 @@ void UBlueprint::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
 		for (UBlueprintGeneratedClass* TestBPClass = BlueprintClass; TestBPClass != nullptr; TestBPClass = Cast<UBlueprintGeneratedClass>(TestBPClass->GetSuperClass()))
 		{
 			const UBlueprint* AssociatedBP = Cast<const UBlueprint>(TestBPClass->ClassGeneratedBy);
-			if (AssociatedBP->SimpleConstructionScript != nullptr)
+			if (AssociatedBP && AssociatedBP->SimpleConstructionScript != nullptr)
 			{
 				NumAddedComponents += AssociatedBP->SimpleConstructionScript->GetAllNodesConst().Num();
 			}
@@ -1826,8 +1819,6 @@ bool UBlueprint::ChangeOwnerOfTemplates()
 	bool bIsStillStale = false;
 	if (BPGClass)
 	{
-		check(!bIsRegeneratingOnLoad);
-
 		// >>> Backwards Compatibility:  VER_UE4_EDITORONLY_BLUEPRINTS
 		bool bMigratedOwner = false;
 		TSet<class UCurveBase*> Curves;
@@ -1930,14 +1921,6 @@ bool UBlueprint::ChangeOwnerOfTemplates()
 		UE_LOG(LogBlueprint, Log, TEXT("ChangeOwnerOfTemplates: No BlueprintGeneratedClass in %s"), *GetName());
 	}
 	return !bIsStillStale;
-}
-
-void UBlueprint::PostLoadSubobjects(FObjectInstancingGraph* OuterInstanceGraph)
-{
-	Super::PostLoadSubobjects(OuterInstanceGraph);
-	ChangeOwnerOfTemplates();
-
-	ConformNativeComponents(this);
 }
 
 #if WITH_EDITOR

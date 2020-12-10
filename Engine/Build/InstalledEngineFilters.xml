@@ -231,7 +231,7 @@
 		<!-- Build utilities -->
 		Engine/Build/Windows/cl-filter/cl-filter.exe
 		Engine/Build/Windows/link-filter/link-filter.exe
-		Engine/Source/ThirdParty/IntelISPC/bin/Windows/ispc.exe
+		Engine/Source/ThirdParty/Intel/ISPC/bin/Windows/ispc.exe
 
 		<!-- Default resource files -->
 		Engine/Build/Windows/Resources/...
@@ -252,6 +252,11 @@
 
 		<!-- Enterprise Templates -->
 		Templates/TP_HololensBP/...
+		Templates/TP_InCamVFXBP/...
+		Templates/TP_DMXBP/...
+
+		<!-- CsvTools binaries which are manually updated in P4 -->
+		Engine/Binaries/DotNET/CsvTools/...
 	</Property>
 
 	<Property Name="CopyEditorExceptionsWin64" Value="$(CopyEditorExceptions)">
@@ -268,6 +273,7 @@
 		Engine/Build/BatchFiles/Mac/GenerateLLDBInit.sh
 		Engine/Build/BatchFiles/Mac/FixDependencyFiles.sh
 		Engine/Build/BatchFiles/Mac/GenerateProjectFiles.sh
+		Engine/Build/BatchFiles/Mac/SetupEnvironment.sh
 		Engine/Build/BatchFiles/Mac/SetupMono.sh
 		Engine/Build/BatchFiles/Mac/FixMonoFiles.sh
 		Engine/Build/BatchFiles/Mac/RunMono.sh
@@ -305,6 +311,7 @@
 		Engine/Build/BatchFiles/Linux/GenerateProjectFiles.sh
 		Engine/Build/BatchFiles/Linux/QASmokeManual.sh
 		Engine/Build/BatchFiles/Linux/Setup.sh
+		Engine/Build/BatchFiles/Linux/SetupEnvironment.sh
 		Engine/Build/BatchFiles/Linux/SetupMono.sh
 		Engine/Build/BatchFiles/Linux/FixMonoFiles.sh
 		Engine/Build/BatchFiles/Linux/RunMono.sh
@@ -478,7 +485,7 @@
 	<ForEach Name="Platform" Values="$(ExtensionPlatforms)">
 		<Expand Name="$(Platform)FilterOverrides"/>
 	</ForEach>
-
+	
 	<!-- Lumin -->
 	<Property Name="CopyLuminFilter">
 		<!-- Build Files -->

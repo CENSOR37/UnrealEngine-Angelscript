@@ -148,6 +148,18 @@ public:
 		return NamePrivate;
 	}
 
+	/** Removes the class prefix from the given string */
+	static FString RemoveClassPrefix(const TCHAR* ClassName);
+
+	/** Returns the external UPackage associated with this object, if any */
+	UPackage* GetExternalPackage() const;
+	
+	/** Associate an external package directly to this object. */
+	void SetExternalPackage(UPackage* InPackage);
+
+	/** Returns the external UPackage for this object, if any, NOT THREAD SAFE, used by internal gc reference collecting. */
+	UPackage* GetExternalPackageInternal() const;
+
 protected:
 	/**
 	 * Set the object flags directly
@@ -212,7 +224,7 @@ public: // HAZE FIX(LV): YES!
 	EObjectFlags					ObjectFlags;
 
 	/** Index into GObjectArray...very private. */
-	int32								InternalIndex;
+	int32							InternalIndex;
 
 	/** Class the object belongs to. */
 	UClass*							ClassPrivate;
@@ -232,6 +244,7 @@ public: // HAZE FIX(LV): YES!
 private: // HAZE FIX(LV): YES!
 
 	friend class FBlueprintCompileReinstancer;
+	friend class FContextObjectManager;
 
 	/** This is used by the reinstancer to re-class and re-archetype the current instances of a class before recompiling */
 	void SetClass(UClass* NewClass);
