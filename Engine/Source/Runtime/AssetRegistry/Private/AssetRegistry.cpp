@@ -3078,6 +3078,8 @@ ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegist
 
 void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
 {
+	using namespace UE::AssetRegistry;
+
 	FAssetIdentifier ReferencerId(ReferencerPackage);
 	FAssetIdentifier DependencyId(DependencyPackage);
 
@@ -3087,12 +3089,12 @@ void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, 
 	if (ReferencerNode != nullptr && DependencyNode != nullptr)
 	{
 		DependencyNode->AddReferencer(ReferencerNode);
-		ReferencerNode->AddDependency(DependencyNode, EAssetRegistryDependencyType::Hard);
+		ReferencerNode->AddDependency(DependencyNode, EDependencyCategory::SearchableName, EDependencyProperty::Hard);
 	}
 }
 // END AS FIX
 
-void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap, bool bClearExisting, EAssetRegistryDependencyType::Type RecurseType, ShouldSetManagerPredicate ShouldSetManager)
+void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap, bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes, ShouldSetManagerPredicate ShouldSetManager)
 {
 	using namespace UE::AssetRegistry;
 
