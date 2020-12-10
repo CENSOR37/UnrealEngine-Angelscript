@@ -16,6 +16,7 @@
 #include "CollisionQueryFilterCallbackCore.h"
 #include "BodyInstanceCore.h"
 
+#if WITH_CHAOS
 
 namespace ChaosTest {
 
@@ -711,3 +712,5 @@ namespace ChaosTest {
 
 	}
 }
+
+#endif

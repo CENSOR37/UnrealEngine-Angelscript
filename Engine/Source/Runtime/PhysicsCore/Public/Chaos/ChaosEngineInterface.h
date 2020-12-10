@@ -515,7 +515,7 @@ public:
 	static void SetLocalTransform(const FPhysicsShapeHandle& InShape,const FTransform& NewLocalTransform);
 };
 
-#elif WITH_ENGINE //temp physx code to make moving code out of Engine easier
+#else //if WITH_ENGINE //temp physx code to make moving code out of Engine easier
 
 /**
  * Wrapper for internal PhysX materials

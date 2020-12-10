@@ -1607,7 +1607,7 @@ void FChaosEngineInterface::SetKinematicTarget_AssumesLocked(const FPhysicsActor
 	}
 }
 
-#elif WITH_ENGINE //temp physx code to make moving out of engine easier
+#else //if WITH_ENGINE //temp physx code to make moving out of engine easier
 
 #include "PhysXSupportCore.h"
 
