@@ -41,6 +41,11 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 			World->RealTimeSeconds += DeltaSecs;
 			World->AudioTimeSeconds += DeltaSecs;
 
+			// Force pending timers to be added to the active timer queue
+			World->GetTimerManager().Tick(0.f);
+
+			// Advance time and trigger timers in the active timer queue
+			GFrameCounter++;
 			World->GetTimerManager().Tick(DeltaSecs);
 		});
 }
