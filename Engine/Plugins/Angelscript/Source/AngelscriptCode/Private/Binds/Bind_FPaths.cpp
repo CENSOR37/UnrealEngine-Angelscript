@@ -11,6 +11,8 @@ FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
 	FAngelscriptBinds::BindGlobalFunction("FString RootDir()", &FPaths::RootDir);
 	FAngelscriptBinds::BindGlobalFunction("FString LaunchDir()", &FPaths::LaunchDir);
 
+	FAngelscriptBinds::BindGlobalFunction("FString CombinePaths(const FString& FirstPath, const FString& SecondPath)", [](const FString& FirstPath, const FString& SecondPath) { return FPaths::Combine(FirstPath, SecondPath); });
+
 	FAngelscriptBinds::BindGlobalFunction("FString EngineDir()", &FPaths::EngineDir);
 	FAngelscriptBinds::BindGlobalFunction("FString EngineContentDir()", &FPaths::EngineContentDir);
 	FAngelscriptBinds::BindGlobalFunction("FString EngineConfigDir()", &FPaths::EngineConfigDir);
