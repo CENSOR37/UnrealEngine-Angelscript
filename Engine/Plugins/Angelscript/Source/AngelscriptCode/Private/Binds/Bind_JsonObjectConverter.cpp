@@ -17,6 +17,18 @@ bool UStructToJsonObjectString(void* Data, int TypeId, FString& Result, int Chec
 		StructDef, Data, Result, CheckFlags, SkipFlags, Indent, nullptr, PrettyPrint);
 }
 
+bool AppendUStructToJsonObjectString(void* Data, int TypeId, FString& InOutString, int CheckFlags, int SkipFlags, int Indent, bool PrettyPrint)
+{
+	FString NewJsonString;
+	bool bConversionResult = UStructToJsonObjectString(Data, TypeId, NewJsonString, CheckFlags, SkipFlags, Indent, PrettyPrint);
+
+	// Merge the new JSON with any potential old JSON
+	InOutString += NewJsonString;
+	InOutString = InOutString.Replace(TEXT("\r\n}{"), TEXT(","));
+
+	return bConversionResult;
+}
+
 bool JsonObjectStringToUStruct(FString& JsonString, void* Data, int TypeId, int CheckFlags, int SkipFlags)
 {
 	const FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
@@ -53,6 +65,15 @@ FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscriptBinds::EOrder::Late,
 		"int Indent = 0, "
 		"bool PrettyPrint = true)";
 	FAngelscriptBinds::BindGlobalFunction(StructToStringSignature, UStructToJsonObjectString);
+
+	const FString AppendStructToStringSignature =
+		"bool AppendUStructToJsonObjectString(const ?&in MaybeStruct, "
+		"FString& InOutString, "
+		"int CheckFlags = 0, "
+		"int SkipFlags = 0, "
+		"int Indent = 0, "
+		"bool PrettyPrint = true)";
+	FAngelscriptBinds::BindGlobalFunction(AppendStructToStringSignature, AppendUStructToJsonObjectString);
 
 	const FString StringToStructSignature =
 		"bool JsonObjectStringToUStruct(FString &in Result, "

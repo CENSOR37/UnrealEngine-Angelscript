@@ -69,6 +69,18 @@ public:
 		return GameplayCueParams.GetEffectCauser();
 	}
 
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Cue")
+	static UObject* GetSourceObject(const FGameplayCueParameters& GameplayCueParams)
+	{
+		return GameplayCueParams.SourceObject.IsValid() ? const_cast<UObject*>(GameplayCueParams.SourceObject.Get()) : nullptr;
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Cue")
+	static UPhysicalMaterial* GetPhysicalMaterial(const FGameplayCueParameters& GameplayCueParams)
+	{
+		return GameplayCueParams.PhysicalMaterial.IsValid() ? const_cast<UPhysicalMaterial*>(GameplayCueParams.PhysicalMaterial.Get()) : nullptr;
+	}
+
 	UFUNCTION(BlueprintPure, Category = "Gameplay Cue")
 	static USceneComponent* GetTargetAttachComponent(const FGameplayCueParameters& GameplayCueParams)
 	{

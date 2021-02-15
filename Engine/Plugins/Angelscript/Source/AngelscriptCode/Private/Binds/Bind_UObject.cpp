@@ -31,6 +31,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
 	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
 	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
+	UObject_.Method("bool MarkPackageDirty() const", METHOD_TRIVIAL(UObject, MarkPackageDirty));
 	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
 	UObject_.Method("FName GetName() const", METHODPR_TRIVIAL(FName, UObject, GetFName, () const));
