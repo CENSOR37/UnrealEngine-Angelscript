@@ -221,6 +221,11 @@ private:
 		asStdUserAllocator<std::pair<const NameWrapper, asMapObjectList<OBJ>>>
 	> InnerMap;
 
+	inline char RemoveCase(char Char) const
+	{
+		return (char)((unsigned char)(Char) - (((unsigned int)(Char) - 'a' < 26u) << 5));
+	}
+
 	inline bool Matches(OBJ value, const char* name) const
 	{
 		return value->name == name;
@@ -229,6 +234,40 @@ private:
 	inline bool Matches(OBJ value, const char* name, size_t len) const
 	{
 		return value->name.Compare(name, len) == 0;
+	}
+
+	inline bool Matches_CaseInsensitive(OBJ value, const char* name) const
+	{
+		const char* A = value->name.AddressOf();
+		const char* B = name;
+		while (*A != '\0')
+		{
+			if (RemoveCase(*A) != RemoveCase(*B))
+				return false;
+			++A;
+			++B;
+		}
+		if (*B != '\0')
+			return false;
+		return true;
+	}
+
+	inline bool Matches_CaseInsensitive(OBJ value, const char* name, size_t len) const
+	{
+		const char* A = value->name.AddressOf();
+		const char* B = name;
+
+		for (size_t i = 0; i < len; ++i)
+		{
+			if (RemoveCase(*A) != RemoveCase(*B))
+				return false;
+			++A;
+			++B;
+		}
+
+		if (*A != '\0')
+			return false;
+		return true;
 	}
 
 public:
@@ -242,7 +281,7 @@ public:
 	{
 		std::size_t hash = 0;
 		for (const char* ptr = name; *ptr != '\0'; ++ptr)
-			hash = (std::size_t)(*ptr) + (hash * 31);
+			hash = (std::size_t)(RemoveCase(*ptr)) + (hash * 31);
 		return NameWrapper{ hash };
 	}
 
@@ -251,7 +290,7 @@ public:
 		std::size_t hash = 0;
 		size_t i = 0;
 		for (const char* ptr = name; i < len; ++ptr, ++i)
-			hash = (std::size_t)(*ptr) + (hash * 31);
+			hash = (std::size_t)(RemoveCase(*ptr)) + (hash * 31);
 		return NameWrapper{ hash };
 	}
 
@@ -314,6 +353,28 @@ public:
 			for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
 			{
 				if (Matches(Elem->second.List[i], name))
+					return Elem->second.List[i];
+			}
+		}
+
+		return nullptr;
+	}
+
+	inline OBJ FindFirst_CaseInsensitive(TKey Key, const char* name) const
+	{
+		auto Elem = InnerMap.find(Key);
+		if (Elem == InnerMap.end())
+			return nullptr;
+		else if (Elem->second.Single != nullptr)
+		{
+			if (Matches_CaseInsensitive(Elem->second.Single, name))
+				return Elem->second.Single;
+		}
+		else if (Elem->second.List.GetLength() != 0)
+		{
+			for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
+			{
+				if (Matches_CaseInsensitive(Elem->second.List[i], name))
 					return Elem->second.List[i];
 			}
 		}

@@ -184,6 +184,24 @@ public:
 		return nullptr;
 	}
 
+	asCScriptFunction* GetFirstMethod_CaseInsensitive(const char* in_name) const
+	{
+		auto Key = methodTable.GetKey(in_name);
+		if (auto* method = methodTable.FindFirst_CaseInsensitive(Key, in_name))
+			return method;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			auto* method = ((asCObjectType*)baseType)->methodTable.FindFirst_CaseInsensitive(Key, in_name);
+			if (method != nullptr)
+				return method;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+
+		return nullptr;
+	}
+
 	template<typename Functor>
 	void FindMethod(const char* in_name, Functor callback) const
 	{
@@ -243,6 +261,24 @@ public:
 		while (baseType != nullptr)
 		{
 			auto* property = ((asCObjectType*)baseType)->propertyTable.FindFirst(Key, in_name);
+			if (property != nullptr)
+				return property;
+			baseType = ((asCObjectType*)baseType)->shadowType;
+		}
+
+		return nullptr;
+	}
+
+	asCObjectProperty* GetFirstProperty_CaseInsensitive(const char* in_name) const
+	{
+		auto Key = propertyTable.GetKey(in_name);
+		if (auto* property = propertyTable.FindFirst_CaseInsensitive(Key, in_name))
+			return property;
+
+		auto* baseType = shadowType;
+		while (baseType != nullptr)
+		{
+			auto* property = ((asCObjectType*)baseType)->propertyTable.FindFirst_CaseInsensitive(Key, in_name);
 			if (property != nullptr)
 				return property;
 			baseType = ((asCObjectType*)baseType)->shadowType;

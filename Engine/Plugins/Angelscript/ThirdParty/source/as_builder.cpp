@@ -1487,7 +1487,7 @@ int asCBuilder::CheckNameConflictMember(asCTypeInfo *t, const char *name, asCScr
 	if (!ot)
 		return 0;
 
-	if (ot->GetFirstProperty(name) != nullptr)
+	if (ot->GetFirstProperty_CaseInsensitive(name) != nullptr)
 	{
 		if( code )
 		{
@@ -1518,7 +1518,7 @@ int asCBuilder::CheckNameConflictMember(asCTypeInfo *t, const char *name, asCScr
 	// Property names must be checked against method names
 	if( isProperty )
 	{
-		if (ot->GetFirstMethod(name) != nullptr)
+		if (ot->GetFirstMethod_CaseInsensitive(name) != nullptr)
 		{
 			if( code )
 			{
