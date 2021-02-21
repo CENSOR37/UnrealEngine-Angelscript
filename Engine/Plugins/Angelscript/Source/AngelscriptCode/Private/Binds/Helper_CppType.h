@@ -66,9 +66,7 @@ struct TAngelscriptCppType : public FAngelscriptType
 	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void DestructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
 	{
-#if PLATFORM_PS4
-		((NativeType*)DestinationPtr)->~NativeType();
-#elif PLATFORM_LINUX
+#ifdef __GNUC__
 		((NativeType*)DestinationPtr)->~NativeType();
 #else
 		((NativeType*)DestinationPtr)->~typename NativeType();

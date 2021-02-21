@@ -36,7 +36,7 @@ namespace UnrealBuildTool.Rules
 				});
 			}
 
-			var PluginPath = Path.Combine("..", "Plugins", "Angelscript");
+            var PluginPath = "../Plugins/Angelscript";
 
 			/* Link to Angelscript */
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");
@@ -47,9 +47,18 @@ namespace UnrealBuildTool.Rules
 				PublicDefinitions.Add("AS_PS4=1");
 				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript-ps4.a");
 			}
+			else if (Target.Platform.ToString() == "PS5")
+			{
+				PublicDefinitions.Add("AS_PS4=1");
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript-ps5.a");
+			}
 			else if (Target.Platform == UnrealTargetPlatform.XboxOne)
 			{
 				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript-xb1.lib");
+			}
+			else if (Target.Platform.ToString() == "XSX")
+			{
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript-xsx.lib");
 			}
 			else if (Target.Platform == UnrealTargetPlatform.Linux)
 			{

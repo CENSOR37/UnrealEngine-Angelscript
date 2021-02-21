@@ -201,9 +201,9 @@ FORCEINLINE OutT value_as(InT InValue)
 #define SCRIPT_OUT_OF_BOUNDS_EXCEPTION() \
 	FStaticJITFunction::SetException(Execution, EJITException::OutOfBounds);
 
-#if PLATFORM_WINDOWS || PLATFORM_XBOXONE
+#if defined(_MSC_VER)
 #define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);
-#elif PLATFORM_PS4
+#elif defined(__GNUC__) || defined(__clang__)
 #define SCRIPT_ASSUME_NOT_NULL(V) __builtin_assume(V != 0);
 #else
 #define SCRIPT_ASSUME_NOT_NULL(V) 

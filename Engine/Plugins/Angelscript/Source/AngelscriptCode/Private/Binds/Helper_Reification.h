@@ -47,7 +47,7 @@ REIFIED_TYPES
 #undef REIFY
 
 
-#if PLATFORM_LINUX
+#ifdef __GNUC__
     template<template<typename> class TTemplateValue, typename TGenericValue>
 #else
     template<template<typename> typename TTemplateValue, typename TGenericValue>
@@ -80,7 +80,7 @@ inline int32 GetReifyType()
 	return 0;
 }
 
-#if PLATFORM_LINUX
+#ifdef __GNUC__
     template<template<typename> class TTemplateValue, typename TGenericValue>
 #else
     template<template<typename> typename TTemplateValue, typename TGenericValue>
