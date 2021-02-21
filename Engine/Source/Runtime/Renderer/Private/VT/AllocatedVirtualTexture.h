@@ -34,13 +34,16 @@ public:
 	inline void IncrementRefCount() { RefCount.Increment(); }
 	inline uint32 GetFrameAllocated() const { return FrameAllocated; }
 
+	void AssignVirtualAddress(uint32 vAddress);
+
 	// begin IAllocatedVirtualTexture
+	virtual uint32 GetNumPageTableTextures() const override;
 	virtual FRHITexture* GetPageTableTexture(uint32 InPageTableIndex) const override;
+	virtual FRHITexture* GetPageTableIndirectionTexture() const override;
+	virtual uint32 GetPhysicalTextureSize(uint32 InLayerIndex) const override;
 	virtual FRHITexture* GetPhysicalTexture(uint32 InLayerIndex) const override;
 	virtual FRHIShaderResourceView* GetPhysicalTextureSRV(uint32 InLayerIndex, bool bSRGB) const override;
-	virtual uint32 GetPhysicalTextureSize(uint32 InLayerIndex) const override;
-	virtual uint32 GetNumPageTableTextures() const override;
-	virtual void GetPackedPageTableUniform(FUintVector4* OutUniform, bool bApplyBlockScale) const override;
+	virtual void GetPackedPageTableUniform(FUintVector4* OutUniform) const override;
 	virtual void GetPackedUniform(FUintVector4* OutUniform, uint32 LayerIndex) const override;
 	virtual void Destroy(FVirtualTextureSystem* System) override;
 	// end IAllocatedVirtualTexture
@@ -56,6 +59,9 @@ public:
 	inline uint32 GetProducerIndexForPageTableLayer(uint32 InLayerIndex) const { return UniquePageTableLayers[InLayerIndex].UniqueProducerIndex; }
 	inline uint32 GetProducerTextureLayerMaskForPageTableLayer(uint32 InLayerIndex) const { return UniquePageTableLayers[InLayerIndex].ProducerTextureLayerMask; }
 	inline uint32 GetProducerPhysicalGroupIndexForPageTableLayer(uint32 InLayerIndex) const { return UniquePageTableLayers[InLayerIndex].ProducerPhysicalGroupIndex; }
+
+	inline uint32 GetVirtualPageX() const { return VirtualPageX; }
+	inline uint32 GetVirtualPageY() const { return VirtualPageY; }
 
 private:
 	uint32 AddUniqueProducer(FVirtualTextureProducerHandle const& InHandle, const FVirtualTextureProducer* InProducer);
@@ -95,4 +101,7 @@ private:
 		uint8 PhysicalTextureIndex;
 	};
 	FTextureLayerDesc TextureLayers[VIRTUALTEXTURE_SPACE_MAXLAYERS];
+
+	uint32 VirtualPageX;
+	uint32 VirtualPageY;
 };

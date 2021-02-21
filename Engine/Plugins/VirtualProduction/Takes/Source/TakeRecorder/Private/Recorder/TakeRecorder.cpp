@@ -510,11 +510,18 @@ void UTakeRecorder::DiscoverSourceWorld()
 		OverlayWidget->AddToViewport();
 	}
 
+	
 	// If recording via PIE, be sure to stop recording cleanly when PIE ends
 	if (WorldToRecordIn->WorldType == EWorldType::PIE)
 	{
-		FEditorDelegates::EndPIE.AddUObject(this, &UTakeRecorder::HandleEndPIE);
+		FEditorDelegates::EndPIE.AddUObject(this, &UTakeRecorder::HandlePIE);
 	}
+	// If not recording via PIE, be sure to stop recording if PIE Starts
+	if (WorldToRecordIn->WorldType != EWorldType::PIE)
+	{
+		FEditorDelegates::BeginPIE.AddUObject(this, &UTakeRecorder::HandlePIE);//reuse same function
+	}
+
 }
 
 bool UTakeRecorder::CreateDestinationAsset(const TCHAR* AssetPathFormat, ULevelSequence* LevelSequenceBase, UTakeRecorderSources* Sources, UTakeMetaData* MetaData, FText* OutError)
@@ -674,7 +681,7 @@ void UTakeRecorder::InternalTick(const FTimecode& InTimecodeSource, float DeltaT
 	if (Sequencer.IsValid())
 	{
 		FAnimatedRange Range = Sequencer->GetViewRange();
-		UMovieScene*   MovieScene = SequenceAsset->GetMovieScene();
+		UMovieScene* MovieScene = SequenceAsset->GetMovieScene();
 		if (MovieScene)
 		{
 			FFrameRate FrameRate = MovieScene->GetTickResolution();
@@ -740,37 +747,45 @@ void UTakeRecorder::Start(const FTimecode& InTimecodeSource)
 	State = ETakeRecorderState::Started;
 
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
+
+	CurrentFrameTime = FFrameTime(0);
+		
+	// Discard any entity tokens we have so that restore state does not take effect when we delete any sections that recording will be replacing.
 	if (Sequencer.IsValid())
 	{
-		CurrentFrameTime = FFrameTime(0);
-		
-		// Discard any entity tokens we have so that restore state does not take effect when we delete any sections that recording will be replacing.
 		Sequencer->DiscardEntityTokens();
-		UMovieScene*   MovieScene = SequenceAsset->GetMovieScene();
-		if (MovieScene)
+	}
+		
+	UMovieScene* MovieScene = SequenceAsset->GetMovieScene();
+	if (MovieScene)
+	{
+		MovieScene->SetClockSource(EUpdateClockSource::RelativeTimecode);
+		if (Sequencer.IsValid())
 		{
-			MovieScene->SetClockSource(EUpdateClockSource::RelativeTimecode);
 			Sequencer->ResetTimeController();
-
-			FFrameRate FrameRate = MovieScene->GetDisplayRate();
-			FFrameRate TickResolution = MovieScene->GetTickResolution();
-			FFrameNumber PlaybackStartFrame = Parameters.Project.bStartAtCurrentTimecode ? FFrameRate::TransformTime(FFrameTime(InTimecodeSource.ToFrameNumber(FrameRate)), FrameRate, TickResolution).FloorToFrame() : MovieScene->GetPlaybackRange().GetLowerBoundValue();
-
-			// Transform all the sections to start the playback start frame
-			FFrameNumber DeltaFrame = PlaybackStartFrame - MovieScene->GetPlaybackRange().GetLowerBoundValue();
-			if (DeltaFrame != 0)
-			{
-				for (UMovieSceneSection* Section : MovieScene->GetAllSections())
-				{
-					Section->MoveSection(DeltaFrame);
-				}
-			}
-
-			// Set infinite playback range when starting recording. Playback range will be clamped to the bounds of the sections at the completion of the recording
-			MovieScene->SetPlaybackRange(TRange<FFrameNumber>(PlaybackStartFrame, TNumericLimits<int32>::Max() - 1), false);
-			Sequencer->SetGlobalTime(PlaybackStartFrame);
 		}
-		Sequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+
+		FFrameRate FrameRate = MovieScene->GetDisplayRate();
+		FFrameRate TickResolution = MovieScene->GetTickResolution();
+		FFrameNumber PlaybackStartFrame = Parameters.Project.bStartAtCurrentTimecode ? FFrameRate::TransformTime(FFrameTime(InTimecodeSource.ToFrameNumber(FrameRate)), FrameRate, TickResolution).FloorToFrame() : MovieScene->GetPlaybackRange().GetLowerBoundValue();
+
+		// Transform all the sections to start the playback start frame
+		FFrameNumber DeltaFrame = PlaybackStartFrame - MovieScene->GetPlaybackRange().GetLowerBoundValue();
+		if (DeltaFrame != 0)
+		{
+			for (UMovieSceneSection* Section : MovieScene->GetAllSections())
+			{
+				Section->MoveSection(DeltaFrame);
+			}
+		}
+
+		// Set infinite playback range when starting recording. Playback range will be clamped to the bounds of the sections at the completion of the recording
+		MovieScene->SetPlaybackRange(TRange<FFrameNumber>(PlaybackStartFrame, TNumericLimits<int32>::Max() - 1), false);
+		if (Sequencer.IsValid())
+		{
+			Sequencer->SetGlobalTime(PlaybackStartFrame);
+			Sequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+		}
 	}
 	UTakeRecorderSources* Sources = SequenceAsset->FindMetaData<UTakeRecorderSources>();
 	check(Sources);
@@ -796,6 +811,8 @@ void UTakeRecorder::Stop()
 		return;
 	}
 
+	double StartTime = FPlatformTime::Seconds();
+
 	TGuardValue<bool> ReentrantGuard(bStoppedRecording, true);
 
 	FTimecode TimecodeOut = FApp::GetTimecode();
@@ -809,6 +826,7 @@ void UTakeRecorder::Stop()
 	const bool bDidEverStartRecording = State == ETakeRecorderState::Started;
 
 	FEditorDelegates::EndPIE.RemoveAll(this);
+	FEditorDelegates::BeginPIE.RemoveAll(this);
 
 	State = bDidEverStartRecording ? ETakeRecorderState::Stopped : ETakeRecorderState::Cancelled;
 
@@ -816,13 +834,17 @@ void UTakeRecorder::Stop()
 	if (Sequencer.IsValid())
 	{
 		Sequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
-		UMovieScene*   MovieScene = SequenceAsset->GetMovieScene();
-		if (MovieScene)
+	}
+		
+	UMovieScene* MovieScene = SequenceAsset->GetMovieScene();
+	if (MovieScene)
+	{
+		MovieScene->SetClockSource(EUpdateClockSource::Tick);
+
+		if (Sequencer.IsValid())
 		{
-			MovieScene->SetClockSource(EUpdateClockSource::Tick);
 			Sequencer->ResetTimeController();
 		}
-
 	}
 
 	if (bDidEverStartRecording)
@@ -833,7 +855,6 @@ void UTakeRecorder::Stop()
 		TakeRecorderSourcesSettings.bSaveRecordedAssets = Parameters.User.bSaveRecordedAssets || GEditor == nullptr;
 		TakeRecorderSourcesSettings.bRemoveRedundantTracks = Parameters.User.bRemoveRedundantTracks;
 
-		UMovieScene*   MovieScene = SequenceAsset->GetMovieScene();
 		if (MovieScene)
 		{
 			TRange<FFrameNumber> Range = MovieScene->GetPlaybackRange();
@@ -919,6 +940,15 @@ void UTakeRecorder::Stop()
 		}
 	}
 
+	if (SequenceAsset)
+	{
+		UPackage* const Package = SequenceAsset->GetOutermost();
+		FString const PackageName = Package->GetName();
+
+		double ElapsedTime = FPlatformTime::Seconds() - StartTime;
+		UE_LOG(LogTakesCore, Log, TEXT("Finished processing %s in %0.2f seconds"), *PackageName, ElapsedTime);
+	}
+
 	RemoveFromRoot();
 }
 
@@ -942,7 +972,7 @@ FOnTakeRecordingCancelled& UTakeRecorder::OnRecordingCancelled()
 	return OnRecordingCancelledEvent;
 }
 
-void UTakeRecorder::HandleEndPIE(bool bIsSimulating)
+void UTakeRecorder::HandlePIE(bool bIsSimulating)
 {
 	ULevelSequence* FinishedAsset = GetSequence();
 

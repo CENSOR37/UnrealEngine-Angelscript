@@ -21,20 +21,19 @@ FDebugViewModeMaterialProxy::FDebugViewModeMaterialProxy(
 )
 	: FMaterial()
 	, MaterialInterface(InMaterialInterface)
-	, Material(nullptr)
+	, Material(InMaterialInterface->GetMaterial())
 	, FeatureLevel(InFeatureLevel)
 	, Usage(EMaterialShaderMapUsage::DebugViewMode)
 	, DebugViewMode(InDebugViewMode)
 	, PixelShaderName(nullptr)
 	, CachedMaterialUsage(0)
 	, bValid(true)
-	, bIsDefaultMaterial(InMaterialInterface->GetMaterial()->IsDefaultMaterial())
+	, bIsDefaultMaterial(Material ? Material->IsDefaultMaterial() : false)
 	, bSynchronousCompilation(InSynchronousCompilation)
 {
-	SetQualityLevelProperties(QualityLevel, false, FeatureLevel);
+	SetQualityLevelProperties(FeatureLevel);
 	const EShaderPlatform ShaderPlatform = GetFeatureLevelShaderPlatform(FeatureLevel);
 
-	Material = InMaterialInterface->GetMaterial();
 	ReferencedTextures = MaterialInterface->GetReferencedTextures();
 
 	FMaterialResource* Resource = InMaterialInterface->GetMaterialResource(FeatureLevel);
@@ -62,6 +61,11 @@ FDebugViewModeMaterialProxy::FDebugViewModeMaterialProxy(
 				bIsUsedWithInstancedStaticMeshes = Resource->IsUsedWithInstancedStaticMeshes();
 				bIsUsedWithAPEXCloth = Resource->IsUsedWithAPEXCloth();
 				bIsUsedWithWater = Resource->IsUsedWithWater();
+				bIsUsedWithVirtualHeightfieldMesh = Resource->IsUsedWithVirtualHeightfieldMesh();
+				bIsUsedWithGeometryCache = Resource->IsUsedWithGeometryCache();
+				bIsUsedWithHairStrands = Resource->IsUsedWithHairStrands();
+				bIsUsedWithLidarPointCloud = Resource->IsUsedWithLidarPointCloud();
+				bIsUsedWithGeometryCollections = Resource->IsUsedWithGeometryCollections();
 			}
 		}
 
@@ -230,6 +234,14 @@ float FDebugViewModeMaterialProxy::GetMaxDisplacement() const
 {
 	FMaterialResource* Resource = MaterialInterface->GetMaterialResource(FeatureLevel);
 	return Resource ? Resource->GetMaxDisplacement() : 0.0f;
+}
+
+void FDebugViewModeMaterialProxy::GetStaticParameterSet(EShaderPlatform Platform, FStaticParameterSet& OutSet) const
+{
+	if (const FMaterialResource* Resource = MaterialInterface->GetMaterialResource(GMaxRHIFeatureLevel))
+	{
+		Resource->GetStaticParameterSet(Platform, OutSet);
+	}
 }
 
 #endif // WITH_EDITORONLY_DATA

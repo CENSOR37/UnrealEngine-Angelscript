@@ -74,8 +74,8 @@ void UGeometryCacheComponent::SetupTrackData()
 			// First time so create rather than update the mesh sections
 			CreateTrackSection(TrackIndex);
 
-			const float TrackMaxSampleTime = GeometryCache->Tracks[TrackIndex]->GetMaxSampleTime();
-			Duration = (Duration > TrackMaxSampleTime) ? Duration : TrackMaxSampleTime;
+			const float TrackDuration = GeometryCache->Tracks[TrackIndex]->GetDuration();
+			Duration = FMath::Max(Duration, TrackDuration);
 		}
 	}
 	UpdateLocalBounds();
@@ -419,8 +419,11 @@ float UGeometryCacheComponent::GetStartTimeOffset() const
 
 void UGeometryCacheComponent::SetStartTimeOffset(const float NewStartTimeOffset)
 {
-	StartTimeOffset = NewStartTimeOffset;
-	MarkRenderStateDirty();
+	if (!FMath::IsNearlyEqual(StartTimeOffset, NewStartTimeOffset))
+	{
+		StartTimeOffset = NewStartTimeOffset;
+		MarkRenderStateDirty();
+	}
 }
 
 float UGeometryCacheComponent::GetAnimationTime() const

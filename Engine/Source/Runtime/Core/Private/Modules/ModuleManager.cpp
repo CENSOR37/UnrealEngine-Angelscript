@@ -20,7 +20,15 @@ DEFINE_LOG_CATEGORY_STATIC(LogModuleManager, Log, All);
 
 #if WITH_HOT_RELOAD
 	/** If true, we are reloading a class for HotReload */
-	CORE_API bool			GIsHotReload							= false;
+	CORE_API bool GIsHotReload = false;
+#endif
+
+#if WITH_ENGINE
+	TMap<UClass*, UClass*>& GetClassesToReinstanceForHotReload()
+	{
+		static TMap<UClass*, UClass*> Data;
+		return Data;
+	}
 #endif
 
 
@@ -261,14 +269,18 @@ void FModuleManager::AddModule(const FName InModuleName)
 	}
 
 	ModuleInfoRef ModuleInfo(new FModuleInfo());
-	
-	// Make sure module info is added to known modules and proper delegates are fired on exit.
-	ON_SCOPE_EXIT
-	{
-		FModuleManager::Get().AddModuleToModulesList(InModuleName, ModuleInfo);
-	};
 
 #if !IS_MONOLITHIC
+	RefreshModuleFilenameFromManifestImpl(InModuleName, ModuleInfo.Get());
+#endif	// !IS_MONOLITHIC
+
+	// Make sure module info is added to known modules and proper delegates are fired on exit.
+	FModuleManager::Get().AddModuleToModulesList(InModuleName, ModuleInfo);
+}
+
+#if !IS_MONOLITHIC
+void FModuleManager::RefreshModuleFilenameFromManifestImpl(const FName InModuleName, FModuleInfo& ModuleInfo)
+{
 	FString ModuleNameString = InModuleName.ToString();
 
 	TMap<FName, FString> ModulePathMap;
@@ -309,11 +321,18 @@ void FModuleManager::AddModule(const FName InModuleName)
 	const FString Suffix = ModuleFilename.Right(ModuleFilename.Len() - SuffixEnd);
 
 	// Add this module to the set of modules that we know about
-	ModuleInfo->OriginalFilename = Prefix + Suffix;
-	ModuleInfo->Filename         = ModuleFilename;
-#endif	// !IS_MONOLITHIC
+	ModuleInfo.OriginalFilename = Prefix + Suffix;
+	ModuleInfo.Filename         = ModuleFilename;
 }
 
+void FModuleManager::RefreshModuleFilenameFromManifest(const FName InModuleName)
+{
+	if (ModuleInfoPtr ModuleInfoPtr = FindModule(InModuleName))
+	{
+		this->RefreshModuleFilenameFromManifestImpl(InModuleName, *ModuleInfoPtr);
+	}
+}
+#endif	// !IS_MONOLITHIC
 
 IModuleInterface* FModuleManager::LoadModule( const FName InModuleName )
 {
@@ -681,7 +700,7 @@ void FModuleManager::UnloadModulesAtShutdown()
 
 	TArray<FModulePair> ModulesToUnload;
 
-	for (const auto ModuleIt : Modules)
+	for (const auto& ModuleIt : Modules)
 	{
 		ModuleInfoRef ModuleInfo( ModuleIt.Value );
 

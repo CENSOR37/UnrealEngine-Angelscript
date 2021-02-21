@@ -12,12 +12,12 @@ namespace DatasmithRevitExporter
 {
 	public class FMaterialData
 	{
-		private Material                 CurrentMaterial   = null;
-		private string                   MaterialLabel     = null;	
-		public  int                      MaterialIndex     = 0;
-		public  FDatasmithFacadeMaterial MasterMaterial    = null;
-		private IList<string>            ExtraTexturePaths = null;
-		public  IList<string>            MessageList       = new List<string>();
+		private Material                       CurrentMaterial   = null;
+		private string                         MaterialLabel     = null;	
+		public  FDatasmithFacadeMasterMaterial MasterMaterial    = null;
+		public  List<FDatasmithFacadeTexture>  CollectedTextures = new List<FDatasmithFacadeTexture>();
+		private IList<string>                  ExtraTexturePaths = null;
+		public  IList<string>                  MessageList       = new List<string>();
 
 		// Multi-line debug log.
 		// private FDatasmithFacadeLog DebugLog = null;
@@ -27,6 +27,8 @@ namespace DatasmithRevitExporter
 			Material     InMaterial
 		)
 		{
+			string Name;
+
 			if (InMaterial == null)
 			{
 				Color MaterialColor        = InMaterialNode.Color.IsValid ? InMaterialNode.Color : new Color(255, 255, 255);
@@ -34,12 +36,14 @@ namespace DatasmithRevitExporter
 				int   MaterialSmoothness   = InMaterialNode.Smoothness;
 
 				// Generate a unique name for the fallback material.
-				return $"{MaterialColor.Red:x2}{MaterialColor.Green:x2}{MaterialColor.Blue:x2}{MaterialTransparency:x2}{MaterialSmoothness:x2}";
+				Name = $"{MaterialColor.Red:x2}{MaterialColor.Green:x2}{MaterialColor.Blue:x2}{MaterialTransparency:x2}{MaterialSmoothness:x2}";
 			}
 			else
 			{
-				return $"{Path.GetFileNameWithoutExtension(InMaterial.Document.PathName)}:{InMaterial.UniqueId}";
+				Name = $"{Path.GetFileNameWithoutExtension(InMaterial.Document.PathName)}:{InMaterial.UniqueId}";
 			}
+
+			return FDatasmithFacadeElement.GetStringHash(Name);
 		}
 
 		// Calculate lightness from color value. 
@@ -58,42 +62,37 @@ namespace DatasmithRevitExporter
 		public FMaterialData(
 			MaterialNode  InMaterialNode,
 			Material      InMaterial,
-			int           InMaterialIndex,
 			IList<string> InExtraTexturePaths
 		)
 		{
 			CurrentMaterial   = InMaterial;
 			MaterialLabel     = GetMaterialLabel(InMaterialNode, InMaterial);
-			MaterialIndex     = InMaterialIndex;
 			ExtraTexturePaths = InExtraTexturePaths;
 
 			// Create a new Datasmith master material.
-			MasterMaterial = new FDatasmithFacadeMaterial(GetMaterialName(InMaterialNode, CurrentMaterial), GetMaterialLabel(InMaterialNode, CurrentMaterial));
-
 			// Hash the Datasmith master material name to shorten it.
-			MasterMaterial.HashName();
+			string HashedMaterialName = GetMaterialName(InMaterialNode, CurrentMaterial);
+			MasterMaterial = new FDatasmithFacadeMasterMaterial(HashedMaterialName);
+			MasterMaterial.SetLabel(GetMaterialLabel(InMaterialNode, CurrentMaterial));
 
 			// Set the properties of the Datasmith master material.
-			if (!SetMasterMaterial(CurrentMaterial, MasterMaterial))
+			if (!SetMasterMaterial(CurrentMaterial, MasterMaterial, CollectedTextures))
 			{
 				SetFallbackMaterial(InMaterialNode.Color, (float) InMaterialNode.Transparency, InMaterialNode.Smoothness / 100.0F, MasterMaterial);
 			}
 		}
 
 		public FMaterialData(
-			string InMaterialName,
-			Color  InMaterialColor,
-			int    InMaterialIndex
+			string InHashedMaterialName,
+			string InMaterialLabel,
+			Color  InMaterialColor
 		)
 		{
-			MaterialLabel = InMaterialName;
-			MaterialIndex = InMaterialIndex;
+			MaterialLabel = InMaterialLabel;
 
 			// Create a new Datasmith master material.
-			MasterMaterial = new FDatasmithFacadeMaterial(InMaterialName, MaterialLabel);
-
-			// Hash the Datasmith master material name to shorten it.
-			MasterMaterial.HashName();
+			MasterMaterial = new FDatasmithFacadeMasterMaterial(InHashedMaterialName);
+			MasterMaterial.SetLabel(MaterialLabel);
 
 			// Set the properties of the Datasmith master material.
 			SetFallbackMaterial(InMaterialColor, 0.0F, 0.5F, MasterMaterial);
@@ -170,8 +169,9 @@ namespace DatasmithRevitExporter
 		}
 
 		private bool SetMasterMaterial(
-			Material                 InMaterial,
-			FDatasmithFacadeMaterial IOMasterMaterial
+			Material                       InMaterial,
+			FDatasmithFacadeMasterMaterial IOMasterMaterial,
+			List<FDatasmithFacadeTexture>  IOCollectedTextures
 		)
 		{
 			if (InMaterial == null)
@@ -209,7 +209,7 @@ namespace DatasmithRevitExporter
 			{
 				case "Ceramic":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, Ceramic.CeramicColor, sourceMaterialColor);
 
@@ -227,8 +227,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Ceramic.CeramicColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -285,7 +287,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -306,7 +310,7 @@ namespace DatasmithRevitExporter
 
 				case "Concrete":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, Concrete.ConcreteColor, sourceMaterialColor);
 
@@ -324,8 +328,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Concrete.ConcreteColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -368,7 +374,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -389,7 +397,7 @@ namespace DatasmithRevitExporter
 
 				case "Glazing":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 					// TODO: Should use the Glazing.GlazingTransmittanceColor to select a predefined color value.
 					Color color           = sourceMaterialColor;
@@ -412,8 +420,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, SolidGlass.SolidglassTransmittanceCustomColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -451,7 +461,7 @@ namespace DatasmithRevitExporter
 
 				case "Hardwood":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					// Control the Unreal material Base Color.
 					IOMasterMaterial.AddColor("DiffuseColor", sourceMaterialColor.Red / 255.0F, sourceMaterialColor.Green / 255.0F, sourceMaterialColor.Blue / 255.0F, 1.0F);
@@ -467,8 +477,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Hardwood.HardwoodColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -531,7 +543,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -552,7 +566,7 @@ namespace DatasmithRevitExporter
 
 				case "MasonryCMU":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, MasonryCMU.MasonryCMUColor, sourceMaterialColor);
 
@@ -570,8 +584,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, MasonryCMU.MasonryCMUColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -626,7 +642,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -647,7 +665,7 @@ namespace DatasmithRevitExporter
 
 				case "Metal":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					// TODO: Should use the Metal.MetalColor to select a predefined color value.
 
@@ -698,10 +716,12 @@ namespace DatasmithRevitExporter
 							float cutoutMapUVScaleY  = 1.0F / GetTexturePropertyDistance(RenderingAsset, Metal.MetalPerforationsShader, UnifiedBitmap.TextureRealWorldScaleY, 1.0F);
 							float cutoutMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Metal.MetalPerforationsShader, UnifiedBitmap.TextureWAngle);
 
-							IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.CutOut);
+							IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.CutOut);
 
 							// Control the Unreal material Opacity Mask.
-							IOMasterMaterial.AddTexture("CutoutOpacityMap",  cutoutMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(cutoutMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("CutoutOpacityMap", TextureElement);
 							IOMasterMaterial.AddFloat("CutoutMap_UVOffsetX", cutoutMapUVOffsetX);
 							IOMasterMaterial.AddFloat("CutoutMap_UVOffsetY", cutoutMapUVOffsetY);
 							IOMasterMaterial.AddFloat("CutoutMap_UVScaleX",  cutoutMapUVScaleX);
@@ -725,7 +745,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -746,7 +768,7 @@ namespace DatasmithRevitExporter
 
 				case "MetallicPaint":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, MetallicPaint.MetallicpaintBaseColor, sourceMaterialColor);
 
@@ -764,8 +786,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, MetallicPaint.MetallicpaintBaseColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -800,7 +824,7 @@ namespace DatasmithRevitExporter
 
 				case "Mirror":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, Mirror.MirrorTintcolor, sourceMaterialColor);
 
@@ -847,8 +871,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, PlasticVinyl.PlasticvinylColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -885,7 +911,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -904,7 +932,7 @@ namespace DatasmithRevitExporter
 
 					if ((PlasticvinylType) GetIntegerPropertyValue(RenderingAsset, PlasticVinyl.PlasticvinylType, (int) PlasticvinylType.Plasticsolid) == PlasticvinylType.Plastictransparent)
 					{
-						IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+						IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 						// Control the Unreal material Opacity.
 						IOMasterMaterial.AddFloat("Transparency", 0.5F);
@@ -915,7 +943,7 @@ namespace DatasmithRevitExporter
 					}
 					else
 					{
-						IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+						IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 						// Control the Unreal material Metallic.
 						IOMasterMaterial.AddBoolean("IsMetal", false);
@@ -942,7 +970,7 @@ namespace DatasmithRevitExporter
 
 				case "SolidGlass":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 					// TODO: Should use the SolidGlass.SolidglassTransmittance to select a predefined color value.
 					Color color           = sourceMaterialColor;
@@ -965,8 +993,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, SolidGlass.SolidglassTransmittanceCustomColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -1009,7 +1039,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -1033,7 +1065,7 @@ namespace DatasmithRevitExporter
 				
 				case "Stone":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					// Control the Unreal material Base Color.
 					IOMasterMaterial.AddColor("DiffuseColor", sourceMaterialColor.Red / 255.0F, sourceMaterialColor.Green / 255.0F, sourceMaterialColor.Blue / 255.0F, 1.0F);
@@ -1049,8 +1081,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Stone.StoneColor, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -1110,7 +1144,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Normal.
 							IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-							IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 							IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 							IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -1131,7 +1167,7 @@ namespace DatasmithRevitExporter
 
 				case "WallPaint":
 				{
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 					Color color = GetColorPropertyValue(RenderingAsset, WallPaint.WallpaintColor, sourceMaterialColor);
 
@@ -1202,8 +1238,10 @@ namespace DatasmithRevitExporter
 						float diffuseMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Generic.GenericDiffuse, UnifiedBitmap.TextureWAngle);
 
 						// Control the Unreal material Base Color.
-						IOMasterMaterial.AddFloat("DiffuseMapFading", diffuseImageFade);                          
-						IOMasterMaterial.AddTexture("DiffuseMap", diffuseMapPath);                    
+						IOMasterMaterial.AddFloat("DiffuseMapFading", diffuseImageFade);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(diffuseMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("DiffuseMap", TextureElement);                    
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetX", diffuseMapUVOffsetX);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVOffsetY", diffuseMapUVOffsetY);
 						IOMasterMaterial.AddFloat("DiffuseMap_UVScaleX",  diffuseMapUVScaleX);
@@ -1241,7 +1279,9 @@ namespace DatasmithRevitExporter
 
 						// Control the Unreal material Emissive Color.
 						IOMasterMaterial.AddBoolean("SelfIlluminationMapEnable", true);
-						IOMasterMaterial.AddTexture("SelfIlluminationMap", selfIlluminationMapPath);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(selfIlluminationMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("SelfIlluminationMap", TextureElement);
 						IOMasterMaterial.AddFloat("SelfIlluminationMap_UVOffsetX", selfIlluminationMapUVOffsetX);
 						IOMasterMaterial.AddFloat("SelfIlluminationMap_UVOffsetY", selfIlluminationMapUVOffsetY);
 						IOMasterMaterial.AddFloat("SelfIlluminationMap_UVScaleX",  selfIlluminationMapUVScaleX);
@@ -1266,7 +1306,9 @@ namespace DatasmithRevitExporter
 
 						// Control the Unreal material Normal.
 						IOMasterMaterial.AddFloat("BumpAmount", bumpAmount);
-						IOMasterMaterial.AddTexture("BumpMap", bumpMapPath);
+						FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(bumpMapPath);
+						IOCollectedTextures.Add(TextureElement);
+						IOMasterMaterial.AddTexture("BumpMap", TextureElement);
 						IOMasterMaterial.AddFloat("BumpMap_UVOffsetX", bumpMapUVOffsetX);
 						IOMasterMaterial.AddFloat("BumpMap_UVOffsetY", bumpMapUVOffsetY);
 						IOMasterMaterial.AddFloat("BumpMap_UVScaleX",  bumpMapUVScaleX);
@@ -1282,7 +1324,7 @@ namespace DatasmithRevitExporter
 
 					if (transparency > 0.0F)
 					{
-						IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+						IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 						// Control the Unreal material Opacity.
 						IOMasterMaterial.AddFloat("Transparency", transparency);
@@ -1300,7 +1342,9 @@ namespace DatasmithRevitExporter
 
 							// Control the Unreal material Opacity.
 							IOMasterMaterial.AddFloat("TransparencyMapFading", transparencyImageFade);
-							IOMasterMaterial.AddTexture("TransparencyMap", transparencyMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(transparencyMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("TransparencyMap", TextureElement);
 							IOMasterMaterial.AddFloat("TransparencyMap_UVOffsetX", transparencyMapUVOffsetX);
 							IOMasterMaterial.AddFloat("TransparencyMap_UVOffsetY", transparencyMapUVOffsetY);
 							IOMasterMaterial.AddFloat("TransparencyMap_UVScaleX",  transparencyMapUVScaleX);
@@ -1319,7 +1363,7 @@ namespace DatasmithRevitExporter
 					}
 					else
 					{
-						IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+						IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 						bool isMetal = GetBooleanPropertyValue(RenderingAsset, Generic.GenericIsMetal, false);
 
@@ -1341,10 +1385,12 @@ namespace DatasmithRevitExporter
 							float cutoutMapUVScaleY  = 1.0F / GetTexturePropertyDistance(RenderingAsset, Generic.GenericCutoutOpacity, UnifiedBitmap.TextureRealWorldScaleY, 1.0F);
 							float cutoutMapUVWAngle  = GetTexturePropertyAngle(RenderingAsset, Generic.GenericCutoutOpacity, UnifiedBitmap.TextureWAngle);
 
-							IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.CutOut);
+							IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.CutOut);
 
 							// Control the Unreal material Opacity Mask.
-							IOMasterMaterial.AddTexture("CutoutOpacityMap",  cutoutMapPath);
+							FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(cutoutMapPath);
+							IOCollectedTextures.Add(TextureElement);
+							IOMasterMaterial.AddTexture("CutoutOpacityMap", TextureElement);
 							IOMasterMaterial.AddFloat("CutoutMap_UVOffsetX", cutoutMapUVOffsetX);
 							IOMasterMaterial.AddFloat("CutoutMap_UVOffsetY", cutoutMapUVOffsetY);
 							IOMasterMaterial.AddFloat("CutoutMap_UVScaleX",  cutoutMapUVScaleX);
@@ -1361,7 +1407,7 @@ namespace DatasmithRevitExporter
 				case "AdvancedGlazing":
 				{
 					IOMasterMaterial.AddBoolean("IsPBR", true);
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 					Color TranspColor = GetColorPropertyValue(RenderingAsset, AdvancedGlazing.GlazingTransmissionColor, sourceMaterialColor);
 					float Transparency = LightnessFromColor(TranspColor);
@@ -1371,9 +1417,9 @@ namespace DatasmithRevitExporter
 					IOMasterMaterial.AddBoolean("TintEnabled", true);
 					IOMasterMaterial.AddColor("TintColor", TranspColor.Red / 255.0F, TranspColor.Green / 255.0F, TranspColor.Blue / 255.0F, 1.0F);
 
-					ExportRougness(IOMasterMaterial, RenderingAsset, AdvancedGlazing.GlazingTransmissionRoughness);
-					ExportCutout(IOMasterMaterial, RenderingAsset, AdvancedGlazing.SurfaceCutout);
-					ExportNormalMap(IOMasterMaterial, RenderingAsset, AdvancedGlazing.SurfaceNormal);
+					ExportRougness(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedGlazing.GlazingTransmissionRoughness);
+					ExportCutout(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedGlazing.SurfaceCutout);
+					ExportNormalMap(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedGlazing.SurfaceNormal);
 				}
 				break;
 #endif
@@ -1381,17 +1427,17 @@ namespace DatasmithRevitExporter
 				case "AdvancedLayered":
 				{
 					IOMasterMaterial.AddBoolean("IsPBR", true);
-					ExportDiffuse(IOMasterMaterial, RenderingAsset, AdvancedLayered.LayeredBottomF0, sourceMaterialColor);
-					ExportRougness(IOMasterMaterial, RenderingAsset, AdvancedLayered.LayeredRoughness);
-					ExportCutout(IOMasterMaterial, RenderingAsset, AdvancedLayered.SurfaceCutout);
-					ExportNormalMap(IOMasterMaterial, RenderingAsset, AdvancedLayered.LayeredNormal);
+					ExportDiffuse(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedLayered.LayeredBottomF0, sourceMaterialColor);
+					ExportRougness(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedLayered.LayeredRoughness);
+					ExportCutout(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedLayered.SurfaceCutout);
+					ExportNormalMap(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedLayered.LayeredNormal);
 				}
 				break;
 
 				case "AdvancedTransparent":
 				{
 					IOMasterMaterial.AddBoolean("IsPBR", true);
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 					Color TranspColor = GetColorPropertyValue(RenderingAsset, AdvancedTransparent.TransparentColor, sourceMaterialColor);
 
@@ -1406,38 +1452,38 @@ namespace DatasmithRevitExporter
 					float RefractionIndex = GetFloatPropertyValue(RenderingAsset, AdvancedTransparent.TransparentIor, 1.0f);
 					IOMasterMaterial.AddFloat("RefractionIndex", RefractionIndex);
 
-					ExportRougness(IOMasterMaterial, RenderingAsset, AdvancedTransparent.SurfaceRoughness);
-					ExportCutout(IOMasterMaterial, RenderingAsset, AdvancedTransparent.SurfaceCutout);
-					ExportNormalMap(IOMasterMaterial, RenderingAsset, AdvancedTransparent.SurfaceNormal);
+					ExportRougness(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedTransparent.SurfaceRoughness);
+					ExportCutout(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedTransparent.SurfaceCutout);
+					ExportNormalMap(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedTransparent.SurfaceNormal);
 				}
 				break;
 
 				case "AdvancedMetal":
 				{
 					IOMasterMaterial.AddBoolean("IsPBR", true);
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 					IOMasterMaterial.AddBoolean("IsMetal", true);
-					ExportDiffuse(IOMasterMaterial, RenderingAsset, AdvancedMetal.MetalF0, sourceMaterialColor);
-					ExportRougness(IOMasterMaterial, RenderingAsset, AdvancedMetal.SurfaceRoughness);
-					ExportCutout(IOMasterMaterial, RenderingAsset, AdvancedMetal.SurfaceCutout);
-					ExportNormalMap(IOMasterMaterial, RenderingAsset, AdvancedMetal.SurfaceNormal);
+					ExportDiffuse(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedMetal.MetalF0, sourceMaterialColor);
+					ExportRougness(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedMetal.SurfaceRoughness);
+					ExportCutout(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedMetal.SurfaceCutout);
+					ExportNormalMap(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedMetal.SurfaceNormal);
 				}
 				break;
 
 				case "AdvancedOpaque":
 				{
 					IOMasterMaterial.AddBoolean("IsPBR", true);
-					IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+					IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
-					ExportDiffuse(IOMasterMaterial, RenderingAsset, AdvancedOpaque.OpaqueAlbedo, sourceMaterialColor);
-					ExportCutout(IOMasterMaterial, RenderingAsset, AdvancedOpaque.SurfaceCutout);
-					ExportRougness(IOMasterMaterial, RenderingAsset, AdvancedOpaque.SurfaceRoughness);
-					ExportNormalMap(IOMasterMaterial, RenderingAsset, AdvancedOpaque.SurfaceNormal);
+					ExportDiffuse(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedOpaque.OpaqueAlbedo, sourceMaterialColor);
+					ExportCutout(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedOpaque.SurfaceCutout);
+					ExportRougness(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedOpaque.SurfaceRoughness);
+					ExportNormalMap(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedOpaque.SurfaceNormal);
 
 					bool emission = GetBooleanPropertyValue(RenderingAsset, AdvancedOpaque.OpaqueEmission, false);
 					if (emission)
 					{
-						ExportEmission(IOMasterMaterial, RenderingAsset, AdvancedOpaque.OpaqueLuminance, AdvancedOpaque.OpaqueLuminanceModifier);
+						ExportEmission(IOMasterMaterial, IOCollectedTextures, RenderingAsset, AdvancedOpaque.OpaqueLuminance, AdvancedOpaque.OpaqueLuminanceModifier);
 					}
 					else
 					{
@@ -1457,8 +1503,8 @@ namespace DatasmithRevitExporter
 			return true;
 		}
 
-		private bool ExportTexture(
-			FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string AssetPropertyName, 
+		private FDatasmithFacadeTexture ExportTexture(
+			FDatasmithFacadeMasterMaterial IOMasterMaterial, Asset RenderingAsset, string AssetPropertyName, 
 			string MapParamName, string TextureParamPrefix)
 		{
 			string MapPath = GetTexturePropertyPath(RenderingAsset, AssetPropertyName);
@@ -1472,33 +1518,40 @@ namespace DatasmithRevitExporter
 				float UVWAngle = GetTexturePropertyAngle(RenderingAsset, AssetPropertyName, UnifiedBitmap.TextureWAngle);
 
 				// Control the Unreal material Normal.
-				IOMasterMaterial.AddTexture(MapParamName, MapPath);
+				FDatasmithFacadeTexture TextureElement = FDatasmithFacadeMaterialsUtils.CreateSimpleTextureElement(MapPath);
+				IOMasterMaterial.AddTexture(MapParamName, TextureElement);
 				IOMasterMaterial.AddFloat($"{TextureParamPrefix}_UVOffsetX", UVOffsetX);
 				IOMasterMaterial.AddFloat($"{TextureParamPrefix}_UVOffsetY", UVOffsetY);
 				IOMasterMaterial.AddFloat($"{TextureParamPrefix}_UVScaleX", UVScaleX);
 				IOMasterMaterial.AddFloat($"{TextureParamPrefix}_UVScaleY", UVScaleY);
 				IOMasterMaterial.AddFloat($"{TextureParamPrefix}_UVWAngle", UVWAngle);
 
-				return true;
+				return TextureElement;
 			}
 
-			return false;
+			return null;
 		}
 
-		private void ExportNormalMap(FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string AssetPropertyName)
+		private void ExportNormalMap(FDatasmithFacadeMasterMaterial IOMasterMaterial, List<FDatasmithFacadeTexture> IOCollectedTextures, Asset RenderingAsset, string AssetPropertyName)
 		{
-			ExportTexture(IOMasterMaterial, RenderingAsset, AssetPropertyName, "NormalMap", "NormalMap");
+			FDatasmithFacadeTexture TextureElement = ExportTexture(IOMasterMaterial, RenderingAsset, AssetPropertyName, "NormalMap", "NormalMap");
+			if (TextureElement != null)
+			{
+				IOCollectedTextures.Add(TextureElement);
+			}
 		}
 
-		private void ExportDiffuse(FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string AssetProperty, Color DefaultColor)
+		private void ExportDiffuse(FDatasmithFacadeMasterMaterial IOMasterMaterial, List<FDatasmithFacadeTexture> IOCollectedTextures, Asset RenderingAsset, string AssetProperty, Color DefaultColor)
 		{
 			Color DiffuseColor = GetColorPropertyValue(RenderingAsset, AssetProperty, DefaultColor);
 
 			// Control the Unreal material Base Color.
 			IOMasterMaterial.AddColor("DiffuseColor", DiffuseColor.Red / 255.0F, DiffuseColor.Green / 255.0F, DiffuseColor.Blue / 255.0F, 1.0F);
 
-			if (ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "DiffuseMap", "DiffuseMap"))
+			FDatasmithFacadeTexture TextureElement = ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "DiffuseMap", "DiffuseMap");
+			if (TextureElement != null)
 			{
+				IOCollectedTextures.Add(TextureElement);
 				IOMasterMaterial.AddFloat("DiffuseMapFading", 1.0F);
 			}
 			else
@@ -1507,7 +1560,7 @@ namespace DatasmithRevitExporter
 			}
 		}
 
-		private void ExportEmission(FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string LuminanceParam, string ColorParam)
+		private void ExportEmission(FDatasmithFacadeMasterMaterial IOMasterMaterial, List<FDatasmithFacadeTexture> IOCollectedTextures, Asset RenderingAsset, string LuminanceParam, string ColorParam)
 		{
 			float EmissionLuminance = GetFloatPropertyValue(RenderingAsset, LuminanceParam, 1.0f);
 			Color EmissionFilterColor = GetColorPropertyValue(RenderingAsset, ColorParam, new Color(255, 255, 255));
@@ -1516,8 +1569,10 @@ namespace DatasmithRevitExporter
 			IOMasterMaterial.AddFloat("SelfIlluminationLuminance", EmissionLuminance);
 			IOMasterMaterial.AddColor("SelfIlluminationFilter", EmissionFilterColor.Red / 255.0F, EmissionFilterColor.Green / 255.0F, EmissionFilterColor.Blue / 255.0F, 1.0F);
 
-			if (ExportTexture(IOMasterMaterial, RenderingAsset, ColorParam, "SelfIlluminationMap", "SelfIlluminationMap"))
+			FDatasmithFacadeTexture TextureElement = ExportTexture(IOMasterMaterial, RenderingAsset, ColorParam, "SelfIlluminationMap", "SelfIlluminationMap");
+			if (TextureElement != null)
 			{
+				IOCollectedTextures.Add(TextureElement);
 				IOMasterMaterial.AddBoolean("SelfIlluminationMapEnable", true);
 			}
 			else
@@ -1526,10 +1581,12 @@ namespace DatasmithRevitExporter
 			}
 		}
 
-		private void ExportRougness(FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string AssetProperty)
+		private void ExportRougness(FDatasmithFacadeMasterMaterial IOMasterMaterial, List<FDatasmithFacadeTexture> IOCollectedTextures, Asset RenderingAsset, string AssetProperty)
 		{
-			if (ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "RoughnessMap", "RoughnessMap"))
+			FDatasmithFacadeTexture TextureElement = ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "RoughnessMap", "RoughnessMap");
+			if (TextureElement != null)
 			{
+				IOCollectedTextures.Add(TextureElement);
 				IOMasterMaterial.AddBoolean("RoughnessMapEnable", true);
 			}
 			else
@@ -1540,19 +1597,21 @@ namespace DatasmithRevitExporter
 			}
 		}
 
-		private void ExportCutout(FDatasmithFacadeMaterial IOMasterMaterial, Asset RenderingAsset, string AssetProperty)
+		private void ExportCutout(FDatasmithFacadeMasterMaterial IOMasterMaterial, List<FDatasmithFacadeTexture> IOCollectedTextures, Asset RenderingAsset, string AssetProperty)
 		{
-			if (ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "CutoutOpacityMap", "CutoutMap"))
+			FDatasmithFacadeTexture TextureElement = ExportTexture(IOMasterMaterial, RenderingAsset, AssetProperty, "CutoutOpacityMap", "CutoutMap");
+			if (TextureElement != null)
 			{
-				IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.CutOut);
+				IOCollectedTextures.Add(TextureElement);
+				IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.CutOut);
 			}
 		}
 
 		private void SetFallbackMaterial(
-			Color                    InMaterialColor,
-			float                    InMaterialTransparency, // in range 0.0-1.0
-			float                    InMaterialGlossiness,   // in range 0.0-1.0
-			FDatasmithFacadeMaterial IOMasterMaterial
+			Color                          InMaterialColor,
+			float                          InMaterialTransparency, // in range 0.0-1.0
+			float                          InMaterialGlossiness,   // in range 0.0-1.0
+			FDatasmithFacadeMasterMaterial IOMasterMaterial
 		)
 		{
 			// Control the Unreal material Base Color.
@@ -1569,7 +1628,7 @@ namespace DatasmithRevitExporter
 
 			if (InMaterialTransparency > 0.0F)
 			{
-				IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Transparent);
+				IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Transparent);
 
 				// Control the Unreal material Opacity.
 				IOMasterMaterial.AddFloat("Transparency", InMaterialTransparency);
@@ -1580,7 +1639,7 @@ namespace DatasmithRevitExporter
 			}
 			else
 			{
-				IOMasterMaterial.SetMasterMaterialType(FDatasmithFacadeMaterial.EMasterMaterialType.Opaque);
+				IOMasterMaterial.SetMaterialType(FDatasmithFacadeMasterMaterial.EMasterMaterialType.Opaque);
 
 				// Control the Unreal material Metallic.
 				IOMasterMaterial.AddBoolean("IsMetal", false);
@@ -1733,6 +1792,12 @@ namespace DatasmithRevitExporter
 										sourcePath = rootedSourcePath;
 									}
 								}
+								else if (!File.Exists(sourcePath))
+								{
+									// Path is absolute but file is not found there.
+									// Remove the path component, we'll try searching the extra texture paths.
+									sourcePath = Path.GetFileName(sourcePath);
+								}
 
 								// Also search a relative path in the extra texture paths.
 								if (!Path.IsPathRooted(sourcePath))
@@ -1771,6 +1836,8 @@ namespace DatasmithRevitExporter
 			float  in_defaultValue
 		)
         {
+			// DebugLog.AddLine($"Texture Distance Property {in_propertyName}");
+
 			AssetProperty textureProperty = in_asset.FindByName(in_propertyName);
 
 			if (textureProperty != null)
@@ -1784,7 +1851,7 @@ namespace DatasmithRevitExporter
 					if (distanceProperty != null && distanceProperty.Value != 0.0)
 					{
 #if REVIT_API_2021
-					    return (float) UnitUtils.Convert(distanceProperty.Value, distanceProperty.GetUnitTypeId(), UnitTypeId.Feet);
+						return (float) UnitUtils.Convert(distanceProperty.Value, distanceProperty.GetUnitTypeId(), UnitTypeId.Feet);
 #else
 						return (float) UnitUtils.Convert(distanceProperty.Value, distanceProperty.DisplayUnitType, DisplayUnitType.DUT_DECIMAL_FEET);
 #endif

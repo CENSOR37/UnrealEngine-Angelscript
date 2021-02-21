@@ -34,10 +34,10 @@ namespace UnrealBuildTool
 		public HashSet<string> OnlyModuleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		/// <summary>
-		/// Single file to compile
+		/// Individual file(s) to compile
 		/// </summary>
 		[CommandLine("-SingleFile=")]
-		public FileReference SingleFileToCompile = null;
+		public List<FileReference> SpecificFilesToCompile = new List<FileReference>();
 
 		/// <summary>
 		/// Whether to perform hot reload for this target
@@ -130,6 +130,11 @@ namespace UnrealBuildTool
 				}
 			}
 			this.AdditionalArguments = new CommandLineArguments(AdditionalArguments.ToArray());
+		}
+
+		public static TargetDescriptor FromTargetInfo(TargetInfo Info)
+		{
+			return new TargetDescriptor(Info.ProjectFile, Info.Name, Info.Platform, Info.Configuration, Info.Architecture, Info.Arguments);
 		}
 
 		/// <summary>
@@ -301,10 +306,20 @@ namespace UnrealBuildTool
 
 				// Parse the architecture parameter, or get the default for the platform
 				List<string> Architectures = new List<string>(Arguments.GetValues("-Architecture=", '+'));
-				if(Architectures.Count == 0)
+
+				if (Architectures.Count == 0)
 				{
 					Architectures.Add(UEBuildPlatform.GetBuildPlatform(Platform).GetDefaultArchitecture(ProjectFile));
 				}
+				else
+				{
+					// If the platform can do these in a single pass then turn them back into a single + separate string.
+					// It is now responsible for splitting them as necessary.
+					if (UEBuildPlatform.GetBuildPlatform(Platform).CanBuildArchitecturesInSinglePass(Architectures))
+					{ 
+						Architectures = new List<string> { string.Join("+", Architectures.OrderBy(S => S)) };
+					}
+				}				
 
 				foreach(string Architecture in Architectures)
 				{
@@ -429,6 +444,30 @@ namespace UnrealBuildTool
 				Result.AppendFormat(" {0}", AdditionalArguments);
 			}
 			return Result.ToString();
+		}
+
+		public override int GetHashCode()
+		{
+			return ProjectFile.GetHashCode() + 
+				Name.GetHashCode() + 
+				Platform.GetHashCode() + 
+				Configuration.GetHashCode() + 
+				Architecture.GetHashCode();
+		}
+
+		public override bool Equals(object Obj) 
+		{
+			TargetDescriptor Other = Obj as TargetDescriptor;
+			if (Other != null)
+			{
+				return
+					ProjectFile == Other.ProjectFile &&
+					Name == Other.Name &&
+					Platform == Other.Platform &&
+					Configuration == Other.Configuration &&
+					Architecture == Other.Architecture;
+			}
+			return false;
 		}
 	}
 }

@@ -18,6 +18,7 @@ LandscapeEditLayers.cpp: Landscape editing layers mode
 #include "GlobalShader.h"
 #include "ShaderParameterUtils.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Logging/MessageLog.h"
 
 #if WITH_EDITOR
 #include "LandscapeEditorModule.h"
@@ -39,7 +40,11 @@ LandscapeEditLayers.cpp: Landscape editing layers mode
 #include "Misc/FileHelper.h"
 #include "Misc/MapErrors.h"
 #include "Misc/UObjectToken.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Editor.h"
+#include "Widgets/Notifications/SNotificationList.h"
+#include "Framework/Notifications/NotificationManager.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "Landscape"
@@ -50,6 +55,14 @@ static const FString GEmptyDebugName(TEXT(""));
 extern const size_t ChannelOffsets[4];
 
 ENGINE_API extern bool GDisableAutomaticTextureMaterialUpdateDependencies;
+
+// GPU profiling stats
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_Clear, TEXT("Landscape Layer Clear"));
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_Render, TEXT("Landscape Layer Render"));
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_CopyTexture, TEXT("Landscape Layer Copy Texture"));
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_CopyTexturePS, TEXT("Landscape Layer Copy Texture PS"));
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_ExtractLayers, TEXT("Landscape Extract Layers"));
+DECLARE_GPU_STAT_NAMED(LandscapeLayers_PackLayers, TEXT("Landscape Pack Layers"));
 
 #if WITH_EDITOR
 static TAutoConsoleVariable<int32> CVarOutputLayersDebugDrawCallName(
@@ -134,8 +147,6 @@ private:
 FLandscapeDirty GLandscapeDebugDirty;
 #endif
 
-DECLARE_GPU_STAT_NAMED(LandscapeLayersRender, TEXT("Landscape Layer System Render"));
-
 // Custom Resources
 
 class FLandscapeTexture2DResource : public FTextureResource
@@ -165,7 +176,7 @@ public:
 		FTextureResource::InitRHI();
 
 		FRHIResourceCreateInfo CreateInfo;
-		uint32 Flags = 0;
+		ETextureCreateFlags Flags = TexCreate_None;
 
 		if (CreateUAV)
 		{
@@ -233,7 +244,7 @@ public:
 		FTextureResource::InitRHI();
 
 		FRHIResourceCreateInfo CreateInfo;
-		uint32 Flags = TexCreate_NoTiling | TexCreate_OfflineProcessed;
+		ETextureCreateFlags Flags = TexCreate_NoTiling | TexCreate_OfflineProcessed;
 
 		if (CreateUAV)
 		{
@@ -828,9 +839,8 @@ public:
 
 	void ExtractLayers(FRHICommandListImmediate& InRHICmdList)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerate_RenderThread);
-		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayersRender, TEXT("ExtractLayers"));
-		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayersRender);
+		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayers_ExtractLayers);
+		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayers, TEXT("LandscapeLayers_ExtractLayers"));
 
 		TShaderMapRef<FLandscapeLayerWeightmapExtractMaterialLayersCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 		InRHICmdList.SetComputeShader(ComputeShader.GetComputeShader());
@@ -890,7 +900,7 @@ public:
 
 		FRHIResourceCreateInfo WeightBlendCreateInfo;
 		uint32 WeightBlendMemSize = OriginalWeightmapWeightBlendModeData.Num() * sizeof(float);
-		WeightmapWeightBlendMode = RHICreateVertexBuffer(WeightBlendMemSize, BUF_ShaderResource | BUF_Volatile | BUF_Dynamic, WeightBlendCreateInfo);
+		WeightmapWeightBlendMode = RHICreateVertexBuffer(WeightBlendMemSize, BUF_ShaderResource | BUF_Volatile, WeightBlendCreateInfo);
 		WeightmapWeightBlendModeSRV = RHICreateShaderResourceView(WeightmapWeightBlendMode, sizeof(float), PF_R32_FLOAT);
 
 		void* WeightmapWeightBlendModePtr = RHILockVertexBuffer(WeightmapWeightBlendMode, 0, WeightBlendMemSize, RLM_WriteOnly);
@@ -899,7 +909,7 @@ public:
 
 		FRHIResourceCreateInfo TextureOutputOffsetCreateInfo;
 		uint32 TextureOutputOffsetMemSize = OriginalTextureOutputOffset.Num() * sizeof(FVector2D);
-		WeightmapTextureOutputOffset = RHICreateVertexBuffer(TextureOutputOffsetMemSize, BUF_ShaderResource | BUF_Volatile | BUF_Dynamic, TextureOutputOffsetCreateInfo);
+		WeightmapTextureOutputOffset = RHICreateVertexBuffer(TextureOutputOffsetMemSize, BUF_ShaderResource | BUF_Volatile, TextureOutputOffsetCreateInfo);
 		WeightmapTextureOutputOffsetSRV = RHICreateShaderResourceView(WeightmapTextureOutputOffset, sizeof(FVector2D), PF_G32R32F);
 
 		void* TextureOutputOffsetPtr = RHILockVertexBuffer(WeightmapTextureOutputOffset, 0, TextureOutputOffsetMemSize, RLM_WriteOnly);
@@ -1017,9 +1027,8 @@ public:
 
 	void PackLayers(FRHICommandListImmediate& InRHICmdList)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerate_RenderThread);
-		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayersRender, TEXT("PackLayers"));
-		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayersRender);
+		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayers_PackLayers);
+		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayers, TEXT("LandscapeLayers_PackLayers"));
 
 		TShaderMapRef<FLandscapeLayerWeightmapPackMaterialLayersCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 		InRHICmdList.SetComputeShader(ComputeShader.GetComputeShader());
@@ -1041,74 +1050,101 @@ private:
 
 // Copy texture render command
 
+struct FLandscapeLayersCopyTextureParams_NEW
+{
+	FLandscapeLayersCopyTextureParams_NEW(UTexture* InSourceTexture, UTexture* InDestTexture)
+	{
+		if (InSourceTexture != nullptr)
+		{
+			SourceResourceDebugName = InSourceTexture->GetName();
+			SourceResource = InSourceTexture->Resource;
+		}
+		if (InDestTexture != nullptr)
+		{
+			DestResourceDebugName = InDestTexture->GetName();
+			DestResource = InDestTexture->Resource;
+		}
+	}
+
+	FLandscapeLayersCopyTextureParams_NEW(const FString& InSourceResourceDebugName, FTextureResource* InSourceResource, const FString& InDestResourceDebugName, FTextureResource* InDestResource)
+		: SourceResourceDebugName(InSourceResourceDebugName)
+		, SourceResource(InSourceResource)
+		, DestResourceDebugName(InDestResourceDebugName)
+		, DestResource(InDestResource)
+	{}
+
+	FLandscapeLayersCopyTextureParams_NEW(const FLandscapeLayersCopyTextureParams_NEW&) = default;
+	FLandscapeLayersCopyTextureParams_NEW(FLandscapeLayersCopyTextureParams_NEW&&) = default;
+	FLandscapeLayersCopyTextureParams_NEW& operator=(FLandscapeLayersCopyTextureParams_NEW&&) = default;
+
+	FString SourceResourceDebugName;
+	FTextureResource* SourceResource = nullptr;
+	FString DestResourceDebugName;
+	FTextureResource* DestResource = nullptr;
+	FTextureResource* DestCPUResource = nullptr;
+	FIntPoint CopySize = FIntPoint(0, 0);
+	FIntPoint SourcePosition = FIntPoint(0, 0);
+	FIntPoint DestPosition = FIntPoint(0, 0);
+	uint8 SourceMip = 0;
+	uint8 DestMip = 0;
+	uint32 SourceArrayIndex = 0;
+	uint32 DestArrayIndex = 0;
+	ERHIAccess SourceAccess = ERHIAccess::SRVMask;
+	ERHIAccess DestAccess = ERHIAccess::SRVMask;
+};
+
 class FLandscapeLayersCopyTexture_RenderThread
 {
 public:
-	FLandscapeLayersCopyTexture_RenderThread(const FLandscapeLayersCopyTextureParams& InParams)
+	FLandscapeLayersCopyTexture_RenderThread(const FLandscapeLayersCopyTextureParams_NEW& InParams)
 		: Params(InParams)
 	{}	
 
 	void Copy(FRHICommandListImmediate& InRHICmdList)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerate_RenderThread);
-		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayersCopy, TEXT("LS Copy %s -> %s, Mip (%d -> %d), Array Index (%d -> %d)"), *Params.SourceResourceDebugName, *Params.DestResourceDebugName, Params.SourceMip, Params.DestMip, Params.SourceArrayIndex, Params.DestArrayIndex);
-		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayersRender);
+		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayers_CopyTexture);
+		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayers, TEXT("LandscapeLayers_Copy %s -> %s, Mip (%d -> %d), Array Index (%d -> %d)"), *Params.SourceResourceDebugName, *Params.DestResourceDebugName, Params.SourceMip, Params.DestMip, Params.SourceArrayIndex, Params.DestArrayIndex);
 
-		FIntPoint SourceSize(Params.SourceResource->GetSizeX(), Params.SourceResource->GetSizeY()); // SourceResource is always proper size, as it's always the good MIP we want to copy from
+		FIntPoint SourceSize(Params.SourceResource->GetSizeX() >> Params.SourceMip, Params.SourceResource->GetSizeY() >> Params.SourceMip);
 		FIntPoint DestSize(Params.DestResource->GetSizeX() >> Params.DestMip, Params.DestResource->GetSizeY() >> Params.DestMip);
 
 		FRHICopyTextureInfo Info;
 		Info.NumSlices = 1;
+		// If CopySize is passed, used that as the size (and don't adjust with the mip level : consider that the user has computed it properly) : 
+		Info.Size.X = (Params.CopySize.X > 0) ? Params.CopySize.X : SourceSize.X;
+		Info.Size.Y = (Params.CopySize.Y > 0) ? Params.CopySize.Y : SourceSize.Y;
 		Info.Size.Z = 1;
+		Info.SourcePosition.X = Params.SourcePosition.X;
+		Info.SourcePosition.Y = Params.SourcePosition.Y;
+		Info.DestPosition.X = Params.DestPosition.X;
+		Info.DestPosition.Y = Params.DestPosition.Y;
 		Info.SourceSliceIndex = Params.SourceArrayIndex;
 		Info.DestSliceIndex = Params.DestArrayIndex;
-		Info.SourceMipIndex = 0; // In my case, always assume we copy from mip 0 to something else as in my case each mips will be stored into individual texture/RT
+		Info.SourceMipIndex = Params.SourceMip; 
 		Info.DestMipIndex = Params.DestMip;
 
-		if (SourceSize.X <= DestSize.X)
-		{
-			Info.SourcePosition.X = 0;
-			Info.Size.X = SourceSize.X;
-			Info.DestPosition.X = Params.InitialPositionOffset.X >> Params.DestMip;
-			check(Info.DestPosition.X + Info.Size.X <= DestSize.X);
-		}
-		else
-		{
-			Info.SourcePosition.X = Params.InitialPositionOffset.X >> Params.SourceMip;
-			Info.Size.X = DestSize.X;
-			Info.DestPosition.X = 0;
-            check(Info.SourcePosition.X >= 0);
-			check(Info.SourcePosition.X + Info.Size.X <= SourceSize.X);
-			check(Info.DestPosition.X + Info.Size.X <= DestSize.X);
-		}
+		check((Info.SourcePosition.X >= 0) && (Info.SourcePosition.Y >= 0) && (Info.DestPosition.X >= 0) && (Info.DestPosition.Y >= 0));
+		check(Info.SourcePosition.X + Info.Size.X <= SourceSize.X);
+		check(Info.SourcePosition.Y + Info.Size.Y <= SourceSize.Y);
+		check(Info.DestPosition.X + Info.Size.X <= DestSize.X);
+		check(Info.DestPosition.Y + Info.Size.Y <= DestSize.Y);
 
-		if (SourceSize.Y <= DestSize.Y)
-		{
-			Info.SourcePosition.Y = 0;
-			Info.Size.Y = SourceSize.Y;
-			Info.DestPosition.Y = Params.InitialPositionOffset.Y >> Params.DestMip;
-			check(Info.DestPosition.Y + Info.Size.Y <= DestSize.Y);
-		}
-		else
-		{
-			Info.SourcePosition.Y = Params.InitialPositionOffset.Y >> Params.SourceMip;
-			Info.Size.Y = DestSize.Y;
-			Info.DestPosition.Y = 0;
-check(Info.SourcePosition.Y >= 0);
-			check(Info.SourcePosition.Y + Info.Size.Y <= SourceSize.Y);
-			check(Info.DestPosition.Y + Info.Size.Y <= DestSize.Y);
-		}
-
+		InRHICmdList.Transition(FRHITransitionInfo(Params.SourceResource->TextureRHI, Params.SourceAccess, ERHIAccess::CopySrc));
+		InRHICmdList.Transition(FRHITransitionInfo(Params.DestResource->TextureRHI, Params.DestAccess, ERHIAccess::CopyDest));
 		InRHICmdList.CopyTexture(Params.SourceResource->TextureRHI, Params.DestResource->TextureRHI, Info);
 
 		if (Params.DestCPUResource != nullptr)
 		{
+			InRHICmdList.Transition(FRHITransitionInfo(Params.DestCPUResource->TextureRHI, ERHIAccess::Unknown, ERHIAccess::CopyDest));
 			InRHICmdList.CopyTexture(Params.SourceResource->TextureRHI, Params.DestCPUResource->TextureRHI, Info);
+			InRHICmdList.Transition(FRHITransitionInfo(Params.DestCPUResource->TextureRHI, ERHIAccess::CopyDest, ERHIAccess::CPURead));
 		}
+		InRHICmdList.Transition(FRHITransitionInfo(Params.SourceResource->TextureRHI, ERHIAccess::CopySrc, Params.SourceAccess));
+		InRHICmdList.Transition(FRHITransitionInfo(Params.DestResource->TextureRHI, ERHIAccess::CopyDest, Params.DestAccess));
 	}
 
 private:
-	FLandscapeLayersCopyTextureParams Params;
+	FLandscapeLayersCopyTextureParams_NEW Params;
 };
 
 // Clear command
@@ -1126,15 +1162,16 @@ public:
 
 	void Clear(FRHICommandListImmediate& InRHICmdList)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerate_RenderThread);
-		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayersRender, TEXT("%s"), DebugName.Len() > 0 ? *DebugName : TEXT("LandscapeLayersClear"));
-		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayersRender);
+		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayers_Clear);
+		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayers, TEXT("LandscapeLayers_Clear %s"), DebugName.Len() > 0 ? *DebugName : TEXT(""));
 
 		check(IsInRenderingThread());
 
+		InRHICmdList.Transition(FRHITransitionInfo(RenderTargetResource->TextureRHI, ERHIAccess::SRVMask, ERHIAccess::RTV));
 		FRHIRenderPassInfo RPInfo(RenderTargetResource->TextureRHI, ERenderTargetActions::Clear_Store);
 		InRHICmdList.BeginRenderPass(RPInfo, TEXT("Clear"));
 		InRHICmdList.EndRenderPass();
+		InRHICmdList.Transition(FRHITransitionInfo(RenderTargetResource->TextureRHI, ERHIAccess::RTV, ERHIAccess::SRVMask));
 	}
 
 	FString DebugName;
@@ -1167,9 +1204,8 @@ public:
 
 	void Render(FRHICommandListImmediate& InRHICmdList, bool InClearRT)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerate_RenderThread);
-		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayersRender, TEXT("%s"), DebugName.Len() > 0 ? *DebugName : TEXT("LandscapeLayersRender"));
-		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayersRender);
+		SCOPED_GPU_STAT(InRHICmdList, LandscapeLayers_Render);
+		SCOPED_DRAW_EVENTF(InRHICmdList, LandscapeLayers, TEXT("LandscapeLayers_Render %s"), DebugName.Len() > 0 ? *DebugName : TEXT(""));
 		INC_DWORD_STAT(STAT_LandscapeLayersRegenerateDrawCalls);
 
 		check(IsInRenderingThread());
@@ -1188,6 +1224,8 @@ public:
 		// Create and add the new view
 		FSceneView* View = new FSceneView(ViewInitOptions);
 		ViewFamily.Views.Add(View);
+
+		InRHICmdList.Transition(FRHITransitionInfo(ViewFamily.RenderTarget->GetRenderTargetTexture(), ERHIAccess::SRVMask, ERHIAccess::RTV));
 
 		// Init VB/IB Resource
 		VertexDeclaration.InitResource();
@@ -1249,7 +1287,7 @@ public:
 		InRHICmdList.DrawPrimitive(0, PrimitiveCount, 1);
 
 		InRHICmdList.EndRenderPass();
-		InRHICmdList.TransitionResource(EResourceTransitionAccess::EReadable, ViewFamily.RenderTarget->GetRenderTargetTexture());
+		InRHICmdList.Transition(FRHITransitionInfo(ViewFamily.RenderTarget->GetRenderTargetTexture(), ERHIAccess::RTV, ERHIAccess::SRVMask));
 
 		VertexDeclaration.ReleaseResource();
 		VertexBufferResource.ReleaseResource();
@@ -1273,19 +1311,56 @@ typedef FLandscapeLayersRender_RenderThread<FLandscapeLayersWeightmapShaderParam
 
 #if WITH_EDITOR
 
-struct FLandscapeIsTextureFullyStreamedIn
+void ALandscape::ShowEditLayersResourcesNotification(const FText& InText, TWeakPtr<SNotificationItem>& NotificationItem)
 {
-	bool operator()(UTexture2D* InTexture, bool bInWaitForStreaming)
+	TSharedPtr<SNotificationItem> PinnedItem = NotificationItem.Pin();
+	if (!PinnedItem.IsValid())
 	{
-		check(InTexture);
-		InTexture->bForceMiplevelsToBeResident = true;
-		if (bInWaitForStreaming)
-		{
-			InTexture->WaitForStreaming();
-		}
-		return InTexture->IsFullyStreamedIn();
+		FNotificationInfo Info(InText);
+		Info.bUseThrobber = true;
+		PinnedItem = FSlateNotificationManager::Get().AddNotification(Info);
+		NotificationItem = PinnedItem;
 	}
-};
+	else
+	{
+		PinnedItem->SetText(InText);
+	}
+	PinnedItem->SetCompletionState(SNotificationItem::ECompletionState::CS_Pending);
+	PinnedItem->SetExpireDuration(1.0f);
+	PinnedItem->ExpireAndFadeout();
+}
+
+void ALandscape::HideEditLayersResourcesNotification(TWeakPtr<SNotificationItem>& InNotificationItem)
+{
+	TSharedPtr<SNotificationItem> PinnedItem = InNotificationItem.Pin();
+	if (PinnedItem.IsValid() && (PinnedItem->GetCompletionState() != SNotificationItem::ECompletionState::CS_Success))
+	{
+		PinnedItem->SetCompletionState(SNotificationItem::ECompletionState::CS_Success);
+		PinnedItem->SetExpireDuration(1.0f);
+		PinnedItem->ExpireAndFadeout();
+	}
+}
+
+bool ALandscape::IsStreamableAssetFullyStreamedIn(UStreamableRenderAsset* InStreamableAsset, bool bInWaitForStreaming) const
+{
+	check(InStreamableAsset);
+	InStreamableAsset->bForceMiplevelsToBeResident = true;
+	if (bInWaitForStreaming && !InStreamableAsset->IsFullyStreamedIn())
+	{
+		InStreamableAsset->WaitForStreaming();
+	}
+	return InStreamableAsset->IsFullyStreamedIn();
+}
+
+bool ALandscape::IsMaterialResourceCompiled(FMaterialResource* InMaterialResource, bool bInWaitForCompilation) const
+{
+	check(InMaterialResource);
+	if (bInWaitForCompilation && !InMaterialResource->HasValidGameThreadShaderMap())
+	{
+		InMaterialResource->FinishCompilation();
+	}
+	return InMaterialResource->HasValidGameThreadShaderMap();
+}
 
 void ALandscape::CreateLayersRenderingResource()
 {
@@ -1532,7 +1607,10 @@ void ALandscape::ReleaseLayersRenderingResource()
 		BeginReleaseResource(WeightmapScratchPackLayerTextureResource);
 	}
 
-	FlushRenderingCommands();
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_ResourceRelease);
+		FlushRenderingCommands();
+	}
 
 	Info->ForAllLandscapeProxies([&](ALandscapeProxy* Proxy)
 	{
@@ -1817,35 +1895,34 @@ void ALandscapeProxy::InitializeProxyLayersWeightmapUsage()
 
 void ALandscape::AddDeferredCopyLayersTexture(UTexture* InSourceTexture, UTexture* InDestTexture, FTextureResource* InDestCPUResource, const FIntPoint& InInitialPositionOffset, uint8 InSourceCurrentMip, uint8 InDestCurrentMip, uint32 InSourceArrayIndex, uint32 InDestArrayIndex)
 {
-	if (InSourceTexture != nullptr && InDestTexture != nullptr)
-	{
-		FString SourceDebugName = CVarOutputLayersDebugDrawCallName.GetValueOnGameThread() == 1 ? InSourceTexture->GetName() : GEmptyDebugName;
-		FString DestDebugName = CVarOutputLayersDebugDrawCallName.GetValueOnGameThread() == 1 ? InDestTexture->GetName() : GEmptyDebugName;
-
-		AddDeferredCopyLayersTexture(SourceDebugName, InSourceTexture->Resource, DestDebugName, InDestTexture->Resource, InDestCPUResource, InInitialPositionOffset, InSourceCurrentMip, InDestCurrentMip, InSourceArrayIndex, InDestArrayIndex);
-	}
+	check(false); // Deprecated for 4.26.1, use ExecuteCopyLayersTexture
 }
 
 void ALandscape::AddDeferredCopyLayersTexture(const FString& InSourceDebugName, FTextureResource* InSourceResource, const FString& InDestDebugName, FTextureResource* InDestResource, FTextureResource* InDestCPUResource, const FIntPoint& InInitialPositionOffset,
-											  uint8 InSourceCurrentMip, uint8 InDestCurrentMip, uint32 InSourceArrayIndex, uint32 InDestArrayIndex)
+											  uint8 InSourceCurrentMip, uint8 InDestCurrentMip, uint32 InSourceArrayIndex, uint32 InDestArrayIndex, ERHIAccess SrcAccess, ERHIAccess DestAccess)
 {
-	check(InSourceResource != nullptr);
-	check(InDestResource != nullptr);
-
-	PendingCopyTextures.Add(FLandscapeLayersCopyTextureParams(InSourceDebugName, InSourceResource, InDestDebugName, InDestResource, InDestCPUResource, InInitialPositionOffset, SubsectionSizeQuads, NumSubsections, InSourceCurrentMip, InDestCurrentMip, InSourceArrayIndex, InDestArrayIndex));
+	check(false); // Deprecated for 4.26.1, use ExecuteCopyLayersTexture
 }
 
 void ALandscape::CommitDeferredCopyLayersTexture()
 {
-	TArray<FLandscapeLayersCopyTextureParams> LocalParams = MoveTemp(PendingCopyTextures);
+	check(false); // Deprecated for 4.26.1, use ExecuteCopyLayersTexture
+}
 
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersCopyAsyncCommand)(
-		[LocalParams](FRHICommandListImmediate& RHICmdList) mutable
+void ExecuteCopyLayersTexture(TArray<FLandscapeLayersCopyTextureParams_NEW>&& InCopyTextureParams)
+{
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_CopyTexture)(
+		[CopyTextureParams = MoveTemp(InCopyTextureParams)](FRHICommandListImmediate& RHICmdList) mutable
 	{
-		for (const FLandscapeLayersCopyTextureParams& Params : LocalParams)
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_CopyTexture);
+
+		for (const FLandscapeLayersCopyTextureParams_NEW& Params : CopyTextureParams)
 		{
-			FLandscapeLayersCopyTexture_RenderThread CopyTexture(Params);
-			CopyTexture.Copy(RHICmdList);
+			if ((Params.SourceResource != nullptr) && (Params.DestResource != nullptr))
+			{
+				FLandscapeLayersCopyTexture_RenderThread CopyTexture(Params);
+				CopyTexture.Copy(RHICmdList);
+			}
 		}
 	});
 }
@@ -1855,9 +1932,13 @@ void ALandscape::CopyTexturePS(const FString& InSourceDebugName, FTextureResourc
 	check(InSourceResource != nullptr);
 	check(InDestResource != nullptr);
 	
-	ENQUEUE_RENDER_COMMAND(CopyPSCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_CopyTexturePS)(
 		[InSourceResource, InDestResource](FRHICommandListImmediate& RHICmdList)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_CopyTexturePS);
+		SCOPED_GPU_STAT(RHICmdList, LandscapeLayers_CopyTexturePS);
+		SCOPED_DRAW_EVENTF(RHICmdList, LandscapeLayers, TEXT("LandscapeLayers_CopyTexturePS"));
+
 		check(InSourceResource->GetSizeX() == InDestResource->GetSizeX());
 		check(InSourceResource->GetSizeY() == InDestResource->GetSizeY());
 		FRHIRenderPassInfo RPInfo(InDestResource->TextureRHI, ERenderTargetActions::DontLoad_Store);
@@ -1889,28 +1970,13 @@ void ALandscape::CopyTexturePS(const FString& InSourceDebugName, FTextureResourc
 
 void ALandscape::CopyLayersTexture(UTexture* InSourceTexture, UTexture* InDestTexture, FTextureResource* InDestCPUResource, const FIntPoint& InFirstComponentSectionBase, uint8 InSourceCurrentMip, uint8 InDestCurrentMip, uint32 InSourceArrayIndex, uint32 InDestArrayIndex) const
 {
-	if (InSourceTexture != nullptr && InDestTexture != nullptr)
-	{
-		FString SourceDebugName = CVarOutputLayersDebugDrawCallName.GetValueOnGameThread() == 1 ? InSourceTexture->GetName() : GEmptyDebugName;
-		FString DestDebugName = CVarOutputLayersDebugDrawCallName.GetValueOnGameThread() == 1 ? InDestTexture->GetName() : GEmptyDebugName;
-
-		CopyLayersTexture(SourceDebugName, InSourceTexture->Resource, DestDebugName, InDestTexture->Resource, InDestCPUResource, InFirstComponentSectionBase, InSourceCurrentMip, InDestCurrentMip, InSourceArrayIndex, InDestArrayIndex);
-	}
+	check(false); // Deprecated for 4.26.1, use ExecuteCopyLayersTexture
 }
 
 void ALandscape::CopyLayersTexture(const FString& InSourceDebugName, FTextureResource* InSourceResource, const FString& InDestDebugName, FTextureResource* InDestResource, FTextureResource* InDestCPUResource, const FIntPoint& InInitialPositionOffset,
 									uint8 InSourceCurrentMip, uint8 InDestCurrentMip, uint32 InSourceArrayIndex, uint32 InDestArrayIndex) const
 {
-	check(InSourceResource != nullptr);
-	check(InDestResource != nullptr);
-
-	FLandscapeLayersCopyTexture_RenderThread CopyTexture(FLandscapeLayersCopyTextureParams(InSourceDebugName, InSourceResource, InDestDebugName, InDestResource, InDestCPUResource, InInitialPositionOffset, SubsectionSizeQuads, NumSubsections, InSourceCurrentMip, InDestCurrentMip, InSourceArrayIndex, InDestArrayIndex));
-
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersCopyCommand)(
-		[CopyTexture](FRHICommandListImmediate& RHICmdList) mutable
-	{
-		CopyTexture.Copy(RHICmdList);
-	});
+	check(false); // Deprecated for 4.26.1, use ExecuteCopyLayersTexture
 }
 
 void ALandscape::DrawWeightmapComponentsToRenderTarget(const FString& InDebugName, const TArray<FIntPoint>& InSectionBaseList, const FVector2D& InScaleBias, TArray<FVector2D>* InScaleBiasPerSection, UTexture* InWeightmapRTRead, UTextureRenderTarget2D* InOptionalWeightmapRTRead2, UTextureRenderTarget2D* InWeightmapRTWrite,
@@ -1987,9 +2053,10 @@ void ALandscape::DrawWeightmapComponentsToRenderTarget(const FString& InDebugNam
 
 	FLandscapeLayersWeightmapRender_RenderThread LayersRender(InDebugName, InWeightmapRTWrite, WeightmapWriteTextureSize, WeightmapReadTextureSize, ProjectionMatrix, InShaderParams, InMipRender, TriangleList);
 
-	ENQUEUE_RENDER_COMMAND(FDrawLandscapeLayersWeightmapCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_RenderWeightmap)(
 		[LayersRender, InClearRTWrite](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_RenderWeightmap);
 		LayersRender.Render(RHICmdList, InClearRTWrite);
 	});
 
@@ -2048,7 +2115,7 @@ void ALandscape::DrawWeightmapComponentToRenderTargetMips(const TArray<FVector2D
 		{
 			DrawWeightmapComponentsToRenderTarget(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s = -> %s Mips %d"), *ReadMipRT->GetName(), *WriteMipRT->GetName(), CurrentMip) : GEmptyDebugName,
 													SectionBaseToDraw, WeightmapScaleBias, nullptr, ReadMipRT, nullptr, WriteMipRT, ERTDrawingType::RTMips, InClearRTWrite, InShaderParams, CurrentMip);
-			CurrentMip++;										
+			++CurrentMip;
 		}
 
 		ReadMipRT = WeightmapRTList[MipRTIndex];
@@ -2059,9 +2126,10 @@ void ALandscape::ClearLayersWeightmapTextureResource(const FString& InDebugName,
 {
 	LandscapeLayersWeightmapClear_RenderThread LayersClear(InDebugName, InTextureResourceToClear);
 
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersClearWeightmapCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_Clear)(
 		[LayersClear](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_Clear);
 		LayersClear.Clear(RHICmdList);
 	});
 }
@@ -2080,7 +2148,7 @@ void ALandscape::DrawHeightmapComponentsToRenderTargetMips(const TArray<ULandsca
 		{
 			DrawHeightmapComponentsToRenderTarget(OutputDebugName ? FString::Printf(TEXT("LS Height: %s = -> %s CombinedAtlasWithMips %d"), *ReadMipRT->GetName(), *WriteMipRT->GetName(), CurrentMip) : GEmptyDebugName,
 												  InComponentsToDraw, InLandscapeBase, ReadMipRT, nullptr, WriteMipRT, ERTDrawingType::RTMips, InClearRTWrite, InShaderParams, CurrentMip);
-			CurrentMip++;
+			++CurrentMip;
 		}
 
 		ReadMipRT = HeightmapRTList[MipRTIndex];
@@ -2163,9 +2231,10 @@ void ALandscape::DrawHeightmapComponentsToRenderTarget(const FString& InDebugNam
 
 	FLandscapeLayersHeightmapRender_RenderThread LayersRender(InDebugName, InHeightmapRTWrite, HeightmapWriteTextureSize, HeightmapReadTextureSize, ProjectionMatrix, InShaderParams, InMipRender, TriangleList);
 
-	ENQUEUE_RENDER_COMMAND(FDrawLandscapeLayersHeightmapCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_RenderHeightmap)(
 		[LayersRender, InClearRTWrite](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_RenderHeightmap);
 		LayersRender.Render(RHICmdList, InClearRTWrite);
 	});
 
@@ -2557,14 +2626,19 @@ void ALandscape::PrintLayersDebugRT(const FString& InContext, UTextureRenderTarg
 	}
 
 	FTextureRenderTargetResource* RenderTargetResource = InDebugRT->GameThread_GetRenderTargetResource();
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersDebugRenderTargetResolveCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_DebugResolve)(
 		[RenderTargetResource](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_DebugResolve);
 		// Copy (resolve) the rendered image from the frame buffer to its render target texture
 		RHICmdList.CopyToResolveTarget(RenderTargetResource->GetRenderTargetTexture(), RenderTargetResource->TextureRHI, FResolveParams());
 	});
 
-	FlushRenderingCommands();
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_DebugResolve);
+		FlushRenderingCommands();
+	}
+
 	int32 MinX, MinY, MaxX, MaxY;
 	const ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
 	LandscapeInfo->GetLandscapeExtent(MinX, MinY, MaxX, MaxY);
@@ -2607,13 +2681,17 @@ void ALandscape::PrintLayersDebugTextureResource(const FString& InContext, FText
 	FReadSurfaceDataFlags Flags(RCM_UNorm, CubeFace_MAX);
 	Flags.SetMip(InMipRender);
 
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersDebugReadSurfaceCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_Readback)(
 		[InTextureResource, SampleRect = SampleRect, OutData = &OutputTexels, ReadFlags = Flags](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_Readback);
 		RHICmdList.ReadSurfaceData(InTextureResource->TextureRHI, SampleRect, *OutData, ReadFlags);
 	});
 
-	FlushRenderingCommands();
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_Readback);
+		FlushRenderingCommands();
+	}
 
 	if (InOutputHeight)
 	{
@@ -2625,10 +2703,10 @@ void ALandscape::PrintLayersDebugTextureResource(const FString& InContext, FText
 	}
 }
 
-bool ALandscape::PrepareLayersBrushTextureResources(bool bInWaitForStreaming, bool bHeightmap) const
+bool ALandscape::PrepareLayersBrushResources(bool bInWaitForStreaming, bool bHeightmap) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("PrepareLayersBrushTextureResources");
-	TSet<UTexture2D*> StreamableTextures;
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_PrepareLayersBrushTextureResources);
+	TSet<UObject*> Dependencies;
 	for (const FLandscapeLayer& Layer : LandscapeLayers)
 	{
 		for (const FLandscapeLayerBrush& Brush : Layer.Brushes)
@@ -2637,25 +2715,43 @@ bool ALandscape::PrepareLayersBrushTextureResources(bool bInWaitForStreaming, bo
 			{
 				if ((LandscapeBrush->IsAffectingWeightmap() && !bHeightmap) || (LandscapeBrush->IsAffectingHeightmap() && bHeightmap))
 				{
-					LandscapeBrush->GetRenderDependencies(StreamableTextures);
+					LandscapeBrush->GetRenderDependencies(Dependencies);
 				}
 			}
 		}
 	}
 
-	bool bReady = true;
-	FLandscapeIsTextureFullyStreamedIn IsTextureFullyStreamedIn;
-	for (UTexture2D* Texture : StreamableTextures)
+	ERHIFeatureLevel::Type FeatureLevel = GetWorld() ? (ERHIFeatureLevel::Type)GetWorld()->FeatureLevel : GMaxRHIFeatureLevel;
+	for (UObject* Dependency : Dependencies)
 	{
-		bReady &= IsTextureFullyStreamedIn(Texture, bInWaitForStreaming);
+		// Streamable textures need to be fully streamed in : 
+		if (UStreamableRenderAsset* StreamableRenderAsset = Cast<UStreamableRenderAsset>(Dependency))
+		{
+			if (!IsStreamableAssetFullyStreamedIn(StreamableRenderAsset, bInWaitForStreaming))
+			{
+				return false;
+			}
+		}
+
+		// Material shaders need to be fully compiled : 
+		if (UMaterialInterface* MaterialInterface = Cast<UMaterialInterface>(Dependency))
+		{
+			if (FMaterialResource* MaterialResource = MaterialInterface->GetMaterialResource(FeatureLevel))
+			{
+				if (!IsMaterialResourceCompiled(MaterialResource, bInWaitForStreaming))
+				{
+					return false;
+				}
+			}
+		}
 	}
 
-	return bReady;
+	return true;
 }
 
 bool ALandscape::PrepareLayersHeightmapTextureResources(bool bInWaitForStreaming) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("PrepareLayersHeightmapTextureResources");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_PrepareLayersHeightmapTextureResources);
 	ULandscapeInfo* Info = GetLandscapeInfo();
 
 	if (Info == nullptr)
@@ -2667,13 +2763,12 @@ bool ALandscape::PrepareLayersHeightmapTextureResources(bool bInWaitForStreaming
 
 	Info->ForAllLandscapeProxies([&](ALandscapeProxy* Proxy)
 	{
-		FLandscapeIsTextureFullyStreamedIn IsTextureFullyStreamedIn;
 				
 		for (ULandscapeComponent* Component : Proxy->LandscapeComponents)
 		{
 			UTexture2D* ComponentHeightmap = Component->GetHeightmap();
 
-			IsReady &= IsTextureFullyStreamedIn(ComponentHeightmap, bInWaitForStreaming);
+			IsReady &= IsStreamableAssetFullyStreamedIn(ComponentHeightmap, bInWaitForStreaming);
 
 			for (const FLandscapeLayer& Layer : LandscapeLayers)
 			{
@@ -2689,15 +2784,11 @@ bool ALandscape::PrepareLayersHeightmapTextureResources(bool bInWaitForStreaming
 					{
 						LayerHeightmap->FinishCachePlatformData();
 
-						LayerHeightmap->Resource = LayerHeightmap->CreateResource();
-
-						if (LayerHeightmap->Resource != nullptr)
-						{
-							BeginInitResource(LayerHeightmap->Resource);
-						}
+						// Explicit call to base class to skip CachePlatormData of UTexture2D
+						LayerHeightmap->UTexture::UpdateResource();
 					}
 
-					IsReady &= IsTextureFullyStreamedIn(LayerHeightmap, bInWaitForStreaming);
+					IsReady &= IsStreamableAssetFullyStreamedIn(LayerHeightmap, bInWaitForStreaming);
 					IsReady &= bInWaitForStreaming || (LayerHeightmap->Resource != nullptr && LayerHeightmap->Resource->IsInitialized());
 				}
 			}
@@ -2709,7 +2800,7 @@ bool ALandscape::PrepareLayersHeightmapTextureResources(bool bInWaitForStreaming
 
 int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>& InLandscapeComponentsToRender, const TArray<ULandscapeComponent*>& InLandscapeComponentsToResolve, bool bInWaitForStreaming)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("RegenerateLayersHeightmaps");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RegenerateLayersHeightmaps);
 	SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersRegenerateHeightmaps);
 	ULandscapeInfo* Info = GetLandscapeInfo();
 
@@ -2766,25 +2857,32 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 			return 0;
 		}
 
-		// Use to compute TopLeft Component per Heightmap
-		struct FHeightmapTopLeft
+		// Use to compute top-left vertex position per Heightmap and the actual size to copy : 
+		struct FHeightmapCopyInfo
 		{
-			FHeightmapTopLeft(UTexture2D* InTexture, FIntPoint InTopLeftSectionBase, FLandscapeLayersTexture2DCPUReadBackResource* InCPUReadback = nullptr) 
+			FHeightmapCopyInfo(UTexture2D* InTexture, const FIntPoint& InComponentVertexPosition, int32 InComponentSizeVerts, FLandscapeLayersTexture2DCPUReadBackResource* InCPUReadback = nullptr)
 			: Texture(InTexture)
-			, TopLeftSectionBase(InTopLeftSectionBase)
+				, ComponentSizeVerts(InComponentSizeVerts)
+				, SectionRect(InComponentVertexPosition, InComponentVertexPosition + FIntPoint(InComponentSizeVerts, InComponentSizeVerts))
 			, CPUReadback(InCPUReadback)
 			{}
 
-			FHeightmapTopLeft(FHeightmapTopLeft&&) = default;
-			FHeightmapTopLeft& operator=(FHeightmapTopLeft&&) = default;
+			FHeightmapCopyInfo(FHeightmapCopyInfo&&) = default;
+			FHeightmapCopyInfo& operator=(FHeightmapCopyInfo&&) = default;
+
+			void Union(const FIntPoint& InComponentVertexPosition)
+			{
+				SectionRect.Union(FIntRect(InComponentVertexPosition, InComponentVertexPosition + FIntPoint(ComponentSizeVerts, ComponentSizeVerts)));
+			}
 
 			UTexture2D* Texture;
-			FIntPoint TopLeftSectionBase;
+			int32 ComponentSizeVerts;
+			FIntRect SectionRect;
 			FLandscapeLayersTexture2DCPUReadBackResource* CPUReadback;
 		};
 
 		// Calculate Top Left Lambda
-		auto GetUniqueHeightmaps = [&](const TArray<ULandscapeComponent*>& InLandscapeComponents, TArray<FHeightmapTopLeft>& OutHeightmaps, const FIntPoint& LandscapeBaseQuads, const FGuid& InLayerGuid = FGuid())
+		auto GetUniqueHeightmaps = [&](const TArray<ULandscapeComponent*>& InLandscapeComponents, TArray<FHeightmapCopyInfo>& OutHeightmaps, const FIntPoint& LandscapeBaseQuads, const FGuid& InLayerGuid = FGuid())
 		{
 			FScopedSetLandscapeEditingLayer Scope(this, InLayerGuid);
 			
@@ -2794,7 +2892,7 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 			{
 				UTexture2D* ComponentHeightmap = Component->GetHeightmap(true);
 		
-				int32 Index = OutHeightmaps.IndexOfByPredicate([=](const FHeightmapTopLeft& LayerHeightmap) { return LayerHeightmap.Texture == ComponentHeightmap; });
+				int32 Index = OutHeightmaps.IndexOfByPredicate([=](const FHeightmapCopyInfo& LayerHeightmap) { return LayerHeightmap.Texture == ComponentHeightmap; });
 
 				FIntPoint ComponentSectionBase = Component->GetSectionBase() - LandscapeBaseQuads;
 				FVector2D SourcePositionOffset(FMath::RoundToInt(ComponentSectionBase.X / ComponentSizeQuad), FMath::RoundToInt(ComponentSectionBase.Y / ComponentSizeQuad));
@@ -2804,12 +2902,11 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 				if (Index == INDEX_NONE)
 				{
 					FLandscapeLayersTexture2DCPUReadBackResource** CPUReadback = Proxy->HeightmapsCPUReadBack.Find(ComponentHeightmap);
-					OutHeightmaps.Add(FHeightmapTopLeft(ComponentHeightmap, ComponentVertexPosition, CPUReadback != nullptr ? *CPUReadback : nullptr));
+					OutHeightmaps.Add(FHeightmapCopyInfo(ComponentHeightmap, ComponentVertexPosition, ComponentSizeVerts, CPUReadback != nullptr ? *CPUReadback : nullptr));
 				}
 				else
 				{
-					OutHeightmaps[Index].TopLeftSectionBase.X = FMath::Min(OutHeightmaps[Index].TopLeftSectionBase.X, ComponentVertexPosition.X);
-					OutHeightmaps[Index].TopLeftSectionBase.Y = FMath::Min(OutHeightmaps[Index].TopLeftSectionBase.Y, ComponentVertexPosition.Y);
+					OutHeightmaps[Index].Union(ComponentVertexPosition);
 				}
 			}
 		};
@@ -2847,14 +2944,19 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 			}
 
 			{
-				TArray<FHeightmapTopLeft> LayerHeightmaps;
+				TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
+				TArray<FHeightmapCopyInfo> LayerHeightmaps;
 				GetUniqueHeightmaps(InLandscapeComponentsToRender, LayerHeightmaps, LandscapeExtent.Min, Layer.Guid);
-				for (const FHeightmapTopLeft& LayerHeightmap : LayerHeightmaps)
+				for (const FHeightmapCopyInfo& LayerHeightmap : LayerHeightmaps)
 				{
-					AddDeferredCopyLayersTexture(LayerHeightmap.Texture, LandscapeScratchRT1, nullptr, LayerHeightmap.TopLeftSectionBase);
+					FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(LayerHeightmap.Texture, LandscapeScratchRT1));
+					// Only copy the size that's actually needed : 
+					CopyTextureParams.CopySize = LayerHeightmap.SectionRect.Size();
+					// Copy from the heightmap's top-left corner to the composited texture's position :
+					CopyTextureParams.DestPosition = LayerHeightmap.SectionRect.Min;
 				}
+				ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 			}
-			CommitDeferredCopyLayersTexture();
 
 			// NOTE: From this point on, we always work in non atlas, we'll convert back at the end to atlas only
 			DrawHeightmapComponentsToRenderTarget(OutputDebugName ? FString::Printf(TEXT("LS Height: %s += -> NonAtlas %s"), *Layer.Name.ToString(), *LandscapeScratchRT1->GetName(), *LandscapeScratchRT2->GetName()) : GEmptyDebugName,
@@ -2883,17 +2985,20 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 						continue;
 					}
 
+					ALandscapeBlueprintBrushBase* LandscapeBrush = Brush.GetBrush();
+					check(LandscapeBrush != nullptr); // If we managed to render, the brush should be valid
+
 					INC_DWORD_STAT(STAT_LandscapeLayersRegenerateDrawCalls); // Brush Render
 
-					PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Height: %s %s -> BrushNonAtlas %s"), *Layer.Name.ToString(), *Brush.GetBrush()->GetName(), *BrushOutputNonAtlasRT->GetName()) : GEmptyDebugName, BrushOutputNonAtlasRT);
+					PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Height: %s %s -> BrushNonAtlas %s"), *Layer.Name.ToString(), *LandscapeBrush->GetName(), *BrushOutputNonAtlasRT->GetName()) : GEmptyDebugName, BrushOutputNonAtlasRT);
 
 					// Resolve back to Combined heightmap
-					CopyLayersTexture(BrushOutputNonAtlasRT, CombinedHeightmapNonAtlasRT);
+					ExecuteCopyLayersTexture({ FLandscapeLayersCopyTextureParams_NEW(BrushOutputNonAtlasRT, CombinedHeightmapNonAtlasRT) });
 					PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Height: %s Component %s += -> CombinedNonAtlas %s"), *Layer.Name.ToString(), *BrushOutputNonAtlasRT->GetName(), *CombinedHeightmapNonAtlasRT->GetName()) : GEmptyDebugName, CombinedHeightmapNonAtlasRT);
 				}
 			}
 
-			CopyLayersTexture(CombinedHeightmapNonAtlasRT, LandscapeScratchRT3);
+			ExecuteCopyLayersTexture({ FLandscapeLayersCopyTextureParams_NEW(CombinedHeightmapNonAtlasRT, LandscapeScratchRT3) });
 			PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Height: %s Component %s += -> CombinedNonAtlas %s"), *Layer.Name.ToString(), *CombinedHeightmapNonAtlasRT->GetName(), *LandscapeScratchRT3->GetName()) : GEmptyDebugName, LandscapeScratchRT3);
 
 			FirstLayer = false;
@@ -2920,33 +3025,46 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 
 		// Copy back all Mips to original heightmap data
 		{
-			TArray<FHeightmapTopLeft> Heightmaps;
+			TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
+			TArray<FHeightmapCopyInfo> Heightmaps;
 			GetUniqueHeightmaps(InLandscapeComponentsToResolve, Heightmaps, LandscapeExtent.Min);
-			for (const FHeightmapTopLeft& Heightmap : Heightmaps)
+			for (const FHeightmapCopyInfo& Heightmap : Heightmaps)
 			{
-				FIntPoint TextureTopLeftSectionBase = Heightmap.TopLeftSectionBase;
-				uint8 MipIndex = 0;
-
 				check(Heightmap.CPUReadback);
 
+				const FIntPoint Mip0CopySize = Heightmap.SectionRect.Size();
+				const FIntPoint Mip0SourcePosition = Heightmap.SectionRect.Min;
 				// Mip 0
-				AddDeferredCopyLayersTexture(CombinedHeightmapAtlasRT, Heightmap.Texture, Heightmap.CPUReadback, TextureTopLeftSectionBase, MipIndex, MipIndex);
-				++MipIndex;
+				{
+					FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(CombinedHeightmapAtlasRT, Heightmap.Texture));
+					CopyTextureParams.DestCPUResource = Heightmap.CPUReadback;
+					// Only copy the size that's actually needed : 
+					CopyTextureParams.CopySize = Mip0CopySize;
+					// Copy from the composited texture's position to the top-left corner of the heightmap
+					CopyTextureParams.SourcePosition = Mip0SourcePosition;
+				}
 
 				// Other Mips
-				for (int32 MipRTIndex = EHeightmapRTType::HeightmapRT_Mip1; MipRTIndex < EHeightmapRTType::HeightmapRT_Count; ++MipRTIndex)
+				uint8 MipIndex = 1;
+				for (int32 MipRTIndex = (int32)EHeightmapRTType::HeightmapRT_Mip1; MipRTIndex < (int32)EHeightmapRTType::HeightmapRT_Count; ++MipRTIndex)
 				{
 					UTextureRenderTarget2D* RenderTargetMip = HeightmapRTList[MipRTIndex];
-
 					if (RenderTargetMip != nullptr)
 					{
-						AddDeferredCopyLayersTexture(RenderTargetMip, Heightmap.Texture, Heightmap.CPUReadback, TextureTopLeftSectionBase, MipIndex, MipIndex);
+						FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(RenderTargetMip, Heightmap.Texture));
+						CopyTextureParams.DestCPUResource = Heightmap.CPUReadback;
+						CopyTextureParams.CopySize.X = Mip0CopySize.X >> MipIndex;
+						CopyTextureParams.CopySize.Y = Mip0CopySize.Y >> MipIndex;
+						CopyTextureParams.SourcePosition.X = Mip0SourcePosition.X >> MipIndex;
+						CopyTextureParams.SourcePosition.Y = Mip0SourcePosition.Y >> MipIndex;
+						CopyTextureParams.DestMip = MipIndex;
+
 						++MipIndex;
 					}
 				}
 			}
+			ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 		}
-		CommitDeferredCopyLayersTexture();
 	}
 
 	if (HeightmapUpdateModes)
@@ -2957,13 +3075,13 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 		{
 			if(InLandscapeComponentsToResolve.Num() > 0)
 			{
-				TRACE_CPUPROFILER_EVENT_SCOPE("FlushRenderingCommands_ForHeightmapResolve");
+				TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_HeightmapResolve);
 				FlushRenderingCommands();
 			}
 			ResolveLayersHeightmapTexture(InLandscapeComponentsToResolve);
 		}
 
-		TRACE_CPUPROFILER_EVENT_SCOPE("ResolveLayersHeightmapTexture_PostResolve");
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_ResolveLayersHeightmapTexture_PostResolve);
 		// Partial Component Update
 		for (ULandscapeComponent* Component : InLandscapeComponentsToResolve)
 		{
@@ -2994,7 +3112,7 @@ int32 ALandscape::RegenerateLayersHeightmaps(const TArray<ULandscapeComponent*>&
 
 void ALandscape::ResolveLayersHeightmapTexture(const TArray<ULandscapeComponent*>& InLandscapeComponents)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("ResolveLayersHeightmapTexture");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_ResolveLayersHeightmapTexture);
 	SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersResolveHeightmaps);
 
 	ULandscapeInfo* Info = GetLandscapeInfo();
@@ -3010,7 +3128,7 @@ void ALandscape::ResolveLayersHeightmapTexture(const TArray<ULandscapeComponent*
 	{
 		HeightmapsToResolve.FindOrAdd(Component->GetHeightmap(false)).Add(Component);
 	}
-	
+
 	// Dirty Delegate
 	const bool HeightmapDiff = (CVarLandscapeOutputDiffBitmap.GetValueOnAnyThread() & 1) != 0;
 	auto DirtyDelegate = [&](UTexture2D* Heightmap, FColor* OldData, FColor* NewData)
@@ -3025,10 +3143,10 @@ void ALandscape::ResolveLayersHeightmapTexture(const TArray<ULandscapeComponent*
 			for (ULandscapeComponent* Component : *Components)
 			{
 				if (CVarLandscapeTrackDirty.GetValueOnAnyThread())
-				{
+			{
 					UpdateHeightDirtyData(Component, Heightmap, OldData, NewData);
-				}
-
+			}
+						
 				if (HeightmapDiff)
 				{
 					FString LevelName = FPackageName::GetShortName(Component->GetOutermost());
@@ -3044,12 +3162,12 @@ void ALandscape::ResolveLayersHeightmapTexture(const TArray<ULandscapeComponent*
 					FFileHelper::CreateBitmap(*(FilePattern + "-Pre.bmp"), Heightmap->Source.GetSizeX(), Heightmap->Source.GetSizeY(), OldData, &SubRegion, &IFileManager::Get(), nullptr, true);
 					FFileHelper::CreateBitmap(*(FilePattern + "-Post.bmp"), Heightmap->Source.GetSizeX(), Heightmap->Source.GetSizeY(), NewData, &SubRegion, &IFileManager::Get(), nullptr, true);
 				}
-			}
+		}
 		}
 	};
-
+		
 	for (const auto& HeightmapToResolve : HeightmapsToResolve)
-	{
+		{
 		UTexture2D* Heightmap = HeightmapToResolve.Key;
 		ALandscapeProxy* LandscapeProxy = Heightmap->GetTypedOuter<ALandscapeProxy>();
 		check(LandscapeProxy);
@@ -3062,7 +3180,7 @@ void ALandscape::ResolveLayersHeightmapTexture(const TArray<ULandscapeComponent*
 			}
 		}
 	}
-		
+
 	const bool bInvalidateLightingCache = true;
 	InvalidateGeneratedComponentData(ChangedComponents, bInvalidateLightingCache);
 }
@@ -3084,15 +3202,15 @@ void ALandscape::ClearDirtyData(ULandscapeComponent* InLandscapeComponent)
 	const int32 X2 = X1 + ComponentSizeQuads;
 	const int32 Y1 = InLandscapeComponent->GetSectionBase().Y;
 	const int32 Y2 = Y1 + ComponentSizeQuads;
-	const int32 ComponentWidth = (SubsectionSizeQuads + 1) * NumSubsections;
+	const int32 ComponentWidth = (SubsectionSizeQuads + 1)*NumSubsections;
 	const int32 DirtyDataSize = ComponentWidth * ComponentWidth;
 	TUniquePtr<uint8[]> DirtyData = MakeUnique<uint8[]>(DirtyDataSize);
 	FMemory::Memzero(DirtyData.Get(), DirtyDataSize);
 	LandscapeEdit.SetDirtyData(X1, Y1, X2, Y2, DirtyData.Get(), 0);
 }
-
+	
 void ALandscape::UpdateWeightDirtyData(ULandscapeComponent* InLandscapeComponent, UTexture2D* Heightmap, FColor* InOldData, const FColor* InNewData, uint8 Channel)
-{
+	{
 	check(InOldData && InNewData);
 
 	FLandscapeEditDataInterface LandscapeEdit(GetLandscapeInfo());
@@ -3111,17 +3229,17 @@ void ALandscape::UpdateWeightDirtyData(ULandscapeComponent* InLandscapeComponent
 	LandscapeEdit.GetDirtyData(X1, Y1, X2, Y2, DirtyData.Get(), 0);
 
 	for (int32 Index = 0; Index < DirtyDataSize; ++Index)
-	{
+		{
 		uint8* OldChannelValue = (uint8*)&InOldData[Index] + ChannelOffsets[Channel];
 		uint8* NewChannelValue = (uint8*)&InNewData[Index] + ChannelOffsets[Channel];
 		if (*OldChannelValue != *NewChannelValue)
-		{
+			{
 			DirtyData[Index] |= DirtyWeight;
+			}
 		}
-	}
 
 	LandscapeEdit.SetDirtyData(X1, Y1, X2, Y2, DirtyData.Get(), 0);
-}
+	}
 
 void ALandscape::UpdateHeightDirtyData(ULandscapeComponent* InLandscapeComponent, UTexture2D* Heightmap, FColor* InOldData, const FColor* InNewData)
 {
@@ -3151,7 +3269,7 @@ void ALandscape::UpdateHeightDirtyData(ULandscapeComponent* InLandscapeComponent
 			int32 TexIndex = TexX + TexY * SizeU;
 			check(TexIndex < SizeU * SizeV);
 			if (InOldData[TexIndex] != InNewData[TexIndex])
-			{
+	{
 				DirtyData[X + Y * ComponentWidth] |= DirtyHeight;
 			}
 		}
@@ -3162,14 +3280,16 @@ void ALandscape::UpdateHeightDirtyData(ULandscapeComponent* InLandscapeComponent
 
 bool ALandscape::ResolveLayersTexture(FLandscapeLayersTexture2DCPUReadBackResource* InCPUReadBackTexture, UTexture2D* InOutputTexture, FDirtyDelegate DirtyDelegate)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("ResolveLayersTexture");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_ResolveLayersTexture);
 	SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersResolveTexture);
 
 	TArray<TArray<FColor>> OutMipsData;
 	
-	ENQUEUE_RENDER_COMMAND(FLandscapeLayersReadSurfaceCommand)(
+	ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_Readback)(
 		[InCPUReadBackTexture, &OutMipsData](FRHICommandListImmediate& RHICmdList) mutable
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_Readback);
+		
 		OutMipsData.AddDefaulted(InCPUReadBackTexture->TextureRHI->GetNumMips());
 
 		int32 MipSizeU = InCPUReadBackTexture->GetSizeX();
@@ -3192,11 +3312,14 @@ bool ALandscape::ResolveLayersTexture(FLandscapeLayersTexture2DCPUReadBackResour
 		}
 	});
 
-	// TODO: find a way to NOT have to flush the rendering command as this create hic up of ~10-15ms
-	FlushRenderingCommands();
+	{
+		// TODO: find a way to NOT have to flush the rendering command as this create hic up of ~10-15ms
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_Readback);
+		FlushRenderingCommands();
+	}
 
 	bool bChanged = false;
-	const bool bUpdateHash = !bIntermediateRender;
+    const bool bUpdateHash = !bIntermediateRender;
 	for (int8 MipIndex = 0; MipIndex < OutMipsData.Num(); ++MipIndex)
 	{
 		if (OutMipsData[MipIndex].Num() > 0)
@@ -3231,6 +3354,8 @@ void ALandscape::PrepareComponentDataToExtractMaterialLayersCS(const TArray<ULan
 		return;
 	}
 
+	TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
+
 	const int32 LocalComponentSizeQuad = SubsectionSizeQuads * NumSubsections;
 	const int32 LocalComponentSizeVerts = (SubsectionSizeQuads + 1) * NumSubsections;
 	for (ULandscapeComponent* Component : InLandscapeComponents)
@@ -3251,7 +3376,12 @@ void ALandscape::PrepareComponentDataToExtractMaterialLayersCS(const TArray<ULan
 				FVector2D SourcePositionOffset(FMath::RoundToInt(ComponentSectionBase.X / LocalComponentSizeQuad), FMath::RoundToInt(ComponentSectionBase.Y / LocalComponentSizeQuad));
 				FIntPoint SourceComponentVertexPosition = FIntPoint(SourcePositionOffset.X * LocalComponentSizeVerts, SourcePositionOffset.Y * LocalComponentSizeVerts);
 
-				AddDeferredCopyLayersTexture(InOutputDebugName ? *LayerWeightmap->GetName() : GEmptyDebugName, LayerWeightmap->Resource, InOutputDebugName ? FString::Printf(TEXT("%s WeightmapScratchTexture"), *InLayer.Name.ToString()) : GEmptyDebugName, InOutTextureData, nullptr, SourceComponentVertexPosition, 0);
+				FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(*LayerWeightmap->GetName(), LayerWeightmap->Resource, FString::Printf(TEXT("%s WeightmapScratchTexture"), *InLayer.Name.ToString()), InOutTextureData));
+				// Only copy the size that's actually needed : 
+				CopyTextureParams.CopySize.X = LayerWeightmap->Resource->GetSizeX();
+				CopyTextureParams.CopySize.Y = LayerWeightmap->Resource->GetSizeY();
+				// Copy from the top-left corner of the weightmap to the composited texture's position
+				CopyTextureParams.DestPosition = SourceComponentVertexPosition;
 				PrintLayersDebugTextureResource(InOutputDebugName ? FString::Printf(TEXT("LS Weight: %s WeightmapScratchTexture %s"), *InLayer.Name.ToString(), TEXT("WeightmapScratchTextureResource")) : GEmptyDebugName, InOutTextureData, 0, false);
 
 				for (const FWeightmapLayerAllocationInfo& WeightmapLayerAllocation : ComponentLayerData->WeightmapData.LayerAllocations)
@@ -3302,7 +3432,7 @@ void ALandscape::PrepareComponentDataToExtractMaterialLayersCS(const TArray<ULan
 		}
 	}
 	
-	CommitDeferredCopyLayersTexture();
+	ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 }
 
 void ALandscape::PrepareComponentDataToPackMaterialLayersCS(int32 InCurrentWeightmapToProcessIndex, const FIntPoint& InLandscapeBase, bool InOutputDebugName, const TArray<ULandscapeComponent*>& InAllLandscapeComponents, TArray<UTexture2D*>& OutProcessedWeightmaps,
@@ -3563,7 +3693,11 @@ void ALandscape::ReallocateLayersWeightmaps(const TArray<ULandscapeComponent*>& 
 
 		if (EntriesToRemoveFromMap.Num())
 		{
-			FlushRenderingCommands();
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_Reallocate);
+				FlushRenderingCommands();
+			}
+
 			for (UTexture2D* OldWeightmapTexture : EntriesToRemoveFromMap)
 			{
 				if (FLandscapeLayersTexture2DCPUReadBackResource** ResourceToDelete = Proxy->WeightmapsCPUReadBack.Find(OldWeightmapTexture))
@@ -3581,7 +3715,7 @@ void ALandscape::InitializeLayersWeightmapResources()
 {
 	ULandscapeInfo* Info = GetLandscapeInfo();
 
-	if (Info == nullptr || Info->Layers.Num() == 0)
+	if (Info == nullptr)
 	{
 		return;
 	}
@@ -3597,9 +3731,10 @@ void ALandscape::InitializeLayersWeightmapResources()
 	{
 		if (Resource != nullptr)
 		{
-			ENQUEUE_RENDER_COMMAND(ReleaseCommand)(
+			ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_ReleaseResources)(
 				[Resource](FRHICommandList& RHICmdList)
 			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_ReleaseResources);
 				Resource->ReleaseResource();
 				delete Resource;
 			});
@@ -3651,14 +3786,13 @@ bool ALandscape::PrepareLayersWeightmapTextureResources(bool bInWaitForStreaming
 
 	Info->ForAllLandscapeProxies([&](ALandscapeProxy* Proxy)
 	{
-		FLandscapeIsTextureFullyStreamedIn IsTextureFullyStreamedIn;
 		for (const FLandscapeLayer& Layer : LandscapeLayers)
 		{
 			for (ULandscapeComponent* Component : Proxy->LandscapeComponents)
 			{
 				for (UTexture2D* ComponentWeightmap : Component->GetWeightmapTextures())
 				{
-					if (!IsTextureFullyStreamedIn(ComponentWeightmap, bInWaitForStreaming))
+					if (!IsStreamableAssetFullyStreamedIn(ComponentWeightmap, bInWaitForStreaming))
 					{
 						IsReady = false;
 						break;
@@ -3677,15 +3811,11 @@ bool ALandscape::PrepareLayersWeightmapTextureResources(bool bInWaitForStreaming
 						{
 							LayerWeightmap->FinishCachePlatformData();
 
-							LayerWeightmap->Resource = LayerWeightmap->CreateResource();
-
-							if (LayerWeightmap->Resource != nullptr)
-							{
-								BeginInitResource(LayerWeightmap->Resource);
-							}
+							// Explicit call to base class to skip CachePlatormData of UTexture2D
+							LayerWeightmap->UTexture::UpdateResource();
 						}
 
-						IsReady &= IsTextureFullyStreamedIn(LayerWeightmap, bInWaitForStreaming);
+						IsReady &= IsStreamableAssetFullyStreamedIn(LayerWeightmap, bInWaitForStreaming);
 						IsReady &= bInWaitForStreaming || (LayerWeightmap->Resource != nullptr && LayerWeightmap->Resource->IsInitialized());
 					}
 				}
@@ -3706,12 +3836,12 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 	
 	ULandscapeInfo* Info = GetLandscapeInfo();
 
-	if ((WeightmapUpdateModes == 0 && !bForceRender) || Info == nullptr || Info->Layers.Num() == 0)
+	if (WeightmapUpdateModes == 0 && !bForceRender)
 	{
 		return 0;
 	}
 
-	if (InLandscapeComponentsToResolve.Num() == 0)
+	if (InLandscapeComponentsToResolve.Num() == 0 || Info == nullptr)
 	{
 		return WeightmapUpdateModes;
 	}
@@ -3742,15 +3872,21 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 		ClearLayersWeightmapTextureResource(TEXT("ClearRT RGBA"), EmptyRT->GameThread_GetRenderTargetResource());
 		ClearLayersWeightmapTextureResource(TEXT("ClearRT R"), LandscapeScratchRT1->GameThread_GetRenderTargetResource());
 
-		for (int32 LayerIndex = 0; LayerIndex < LayerCount; ++LayerIndex)
 		{
-			SourceDebugName = OutputDebugName ? LandscapeScratchRT1->GetName() : GEmptyDebugName;
-			DestDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: Clear CombinedProcLayerWeightmapAllLayersResource %d, "), LayerIndex) : GEmptyDebugName;
+			TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
+			for (int32 LayerIndex = 0; LayerIndex < LayerCount; ++LayerIndex)
+			{
+				SourceDebugName = OutputDebugName ? LandscapeScratchRT1->GetName() : GEmptyDebugName;
+				DestDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: Clear CombinedProcLayerWeightmapAllLayersResource %d, "), LayerIndex) : GEmptyDebugName;
 
-			AddDeferredCopyLayersTexture(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource, nullptr, FIntPoint(0, 0), 0, 0, 0, LayerIndex);
+				FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource));
+				CopyTextureParams.DestArrayIndex = LayerIndex;
+				CopyTextureParams.SourceAccess = ERHIAccess::SRVMask;
+				CopyTextureParams.DestAccess = ERHIAccess::UAVMask;
+			}
+
+			ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 		}
-
-		CommitDeferredCopyLayersTexture();
 
 		bool bHasWeightmapData = false;
 		bool bFirstLayer = true;
@@ -3792,7 +3928,7 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 				SourceDebugName = OutputDebugName ? EmptyRT->GetName() : GEmptyDebugName;
 				DestDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s Clear WeightmapScratchExtractLayerTextureResource"), *Layer.Name.ToString()) : GEmptyDebugName;
 
-				CopyLayersTexture(SourceDebugName, EmptyRT->GameThread_GetRenderTargetResource(), DestDebugName, WeightmapScratchExtractLayerTextureResource);
+				ExecuteCopyLayersTexture({ FLandscapeLayersCopyTextureParams_NEW(SourceDebugName, EmptyRT->GameThread_GetRenderTargetResource(), DestDebugName, WeightmapScratchExtractLayerTextureResource) });
 
 				// Prepare compute shader data
 				TArray<FLandscapeLayerWeightmapExtractMaterialLayersComponentData> ComponentsData;
@@ -3804,7 +3940,8 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 				if (CurrentWeightmapToProcessIndex == 0)
 				{
 					ClearLayersWeightmapTextureResource(TEXT("ClearRT"), LandscapeScratchRT1->GameThread_GetRenderTargetResource());
-
+				
+					TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
 					// Important: for performance reason we only clear the layer we will write to, the other one might contain data but they will not be read during the blend phase
 					for (auto& ItPair : LayerInfoObjects)
 					{
@@ -3813,10 +3950,11 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 						SourceDebugName = OutputDebugName ? LandscapeScratchRT1->GetName() : GEmptyDebugName;
 						DestDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s Clear CurrentProcLayerWeightmapAllLayersResource %d, "), *Layer.Name.ToString(), LayerIndex) : GEmptyDebugName;
 
-						AddDeferredCopyLayersTexture(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CurrentLayersWeightmapAllMaterialLayersResource, nullptr, FIntPoint(0, 0), 0, 0, 0, LayerIndex);
+						FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CurrentLayersWeightmapAllMaterialLayersResource));
+						CopyTextureParams.DestArrayIndex = LayerIndex;
 					}
 
-					CommitDeferredCopyLayersTexture();
+					ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 				}
 
 				// Perform the compute shader
@@ -3834,9 +3972,10 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 
 					FLandscapeLayerWeightmapExtractMaterialLayersCSDispatch_RenderThread CSDispatch(CSExtractLayersShaderParams);
 
-					ENQUEUE_RENDER_COMMAND(FLandscapeLayersExtractMaterialLayersCSCommand)(
+					ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_ExtractLayers)(
 						[CSDispatch](FRHICommandListImmediate& RHICmdList) mutable
 					{
+						TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_ExtractLayers);
 						CSDispatch.ExtractLayers(RHICmdList);
 					});
 
@@ -3857,7 +3996,11 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 					SourceDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s PaintLayer: %s, CurrentProcLayerWeightmapAllLayersResource"), *Layer.Name.ToString(), *LayerInfoObj->LayerName.ToString()) : GEmptyDebugName;
 					DestDebugName = OutputDebugName ? LandscapeScratchRT1->GetName() : GEmptyDebugName;
 
-					CopyLayersTexture(SourceDebugName, CurrentLayersWeightmapAllMaterialLayersResource, DestDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), nullptr, FIntPoint(0, 0), 0, 0, LayerIndex, 0);
+					{
+						FLandscapeLayersCopyTextureParams_NEW CopyTextureParams(SourceDebugName, CurrentLayersWeightmapAllMaterialLayersResource, DestDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource());
+						CopyTextureParams.SourceArrayIndex = LayerIndex;
+						ExecuteCopyLayersTexture({ MoveTemp(CopyTextureParams) });
+					}
 					PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s CurrentProcLayerWeightmapAllLayersResource -> Paint Layer RT %s"), *Layer.Name.ToString(), *LandscapeScratchRT1->GetName()) : GEmptyDebugName, LandscapeScratchRT1, 0, false);
 
 					PSShaderParams.ApplyLayerModifiers = true;
@@ -3873,7 +4016,11 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 					SourceDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s PaintLayer: %s CombinedProcLayerWeightmap"), *Layer.Name.ToString(), *LayerInfoObj->LayerName.ToString()) : GEmptyDebugName;
 					DestDebugName = OutputDebugName ? LandscapeScratchRT1->GetName() : GEmptyDebugName;
 
-					CopyLayersTexture(SourceDebugName, CombinedLayersWeightmapAllMaterialLayersResource, DestDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), nullptr, FIntPoint(0, 0), 0, 0, LayerIndex, 0);
+					{
+						FLandscapeLayersCopyTextureParams_NEW CopyTextureParams(SourceDebugName, CombinedLayersWeightmapAllMaterialLayersResource, DestDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource());
+						CopyTextureParams.SourceArrayIndex = LayerIndex;
+						ExecuteCopyLayersTexture({ MoveTemp(CopyTextureParams) });
+					}
 					PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s CombinedProcLayerWeightmap -> Paint Layer RT %s"), *Layer.Name.ToString(), *LandscapeScratchRT1->GetName()) : GEmptyDebugName, LandscapeScratchRT1, 0, false);
 
 					// Combine with current status and copy back to the combined 2d resource array
@@ -3914,31 +4061,38 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 								continue;
 							}
 
+							ALandscapeBlueprintBrushBase* LandscapeBrush = Brush.GetBrush();
+							check(LandscapeBrush != nullptr); // If we managed to render, the brush should be valid
+
 							BrushRequiredAllocations.AddUnique(LayerInfoObj);
 
 							INC_DWORD_STAT(STAT_LandscapeLayersRegenerateDrawCalls); // Brush RenderInitialize
 
-							PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s %s -> Brush %s"), *Layer.Name.ToString(), *Brush.GetBrush()->GetName(), *BrushOutputRT->GetName()) : GEmptyDebugName, BrushOutputRT);
+							PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s %s -> Brush %s"), *Layer.Name.ToString(), *LandscapeBrush->GetName(), *BrushOutputRT->GetName()) : GEmptyDebugName, BrushOutputRT);
 
 							SourceDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s PaintLayer: %s Brush: %s"), *Layer.Name.ToString(), *LayerInfoObj->LayerName.ToString(), *BrushOutputRT->GetName()) : GEmptyDebugName;
 							DestDebugName = OutputDebugName ? LandscapeScratchRT3->GetName() : GEmptyDebugName;
 
-							CopyLayersTexture(SourceDebugName, BrushOutputRT->GameThread_GetRenderTargetResource(), DestDebugName, LandscapeScratchRT3->GameThread_GetRenderTargetResource());
+							ExecuteCopyLayersTexture({ FLandscapeLayersCopyTextureParams_NEW(SourceDebugName, BrushOutputRT->GameThread_GetRenderTargetResource(), DestDebugName, LandscapeScratchRT3->GameThread_GetRenderTargetResource()) });
 							PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s Component %s += -> Combined %s"), *Layer.Name.ToString(), *BrushOutputRT->GetName(), *LandscapeScratchRT3->GetName()) : GEmptyDebugName, LandscapeScratchRT3);
 						}
 
 						PrintLayersDebugRT(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s CombinedPostBrushProcLayerWeightmap -> Paint Layer RT %s"), *Layer.Name.ToString(), *LandscapeScratchRT3->GetName()) : GEmptyDebugName, LandscapeScratchRT3, 0, false);
 
-						SourceDebugName = OutputDebugName ? FString::Printf(TEXT("Weight: %s PaintLayer: %s %s"), *Layer.Name.ToString(), *LayerInfoObj->LayerName.ToString(), *LandscapeScratchRT3->GetName()) : GEmptyDebugName;
-						DestDebugName = OutputDebugName ? TEXT("CombinedProcLayerWeightmap") : GEmptyDebugName;
-						CopyLayersTexture(SourceDebugName, LandscapeScratchRT3->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource, nullptr, FIntPoint(0, 0), 0, 0, 0, LayerIndex);
+						SourceDebugName = FString::Printf(TEXT("Weight: %s PaintLayer: %s %s"), *Layer.Name.ToString(), *LayerInfoObj->LayerName.ToString(), *LandscapeScratchRT3->GetName());
+						DestDebugName = TEXT("CombinedProcLayerWeightmap");
+
+						FLandscapeLayersCopyTextureParams_NEW CopyTextureParams(SourceDebugName, LandscapeScratchRT3->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource);
+						CopyTextureParams.DestArrayIndex = LayerIndex;
+						ExecuteCopyLayersTexture({ MoveTemp(CopyTextureParams) });
 					}
 
 					DrawWeightmapComponentsToRenderTarget(OutputDebugName ? FString::Printf(TEXT("LS Weight: %s Combined Scratch No Border to %s Combined Scratch with Border"), *LandscapeScratchRT3->GetName(), *LandscapeScratchRT1->GetName()) : GEmptyDebugName,
 						InLandscapeComponentsToRender, LandscapeExtent.Min, LandscapeScratchRT3, nullptr, LandscapeScratchRT1, ERTDrawingType::RTNonAtlasToAtlas, true, PSShaderParams, 0);
 
-
-					CopyLayersTexture(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource, nullptr, FIntPoint(0, 0), 0, 0, 0, LayerIndex);
+					FLandscapeLayersCopyTextureParams_NEW CopyTextureParams(SourceDebugName, LandscapeScratchRT1->GameThread_GetRenderTargetResource(), DestDebugName, CombinedLayersWeightmapAllMaterialLayersResource);
+					CopyTextureParams.DestArrayIndex = LayerIndex;
+					ExecuteCopyLayersTexture({ MoveTemp(CopyTextureParams) });
 				}
 
 				PSShaderParams.ApplyLayerModifiers = false;
@@ -4050,9 +4204,10 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 
 					FLandscapeLayerWeightmapPackMaterialLayersCSDispatch_RenderThread CSDispatch(CSPackLayersShaderParams);
 
-					ENQUEUE_RENDER_COMMAND(FLandscapeLayersPackMaterialLayersCSCommand)(
+					ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_PackLayers)(
 						[CSDispatch](FRHICommandListImmediate& RHICmdList) mutable
 					{
+						TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_PackLayers);
 						CSDispatch.PackLayers(RHICmdList);
 					});
 
@@ -4066,6 +4221,7 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 
 					int32 StartTextureIndex = NextTextureIndexToProcess;
 
+					TArray<FLandscapeLayersCopyTextureParams_NEW> DeferredCopyTextures;
 					for (; NextTextureIndexToProcess < ProcessedWeightmaps.Num(); ++NextTextureIndexToProcess)
 					{
 						UTexture2D* WeightmapTexture = ProcessedWeightmaps[NextTextureIndexToProcess];
@@ -4078,7 +4234,8 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 						FIntPoint TextureTopLeftPositionInAtlas(WeightmapTextureOutputOffset[NextTextureIndexToProcess - StartTextureIndex].X, WeightmapTextureOutputOffset[NextTextureIndexToProcess - StartTextureIndex].Y);
 
 						int32 CurrentMip = 0;
-
+						const int32 TextureSizeX = WeightmapTexture->Resource->GetSizeX();
+						const int32 TextureSizeY = WeightmapTexture->Resource->GetSizeY();
 						for (int32 MipRTIndex = EWeightmapRTType::WeightmapRT_Mip0; MipRTIndex < EWeightmapRTType::WeightmapRT_Count; ++MipRTIndex)
 						{
 							CurrentRT = WeightmapRTList[MipRTIndex];
@@ -4088,13 +4245,20 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 								SourceDebugName = OutputDebugName ? CurrentRT->GetName() : GEmptyDebugName;
 								DestDebugName = OutputDebugName ? FString::Printf(TEXT("Weightmap Mip: %d"), CurrentMip) : GEmptyDebugName;
 
-								AddDeferredCopyLayersTexture(SourceDebugName, CurrentRT->GameThread_GetRenderTargetResource(), DestDebugName, WeightmapTexture->Resource, WeightmapCPUReadBack, TextureTopLeftPositionInAtlas, CurrentMip, CurrentMip);
+								FLandscapeLayersCopyTextureParams_NEW& CopyTextureParams = DeferredCopyTextures.Add_GetRef(FLandscapeLayersCopyTextureParams_NEW(SourceDebugName, CurrentRT->GameThread_GetRenderTargetResource(), DestDebugName, WeightmapTexture->Resource));
+								CopyTextureParams.DestCPUResource = WeightmapCPUReadBack;
+								// Only copy the size that's actually needed : 
+								CopyTextureParams.CopySize.X = TextureSizeX >> CurrentMip;
+								CopyTextureParams.CopySize.Y = TextureSizeY >> CurrentMip;
+								// Copy from the composited texture's position to the top-left corner of the heightmap
+								CopyTextureParams.SourcePosition.X = TextureTopLeftPositionInAtlas.X >> CurrentMip;
+								CopyTextureParams.SourcePosition.Y = TextureTopLeftPositionInAtlas.Y >> CurrentMip;
+								CopyTextureParams.DestMip = CurrentMip;
 								++CurrentMip;
 							}
 						}
 					}
-
-					CommitDeferredCopyLayersTexture();
+					ExecuteCopyLayersTexture(MoveTemp(DeferredCopyTextures));
 				}
 
 				++CurrentWeightmapToProcessIndex;
@@ -4112,13 +4276,13 @@ int32 ALandscape::RegenerateLayersWeightmaps(const TArray<ULandscapeComponent*>&
 		{
 			if (InLandscapeComponentsToResolve.Num() > 0)
 			{
-				TRACE_CPUPROFILER_EVENT_SCOPE("FlushRenderingCommands_ForWeightmapResolve");
+				TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_Flush_WeightmapResolve);
 				FlushRenderingCommands();
 			}
 			ResolveLayersWeightmapTexture(InLandscapeComponentsToResolve);
 		}
 				
-		TRACE_CPUPROFILER_EVENT_SCOPE("ResolveLayersWeightmapTexture_PostResolve");
+		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_ResolveLayersWeightmapTexture_PostResolve);
 		for (ULandscapeComponent* Component : InLandscapeComponentsToResolve)
 		{
 			if (Component->IsUpdateFlagEnabledForModes(ELandscapeComponentUpdateFlag::Component_Update_Weightmap_Collision, WeightmapUpdateModes))
@@ -4229,7 +4393,7 @@ void ALandscape::UpdateLayersMaterialInstances(const TArray<ULandscapeComponent*
 
 		Component->MaterialPerLOD = NewMaterialPerLOD;
 
-		Component->MaterialInstances.SetNumZeroed(Component->MaterialPerLOD.Num()/* * 2*/); // over allocate in case we are using tessellation
+		Component->MaterialInstances.SetNumZeroed(Component->MaterialPerLOD.Num() * 2); // over allocate in case we are using tessellation
 		Component->MaterialIndexToDisabledTessellationMaterial.Init(INDEX_NONE, MaxLOD + 1);
 		int8 TessellatedMaterialCount = 0;
 		int8 MaterialIndex = 0;
@@ -4289,27 +4453,38 @@ void ALandscape::UpdateLayersMaterialInstances(const TArray<ULandscapeComponent*
 					MaterialInstance->RecacheUniformExpressions(true);
 				}
 
-				/*// Setup material instance with disabled tessellation
+				// Setup material instance with disabled tessellation
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				if (CombinationMaterialInstance->GetMaterial()->D3D11TessellationMode != EMaterialTessellationMode::MTM_NoTessellation)
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				{
-					int32 TessellatedMaterialIndex = MaterialPerLOD.Num() + TessellatedMaterialCount++;
-					ULandscapeMaterialInstanceConstant* TessellationMaterialInstance = Cast<ULandscapeMaterialInstanceConstant>(MaterialInstances[TessellatedMaterialIndex]);
+					int32 TessellatedMaterialIndex = Component->MaterialPerLOD.Num() + TessellatedMaterialCount++;
+					ULandscapeMaterialInstanceConstant* TessellationMaterialInstance = Cast<ULandscapeMaterialInstanceConstant>(Component->MaterialInstances[TessellatedMaterialIndex]);
 
-					if (NeedToCreateMIC || TessellationMaterialInstance == nullptr)
+					NeedToCreateMIC |= TessellationMaterialInstance == nullptr;
+					if (NeedToCreateMIC)
 					{
 						TessellationMaterialInstance = NewObject<ULandscapeMaterialInstanceConstant>(this);
-						TessellationMaterialInstance->SetParentEditorOnly(MaterialInstance);
-
-						MaterialInstances[TessellatedMaterialIndex] = TessellationMaterialInstance;
-						MaterialIndexToDisabledTessellationMaterial[MaterialIndex] = TessellatedMaterialIndex;
-
-						TessellationMaterialInstance->bDisableTessellation = true;
-						TessellationMaterialInstance->PostEditChange();
+						Component->MaterialInstances[TessellatedMaterialIndex] = TessellationMaterialInstance;
 					}
 
-					Context.AddMaterialInstance(TessellationMaterialInstance); // must be done after SetParent
+					Component->MaterialIndexToDisabledTessellationMaterial[MaterialIndex] = TessellatedMaterialIndex;
+					TessellationMaterialInstance->bDisableTessellation = true;
+
+					TessellationMaterialInstance->SetParentEditorOnly(MaterialInstance);
+
+					MaterialUpdateContext.GetValue().AddMaterialInstance(TessellationMaterialInstance); // must be done after SetParent
+
+					if (NeedToCreateMIC)
+					{
+						TessellationMaterialInstance->PostEditChange();
+					}
+					else
+					{
+						bHasUniformExpressionUpdatePending = true;
+						TessellationMaterialInstance->RecacheUniformExpressions(true);
+					}
 				}
-				*/
 			}
 
 			++MaterialIndex;
@@ -4335,9 +4510,10 @@ void ALandscape::UpdateLayersMaterialInstances(const TArray<ULandscapeComponent*
 
 	if (bHasUniformExpressionUpdatePending)
 	{
-		ENQUEUE_RENDER_COMMAND(UpdateDeferredCachedUniformExpressions)(
+		ENQUEUE_RENDER_COMMAND(LandscapeLayers_Cmd_UpdateMaterial)(
 			[](FRHICommandList& RHICmdList)
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_RT_UpdateMaterial);
 			FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 		});
 	}
@@ -4345,7 +4521,7 @@ void ALandscape::UpdateLayersMaterialInstances(const TArray<ULandscapeComponent*
 
 void ALandscape::ResolveLayersWeightmapTexture(const TArray<ULandscapeComponent*>& InLandscapeComponents)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("ResolveLayersWeightmapTexture");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_ResolveLayersWeightmapTexture);
 	SCOPE_CYCLE_COUNTER(STAT_LandscapeLayersResolveWeightmaps);
 
 	ULandscapeInfo* Info = GetLandscapeInfo();
@@ -4373,9 +4549,9 @@ void ALandscape::ResolveLayersWeightmapTexture(const TArray<ULandscapeComponent*
 
 	const bool WeightmapDiff = (CVarLandscapeOutputDiffBitmap.GetValueOnAnyThread() & 2) != 0;
 	auto DirtyDelegate = [&](UTexture2D* Weightmap, FColor* OldData, FColor* NewData)
-	{
-		if (!WeightmapDiff && !CVarLandscapeTrackDirty.GetValueOnAnyThread())
 		{
+		if (!WeightmapDiff && !CVarLandscapeTrackDirty.GetValueOnAnyThread())
+			{
 			return;
 		}
 
@@ -4387,7 +4563,7 @@ void ALandscape::ResolveLayersWeightmapTexture(const TArray<ULandscapeComponent*
 				{
 					UpdateWeightDirtyData(Pair.Key, Weightmap, OldData, NewData, Pair.Value->WeightmapTextureChannel);
 				}
-				
+								
 				if (WeightmapDiff)
 				{
 					size_t ChannelOffset = ChannelOffsets[Pair.Value->WeightmapTextureChannel];
@@ -4395,7 +4571,7 @@ void ALandscape::ResolveLayersWeightmapTexture(const TArray<ULandscapeComponent*
 					FString FilePattern = FString::Format(TEXT("LandscapeLayers/{0}-{1}-{2}-WM"), { LevelName, Pair.Key->GetName(), Pair.Value->GetLayerName().ToString() });
 					FFileHelper::CreateBitmap(*(FilePattern + "-Pre.bmp"), Weightmap->Source.GetSizeX(), Weightmap->Source.GetSizeY(), OldData, nullptr, &IFileManager::Get(), nullptr, true, (FFileHelper::EChannelMask)ChannelOffset);
 					FFileHelper::CreateBitmap(*(FilePattern + "-Post.bmp"), Weightmap->Source.GetSizeX(), Weightmap->Source.GetSizeY(), NewData, nullptr, &IFileManager::Get(), nullptr, true, (FFileHelper::EChannelMask)ChannelOffset);
-				}
+			}
 			}
 		}
 	};
@@ -4417,7 +4593,7 @@ void ALandscape::ResolveLayersWeightmapTexture(const TArray<ULandscapeComponent*
 			}
 		}
 	}
-		
+
 	// Weightmaps shouldn't invalidate lighting
 	const bool bInvalidateLightingCache = false;
 	InvalidateGeneratedComponentData(ChangedComponents, bInvalidateLightingCache);	
@@ -4746,18 +4922,30 @@ void ALandscape::GetLandscapeComponentWeightmapsToRender(ULandscapeComponent* La
 	}
 }
 
-bool ALandscape::AreLayersTextureResourcesReady(bool bInWaitForStreaming) const
+bool ALandscape::AreLayersResourcesReady(bool bInWaitForStreaming) const
 {
 	const bool bHeightmapReady = PrepareLayersHeightmapTextureResources(bInWaitForStreaming);
 	const bool bWeightmapReady = PrepareLayersWeightmapTextureResources(bInWaitForStreaming);
-	const bool bBrushHeightmapbReady = PrepareLayersBrushTextureResources(bInWaitForStreaming, true);
-	const bool bBrushWeightmapReady = PrepareLayersBrushTextureResources(bInWaitForStreaming, false);
-	return bHeightmapReady && bWeightmapReady && bBrushHeightmapbReady && bBrushWeightmapReady;
+	const bool bBrushHeightmapReady = PrepareLayersBrushResources(bInWaitForStreaming, /* bHeightmap = */ true);
+	const bool bBrushWeightmapReady = PrepareLayersBrushResources(bInWaitForStreaming, /* bHeightmap = */ false);
+	return bHeightmapReady && bWeightmapReady && bBrushHeightmapReady && bBrushWeightmapReady;
 }
 
 void ALandscape::UpdateLayersContent(bool bInWaitForStreaming, bool bInSkipMonitorLandscapeEdModeChanges)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("UpdateLayersContent");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_UpdateLayersContent);
+	
+	bool bHideEditLayerResourcesNotification = true;
+	ON_SCOPE_EXIT
+	{
+		// Make sure to hide the notification if necessary when we early-out :
+		if (bHideEditLayerResourcesNotification)
+		{
+			HideEditLayersResourcesNotification(EditLayersResourcesNotification);
+			WaitingForResourcesStartTime = -1.0;
+		}
+	};
+
 	// Remove this command line switch after fixes for D3D12 RHI
 	if (FParse::Param(FCommandLine::Get(), TEXT("nolandscapelayerupdate")))
 	{
@@ -4781,17 +4969,24 @@ void ALandscape::UpdateLayersContent(bool bInWaitForStreaming, bool bInSkipMonit
 	}
 	MonitorShaderCompilation();
 
+	// Make sure Brush get a chance to request an update of the landscape
+	for (FLandscapeLayer& Layer : LandscapeLayers)
+	{
+		for (FLandscapeLayerBrush& Brush : Layer.Brushes)
+		{
+			if (ALandscapeBlueprintBrushBase* LandscapeBrush = Brush.GetBrush())
+			{
+				LandscapeBrush->PushDeferredLayersContentUpdate();
+			}
+		}
+	}
+
 	if (bSplineLayerUpdateRequested)
 	{
 		UpdateLandscapeSplines();
 		bSplineLayerUpdateRequested = false;
 	}
 
-	if (!AreLayersTextureResourcesReady(bInWaitForStreaming))
-	{
-		return;
-	}
-	
 	const bool bForceRender = CVarOutputLayersDebugDrawCallName.GetValueOnAnyThread() == 1;
 
 	if (LayerContentUpdateModes == 0 && !bForceRender)
@@ -4799,6 +4994,28 @@ void ALandscape::UpdateLayersContent(bool bInWaitForStreaming, bool bInSkipMonit
 		return;
 	}
 
+	if (!AreLayersResourcesReady(bInWaitForStreaming))
+	{
+		if (!bInWaitForStreaming)
+		{
+			static constexpr double TimeBeforeDisplayingNotification = 3.0;
+			if (WaitingForResourcesStartTime < 0.0)
+			{
+				WaitingForResourcesStartTime = FSlateApplicationBase::Get().GetCurrentTime();
+			}
+
+			if ((FSlateApplicationBase::Get().GetCurrentTime() - WaitingForResourcesStartTime) > TimeBeforeDisplayingNotification)
+			{
+				// let the user know we are waiting for resources :
+				static const FText NotificationText(LOCTEXT("WaitForLayersResources", "Landscape edition waiting for edit layers resources to be ready."));
+				ShowEditLayersResourcesNotification(NotificationText, EditLayersResourcesNotification);
+			}
+			// The notification may not be visible yet (because of the initial delay) but it should not be hidden and the initial delay timer shouldn't be reset : 
+			bHideEditLayerResourcesNotification = false;
+		}
+		return;
+	}
+	
 	bool bUpdateAll = LayerContentUpdateModes & Update_All;
 
 	bool bPartialUpdate = !bForceRender && !bUpdateAll && CVarLandscapeLayerOptim.GetValueOnAnyThread() == 1;
@@ -5073,7 +5290,7 @@ void ALandscape::TickLayers(float DeltaTime)
 	check(GIsEditor);
 
 	UWorld* World = GetWorld();
-	if (World && !World->IsPlayInEditor() && GetLandscapeInfo())
+	if (World && !World->IsPlayInEditor() && GetLandscapeInfo() && GEditor->PlayWorld == nullptr)
 	{
 		if (CVarLandscapeSimulatePhysics.GetValueOnAnyThread() == 1)
 		{
@@ -5519,6 +5736,11 @@ const FLandscapeLayer* ALandscape::GetLayer(const FGuid& InLayerGuid) const
 	return LandscapeLayers.FindByPredicate([&InLayerGuid](const FLandscapeLayer& Other) { return Other.Guid == InLayerGuid; });
 }
 
+const FLandscapeLayer* ALandscape::GetLayer(const FName& InLayerName) const
+{
+	return LandscapeLayers.FindByPredicate([InLayerName](const FLandscapeLayer& Layer) { return Layer.Name == InLayerName; });
+}
+
 void ALandscape::ForEachLayer(TFunctionRef<void(struct FLandscapeLayer&)> Fn)
 {
 	for (FLandscapeLayer& Layer : LandscapeLayers)
@@ -5906,7 +6128,7 @@ uint32 ULandscapeComponent::ComputeLayerHash() const
 
 void ALandscape::UpdateLandscapeSplines(const FGuid& InTargetLayer, bool bInUpdateOnlySelected, bool bInForceUpdateAllCompoments)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE("UpdateLandscapeSplines");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_UpdateLandscapeSplines);
 	check(CanHaveLayersContent());
 	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
 	FGuid TargetLayerGuid = LandscapeSplinesTargetLayerGuid.IsValid() ? LandscapeSplinesTargetLayerGuid : InTargetLayer;
@@ -6420,7 +6642,7 @@ bool FLandscapeLayerBrush::IsAffectingWeightmapLayer(const FName& InWeightmapLay
 UTextureRenderTarget2D* FLandscapeLayerBrush::Render(bool InIsHeightmap, const FIntRect& InLandscapeExtent, UTextureRenderTarget2D* InLandscapeRenderTarget, const FName& InWeightmapLayerName)
 {
 #if WITH_EDITORONLY_DATA
-	TRACE_CPUPROFILER_EVENT_SCOPE("FLandscapeLayerBrush_Render");
+	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeLayers_LayerBrushRender);
 	if ((InIsHeightmap && !IsAffectingHeightmap()) ||
 		(!InIsHeightmap && !IsAffectingWeightmapLayer(InWeightmapLayerName)))
 	{

@@ -1,10 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "Render\Presentation\DisplayClusterPresentationBase.h "
+#include "Render/Presentation/DisplayClusterPresentationBase.h "
 #include "Render/Synchronization/IDisplayClusterRenderSyncPolicy.h"
 
-#include "DisplayClusterGlobals.h"
-#include "DisplayClusterLog.h"
+#include "Misc/DisplayClusterGlobals.h"
+#include "Misc/DisplayClusterLog.h"
 
 
 // Custom VSync interval control
@@ -35,25 +35,22 @@ uint32 FDisplayClusterPresentationBase::GetSwapInt() const
 
 void FDisplayClusterPresentationBase::OnBackBufferResize()
 {
-	DISPLAY_CLUSTER_FUNC_TRACE(LogDisplayClusterRender);
 }
 
 bool FDisplayClusterPresentationBase::Present(int32& InOutSyncInterval)
 {
-	DISPLAY_CLUSTER_FUNC_TRACE(LogDisplayClusterRender);
+	TRACE_CPUPROFILER_EVENT_SCOPE(nDisplay RenderDevice::PresentationBase);
 
-	// Update sync value with nDisplay value
-	InOutSyncInterval = GetSwapInt();
+	bool bNeedPresent = true;
 
 	// Get sync policy instance
 	if (SyncPolicy.IsValid())
 	{
+		// Update sync value with nDisplay value
+		InOutSyncInterval = GetSwapInt();
 		// False results means we don't need to present current frame, the sync object already presented it
-		if (!SyncPolicy->SynchronizeClusterRendering(InOutSyncInterval))
-		{
-			return false;
-		}
+		bNeedPresent = SyncPolicy->SynchronizeClusterRendering(InOutSyncInterval);
 	}
 
-	return true;
+	return bNeedPresent;
 }

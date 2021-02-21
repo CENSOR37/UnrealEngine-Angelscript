@@ -167,7 +167,15 @@ static TAutoConsoleVariable<float> CVarShadowMaxSlopeScaleDepthBias(
 	TEXT("Higher values give better self-shadowing, but increase self-shadowing artifacts"),
 	ECVF_RenderThreadSafe);
 
-DEFINE_GPU_STAT(ShadowProjection);
+///////////////////////////////////////////////////////////////////////////////////////////////////
+// Hair
+static TAutoConsoleVariable<int32> CVarHairStrandsCullPerObjectShadowCaster(
+	TEXT("r.HairStrands.Shadow.CullPerObjectShadowCaster"),
+	1,
+	TEXT("Enable CPU culling of object casting per-object shadow (stationnary object)"),
+	ECVF_RenderThreadSafe);
+
+DEFINE_GPU_DRAWCALL_STAT(ShadowProjection);
 
 // 0:off, 1:low, 2:med, 3:high, 4:very high, 5:max
 uint32 GetShadowQuality()
@@ -190,6 +198,38 @@ uint32 GetShadowQuality()
 #endif
 
 	return FMath::Clamp(Ret, 0, 5);
+}
+
+void GetOnePassPointShadowProjectionParameters(const FProjectedShadowInfo* ShadowInfo, FOnePassPointShadowProjection& OutParameters)
+{
+	//@todo DynamicGI: remove duplication with FOnePassPointShadowProjectionShaderParameters
+	FRHITexture* ShadowDepthTextureValue = ShadowInfo
+		? ShadowInfo->RenderTargets.DepthTarget->GetRenderTargetItem().ShaderResourceTexture->GetTextureCube()
+		: GBlackTextureDepthCube->TextureRHI.GetReference();
+	if (!ShadowDepthTextureValue)
+	{
+		ShadowDepthTextureValue = GBlackTextureDepthCube->TextureRHI.GetReference();
+	}
+
+	OutParameters.ShadowDepthCubeTexture = ShadowDepthTextureValue;
+	OutParameters.ShadowDepthCubeTexture2 = ShadowDepthTextureValue;
+	// Use a comparison sampler to do hardware PCF
+	OutParameters.ShadowDepthCubeTextureSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp, 0, 0, 0, SCF_Less>::GetRHI();
+
+	if (ShadowInfo)
+	{
+		for (int32 i = 0; i < ShadowInfo->OnePassShadowViewProjectionMatrices.Num(); i++)
+		{
+			OutParameters.ShadowViewProjectionMatrices[i] = ShadowInfo->OnePassShadowViewProjectionMatrices[i];
+		}
+
+		OutParameters.InvShadowmapResolution = 1.0f / ShadowInfo->ResolutionX;
+	}
+	else
+	{
+		FPlatformMemory::Memzero(&OutParameters.ShadowViewProjectionMatrices[0], sizeof(OutParameters.ShadowViewProjectionMatrices));
+		OutParameters.InvShadowmapResolution = 0;
+	}
 }
 
 /*-----------------------------------------------------------------------------
@@ -633,7 +673,7 @@ FRHIBlendState* FProjectedShadowInfo::GetBlendStateForProjection(bool bProjectin
 		bMobileModulatedProjections);
 }
 
-void FProjectedShadowInfo::SetupFrustumForProjection(const FViewInfo* View, TArray<FVector4, TInlineAllocator<8>>& OutFrustumVertices, bool& bOutCameraInsideShadowFrustum) const
+void FProjectedShadowInfo::SetupFrustumForProjection(const FViewInfo* View, TArray<FVector4, TInlineAllocator<8>>& OutFrustumVertices, bool& bOutCameraInsideShadowFrustum, FPlane* OutPlanes) const
 {
 	bOutCameraInsideShadowFrustum = true;
 
@@ -695,6 +735,13 @@ void FProjectedShadowInfo::SetupFrustumForProjection(const FViewInfo* View, TArr
 
 		const FPlane Bottom(BackBottomLeft, BackBottomRight, FrontBottomLeft);
 		const float BottomDistance = Bottom.PlaneDot(ShadowViewOrigin);
+
+		OutPlanes[0] = Front;
+		OutPlanes[1] = Right;
+		OutPlanes[2] = Back;
+		OutPlanes[3] = Left;
+		OutPlanes[4] = Top;
+		OutPlanes[5] = Bottom;
 
 		// Use a distance threshold to treat the case where the near plane is intersecting the frustum as the camera being inside
 		// The near plane handling is not exact since it just needs to be conservative about saying the camera is outside the frustum
@@ -891,7 +938,7 @@ void FProjectedShadowInfo::SetupProjectionStencilMask(
 	}
 }
 
-void FProjectedShadowInfo::RenderProjection(FRHICommandListImmediate& RHICmdList, int32 ViewIndex, const FViewInfo* View, const FSceneRenderer* SceneRender, bool bProjectingForForwardShading, bool bMobileModulatedProjections, const FHairStrandsVisibilityData* HairVisibilityData) const
+void FProjectedShadowInfo::RenderProjection(FRHICommandListImmediate& RHICmdList, int32 ViewIndex, const FViewInfo* View, const FSceneRenderer* SceneRender, bool bProjectingForForwardShading, bool bMobileModulatedProjections, const FHairStrandsVisibilityData* HairVisibilityData, const FHairStrandsMacroGroupDatas* HairMacroGroupData) const
 {
 #if WANTS_DRAW_MESH_EVENTS
 	FString EventName;
@@ -922,11 +969,59 @@ void FProjectedShadowInfo::RenderProjection(FRHICommandListImmediate& RHICmdList
 
 	bool bCameraInsideShadowFrustum;
 	TArray<FVector4, TInlineAllocator<8>> FrustumVertices;
-	SetupFrustumForProjection(View, FrustumVertices, bCameraInsideShadowFrustum);
+	FPlane OutPlanes[6];
+	SetupFrustumForProjection(View, FrustumVertices, bCameraInsideShadowFrustum, OutPlanes);
 
 	const bool bSubPixelSupport = HairVisibilityData != nullptr;
-	const bool bStencilTestEnabled = !bSubPixelSupport;
-	const bool bDepthBoundsTestEnabled = IsWholeSceneDirectionalShadow() && GSupportsDepthBoundsTest && CVarCSMDepthBoundsTest.GetValueOnRenderThread() != 0 && !bSubPixelSupport;
+	const bool bStencilTestEnabled = true;// !bSubPixelSupport;
+	const bool bDepthBoundsTestEnabled = IsWholeSceneDirectionalShadow() && GSupportsDepthBoundsTest && CVarCSMDepthBoundsTest.GetValueOnRenderThread() != 0;// && !bSubPixelSupport;
+
+	if (bSubPixelSupport)
+	{
+		// Do not apply pre-shadow on hair, as this is intended only for targed opaque geometry
+		if (bPreShadow)
+		{
+			return;
+		}
+
+		const bool bValidPlanes = FrustumVertices.Num() > 0;
+		if (bValidPlanes && CVarHairStrandsCullPerObjectShadowCaster.GetValueOnRenderThread() > 0)
+		{
+			// Skip volume which does not intersect hair clusters
+			bool bIntersect = bValidPlanes;
+			for (const FHairStrandsMacroGroupData& Data : HairMacroGroupData->Datas)
+			{
+				const FSphere BoundSphere = Data.Bounds.GetSphere();
+				// Return the signed distance to the plane. The planes are pointing inward
+				const float D0 = -OutPlanes[0].PlaneDot(BoundSphere.Center);
+				const float D1 = -OutPlanes[1].PlaneDot(BoundSphere.Center);
+				const float D2 = -OutPlanes[2].PlaneDot(BoundSphere.Center);
+				const float D3 = -OutPlanes[3].PlaneDot(BoundSphere.Center);
+				const float D4 = -OutPlanes[4].PlaneDot(BoundSphere.Center);
+				const float D5 = -OutPlanes[5].PlaneDot(BoundSphere.Center);
+
+				const bool bOutside =
+					D0 - BoundSphere.W > 0 ||
+					D1 - BoundSphere.W > 0 ||
+					D2 - BoundSphere.W > 0 ||
+					D3 - BoundSphere.W > 0 ||
+					D4 - BoundSphere.W > 0 ||
+					D5 - BoundSphere.W > 0;
+
+				bIntersect = !bOutside;
+				if (bIntersect)
+				{
+					break;
+				}
+			}
+
+			// The light frustum does not intersect the hair cluster, and thus doesn't have any interacction with it, and the shadow mask computation is not needed in this case
+			if (!bIntersect)
+			{
+				return;
+			}
+		}
+	}
 	
 	if (!bDepthBoundsTestEnabled && bStencilTestEnabled)
 	{
@@ -1069,7 +1164,7 @@ static void SetPointLightShaderTempl(FRHICommandList& RHICmdList, FGraphicsPipel
 }
 
 /** Render one pass point light shadow projections. */
-void FProjectedShadowInfo::RenderOnePassPointLightProjection(FRHICommandListImmediate& RHICmdList, int32 ViewIndex, const FViewInfo& View, bool bProjectingForForwardShading, const FHairStrandsVisibilityData* HairVisibilityData) const
+void FProjectedShadowInfo::RenderOnePassPointLightProjection(FRHICommandListImmediate& RHICmdList, int32 ViewIndex, const FViewInfo& View, bool bProjectingForForwardShading, const FHairStrandsVisibilityData* HairVisibilityData, const FHairStrandsMacroGroupDatas* HairMacroGroupData) const
 {
 	SCOPE_CYCLE_COUNTER(STAT_RenderWholeSceneShadowProjectionsTime);
 
@@ -1122,6 +1217,33 @@ void FProjectedShadowInfo::RenderOnePassPointLightProjection(FRHICommandListImme
 		const bool bSubPixelSupport = HairVisibilityData != nullptr;
 		if (bSubPixelSupport)
 		{
+			// Do not apply pre-shadow on hair, as this is intended only for targed opaque geometry
+			if (bPreShadow)
+			{
+				return;
+			}
+
+			// Skip volume which does not intersect hair clusters
+			bool bIntersect = false;
+			if (CVarHairStrandsCullPerObjectShadowCaster.GetValueOnRenderThread() > 0)
+			{
+				for (const FHairStrandsMacroGroupData& Data : HairMacroGroupData->Datas)
+				{
+					const FSphere BoundSphere = Data.Bounds.GetSphere();
+					if (BoundSphere.Intersects(LightBounds))
+					{
+						bIntersect = true;
+						break;
+					}
+				}
+
+				// The light frustum does not intersect the hair cluster, and thus doesn't have any interacction with it, and the shadow mask computation is not needed in this case
+				if (!bIntersect)
+				{
+					return;
+				}
+			}
+
 			switch (LocalQuality)
 			{
 				case 1: SetPointLightShaderTempl<1, false, true>(RHICmdList, GraphicsPSOInit, ViewIndex, View, this, HairVisibilityData); break;
@@ -1530,19 +1652,113 @@ bool FDeferredShadingSceneRenderer::InjectReflectiveShadowMaps(FRHICommandListIm
 	return true;
 }
 
-bool FSceneRenderer::RenderShadowProjections(FRHICommandListImmediate& RHICmdList, const FLightSceneInfo* LightSceneInfo, IPooledRenderTarget* ScreenShadowMaskTexture, IPooledRenderTarget* ScreenShadowMaskSubPixelTexture, bool bProjectingForForwardShading, bool bMobileModulatedProjections, const FHairStrandsVisibilityViews* InHairVisibilityViews)
+void FSceneRenderer::RenderShadowProjections(
+	FRHICommandListImmediate& RHICmdList,
+	const FLightSceneProxy* LightSceneProxy,
+	const FHairStrandsRenderingData* HairDatas,
+	TArrayView<const FProjectedShadowInfo* const> Shadows,
+	bool bProjectingForForwardShading,
+	bool bMobileModulatedProjections)
 {
-	FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
-	FSceneRenderTargets& SceneContext = FSceneRenderTargets::Get(RHICmdList);
+	FPersistentUniformBuffers& UniformBuffers = Scene->UniformBuffers;
 
-	// Gather up our work real quick so we can do everything in one renderpass later.
-	// #todo-renderpasses How many ShadowsToProject do we have usually?
-	TArray<FProjectedShadowInfo*> DistanceFieldShadows;
-	TArray<FProjectedShadowInfo*> NormalShadows;
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	{
+		const FViewInfo& View = Views[ViewIndex];
+
+		SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
+		SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, EventView, Views.Num() > 1, TEXT("View%d"), ViewIndex);
+		UniformBuffers.UpdateViewUniformBuffer(View);
+
+		const FHairStrandsVisibilityData* HairVisibilityData = nullptr;
+		const FHairStrandsMacroGroupDatas* HairMacroGroupData = nullptr;
+		if (HairDatas)
+		{
+			HairVisibilityData = &(HairDatas->HairVisibilityViews.HairDatas[ViewIndex]);
+			HairMacroGroupData = &(HairDatas->MacroGroupsPerViews.Views[ViewIndex]);
+		}
+
+		RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
+		LightSceneProxy->SetScissorRect(RHICmdList, View, View.ViewRect);
+
+		// Project the shadow depth buffers onto the scene.
+		for (const FProjectedShadowInfo* ProjectedShadowInfo : Shadows)
+		{
+			if (ProjectedShadowInfo->bAllocated) 
+			{
+				// Only project the shadow if it's large enough in this particular view (split screen, etc... may have shadows that are large in one view but irrelevantly small in others)
+				if (ProjectedShadowInfo->FadeAlphas[ViewIndex] > 1.0f / 256.0f)
+				{
+					if (ProjectedShadowInfo->bOnePassPointLightShadow)
+					{
+						ProjectedShadowInfo->RenderOnePassPointLightProjection(RHICmdList, ViewIndex, View, bProjectingForForwardShading, HairVisibilityData, HairMacroGroupData);
+					}
+					else
+					{
+						ProjectedShadowInfo->RenderProjection(RHICmdList, ViewIndex, &View, this, bProjectingForForwardShading, bMobileModulatedProjections, HairVisibilityData, HairMacroGroupData);
+					}
+				}
+			}
+		}
+	}
+
+	RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
+}
+
+// TODO(RDG): This is a temporary solution while the shadow depth rendering code still isn't ported to RDG.
+static void TransitionShadowsToReadable(FRHICommandList& RHICmdList, TArrayView<const FProjectedShadowInfo* const> Shadows)
+{
+	TSet<IPooledRenderTarget*, DefaultKeyFuncs<IPooledRenderTarget*>, SceneRenderingSetAllocator> FoundTextures;
+	FoundTextures.Reserve(Shadows.Num());
+
+	TArray<FRHITransitionInfo, SceneRenderingAllocator> TexturesToTransition;
+	TexturesToTransition.Reserve(Shadows.Num());
+
+	for (const FProjectedShadowInfo* ProjectedShadowInfo : Shadows)
+	{
+		IPooledRenderTarget* DepthTarget = ProjectedShadowInfo->RenderTargets.DepthTarget;
+
+		if (ProjectedShadowInfo->bAllocated && DepthTarget)
+		{
+			bool bAlreadyInSet = false;
+			FoundTextures.Emplace(DepthTarget, &bAlreadyInSet);
+			if (!bAlreadyInSet)
+			{
+				TexturesToTransition.Add(FRHITransitionInfo(DepthTarget->GetShaderResourceRHI(), ERHIAccess::Unknown, ERHIAccess::SRVMask));
+			}
+		}
+	}
+
+	RHICmdList.Transition(TexturesToTransition);
+}
+
+BEGIN_SHADER_PARAMETER_STRUCT(FRenderShadowProjectionsParameters, )
+	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, HairCategorizationTexture)
+	RENDER_TARGET_BINDING_SLOTS()
+END_SHADER_PARAMETER_STRUCT()
+
+void FDeferredShadingSceneRenderer::RenderShadowProjections(
+	FRDGBuilder& GraphBuilder,
+	TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTexturesUniformBuffer,
+	FRDGTextureRef ScreenShadowMaskTexture,
+	FRDGTextureRef ScreenShadowMaskSubPixelTexture,
+	FRDGTextureRef SceneDepthTexture,
+	const FLightSceneInfo* LightSceneInfo,
+	const FHairStrandsRenderingData* HairDatas,
+	bool bProjectingForForwardShading)
+{
+	const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
+	const FLightSceneProxy* LightSceneProxy = LightSceneInfo->Proxy;
+
+	// Allocate arrays using the graph allocator so we can safely reference them in passes.
+	using FProjectedShadowInfoArray = TArray<const FProjectedShadowInfo*, SceneRenderingAllocator>;
+	auto& DistanceFieldShadows = *GraphBuilder.AllocObject<FProjectedShadowInfoArray>();
+	auto& NormalShadows = *GraphBuilder.AllocObject<FProjectedShadowInfoArray>();
 
 	for (int32 ShadowIndex = 0; ShadowIndex < VisibleLightInfo.ShadowsToProject.Num(); ShadowIndex++)
 	{
-		FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
+		const FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
 		if (ProjectedShadowInfo->bRayTracedDistanceField)
 		{
 			DistanceFieldShadows.Add(ProjectedShadowInfo);
@@ -1550,163 +1766,117 @@ bool FSceneRenderer::RenderShadowProjections(FRHICommandListImmediate& RHICmdLis
 		else
 		{
 			NormalShadows.Add(ProjectedShadowInfo);
-			if (ProjectedShadowInfo->bAllocated && ProjectedShadowInfo->RenderTargets.DepthTarget 
-				// this barrier causes rendering corruption on Adreno GPUs (UE-95149)
-				// this barrier is not required for modulated shadows, as target was already transitioned to a Readable state right after shadow atlas rendering
-				&& !bMobileModulatedProjections) 
-			{
-				RHICmdList.TransitionResource(EResourceTransitionAccess::EReadable, ProjectedShadowInfo->RenderTargets.DepthTarget->GetRenderTargetItem().ShaderResourceTexture.GetReference());
-			}
 		}
 	}
 
 	if (NormalShadows.Num() > 0)
 	{
-		auto RenderShadowMask = [&](const FHairStrandsVisibilityViews* HairVisibilityViews)
+		AddPass(GraphBuilder, [&NormalShadows](FRHICommandList& RHICmdList)
 		{
-			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+			TransitionShadowsToReadable(RHICmdList, NormalShadows);
+		});
+
+		const auto RenderNormalShadows = [&](FRDGTextureRef OutputTexture, FExclusiveDepthStencil ExclusiveDepthStencil, bool bSubPixel)
+		{
+			auto* PassParameters = GraphBuilder.AllocParameters<FRenderShadowProjectionsParameters>();
+			PassParameters->SceneTextures = SceneTexturesUniformBuffer;
+			PassParameters->HairCategorizationTexture = bSubPixel && HairDatas->HairVisibilityViews.HairDatas.Num() > 0 ? HairDatas->HairVisibilityViews.HairDatas[0].CategorizationTexture : nullptr;
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(OutputTexture, ERenderTargetLoadAction::ELoad);
+			PassParameters->RenderTargets.DepthStencil = 
+				bSubPixel && HairDatas->HairVisibilityViews.HairDatas.Num() > 0 ?
+				FDepthStencilBinding(HairDatas->HairVisibilityViews.HairDatas[0].HairOnlyDepthTexture, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, ExclusiveDepthStencil) :
+				FDepthStencilBinding(SceneDepthTexture, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, ExclusiveDepthStencil);
+
+			FString LightNameWithLevel;
+			GetLightNameForDrawEvent(LightSceneProxy, LightNameWithLevel);
+
+			// All shadows projections are rendered in one RDG pass for efficiency purposes. Technically, RDG is able to merge all these
+			// render passes together if we used a separate one per shadow, but we are paying a cost for it which just seems unnecessary
+			// here. We are also able to bulk-transition all of the shadows in one go, which RDG is currently not able to do.
+			GraphBuilder.AddPass(
+				RDG_EVENT_NAME("%s", *LightNameWithLevel),
+				PassParameters,
+				ERDGPassFlags::Raster,
+				[this, &NormalShadows, LightSceneProxy, HairDatas, bProjectingForForwardShading, bSubPixel](FRHICommandListImmediate& RHICmdList)
 			{
-				const FViewInfo& View = Views[ViewIndex];
-
-				SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
-				SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, EventView, Views.Num() > 1, TEXT("View%d"), ViewIndex);
-
-				const FHairStrandsVisibilityData* HairVisibilityData = nullptr;
-				if (HairVisibilityViews)
-				{
-					HairVisibilityData = &(HairVisibilityViews->HairDatas[ViewIndex]);
-				}
-
-				// Set the device viewport for the view.
-				RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
-
-				// Set the light's scissor rectangle.
-				LightSceneInfo->Proxy->SetScissorRect(RHICmdList, View, View.ViewRect);
-
-				Scene->UniformBuffers.UpdateViewUniformBuffer(View);
-
-				// Project the shadow depth buffers onto the scene.
-				for (int32 ShadowIndex = 0; ShadowIndex < NormalShadows.Num(); ShadowIndex++)
-				{
-					FProjectedShadowInfo* ProjectedShadowInfo = NormalShadows[ShadowIndex];
-
-					if (ProjectedShadowInfo->bAllocated)
-					{
-						// Only project the shadow if it's large enough in this particular view (split screen, etc... may have shadows that are large in one view but irrelevantly small in others)
-						if (ProjectedShadowInfo->FadeAlphas[ViewIndex] > 1.0f / 256.0f)
-						{
-							if (ProjectedShadowInfo->bOnePassPointLightShadow)
-							{
-								ProjectedShadowInfo->RenderOnePassPointLightProjection(RHICmdList, ViewIndex, View, bProjectingForForwardShading, HairVisibilityData);
-							}
-							else
-							{
-								ProjectedShadowInfo->RenderProjection(RHICmdList, ViewIndex, &View, this, bProjectingForForwardShading, bMobileModulatedProjections, HairVisibilityData);
-							}
-						}
-					}
-				}
-			}
+				const bool bMobileModulatedProjections = false;
+				FSceneRenderer::RenderShadowProjections(RHICmdList, LightSceneProxy, bSubPixel ? HairDatas : nullptr, NormalShadows, bProjectingForForwardShading, bMobileModulatedProjections);
+			});
 		};
 
-		// Render normal shadows
-		if (bMobileModulatedProjections)
 		{
-			// part of scene color rendering pass
-			check(RHICmdList.IsInsideRenderPass());
-			RenderShadowMask(nullptr);
-			// Reset the scissor rectangle.
-			RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
-		}
-		else
-		{
-			check(RHICmdList.IsOutsideRenderPass());
-			// Normal deferred shadows render to the shadow mask
-			FRHIRenderPassInfo RPInfo(ScreenShadowMaskTexture->GetRenderTargetItem().TargetableTexture, ERenderTargetActions::Load_Store);
-			RPInfo.DepthStencilRenderTarget.Action = MakeDepthStencilTargetActions(ERenderTargetActions::Load_DontStore, ERenderTargetActions::Load_Store);
-			RPInfo.DepthStencilRenderTarget.DepthStencilTarget = SceneContext.GetSceneDepthSurface();
-			RPInfo.DepthStencilRenderTarget.ExclusiveDepthStencil = FExclusiveDepthStencil::DepthRead_StencilWrite;
-
-			TransitionRenderPassTargets(RHICmdList, RPInfo);
-			RHICmdList.BeginRenderPass(RPInfo, TEXT("RenderShadowProjection"));
-			RenderShadowMask(nullptr);
-			RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
-			RHICmdList.EndRenderPass();
+			RDG_EVENT_SCOPE(GraphBuilder, "Shadows");
+			RenderNormalShadows(ScreenShadowMaskTexture, FExclusiveDepthStencil::DepthRead_StencilWrite, false);
 		}
 
-		// SubPixelShadow
-		if (!bMobileModulatedProjections && ScreenShadowMaskSubPixelTexture && InHairVisibilityViews)
-		{			
-			check(RHICmdList.IsOutsideRenderPass());
-			// Normal deferred shadows render to the shadow mask
-			FRHIRenderPassInfo RPInfo(ScreenShadowMaskSubPixelTexture->GetRenderTargetItem().TargetableTexture, ERenderTargetActions::Load_Store);
-			RPInfo.DepthStencilRenderTarget.Action = MakeDepthStencilTargetActions(ERenderTargetActions::Load_DontStore, ERenderTargetActions::Load_Store);
-			RPInfo.DepthStencilRenderTarget.DepthStencilTarget = SceneContext.GetSceneDepthSurface();
-			RPInfo.DepthStencilRenderTarget.ExclusiveDepthStencil = FExclusiveDepthStencil::DepthRead_StencilNop;
+		if (ScreenShadowMaskSubPixelTexture && HairDatas && HairDatas->HairVisibilityViews.HairDatas.Num() > 0 && HairDatas->HairVisibilityViews.HairDatas[0].CategorizationTexture)
+		{
+			RDG_EVENT_SCOPE(GraphBuilder, "SubPixelShadows");
 
-			TransitionRenderPassTargets(RHICmdList, RPInfo);
-			RHICmdList.BeginRenderPass(RPInfo, TEXT("RenderShadowProjectionSubPixel"));
-			RenderShadowMask(InHairVisibilityViews);
-			RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
-			RHICmdList.EndRenderPass();
+			// Sub-pixel shadows don't use stencil.
+			RenderNormalShadows(ScreenShadowMaskSubPixelTexture, FExclusiveDepthStencil::DepthRead_StencilWrite, true);
 		}
 	}
 
 	if (DistanceFieldShadows.Num() > 0)
 	{
+		RDG_EVENT_SCOPE(GraphBuilder, "DistanceFieldShadows");
+
 		// Distance field shadows need to be renderer last as they blend over far shadow cascades.
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
 			const FViewInfo& View = Views[ViewIndex];
+			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
 
-			SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
-			SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, EventView, Views.Num() > 1, TEXT("DistanceFieldShadows_View%d"), ViewIndex);
-
-			// Set the device viewport for the view.
-			RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
-
-			// Set the light's scissor rectangle.
 			FIntRect ScissorRect;
-			if (!LightSceneInfo->Proxy->SetScissorRect(RHICmdList, View, View.ViewRect, &ScissorRect))
+			if (!LightSceneProxy->GetScissorRect(ScissorRect, View, View.ViewRect))
 			{
 				ScissorRect = View.ViewRect;
 			}
 
 			if (ScissorRect.Area() > 0)
 			{
-				// Project the shadow depth buffers onto the scene.
 				for (int32 ShadowIndex = 0; ShadowIndex < DistanceFieldShadows.Num(); ShadowIndex++)
 				{
-					FProjectedShadowInfo* ProjectedShadowInfo = DistanceFieldShadows[ShadowIndex];
-					ProjectedShadowInfo->RenderRayTracedDistanceFieldProjection(RHICmdList, View, ScissorRect, ScreenShadowMaskTexture, bProjectingForForwardShading);
+					const FProjectedShadowInfo* ProjectedShadowInfo = DistanceFieldShadows[ShadowIndex];
+					ProjectedShadowInfo->RenderRayTracedDistanceFieldProjection(
+						GraphBuilder,
+						SceneTexturesUniformBuffer,
+						ScreenShadowMaskTexture,
+						SceneDepthTexture,
+						View,
+						ScissorRect,
+						bProjectingForForwardShading);
 				}
 			}
-
-			// Reset the scissor rectangle.
-			RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
 		}
 	}
-
-	return true;
 }
-	
-bool FDeferredShadingSceneRenderer::RenderShadowProjections(FRHICommandListImmediate& RHICmdList, const FLightSceneInfo* LightSceneInfo, IPooledRenderTarget* ScreenShadowMaskTexture, IPooledRenderTarget* ScreenShadowMaskSubPixelTexture, const FHairStrandsDatas* HairDatas, bool& bInjectedTranslucentVolume)
+
+void FDeferredShadingSceneRenderer::RenderDeferredShadowProjections(
+	FRDGBuilder& GraphBuilder,
+	TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTexturesUniformBuffer,
+	const FLightSceneInfo* LightSceneInfo,
+	FRDGTextureRef ScreenShadowMaskTexture,
+	FRDGTextureRef ScreenShadowMaskSubPixelTexture,
+	FRDGTextureRef SceneDepthTexture,
+	const FHairStrandsRenderingData* HairDatas,
+	bool& bInjectedTranslucentVolume)
 {
 	SCOPED_NAMED_EVENT(FDeferredShadingSceneRenderer_RenderShadowProjections, FColor::Emerald);
 	SCOPE_CYCLE_COUNTER(STAT_ProjectedShadowDrawTime);
-	SCOPED_DRAW_EVENT(RHICmdList, ShadowProjectionOnOpaque);
-	SCOPED_GPU_STAT(RHICmdList, ShadowProjection);
+	RDG_EVENT_SCOPE(GraphBuilder, "ShadowProjectionOnOpaque");
+	RDG_GPU_STAT_SCOPE(GraphBuilder, ShadowProjection);
 
-	check(RHICmdList.IsOutsideRenderPass());
+	const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
+	
+	const bool bProjectingForForwardShading = false;
+	RenderShadowProjections(GraphBuilder, SceneTexturesUniformBuffer, ScreenShadowMaskTexture, ScreenShadowMaskSubPixelTexture, SceneDepthTexture, LightSceneInfo, HairDatas, bProjectingForForwardShading);
 
-	FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
-
-	FSceneRenderer::RenderShadowProjections(RHICmdList, LightSceneInfo, ScreenShadowMaskTexture, ScreenShadowMaskSubPixelTexture, false, false, HairDatas ? &HairDatas->HairVisibilityViews : nullptr);
-
-	checkSlow(RHICmdList.IsOutsideRenderPass());
 	for (int32 ShadowIndex = 0; ShadowIndex < VisibleLightInfo.ShadowsToProject.Num(); ShadowIndex++)
 	{
-		FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
+		const FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
 
 		if (ProjectedShadowInfo->bAllocated
 			&& ProjectedShadowInfo->bWholeSceneShadow
@@ -1718,10 +1888,10 @@ bool FDeferredShadingSceneRenderer::RenderShadowProjections(FRHICommandListImmed
 			&& (!LightSceneInfo->Proxy->HasStaticShadowing() || ProjectedShadowInfo->IsWholeSceneDirectionalShadow()))
 		{
 			bInjectedTranslucentVolume = true;
-			SCOPED_DRAW_EVENT(RHICmdList, InjectTranslucentVolume);
-			
+			RDG_EVENT_SCOPE(GraphBuilder, "InjectTranslucentVolume");
+
 			// Inject the shadowed light into the translucency lighting volumes
-			if(ProjectedShadowInfo->DependentView != nullptr)
+			if (ProjectedShadowInfo->DependentView != nullptr)
 			{
 				int32 ViewIndex = -1;
 				for (int32 i = 0; i < Views.Num(); ++i)
@@ -1733,36 +1903,35 @@ bool FDeferredShadingSceneRenderer::RenderShadowProjections(FRHICommandListImmed
 					}
 				}
 
-				SCOPED_GPU_MASK(RHICmdList, ProjectedShadowInfo->DependentView->GPUMask);
-				InjectTranslucentVolumeLighting(RHICmdList, *LightSceneInfo, ProjectedShadowInfo, *ProjectedShadowInfo->DependentView, ViewIndex);
+				RDG_GPU_MASK_SCOPE(GraphBuilder, ProjectedShadowInfo->DependentView->GPUMask);
+				InjectTranslucentVolumeLighting(GraphBuilder, *LightSceneInfo, ProjectedShadowInfo, *ProjectedShadowInfo->DependentView, ViewIndex);
 			}
 			else
 			{
 				for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
 				{
 					FViewInfo& View = Views[ViewIndex];
-					SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
-					InjectTranslucentVolumeLighting(RHICmdList, *LightSceneInfo, ProjectedShadowInfo, View, ViewIndex);
+					RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+					InjectTranslucentVolumeLighting(GraphBuilder, *LightSceneInfo, ProjectedShadowInfo, View, ViewIndex);
 				}
 			}
 		}
 	}
 
-	RenderCapsuleDirectShadows(RHICmdList, *LightSceneInfo, ScreenShadowMaskTexture, VisibleLightInfo.CapsuleShadowsToProject, false);
+	RenderCapsuleDirectShadows(GraphBuilder, SceneTexturesUniformBuffer, *LightSceneInfo, ScreenShadowMaskTexture, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
 
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
 		const FViewInfo& View = Views[ViewIndex];
-		SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
+		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
 
 		for (int32 ShadowIndex = 0; ShadowIndex < VisibleLightInfo.ShadowsToProject.Num(); ShadowIndex++)
 		{
-			FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
+			const FProjectedShadowInfo* ProjectedShadowInfo = VisibleLightInfo.ShadowsToProject[ShadowIndex];
 
-			if (ProjectedShadowInfo->bAllocated
-				&& ProjectedShadowInfo->bWholeSceneShadow)
+			if (ProjectedShadowInfo->bAllocated && ProjectedShadowInfo->bWholeSceneShadow)
 			{
-				View.HeightfieldLightingViewInfo.ComputeShadowMapShadowing(View, RHICmdList, ProjectedShadowInfo);
+				View.HeightfieldLightingViewInfo.ComputeShadowMapShadowing(GraphBuilder, View, ProjectedShadowInfo);
 			}
 		}
 	}
@@ -1770,10 +1939,8 @@ bool FDeferredShadingSceneRenderer::RenderShadowProjections(FRHICommandListImmed
 	// Inject deep shadow mask
 	if (HairDatas)
 	{
-		RenderHairStrandsShadowMask(RHICmdList, Views, LightSceneInfo, HairDatas, ScreenShadowMaskTexture);
+		RenderHairStrandsShadowMask(GraphBuilder, Views, LightSceneInfo, HairDatas, ScreenShadowMaskTexture);
 	}
-
-	return true;
 }
 
 void FMobileSceneRenderer::RenderModulatedShadowProjections(FRHICommandListImmediate& RHICmdList)
@@ -1782,18 +1949,36 @@ void FMobileSceneRenderer::RenderModulatedShadowProjections(FRHICommandListImmed
 	{
 		return;
 	}
+
+	SCOPED_NAMED_EVENT(FMobileSceneRenderer_RenderModulatedShadowProjections, FColor::Emerald);
+	SCOPE_CYCLE_COUNTER(STAT_ProjectedShadowDrawTime);
+	SCOPED_DRAW_EVENT(RHICmdList, ShadowProjectionOnOpaque);
+	SCOPED_GPU_STAT(RHICmdList, ShadowProjection);
+
 	FSceneRenderTargets& SceneContext = FSceneRenderTargets::Get(RHICmdList);
+	TRefCountPtr<FRHIUniformBuffer> SceneTexturesUniformBuffer = CreateMobileSceneTextureUniformBuffer(RHICmdList, EMobileSceneTextureSetupMode::SceneColor);
+	SCOPED_UNIFORM_BUFFER_GLOBAL_BINDINGS(RHICmdList, SceneTexturesUniformBuffer);
 
 	// render shadowmaps for relevant lights.
 	for (TSparseArray<FLightSceneInfoCompact>::TConstIterator LightIt(Scene->Lights); LightIt; ++LightIt)
 	{
 		const FLightSceneInfoCompact& LightSceneInfoCompact = *LightIt;
-		FLightSceneInfo* LightSceneInfo = LightSceneInfoCompact.LightSceneInfo;
-		if(LightSceneInfo->ShouldRenderLightViewIndependent() && LightSceneInfo->Proxy && LightSceneInfo->Proxy->CastsModulatedShadows())
+		const FLightSceneInfo* LightSceneInfo = LightSceneInfoCompact.LightSceneInfo;
+		const FLightSceneProxy* LightSceneProxy = LightSceneInfo->Proxy;
+
+		if(LightSceneInfo->ShouldRenderLightViewIndependent() && LightSceneProxy && LightSceneProxy->CastsModulatedShadows())
 		{
-			TArray<FProjectedShadowInfo*, SceneRenderingAllocator> Shadows;
-			SCOPE_CYCLE_COUNTER(STAT_ProjectedShadowDrawTime);
-			FSceneRenderer::RenderShadowProjections(RHICmdList, LightSceneInfo, nullptr, nullptr, false, true, nullptr);
+
+			const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
+
+			if (VisibleLightInfo.ShadowsToProject.Num() > 0)
+			{
+				TransitionShadowsToReadable(RHICmdList, VisibleLightInfo.ShadowsToProject);
+
+				const bool bProjectingForForwardShading = false;
+				const bool bMobileModulatedProjections = true;
+				RenderShadowProjections(RHICmdList, LightSceneProxy, nullptr, VisibleLightInfo.ShadowsToProject, bProjectingForForwardShading, bMobileModulatedProjections);
+			}
 		}
 	}
 }

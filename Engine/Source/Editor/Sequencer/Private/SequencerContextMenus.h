@@ -8,8 +8,10 @@
 #include "SequencerClipboardReconciler.h"
 #include "ScopedTransaction.h"
 #include "Channels/MovieSceneChannelHandle.h"
+#include "Curves/RealCurve.h"
 
 struct FEasingAreaHandle;
+struct FSequencerSelectedKey;
 class FMenuBuilder;
 class UMovieSceneSection;
 
@@ -34,9 +36,6 @@ private:
 
 	/** Add edit menu for trim and split */
 	void AddEditMenu(FMenuBuilder& MenuBuilder);
-
-	/** Add the Properties sub-menu. */
-	void AddPropertiesMenu(FMenuBuilder& MenuBuilder);
 
 	/** Add the Order sub-menu. */
 	void AddOrderMenu(FMenuBuilder& MenuBuilder);
@@ -67,11 +66,17 @@ private:
 
 	void ReduceKeys();
 
+	void SetInterpTangentMode(ERichCurveInterpMode InterpMode, ERichCurveTangentMode TangentMode);
+
 	bool IsTrimmable() const;
 
 	bool CanAutoSize() const;
 
 	bool CanReduceKeys() const;
+
+	bool CanSetInterpTangentMode() const;
+
+	bool IsInterpTangentModeSelected(ERichCurveInterpMode InterpMode, ERichCurveTangentMode TangentMode) const;
 
 	void ToggleSectionActive();
 
@@ -153,6 +158,7 @@ private:
 
 	FPasteContextMenu(FSequencer& InSequencer, const FPasteContextMenuArgs& InArgs)
 		: Sequencer(StaticCastSharedRef<FSequencer>(InSequencer.AsShared()))
+		, bPasteFirstOnly(true)
 		, Args(InArgs)
 	{}
 
@@ -160,7 +166,9 @@ private:
 
 	void AddPasteMenuForTrackType(FMenuBuilder& MenuBuilder, int32 DestinationIndex);
 
-	void PasteInto(int32 DestinationIndex, FName KeyAreaName);
+	void BeginPasteInto();
+	bool PasteInto(int32 DestinationIndex, FName KeyAreaName, TSet<FSequencerSelectedKey>& NewSelection);
+	void EndPasteInto(bool bAnythingPasted, const TSet<FSequencerSelectedKey>& NewSelection);
 
 	void GatherPasteDestinationsForNode(FSequencerDisplayNode& InNode, UMovieSceneSection* InSection, const FName& CurrentScope, TMap<FName, FSequencerClipboardReconciler>& Map);
 
@@ -174,6 +182,8 @@ private:
 		TMap<FName, FSequencerClipboardReconciler> Reconcilers;
 	};
 	TArray<FPasteDestination> PasteDestinations;
+
+	bool bPasteFirstOnly;
 
 	/** Paste arguments */
 	FPasteContextMenuArgs Args;

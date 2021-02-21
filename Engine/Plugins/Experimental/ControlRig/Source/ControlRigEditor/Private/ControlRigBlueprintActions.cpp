@@ -24,7 +24,7 @@
 #include "ISequencer.h"
 #include "ILevelSequenceEditorToolkit.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
-#include "ControlRigSkeletalMeshBinding.h"
+#include "ControlRigObjectBinding.h"
 #include "EditMode/ControlRigEditMode.h"
 #include "Editor.h"
 #include "EditorModeManager.h"
@@ -132,6 +132,11 @@ UControlRigBlueprint* FControlRigBlueprintActions::CreateNewControlRigAsset(cons
 	FString UniqueAssetName;
 	AssetToolsModule.Get().CreateUniqueAssetName(InDesiredPackagePath, TEXT(""), UniquePackageName, UniqueAssetName);
 
+	if (UniquePackageName.EndsWith(UniqueAssetName))
+	{
+		UniquePackageName = UniquePackageName.LeftChop(UniqueAssetName.Len() + 1);
+	}
+
 	UObject* NewAsset = AssetToolsModule.Get().CreateAsset(*UniqueAssetName, *UniquePackageName, nullptr, Factory);
 	return Cast<UControlRigBlueprint>(NewAsset);
 }
@@ -142,15 +147,21 @@ UControlRigBlueprint* FControlRigBlueprintActions::CreateControlRigFromSkeletalM
 
 	USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(InSelectedObject);
 	USkeleton* Skeleton = Cast<USkeleton>(InSelectedObject);
+	const FReferenceSkeleton* RefSkeleton = nullptr;
 
 	if(SkeletalMesh)
 	{
 		Skeleton = SkeletalMesh->Skeleton;
+		RefSkeleton = &SkeletalMesh->RefSkeleton;
 	}
 	else if (Skeleton == nullptr)
 	{
 		UE_LOG(LogControlRigEditor, Error, TEXT("CreateControlRigFromSkeletalMeshOrSkeleton: Provided object has to be a SkeletalMesh or Skeleton."));
 		return nullptr;
+	}
+	else
+	{
+		RefSkeleton = &Skeleton->GetReferenceSkeleton();
 	}
 
 	FString PackagePath = InSelectedObject->GetPathName();
@@ -168,14 +179,18 @@ UControlRigBlueprint* FControlRigBlueprintActions::CreateControlRigFromSkeletalM
 		return nullptr;
 	}
 
-	NewControlRigBlueprint->HierarchyContainer.BoneHierarchy.ImportSkeleton(Skeleton->GetReferenceSkeleton(), NAME_None, true, true, false, false);
-	NewControlRigBlueprint->HierarchyContainer.CurveContainer.ImportCurvesFromSkeleton(Skeleton, NAME_None, true, false, false);
+	NewControlRigBlueprint->HierarchyContainer.BoneHierarchy.ImportSkeleton(*RefSkeleton, NAME_None, false, false, false, false);
+	NewControlRigBlueprint->HierarchyContainer.CurveContainer.ImportCurvesFromSkeleton(Skeleton, NAME_None, false, false, false);
+	NewControlRigBlueprint->SourceHierarchyImport = Skeleton;
 	NewControlRigBlueprint->SourceCurveImport = Skeleton;
+	NewControlRigBlueprint->PropagateHierarchyFromBPToInstances(true);
 
 	if(SkeletalMesh)
 	{
 		NewControlRigBlueprint->SetPreviewMesh(SkeletalMesh);
 	}
+
+	NewControlRigBlueprint->RecompileVM();
 
 	return NewControlRigBlueprint;
 }
@@ -246,7 +261,7 @@ void FControlRigBlueprintActions::OnSpawnedSkeletalMeshActorChanged(UObject* InO
 		FString UniqueAssetName;
 		AssetToolsModule.Get().CreateUniqueAssetName(PackagePath / SequenceName, TEXT(""), UniquePackageName, UniqueAssetName);
 
-		UPackage* Package = CreatePackage(nullptr, *UniquePackageName);
+		UPackage* Package = CreatePackage(*UniquePackageName);
 		ULevelSequence* Sequence = NewObject<ULevelSequence>(Package, *UniqueAssetName, RF_Public | RF_Standalone);
 		Sequence->Initialize(); //creates movie scene
 		Sequence->MarkPackageDirty();
@@ -296,6 +311,15 @@ void FControlRigBlueprintActions::OnSpawnedSkeletalMeshActorChanged(UObject* InO
 		TArray<FGuid> ActorTracks = WeakSequencer.Pin()->AddActors(ActorsToAdd, false);
 		for (FGuid ActorTrackGuid : ActorTracks)
 		{
+			//Delete binding from default animating rig
+			FGuid CompGuid = WeakSequencer.Pin()->FindObjectId(*(MeshActor->GetSkeletalMeshComponent()), WeakSequencer.Pin()->GetFocusedTemplateID());
+			if (CompGuid.IsValid())
+			{
+				if (!MovieScene->RemovePossessable(CompGuid))
+				{
+					MovieScene->RemoveSpawnable(CompGuid);
+				}
+			}
 			UMovieSceneControlRigParameterTrack* Track = MovieScene->AddTrack<UMovieSceneControlRigParameterTrack>(ActorTrackGuid);
 			if (Track)
 			{
@@ -306,17 +330,17 @@ void FControlRigBlueprintActions::OnSpawnedSkeletalMeshActorChanged(UObject* InO
 				ObjectName.RemoveFromEnd(TEXT("_C"));
 
 				UControlRig* ControlRig = NewObject<UControlRig>(Track, ControlRigClass, FName(*ObjectName), RF_Transactional);
-				ControlRig->SetObjectBinding(MakeShared<FControlRigSkeletalMeshBinding>());
+				ControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
 				ControlRig->GetObjectBinding()->BindToObject(MeshActor->GetSkeletalMeshComponent());
 				ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, ControlRig->GetObjectBinding()->GetBoundObject());
 				ControlRig->Initialize();
-				ControlRig->Execute(EControlRigState::Update);
+				ControlRig->Evaluate_AnyThread();
 				ControlRig->CreateRigControlsForCurveContainer();
 
 				WeakSequencer.Pin()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 
 				Track->Modify();
-				UMovieSceneSection* NewSection = Track->CreateControlRigSection(0, ControlRig);
+				UMovieSceneSection* NewSection = Track->CreateControlRigSection(0, ControlRig, true);
 				//mz todo need to have multiple rigs with same class
 				Track->SetTrackName(FName(*ObjectName));
 				Track->SetDisplayName(FText::FromString(ObjectName));
@@ -337,7 +361,7 @@ void FControlRigBlueprintActions::OnSpawnedSkeletalMeshActorChanged(UObject* InO
 				}
 				if (ControlRigEditMode)
 				{
-					ControlRigEditMode->SetObjects(ControlRig, FGuid(), nullptr, WeakSequencer.Pin());
+					ControlRigEditMode->SetObjects(ControlRig, nullptr, WeakSequencer.Pin());
 				}
 			}
 		}

@@ -97,10 +97,8 @@ Texture2D<uint4> HairCategorizationTexture;
 /**
 * Entry point for uniform manual PCF that supports lights using normal shadows.
 */
-// Need to disable early depth stencil as discard operation are not supported. 
-// This is only for hair case. One way to solve this would be to run tile coverring 
-// hair pixels, rather than rendering a full screen to avoid partially this extra cost
-#if SUBPIXEL_SHADOW == 0
+// Do not force early_fragment_tests on mobile, as it does not work with depth fetch on MALI
+#if (FEATURE_LEVEL > FEATURE_LEVEL_ES3_1)
 EARLYDEPTHSTENCIL
 #endif
 void Main(
@@ -121,20 +119,8 @@ void Main(
 	const bool bUseFadePlane = bCascadeUseFadePlane > 0;
 	const uint3 PixelCoord = uint3(floor(SVPos.xy), 0);
 	const FCategorizationData CategorizationData = DecodeCategorizationData(HairCategorizationTexture.Load(PixelCoord));
-	if (CategorizationData.PixelCoverage > 0)
-	{
-		SceneW = ConvertFromDeviceZ(CategorizationData.ClosestDepth);
-		bIsSubsurfaceCompatible = false;
-	}
-	else
-	{
-		discard;
-	}
-
-	if (CategorizationData.ClosestDepth > ShadowNearAndFarDepth.x || CategorizationData.ClosestDepth < ShadowNearAndFarDepth.y) // Inverse-Z
-	{
-		discard;
-	};
+	SceneW = ConvertFromDeviceZ(CategorizationData.ClosestDepth);
+	bIsSubsurfaceCompatible = false;
 #endif
 
 	float4 ScreenPosition = float4(((ScreenUV.xy - View.ScreenPositionScaleBias.wz ) / View.ScreenPositionScaleBias.xy) * SceneW, SceneW, 1);
@@ -220,7 +206,7 @@ void Main(
 	}
 	#else // !USE_PCSS
 	{
-		#if SHADING_PATH_DEFERRED && !FORWARD_SHADING
+		#if SHADING_PATH_DEFERRED && !FORWARD_SHADING && !SUBPIXEL_SHADOW
 			// Attenuate soft transition based on the angle with the light and the shading normal (acts as a receiver bias)
 			FGBufferData GBufferData = GetGBufferData(ScreenUV);
 			const bool bIsDirectional = LightPositionOrDirection.w == 0;
@@ -233,7 +219,7 @@ void Main(
 		Settings.ShadowDepthTexture = ShadowDepthTexture;
 		Settings.ShadowDepthTextureSampler = ShadowDepthTextureSampler;
 		Settings.ShadowBufferSize = ShadowBufferSize;
-		#if SHADING_PATH_DEFERRED && !FORWARD_SHADING
+		#if SHADING_PATH_DEFERRED && !FORWARD_SHADING && !SUBPIXEL_SHADOW
 		Settings.TransitionScale = SoftTransitionScale.z * lerp(ProjectionDepthBiasParameters.z, 1.0, NoL);
 		#else
 		Settings.TransitionScale = SoftTransitionScale.z;
@@ -256,7 +242,7 @@ void Main(
 	}
 	#endif
 
-	#if FEATURE_LEVEL >= FEATURE_LEVEL_SM4 && !FORWARD_SHADING && !APPLY_TRANSLUCENCY_SHADOWS
+	#if FEATURE_LEVEL >= FEATURE_LEVEL_SM4 && !FORWARD_SHADING && !APPLY_TRANSLUCENCY_SHADOWS && !SUBPIXEL_SHADOW
 
 		FGBufferData GBufferData = GetGBufferData(ScreenUV);
 
@@ -264,8 +250,7 @@ void Main(
 		if (bIsSubsurfaceCompatible && IsSubsurfaceModel(GBufferData.ShadingModelID))
 		{
 			float Opacity = GBufferData.CustomData.a;
-			// Derive density from a heuristic using opacity, tweaked for useful falloff ranges and to give a linear depth falloff with opacity
-			float Density = -.05f * log(1 - min(Opacity, .999f));
+			float Density = SubsurfaceDensityFromOpacity(Opacity);
 			if( GBufferData.ShadingModelID == SHADINGMODELID_HAIR || GBufferData.ShadingModelID == SHADINGMODELID_EYE )
 			{
 				Opacity = 1;
@@ -384,13 +369,13 @@ void MainOnePassPointLightPS(
 
 	// For debugging
 #define OUTPUT_CUBE_SHADOW_DEPTH_NO_FILTERING 0
-	float3 LightVector = LightPositionAndInvRadius.xyz - WorldPosition.xyz;
+	float3 WorldSampleToLightVec = LightPositionAndInvRadius.xyz - WorldPosition.xyz;
 #if OUTPUT_CUBE_SHADOW_DEPTH_NO_FILTERING
 	// Note: point light shadow depth is Z / W, not linear
 #if OPENGL_PROFILE || COMPILER_VULKAN || COMPILER_SWITCH
-	float Shadow = TextureCubeSampleLevel(ShadowDepthCubeTexture2, ShadowDepthTextureSampler, LightVector, 0);
+	float Shadow = TextureCubeSampleLevel(ShadowDepthCubeTexture2, ShadowDepthTextureSampler, WorldSampleToLightVec, 0);
 #else
-	float Shadow = TextureCubeSampleLevel(ShadowDepthCubeTexture, ShadowDepthTextureSampler, LightVector, 0);
+	float Shadow = TextureCubeSampleLevel(ShadowDepthCubeTexture, ShadowDepthTextureSampler, WorldSampleToLightVec, 0);
 #endif
 #else
 	// Normal receiver bias: Increase depth based on the angle with the light and the shading normal. 
@@ -400,8 +385,7 @@ void MainOnePassPointLightPS(
 #if !SUBPIXEL_SHADOW
 	{
 		FGBufferData GBufferData = GetGBufferData(ScreenUV);
-		const bool bIsDirectional = LightPositionOrDirection.w == 0;
-		const float3 LightDirection = bIsDirectional ? -LightPositionOrDirection.xyz : normalize(LightPositionOrDirection.xyz - WorldPosition);
+		const float3 LightDirection = normalize(WorldSampleToLightVec);
 		const float NoL = saturate(dot(GBufferData.WorldNormal, LightDirection));
 		SlopeBias = (1-NoL) * PointLightDepthBias.y;
 	}
@@ -435,7 +419,7 @@ void MainOnePassPointLightPS(
 	bool IsSubsurfaceProfile = GBufferData.ShadingModelID == SHADINGMODELID_SUBSURFACE_PROFILE;
 	if (IsSubsurfaceProfile)
 	{
-		Thickness = CalcTransmissionThickness(GBufferData, WorldPosition, LightVector, PointLightProjParameters, LightPositionAndInvRadius.w, 0);
+		Thickness = CalcTransmissionThickness(GBufferData, WorldSampleToLightVec, PointLightProjParameters, LightPositionAndInvRadius.w, 0);
 	}
 	OutColor.a = IsSubsurfaceProfile ? EncodeLightAttenuation(Thickness) : OutColor.b;
 #endif // USE_TRANSMISSION

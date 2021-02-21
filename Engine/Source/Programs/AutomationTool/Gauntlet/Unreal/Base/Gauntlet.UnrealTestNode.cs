@@ -14,7 +14,73 @@ using System.Security.Cryptography;
 
 namespace Gauntlet
 {
+	public class GauntletParamDescription
+	{
+		/// <summary>
+		/// The param name that is passed in on the commandline
+		/// In -PARAMNAME or -PARAMNAME=val format
+		/// </summary>
+		public string ParamName;
 
+		/// <summary>
+		/// Is this required for the test to run?
+		/// </summary>
+		public bool Required;
+
+		/// <summary>		
+		/// Very brief desc of what to pass in -
+		/// Will show up in -param=<InputFormat> format.
+		/// Ex - a value of "Map To Use" would show up as -param=<Map To use>
+		/// Leave blank for a param that is just a flag.
+		/// </summary>
+		public string InputFormat;
+
+		/// <summary>
+		/// Helpful description for what this Parameter or flag represents and what can be passed in.
+		/// </summary>
+		public string ParamDesc;
+
+		/// <summary>
+		/// If you would like to provide a sample input for this field, do so here. Will show up as (ex: SampleInput) at the end of the param description
+		/// </summary>
+		public string SampleInput;
+
+		/// <summary>
+		///  If this param has a default value, put it here. Will show ups as (default: DefaultValue)
+		/// </summary>
+		public string DefaultValue;
+
+		/// <summary>
+		/// Whether this is a Test-specific param or a generic gauntlet param.
+		/// </summary>
+		public bool TestSpecificParam;
+
+		public GauntletParamDescription()
+		{
+			TestSpecificParam = true;
+		}
+
+		public override string ToString()
+		{
+			string ParamFormat = ParamName;
+			if (!string.IsNullOrEmpty(InputFormat))
+			{
+				ParamFormat += "=" + InputFormat;
+			}
+			string DefaultFormat = "";
+			if (!string.IsNullOrEmpty(DefaultValue))
+			{
+				DefaultFormat = string.Format("(default: {0}) ", DefaultValue);
+			}
+			string SampleFormat = "";
+			if (!string.IsNullOrEmpty(SampleInput))
+			{
+				SampleFormat = string.Format(" (ex: {0})", SampleInput);
+			}
+			ParamFormat = string.Format("{0}:\t\t{1}{2}{3}{4}", ParamFormat, Required ? "*Required* " : "", DefaultFormat, ParamDesc, SampleInput);
+			return ParamFormat;
+		}
+	}
 	public abstract class UnrealTestNode<TConfigClass> : BaseTest, IDisposable
 		where TConfigClass : UnrealTestConfiguration, new()
 	{
@@ -27,6 +93,8 @@ namespace Gauntlet
 		/// How long this test should run for, set during LaunchTest based on results of GetConfiguration
 		/// </summary>
 		public override float MaxDuration { get; protected set; }
+
+
 
 		/// <summary>
 		/// Priority of this test
@@ -63,6 +131,39 @@ namespace Gauntlet
 
 			return FailedArtifacts.Where(A => A.LogSummary.FatalError != null).Select(A => A.LogSummary.FatalError.Message);
 		}
+
+
+		/// <summary>
+		/// Returns Errors found during tests. Including Abnornal Exit reasons
+		/// </summary>
+		public virtual IEnumerable<string> GetErrorsAndAbnornalExits()
+		{
+			IEnumerable<string> Errors = GetErrors();
+
+			Dictionary<UnrealRoleArtifacts, Tuple<int, string>> ErrorCodesAndReasons = new Dictionary<UnrealRoleArtifacts, Tuple<int, string>>();
+
+			var FailedArtifacts = SessionArtifacts.Where(
+				A => {
+					if (A.AppInstance.WasKilled)
+					{
+						return false;
+					}
+					string ExitReason;
+					int ExitCode = GetExitCodeAndReason(A, out ExitReason);
+					ErrorCodesAndReasons.Add(A, new Tuple<int, string>(ExitCode, ExitReason));
+					return ExitCode != 0;
+				}
+			);
+
+			return Errors.Union(FailedArtifacts.Select(
+				A => {
+					int ExitCode = ErrorCodesAndReasons[A].Item1;
+					string ExitReason = ErrorCodesAndReasons[A].Item2;
+					return string.Format("Abnormal Exit: Reason={0}, ExitCode={1}, Log={2}", ExitReason, ExitCode, Path.GetFileName(A.LogPath));
+				}
+			));
+		}
+
 
 		// Begin UnrealTestNode properties and members
 
@@ -108,7 +209,6 @@ namespace Gauntlet
 		/// </summary>
 		/// 
 		protected Version TestVersion;
-		
 
 		/// <summary>
 		/// Path to the directory that logs and other artifacts are copied to after the test run.
@@ -139,6 +239,21 @@ namespace Gauntlet
 		// artifact paths that have been used in this run
 		static protected HashSet<string> ReservedArtifcactPaths = new HashSet<string>();
 
+		/// <summary>
+		/// Help doc-style list of parameters supported by this test. List can be divided into test-specific and general arguments.
+		/// </summary>
+		public List<GauntletParamDescription> SupportedParameters = new List<GauntletParamDescription>();
+
+		/// <summary>
+		/// Optional list of provided commandlines to be displayed to users who want to look at test help docs.
+		/// Key should be the commandline to use, value should be the description for that commandline.
+		/// </summary>
+		protected List<KeyValuePair<string, string>> SampleCommandlines = new List<KeyValuePair<string, string>>();
+
+		public void AddSampleCommandline(string Commandline, string Description)
+		{
+			SampleCommandlines.Add(new KeyValuePair<string, string>(Commandline, Description));
+		}
 		public UnrealTestNode(UnrealTestContext InContext)
 		{
 			Context = InContext;
@@ -151,6 +266,7 @@ namespace Gauntlet
 			NumPasses = 0;
 			TestVersion = new Version("1.0.0");
 			ArtifactPath = string.Empty;
+			PopulateCommandlineInfo();
 		}
 
 		 ~UnrealTestNode()
@@ -224,7 +340,7 @@ namespace Gauntlet
 		/// Returns the cached version of our config. Avoids repeatedly calling GetConfiguration() on derived nodes
 		/// </summary>
 		/// <returns></returns>
-		protected TConfigClass GetCachedConfiguration()
+		private TConfigClass GetCachedConfiguration()
 		{
 			if (CachedConfig == null)
 			{
@@ -366,9 +482,9 @@ namespace Gauntlet
 
 					UnrealSessionRole SessionRole = new UnrealSessionRole(RoleContext.Type, SessionPlatform, RoleContext.Configuration, TestRole.CommandLine);
 
-					SessionRole.RoleModifier = TestRole.RoleType;
+					SessionRole.CommandLineParams = TestRole.CommandLineParams;
+ 					SessionRole.RoleModifier = TestRole.RoleType;
 					SessionRole.Constraint = UseContextConstraint ? Context.Constraint : new UnrealTargetConstraint(SessionPlatform);
-					
 					Log.Verbose("Created SessionRole {0} from RoleContext {1} (RoleType={2})", SessionRole, RoleContext, TypesToRoles.Key);
 
 					// TODO - this can all / mostly go into UnrealTestConfiguration.ApplyToConfig
@@ -381,18 +497,17 @@ namespace Gauntlet
 					else
 					{
 						// start with anything from our context
-						SessionRole.CommandLine = RoleContext.ExtraArgs;
+						SessionRole.CommandLine += RoleContext.ExtraArgs;
 
 						// did the test ask for anything?
 						if (string.IsNullOrEmpty(TestRole.CommandLine) == false)
 						{
-							SessionRole.CommandLine += " " + TestRole.CommandLine;
+							SessionRole.CommandLine += TestRole.CommandLine;
 						}
 
 						// add controllers
-						SessionRole.CommandLine += TestRole.Controllers.Count > 0 ?
-							string.Format(" -gauntlet=\"{0}\"", string.Join(",", TestRole.Controllers)) 
-							: " -gauntlet";
+						SessionRole.CommandLineParams.Add("gauntlet", 
+							TestRole.Controllers.Count > 0 ? string.Join(",", TestRole.Controllers) : null);				
 
 						if (PassThroughArgs.Count() > 0)
 						{
@@ -520,11 +635,57 @@ namespace Gauntlet
 			{
 				// Update these for the executor
 				MaxDuration = Config.MaxDuration;
+				MaxDurationReachedResult = Config.MaxDurationReachedResult;
 				UnrealTestResult = TestResult.Invalid;
 				MarkTestStarted();
 			}
 			
 			return TestInstance != null;
+		}
+
+		public virtual void PopulateCommandlineInfo()
+		{
+			SupportedParameters.Add(new GauntletParamDescription()
+			{
+				ParamName = "nomcp",
+				TestSpecificParam = false,
+				ParamDesc = "Run test without an mcp backend",
+				DefaultValue = "false"
+			});
+			SupportedParameters.Add(new GauntletParamDescription()
+			{
+				ParamName = "ResX",
+				InputFormat = "1280",
+				Required = false,
+				TestSpecificParam = false,
+				ParamDesc = "Horizontal resolution for the game client.",
+				DefaultValue = "1280"
+			});
+			SupportedParameters.Add(new GauntletParamDescription()
+			{
+				ParamName = "ResY",
+				InputFormat = "720",
+				Required = false,
+				TestSpecificParam = false,
+				ParamDesc = "Vertical resolution for the game client.",
+				DefaultValue = "720"
+			});
+			SupportedParameters.Add(new GauntletParamDescription()
+			{
+				ParamName = "FailOnEnsure",
+				Required = false,
+				TestSpecificParam = false,
+				ParamDesc = "Consider the test a fail if we encounter ensures."
+			});
+			SupportedParameters.Add(new GauntletParamDescription()
+			{
+				ParamName = "MaxDuration",
+				InputFormat = "600",
+				Required = false,
+				TestSpecificParam = false,
+				ParamDesc = "Time in seconds for test to run before it is timed out",
+				DefaultValue = "Test-defined"
+			});
 		}
 
 		/// <summary>
@@ -724,16 +885,103 @@ namespace Gauntlet
 		/// Whether creating the test report failed
 		/// </summary>
 		public bool CreateReportFailed { get; protected set; }
-		 
+
+		/// <summary>
+		/// Display all of the defined commandline information for this test.
+		/// Will display generic gauntlet params as well if -help=full is passed in.
+		/// </summary>
+		public override void DisplayCommandlineHelp()
+		{
+			Log.Info(string.Format("--- Available Commandline Parameters for {0} ---", Name));
+			Log.Info("--------------------");
+			Log.Info("TEST-SPECIFIC PARAMS");
+			Log.Info("--------------------");
+			foreach (GauntletParamDescription ParamDesc in SupportedParameters)
+			{
+				if (ParamDesc.TestSpecificParam)
+				{
+					Log.Info(ParamDesc.ToString());
+				}
+			}
+			if (Context.TestParams.ParseParam("listallargs"))
+			{
+				Log.Info("\n--------------");
+				Log.Info("GENERIC PARAMS");
+				Log.Info("--------------");
+				foreach (GauntletParamDescription ParamDesc in SupportedParameters)
+				{
+					if (!ParamDesc.TestSpecificParam)
+					{
+						Log.Info(ParamDesc.ToString());
+					}
+				}
+			}
+			else
+			{
+				Log.Info("\nIf you need information on base Gauntlet arguments, use -listallargs\n\n");
+			}
+			if (SampleCommandlines.Count > 0)
+			{
+				Log.Info("\n-------------------");
+				Log.Info("SAMPLE COMMANDLINES");
+				Log.Info("-------------------");
+				foreach (KeyValuePair<string, string> SampleCommandline in SampleCommandlines)
+				{
+					Log.Info(SampleCommandline.Key);
+					Log.Info("");
+					Log.Info(SampleCommandline.Value);
+					Log.Info("-------------------");
+				}
+			}
+
+		}
 
 		/// <summary>
 		/// Optional function that is called on test completion and gives an opportunity to create a report
 		/// </summary>
 		/// <param name="Result"></param>
-		/// <param name="Contex"></param>
+		/// <param name="Context"></param>
 		/// <param name="Build"></param>
 		public virtual void CreateReport(TestResult Result, UnrealTestContext Context, UnrealBuildSource Build, IEnumerable<UnrealRoleArtifacts> Artifacts, string ArtifactPath)
 		{
+		}
+
+		/// <summary>
+		/// Generate a Simple Test Report from the results of this test
+		/// </summary>
+		/// <param name="Result"></param>
+		protected virtual HordeReport.SimpleTestReport CreateSimpleReportForHorde(TestResult Result)
+		{
+			HordeReport.SimpleTestReport HordeTestReport = new HordeReport.SimpleTestReport();
+			HordeTestReport.ReportCreatedOn = DateTime.Now.ToString();
+			HordeTestReport.TotalDurationSeconds = (float)(DateTime.Now - SessionStartTime).TotalSeconds;
+			HordeTestReport.Description = Context.ToString();
+			HordeTestReport.Status = Result.ToString();
+			HordeTestReport.Errors.AddRange(GetErrorsAndAbnornalExits());
+			HordeTestReport.Warnings.AddRange(GetWarnings());
+			HordeTestReport.HasSucceeded = !(Result == TestResult.Failed || Result == TestResult.TimedOut || HordeTestReport.Errors.Count > 0);
+			string HordeArtifactPath = string.IsNullOrEmpty(GetConfiguration().HordeArtifactPath) ? HordeReport.DefaultArtifactsDir : GetConfiguration().HordeArtifactPath;
+			HordeTestReport.SetOutputArtifactPath(HordeArtifactPath);
+			if (SessionArtifacts != null)
+			{
+				foreach (UnrealRoleArtifacts Artifact in SessionArtifacts)
+				{
+					string LogName = Path.GetFullPath(Artifact.LogPath).Replace(Path.GetFullPath(Path.Combine(ArtifactPath, "..")), "").TrimStart(Path.DirectorySeparatorChar);
+					HordeTestReport.AttachArtifact(Artifact.LogPath, LogName);
+
+					UnrealLogParser.LogSummary LogSummary = Artifact.LogSummary;
+					if (LogSummary.Errors.Count() > 0)
+					{
+						HordeTestReport.Warnings.Add(
+							string.Format(
+								"Log Parsing: FatalErrors={0}, Ensures={1}, Errors={2}, Warnings={3}, Log={4}",
+								(LogSummary.FatalError != null ? 1 : 0), LogSummary.Ensures.Count(), LogSummary.Errors.Count(), LogSummary.Warnings.Count(), LogName
+							)
+						);
+					}
+				}
+			}
+			return HordeTestReport;
 		}
 
 		/// <summary>
@@ -798,23 +1046,30 @@ namespace Gauntlet
 			else if (InArtifacts.AppInstance.WasKilled)
 			{
 				ExitReason = "Process was killed";
+				ExitCode = 0;
 			}
 			else if (LogSummary.HasTestExitCode)
 			{
 				if (LogSummary.TestExitCode == 0)
 				{
-					ExitReason = "Process exited with code 0";
+					ExitReason = "Tests exited with code 0";
 				}
 				else
 				{
-					ExitReason = string.Format("Process exited with error code {0}", LogSummary.TestExitCode);
+					ExitReason = string.Format("Tests exited with error code {0}", LogSummary.TestExitCode);
 				}
 
-				ExitCode = LogSummary.TestExitCode;
+				// tests failed but the process didn't
+				ExitCode = 0;
+			}
+			else if (LogSummary.EngineInitialized == false)
+			{
+				ExitReason = string.Format("Engine initialization failed");
+				ExitCode = -1;
 			}
 			else if (LogSummary.RequestedExit)
 			{
-				ExitReason = string.Format("Process requested exit with no fatal errors");
+				ExitReason = string.Format("Exit was requested: %s", LogSummary.RequestedExitReason);
 				ExitCode = 0;
 			}
 			else
@@ -979,18 +1234,17 @@ namespace Gauntlet
 
 			MarkdownBuilder MB = new MarkdownBuilder();
 
+			MB.HorizontalLine();
 			MB.H3(string.Format("Role: {0} ({1} {2})", InArtifacts.SessionRole.RoleType, InArtifacts.SessionRole.Platform, InArtifacts.SessionRole.Configuration));
+		
+			MB.Paragraph(string.Format("Result: {0} (Code={1})", ExitReason, ExitCode));
 
-			if (ExitCode != 0)
-			{
-				MB.H4(string.Format("Result: Abnormal Exit: Reason={0}, Code={1}", ExitReason, ExitCode));
-			}
-			else
-			{
-				MB.H4(string.Format("Result: Reason={0}, Code=0", ExitReason));
-			}
-
-			int FatalErrors = LogSummary.FatalError != null ? 1 : 0;
+			MB.UnorderedList(new string[] {
+				LogSummary.FatalError != null ? "Fatal Errors: 1" : null,
+				LogSummary.Ensures.Count() > 0 ? string.Format("Ensures: {0}", LogSummary.Ensures.Count()) : null,
+				LogSummary.Errors.Count() > 0 ? string.Format("Log Errors: {0}", LogSummary.Errors.Count()) : null,
+				LogSummary.Warnings.Count() > 0 ? string.Format("Log Warnings: {0}", LogSummary.Warnings.Count()) : null,
+			});
 
 			if (LogSummary.FatalError != null)
 			{
@@ -1017,36 +1271,84 @@ namespace Gauntlet
 				}
 			}
 
-			MB.Paragraph(string.Format("FatalErrors: {0}, Ensures: {1}, Errors: {2}, Warnings: {3}, Hash: {4}",
-				FatalErrors, LogSummary.Ensures.Count(), LogSummary.Errors.Count(), LogSummary.Warnings.Count(), GetRoleResultHash(InArtifacts)));
+			// Show warnings if that option is set, or the process exited abnormally
+			bool ShouldShowErrors = GetCachedConfiguration().ShowErrorsInSummary || (InArtifacts.AppInstance.WasKilled == false && InArtifacts.LogSummary.HasAbnormalExit);
+			bool ShouldShowWarnings = GetCachedConfiguration().ShowWarningsInSummary || (InArtifacts.AppInstance.WasKilled == false && InArtifacts.LogSummary.HasAbnormalExit);
 
-			if (GetCachedConfiguration().ShowErrorsInSummary && InArtifacts.LogSummary.Errors.Count() > 0)
+			if (ShouldShowErrors)
 			{
-				MB.H4("Errors");
-				MB.UnorderedList(LogSummary.Errors.Take(MaxLogLines));
-
-				if (LogSummary.Errors.Count() > MaxLogLines)
+				if (InArtifacts.LogSummary.Errors.Count() > 0)
 				{
-					MB.Paragraph(string.Format("(First {0} of {1} errors)", MaxLogLines, LogSummary.Errors.Count()));
+					IEnumerable<string> Errors = LogSummary.Errors.Distinct();
+
+					string TrimStatement = "";
+
+					if (Errors.Count() > MaxLogLines)
+					{
+						// too many errors. If there was an abnormal exit show the last ones as they may be relevant
+						if (LogSummary.HasAbnormalExit)
+						{
+							Errors = Errors.Skip(Errors.Count() - MaxLogLines);
+							TrimStatement = string.Format("(Last {0} of {1} errors)", MaxLogLines, LogSummary.Errors.Count());
+						}
+						else
+						{
+							Errors = Errors.Take(MaxLogLines);
+							TrimStatement = string.Format("(First {0} of {1} errors)", MaxLogLines, LogSummary.Errors.Count());
+						}
+					}
+
+					MB.H4("Errors");
+					MB.UnorderedList(Errors);
+
+					if (!string.IsNullOrEmpty(TrimStatement))
+					{
+						MB.Paragraph(TrimStatement);
+					}
 				}
 			}
 
-			if (GetCachedConfiguration().ShowWarningsInSummary && InArtifacts.LogSummary.Warnings.Count() > 0)
+			if (ShouldShowWarnings)
 			{
-				MB.H4("Warnings");
-				MB.UnorderedList(LogSummary.Warnings.Take(MaxLogLines));
-
-				if (LogSummary.Warnings.Count() > MaxLogLines)
+				if (InArtifacts.LogSummary.Warnings.Count() > 0)
 				{
-					MB.Paragraph(string.Format("(First {0} of {1} warnings)", MaxLogLines, LogSummary.Warnings.Count()));
+					IEnumerable<string> Warnings = LogSummary.Warnings.Distinct();
+
+					string TrimStatement = "";
+
+					if (Warnings.Count() > MaxLogLines)
+					{
+						// too many warnings. If there was an abnormal exit show the last ones as they may be relevant
+						if (LogSummary.HasAbnormalExit)
+						{
+							Warnings = Warnings.Skip(Warnings.Count() - MaxLogLines);
+							TrimStatement = string.Format("(Last {0} of {1} warnings)", MaxLogLines, LogSummary.Warnings.Count());
+						}
+						else
+						{
+							Warnings = Warnings.Take(MaxLogLines);
+							TrimStatement = string.Format("(First {0} of {1} warnings)", MaxLogLines, LogSummary.Warnings.Count());
+						}
+					}
+
+					MB.H4("Warnings");
+					MB.UnorderedList(Warnings);
+
+					if (!string.IsNullOrEmpty(TrimStatement))
+					{
+						MB.Paragraph(TrimStatement);
+					}
 				}
 			}
 
 			MB.H4("Artifacts");
-			MB.Paragraph(string.Format("Log: {0}", InArtifacts.LogPath));
-			MB.Paragraph(string.Format("Commandline: {0}", InArtifacts.AppInstance.CommandLine));
-			MB.Paragraph(InArtifacts.ArtifactPath);
-
+			string[] ArtifactList = new string[]
+			{
+				string.Format("Log: {0}", InArtifacts.LogPath),
+				string.Format("SavedDir: {0}", InArtifacts.ArtifactPath),
+				string.Format("Commandline: {0}", InArtifacts.AppInstance.CommandLine),
+			};
+			MB.UnorderedList(ArtifactList);
 			Summary = MB.ToString();
 			return ExitCode;
 		}
@@ -1099,6 +1401,22 @@ namespace Gauntlet
 		}
 
 		/// <summary>
+		/// Return all artifacts that are exited abnormally. An abnormal exit is termed as a fatal error,
+		/// crash, assert, or other exit that does not appear to have been caused by completion of a process
+		/// </summary>
+		/// <returns></returns>
+		protected virtual IEnumerable<UnrealRoleArtifacts> GetArtifactsThatExitedAbnormally()
+		{
+			if (SessionArtifacts == null)
+			{
+				Log.Warning("SessionArtifacts was null, unable to check for failures");
+				return Enumerable.Empty<UnrealRoleArtifacts>();
+			}
+
+			return SessionArtifacts.Where(A => A.AppInstance.WasKilled == false && A.LogSummary.HasAbnormalExit);
+		}
+
+		/// <summary>
 		/// Return all artifacts that are considered to have caused the test to fail
 		/// </summary>
 		/// <returns></returns>
@@ -1130,7 +1448,8 @@ namespace Gauntlet
 				return ExitCode != 0;
 			});
 
-			return FailureList.OrderByDescending(A =>
+			// Put less suspect issues at the top since the user is likely going to stare at the last lines of the log and read up
+			return FailureList.OrderBy(A =>
 			{
 				int Score = 0;
 
@@ -1186,55 +1505,82 @@ namespace Gauntlet
 			int Errors = 0;
 			int Warnings = 0;
 
-			// create a quicck summary of total failures, ensures, errors, etc
-			foreach (var Artifact in SessionArtifacts)
-			{
-				string Summary;
-				int ExitCode = GetRoleSummary(Artifact, out Summary);
-
-				if (ExitCode != 0 && Artifact.AppInstance.WasKilled == false)
-				{
-					AbnormalExits++;
-				}
-
-				FatalErrors += Artifact.LogSummary.FatalError != null ? 1 : 0;
-				Ensures += Artifact.LogSummary.Ensures.Count();
-				Errors += Artifact.LogSummary.Errors.Count();
-				Warnings += Artifact.LogSummary.Warnings.Count();
-			}
-
 			MarkdownBuilder MB = new MarkdownBuilder();
-
-			string WarningStatement = HasWarnings ? " With Warnings" : "";
-
-			var FailureArtifacts = GetArtifactsWithFailures();
-
-			// Create a summary
-			MB.H2(string.Format("{0} {1}{2}", Name, GetTestResult(), WarningStatement));
-
+			
 			if (GetTestResult() != TestResult.Passed)
 			{
-				if (FailureArtifacts.Count() > 0)
-				{
-					foreach (var FailedArtifact in FailureArtifacts)
-					{
-						string FirstProcessCause = "";
-						int FirstExitCode = GetExitCodeAndReason(FailedArtifact, out FirstProcessCause);
-						MB.H3(string.Format("{0}: {1}", FailedArtifact.SessionRole.RoleType, FirstProcessCause));
+				// If the test didn't pass then show a brief summary of any roles that had an abnormal exit, or failing that
+				// are reported as having a failure. Tests should overload GetArtifactsWithFailures if necessary
+				IEnumerable<UnrealRoleArtifacts> RolesCausingFailure = GetArtifactsThatExitedAbnormally();
+				bool HadAbnormalExit = RolesCausingFailure.Any();
 
-						if (FailedArtifact.LogSummary.FatalError != null)
+				if (!HadAbnormalExit)
+				{
+					RolesCausingFailure = GetArtifactsWithFailures();
+				}
+
+				if (RolesCausingFailure.Any())
+				{
+					MB.Paragraph(string.Format("{0} failed", this.Name));
+
+					List<string> RoleItems = new List<string>();
+
+					foreach (var Artifact in RolesCausingFailure)
+					{
+						string ProcessCause = "";
+						int ExitCode = GetExitCodeAndReason(Artifact, out ProcessCause);
+						MB.H3(Artifact.SessionRole.RoleType.ToString());
+
+						if (Artifact.LogSummary.FatalError != null)
 						{
-							MB.H4(FailedArtifact.LogSummary.FatalError.Message);
+							MB.Paragraph(Artifact.LogSummary.FatalError.Message);
 						}
+
+						MB.Paragraph(string.Format("\tResult: {0} (ExitCode {1})", ProcessCause, ExitCode));
+
+						//RoleItems.Add(string.Format("{0}: {1}", Artifact.SessionRole.RoleType, ))
 					}
 
-					MB.Paragraph("See below for logs and any callstacks");
+					MB.Paragraph(string.Format("See Role {0} above for logs and any callstacks", RolesCausingFailure.First().SessionRole.ToString()));
+				}
+				else
+				{
+					MB.Paragraph(string.Format("{0} failed due to undiagnosed reasons", this.Name));
+					MB.Paragraph("See above for logs and any callstacks");
 				}
 			}
-			MB.Paragraph(string.Format("Context: {0}", Context.ToString()));
-			MB.Paragraph(string.Format("FatalErrors: {0}, Ensures: {1}, Errors: {2}, Warnings: {3}", FatalErrors, Ensures, Errors, Warnings));
-			MB.Paragraph(string.Format("Result: {0}, ResultHash: {1}", GetTestResult(), GetTestResultHash()));
-			//MB.Paragraph(string.Format("Artifacts: {0}", CachedArtifactPath));
+			else
+			{
+				// create a quicck summary of total failures, ensures, errors, etc
+				foreach (var Artifact in SessionArtifacts)
+				{
+					string Summary;
+					int ExitCode = GetRoleSummary(Artifact, out Summary);
+
+					if (ExitCode != 0 && Artifact.AppInstance.WasKilled == false)
+					{
+						AbnormalExits++;
+					}
+
+					FatalErrors += Artifact.LogSummary.FatalError != null ? 1 : 0;
+					Ensures += Artifact.LogSummary.Ensures.Count();
+					Errors += Artifact.LogSummary.Errors.Count();
+					Warnings += Artifact.LogSummary.Warnings.Count();
+				}
+
+				MB.UnorderedList(new string[] {
+					string.Format("Context: {0}", Context.ToString()),
+					FatalErrors > 0 ? string.Format("FatalErrors: {0}", FatalErrors) : null,
+					Ensures > 0 ? string.Format("Ensures: {0}", Ensures) : null,
+					Errors > 0 ? string.Format("Log Errors: {0}", Errors) : null,
+					Warnings > 0 ? string.Format("Log Warnings: {0}", Warnings) : null,
+					string.Format("Result: {0}", GetTestResult())
+				});
+
+				// Create a summary
+				string WarningStatement = HasWarnings ? " With Warnings" : "";
+				MB.H3(string.Format("{0} {1}{2}", Name, GetTestResult(), WarningStatement));
+			}
 
 			return MB.ToString();
 		}
@@ -1251,11 +1597,7 @@ namespace Gauntlet
 				return "NoSummary";
 			}
 
-			MarkdownBuilder ReportBuilder = new MarkdownBuilder();
-
-			// add header
-			ReportBuilder.Append(GetTestSummaryHeader());
-			ReportBuilder.Append("--------");
+			MarkdownBuilder ReportBuilder = new MarkdownBuilder();			
 
 			StringBuilder SB = new StringBuilder();
 
@@ -1268,6 +1610,9 @@ namespace Gauntlet
 			// combine artifacts into order as Failures, Warnings, Other
 			var AllArtifacts = FailureArtifacts.Union(WarningArtifacts);
 			AllArtifacts = AllArtifacts.Union(SessionArtifacts);
+
+			ReportBuilder.H1(string.Format("{0} Report", this.Name));
+			ReportBuilder.HorizontalLine();
 
 			// Add a summary of each 
 			foreach ( var Artifact in AllArtifacts)
@@ -1283,6 +1628,11 @@ namespace Gauntlet
 			}
 
 			ReportBuilder.Append(SB.ToString());
+
+			// add Summary
+			ReportBuilder.HorizontalLine();
+			ReportBuilder.H2("Summary");
+			ReportBuilder.Append(GetTestSummaryHeader());
 
 			return ReportBuilder.ToString();
 		}

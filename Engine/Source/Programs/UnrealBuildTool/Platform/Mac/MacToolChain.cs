@@ -17,13 +17,6 @@ namespace UnrealBuildTool
 {
 	class MacToolChainSettings : AppleToolChainSettings
 	{
-		/***********************************************************************
-		 * NOTE:
-		 *  Do NOT change the defaults to set your values, instead you should set the environment variables
-		 *  properly in your system, as other tools make use of them to work properly!
-		 *  The defaults are there simply for examples so you know what to put in your env vars...
-		 ***********************************************************************/
-
 		/// <summary>
 		/// Which version of the Mac OS SDK to target at build time
 		/// </summary>
@@ -33,7 +26,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Which version of the Mac OS X to allow at run time
 		/// </summary>
-		public string MacOSVersion = "10.13";
+		public string MacOSVersion = "10.14";
 
 		/// <summary>
 		/// Minimum version of Mac OS X to actually run on, running on earlier versions will display the system minimum version error dialog and exit.
@@ -118,7 +111,7 @@ namespace UnrealBuildTool
 		public MacToolChain(FileReference InProjectFile, MacToolChainOptions InOptions)
 			: base(InProjectFile)
 		{
-			this.Options = InOptions;
+			this.Options = InOptions;			
 		}
 
 		public static Lazy<MacToolChainSettings> SettingsPrivate = new Lazy<MacToolChainSettings>(() => new MacToolChainSettings(false));
@@ -126,6 +119,11 @@ namespace UnrealBuildTool
 		public static MacToolChainSettings Settings
 		{
 			get { return SettingsPrivate.Value; }
+		}
+
+		public static string SDKPath
+		{
+			get { return Settings.BaseSDKDir + "/MacOSX" + Settings.MacOSSDKVersion + ".sdk"; }
 		}
 
 		/// <summary>
@@ -158,7 +156,34 @@ namespace UnrealBuildTool
 		{
 			base.SetUpGlobalEnvironment(Target);
 
+			// validation, because sometimes this is called from a shell script and quoting messes up		
+			if (!Target.Architecture.All(C => char.IsLetterOrDigit(C) || C == '_' || C == '+'))
+			{
+				Log.TraceError("Architecture '{0}' contains invalid characters", Target.Architecture);
+			}			
+
 			SetupXcodePaths(true);
+		}
+
+		/// <summary>
+		/// Takes an architecture string as provided by UBT for the target and formats it for Clang. Supports
+		/// multiple architectures joined with '+'
+		/// </summary>
+		/// <param name="InArchitectures"></param>
+		/// <returns></returns>
+		protected string FormatArchitectureArg(string InArchitectures)
+		{
+			string ArchArg = "-arch ";
+			if (InArchitectures.Contains("+"))
+			{
+				return ArchArg + string.Join(" -arch ", InArchitectures.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries));
+			}
+			else
+			{
+				ArchArg += InArchitectures;
+			}
+
+			return ArchArg;
 		}
 
 		string GetCompileArguments_Global(CppCompileEnvironment CompileEnvironment)
@@ -197,7 +222,7 @@ namespace UnrealBuildTool
 			// are likely to be reintroduced due to no equivalent on other platforms at this time so disable the warning
 			if (GetClangVersion().Major >= 12)
 			{
-				Result += " -Wno-range-loop-analysis";
+				Result += " -Wno-range-loop-analysis ";
 			}			
 
 			//Result += " -Wsign-compare"; // fed up of not seeing the signed/unsigned warnings we get on Windows - lets enable them here too.
@@ -206,7 +231,7 @@ namespace UnrealBuildTool
 			{
 				Result += " -Wshadow" + ((CompileEnvironment.ShadowVariableWarningLevel == WarningLevel.Error) ? "" : " -Wno-error=shadow");
 			}
-
+			
 			if (CompileEnvironment.bEnableUndefinedIdentifierWarnings)
 			{
 				Result += " -Wundef" + (CompileEnvironment.bUndefinedIdentifierWarningsAsErrors ? "" : " -Wno-error=undef");
@@ -214,8 +239,9 @@ namespace UnrealBuildTool
 
 			Result += " -c";
 
-			Result += " -arch x86_64";
-			Result += " -isysroot " + Settings.BaseSDKDir + "/MacOSX" + Settings.MacOSSDKVersion + ".sdk";
+			// Pass through architecture and OS info
+			Result += " " + FormatArchitectureArg(CompileEnvironment.Architecture);	
+			Result += string.Format(" -isysroot \"{0}\"", SDKPath);
 			Result += " -mmacosx-version-min=" + (CompileEnvironment.bEnableOSX109Support ? "10.9" : Settings.MacOSVersion);
 
 			bool bStaticAnalysis = false;
@@ -362,8 +388,9 @@ namespace UnrealBuildTool
 		{
 			string Result = "";
 
-			Result += " -arch x86_64";
-			Result += " -isysroot " + Settings.BaseSDKDir + "/MacOSX" + Settings.MacOSSDKVersion + ".sdk";
+			// Pass through architecture and OS info		
+			Result += " " + FormatArchitectureArg(LinkEnvironment.Architecture);
+			Result += string.Format(" -isysroot \"{0}\"", SDKPath);
 			Result += " -mmacosx-version-min=" + Settings.MacOSVersion;
 			Result += " -dead_strip";
 
@@ -564,6 +591,7 @@ namespace UnrealBuildTool
 				}
 
 				string AllArgs = Arguments + FileArguments + EscapedAdditionalArgs;
+
 				string CompilerPath = Settings.ToolchainDir + MacCompiler;
 				
 				// Analyze and then compile using the shell to perform the indirection
@@ -576,14 +604,29 @@ namespace UnrealBuildTool
 				}
 
 				CompileAction.WorkingDirectory = GetMacDevSrcRoot();
-				CompileAction.CommandPath = new FileReference(CompilerPath);
-				CompileAction.CommandArguments = AllArgs;
+
+				if (MacExports.IsRunningUnderRosetta)
+				{
+					string ArchPath = "/usr/bin/arch";
+					CompileAction.CommandPath = new FileReference(ArchPath);
+					CompileAction.CommandArguments = string.Format("-{0} {1} {2}", MacExports.HostArchitecture, CompilerPath, AllArgs);
+
+				}
+				else
+				{
+					CompileAction.CommandPath = new FileReference(CompilerPath);
+					CompileAction.CommandArguments = AllArgs;
+				}
+
+				// For compilation we delete everything we produce
+				CompileAction.DeleteItems.AddRange(CompileAction.ProducedItems);
 				CompileAction.CommandDescription = "Compile";
 				CompileAction.StatusDescription = Path.GetFileName(SourceFile.AbsolutePath);
 				CompileAction.bIsGCCCompiler = true;
 				// We're already distributing the command by execution on Mac.
 				CompileAction.bCanExecuteRemotely = Extension != ".C";
 				CompileAction.bShouldOutputStatusDescription = true;
+				CompileAction.CommandVersion = GetClangVersion().ToString();
 			}
 			return Result;
 		}
@@ -697,6 +740,7 @@ namespace UnrealBuildTool
 			LinkAction.WorkingDirectory = GetMacDevSrcRoot();
 			LinkAction.CommandPath = BuildHostPlatform.Current.Shell;
 			LinkAction.CommandDescription = "Link";
+			LinkAction.CommandVersion = GetClangVersion().ToString();
 
 			string EngineAPIVersion = LoadEngineAPIVersion();
 			string EngineDisplayVersion = LoadEngineDisplayVersion(true);
@@ -705,10 +749,15 @@ namespace UnrealBuildTool
 			string Linker = bIsBuildingLibrary ? MacArchiver : MacLinker;
 			string LinkCommand = Settings.ToolchainDir + Linker + VersionArg + " " + (bIsBuildingLibrary ? GetArchiveArguments_Global(LinkEnvironment) : GetLinkArguments_Global(LinkEnvironment));
 
+			if (MacExports.IsRunningUnderRosetta)
+			{
+				LinkCommand = string.Format("/usr/bin/arch -{0} {1}", MacExports.HostArchitecture, LinkCommand);
+			}
+
 			// Tell the action that we're building an import library here and it should conditionally be
 			// ignored as a prerequisite for other actions
 			LinkAction.bProducesImportLibrary = !Utils.IsRunningOnMono && (bBuildImportLibraryOnly || LinkEnvironment.bIsBuildingDLL);
-
+			
 			// Add the output file as a production of the link action.
 			FileItem OutputFile = FileItem.GetItemByFileReference(LinkEnvironment.OutputFilePath);
 
@@ -736,7 +785,8 @@ namespace UnrealBuildTool
 			if (!bIsBuildingLibrary)
 			{
 				// Add the additional libraries to the argument list.
-				foreach (string AdditionalLibrary in LinkEnvironment.AdditionalLibraries)
+				IEnumerable<string> AdditionalLibraries = Enumerable.Concat(LinkEnvironment.SystemLibraries, LinkEnvironment.Libraries.Select(x => x.FullName));
+				foreach (string AdditionalLibrary in AdditionalLibraries)
 				{
 					// Can't link dynamic libraries when creating a static one
 					if (bIsBuildingLibrary && (Path.GetExtension(AdditionalLibrary) == ".dylib" || AdditionalLibrary == "z"))
@@ -784,7 +834,7 @@ namespace UnrealBuildTool
 					LinkCommand += string.Format(" -weak_library \"{0}\"", Path.GetFullPath(AdditionalLibrary));
 
 					AddLibraryPathToRPaths(AdditionalLibrary, AbsolutePath, ref RPaths, ref LinkCommand, bIsBuildingAppBundle);
-                }
+				}
 			}
 
 			// Add frameworks
@@ -823,7 +873,13 @@ namespace UnrealBuildTool
 			List<string> InputFileNames = new List<string>();
 			foreach (FileItem InputFile in LinkEnvironment.InputFiles)
 			{
-				InputFileNames.Add(string.Format("\"{0}\"", InputFile.AbsolutePath));
+				string InputFilePath = InputFile.AbsolutePath;
+				if (InputFile.Location.IsUnderDirectory(UnrealBuildTool.RootDirectory))
+				{
+					InputFilePath = InputFile.Location.MakeRelativeTo(UnrealBuildTool.EngineSourceDirectory);
+				}
+
+				InputFileNames.Add(string.Format("\"{0}\"", InputFilePath));
 				LinkAction.PrerequisiteItems.Add(InputFile);
 			}
 
@@ -891,6 +947,9 @@ namespace UnrealBuildTool
 			LinkAction.StatusDescription = Path.GetFileName(OutputFile.AbsolutePath);
 
 			LinkAction.ProducedItems.Add(OutputFile);
+
+			// Delete all items we produce
+			LinkAction.DeleteItems.AddRange(LinkAction.ProducedItems);
 
 			if (!DirectoryReference.Exists(LinkEnvironment.IntermediateDirectory))
 			{
@@ -1049,11 +1108,11 @@ namespace UnrealBuildTool
 					AppendMacLine(FinalizeAppBundleScript, FormatCopyCommand(InfoPlistFile, TempInfoPlist));
 
 					// Fix contents of Info.plist
-					AppendMacLine(FinalizeAppBundleScript, "sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{EXECUTABLE_NAME}", ExeName, TempInfoPlist);
-					AppendMacLine(FinalizeAppBundleScript, "sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{APP_NAME}", bBuildingEditor ? ("com.epicgames." + GameName) : (BundleIdentifier.Replace("[PROJECT_NAME]", GameName).Replace("_", "")), TempInfoPlist);
-					AppendMacLine(FinalizeAppBundleScript, "sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{MACOSX_DEPLOYMENT_TARGET}", Settings.MinMacOSVersion, TempInfoPlist);
-					AppendMacLine(FinalizeAppBundleScript, "sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{ICON_NAME}", GameName, TempInfoPlist);
-					AppendMacLine(FinalizeAppBundleScript, "sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{BUNDLE_VERSION}", BundleVersion, TempInfoPlist);
+					AppendMacLine(FinalizeAppBundleScript, "/usr/bin/sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{EXECUTABLE_NAME}", ExeName, TempInfoPlist);
+					AppendMacLine(FinalizeAppBundleScript, "/usr/bin/sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{APP_NAME}", bBuildingEditor ? ("com.epicgames." + GameName) : (BundleIdentifier.Replace("[PROJECT_NAME]", GameName).Replace("_", "")), TempInfoPlist);
+					AppendMacLine(FinalizeAppBundleScript, "/usr/bin/sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{MACOSX_DEPLOYMENT_TARGET}", Settings.MinMacOSVersion, TempInfoPlist);
+					AppendMacLine(FinalizeAppBundleScript, "/usr/bin/sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{ICON_NAME}", GameName, TempInfoPlist);
+					AppendMacLine(FinalizeAppBundleScript, "/usr/bin/sed -i \"\" -e \"s/\\${0}/{1}/g\" \"{2}\"", "{BUNDLE_VERSION}", BundleVersion, TempInfoPlist);
 
 					// Copy it into place
 					AppendMacLine(FinalizeAppBundleScript, FormatCopyCommand(TempInfoPlist, String.Format("{0}.app/Contents/Info.plist", ExeName)));
@@ -1387,7 +1446,9 @@ namespace UnrealBuildTool
 
 			FixDylibOutputFile = FixDylibDependencies(BinaryLinkEnvironment, Executable, Graph);
 			OutputFiles.Add(FixDylibOutputFile);
-			if (!BinaryLinkEnvironment.bIsBuildingConsoleApplication)
+
+			bool bIsBuildingAppBundle = !BinaryLinkEnvironment.bIsBuildingDLL && !BinaryLinkEnvironment.bIsBuildingLibrary && !BinaryLinkEnvironment.bIsBuildingConsoleApplication;
+			if (bIsBuildingAppBundle)
 			{
 				OutputFiles.Add(FinalizeAppBundle(BinaryLinkEnvironment, Executable, FixDylibOutputFile, Graph));
 			}

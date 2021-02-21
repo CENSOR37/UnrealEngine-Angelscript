@@ -75,7 +75,7 @@ namespace WindowsMixedReality
 
 			FPlatformProcess::GetDllHandle(*(EngineDir / "Binaries" / BinariesSubDir / "HolographicStreamerDesktop.dll"));
 			FPlatformProcess::GetDllHandle(*(EngineDir / "Binaries" / BinariesSubDir / "Microsoft.Perception.Simulation.dll"));
-#endif // PLATFORM_64BITS && WITH_EDITOR
+#endif // PLATFORM_64BITS
 
 			// Then finally try to load the WMR Interop Library
 			void* MixedRealityInteropLibraryHandle = !MRInteropLibraryPath.IsEmpty() ? FPlatformProcess::GetDllHandle(*MRInteropLibraryPath) : nullptr;
@@ -85,16 +85,14 @@ namespace WindowsMixedReality
 			}
 			else
 			{
-				FText ErrorText = NSLOCTEXT("WindowsMixedRealityHMD", "MixedRealityInteropLibraryError",
-					"Failed to load Windows Mixed Reality Interop Library!  Windows Mixed Reality cannot function.");
+				FText ErrorText = NSLOCTEXT("WindowsMixedRealityHMD", "MixedRealityInteropLibraryError", "Failed to load Windows Mixed Reality Interop Library!  Windows Mixed Reality cannot function.");
 				FMessageDialog::Open(EAppMsgType::Ok, ErrorText);
 				UE_LOG(LogWmrHmd, Error, TEXT("%s"), *ErrorText.ToString());
 			}
 		}
 		else
 		{
-			FText ErrorText = FText::Format(FTextFormat(NSLOCTEXT("WindowsMixedRealityHMD", "MixedRealityInteropLibraryError",
-				"Windows Mixed Reality is not supported on this Windows version. \nNote: UE4 only supports Windows Mixed Reality on Windows 10 Release {0} or higher. Current version: {1}")),
+			FText ErrorText = FText::Format(FTextFormat(NSLOCTEXT("WindowsMixedRealityHMD", "MixedRealityInteropLibraryNotSupported", "Windows Mixed Reality is not supported on this Windows version. \nNote: UE4 only supports Windows Mixed Reality on Windows 10 Release {0} or higher. Current version: {1}")),
 				FText::FromString(FString::FromInt(MIN_WIN_10_VERSION_FOR_WMR)), FText::FromString(OSVersionLabel));
 			FMessageDialog::Open(EAppMsgType::Ok, ErrorText);
 			if (IsRunningCommandlet())
@@ -108,6 +106,13 @@ namespace WindowsMixedReality
 		}
 
 #else // !PLATFORM_HOLOLENS
+		// ASA is unable to find the CoarseRelocUW.dll dependency of Microsoft.Azure.SpatialAnchors.dll on it's own because it doesn't look in the correct path automatically
+		// Therefore we manually load that dll in advance.
+		FString HoloLensLibraryDir = "Engine/Binaries/ThirdParty/Hololens/arm64";
+		FPlatformProcess::PushDllDirectory(*HoloLensLibraryDir);
+		FPlatformProcess::GetDllHandle(_TEXT("CoarseRelocUW.dll"));
+		FPlatformProcess::PopDllDirectory(*HoloLensLibraryDir);
+
 		HMD = new MixedRealityInterop();
 #endif // !PLATFORM_HOLOLENS
 #endif

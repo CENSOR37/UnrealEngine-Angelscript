@@ -6,6 +6,7 @@
 #include "NiagaraScriptSource.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNodeFunctionCall.h"
+#include "NiagaraNodeOutput.h"
 
 #include "EdGraph/EdGraphPin.h"
 
@@ -118,6 +119,13 @@ bool FNiagaraStackFunctionInputBinder::TryBindInternal(
 			if (OverridePin != nullptr && OverridePin->LinkedTo.Num() > 0)
 			{
 				OutErrorMessage = LOCTEXT("InputOverriddenError", "Input is overridden in the stack and doesn't support setting a local value.");
+				Reset();
+				return false;
+			}
+
+			if (DefaultPin == nullptr)
+			{
+				OutErrorMessage = LOCTEXT("MiddingDefaultError", "Could not find the default pin for this input in the source graph, it may be hidden by a static switch.");
 				Reset();
 				return false;
 			}
@@ -299,7 +307,7 @@ void FNiagaraStackFunctionInputBinder::RefreshGraphPins() const
 	}
 
 	OverridePin = FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(*FunctionCallNode, AliasedParameterHandle);
-	DefaultPin = FunctionCallNode->FindParameterMapDefaultValuePin(InputName, Script->GetUsage());
+	DefaultPin = FunctionCallNode->FindParameterMapDefaultValuePin(InputName, Script->GetUsage(), FCompileConstantResolver());
 	
 	// if we bind to a static switch value the default value pin cannot be found via the parameter map
 	if (DefaultPin == nullptr)

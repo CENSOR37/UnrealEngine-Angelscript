@@ -23,6 +23,10 @@
 	extern CORE_API bool GIsHotReload;
 #endif
 
+#if WITH_ENGINE
+	extern CORE_API TMap<UClass*, UClass*>& GetClassesToReinstanceForHotReload(); 
+#endif
+
 
 /**
  * Enumerates reasons for failed module loads.
@@ -141,6 +145,10 @@ public:
 	 * @param InModuleName The base name of the module file.  Should not include path, extension or platform/configuration info.  This is just the "name" part of the module file name.  Names should be globally unique.
 	 */
 	void AddModule( const FName InModuleName );
+
+#if !IS_MONOLITHIC
+	void RefreshModuleFilenameFromManifest(const FName InModuleName);
+#endif	// !IS_MONOLITHIC
 
 	/**
 	 * Gets the specified module.
@@ -267,7 +275,7 @@ public:
 		FModuleManager& ModuleManager = FModuleManager::Get();
 
 		checkf(ModuleManager.IsModuleLoaded(ModuleName), TEXT("Tried to get module interface for unloaded module: '%s'"), *(ModuleName.ToString()));
-		return (TModuleInterface&)(*ModuleManager.GetModule(ModuleName));
+		return static_cast<TModuleInterface&>(*ModuleManager.GetModule(ModuleName));
 	}
 
 private:
@@ -302,7 +310,7 @@ public:
 	static TModuleInterface& LoadModuleChecked( const FName InModuleName)
 	{
 		IModuleInterface& ModuleInterface = FModuleManager::Get().LoadModuleChecked(InModuleName);
-		return (TModuleInterface&)(ModuleInterface);
+		return static_cast<TModuleInterface&>(ModuleInterface);
 	}
 
 	/**
@@ -574,6 +582,9 @@ private:
 
 	/** Serialize a bootstrapping state into or from an archive. */
 	void SerializeStateForBootstrap_Impl(FArchive& Ar);
+
+	/** Refreshes the filename of a new module from the manifest */
+	void RefreshModuleFilenameFromManifestImpl(const FName InModuleName, FModuleInfo& ModuleInfo);
 #endif
 
 	/** Adds pending module initializer registrations to the StaticallyLinkedModuleInitializers map. */

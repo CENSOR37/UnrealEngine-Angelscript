@@ -681,6 +681,7 @@ void FCanvas::Flush_RenderThread(FRHICommandListImmediate& RHICmdList, bool bFor
 			RPInfo.ColorRenderTargets[0].Action = ERenderTargetActions::Clear_Store;
 		}
 
+		TransitionRenderPassTargets(RHICmdList, RPInfo);
 		RHICmdList.BeginRenderPass(RPInfo, TEXT("CanvasRenderThread"));
 	}
 	else
@@ -856,9 +857,10 @@ void FCanvas::Flush_GameThread(bool bForce)
 		}
 
 		RenderThreadScope.EnqueueRenderCommand(
-			[](FRHICommandListImmediate& RHICmdList)
+			[FlushParameters](FRHICommandListImmediate& RHICmdList)
 		{
 			RHICmdList.EndRenderPass();
+			RHICmdList.Transition(FRHITransitionInfo(FlushParameters.CanvasRenderTarget->GetRenderTargetTexture(), ERHIAccess::RTV, ERHIAccess::SRVMask));
 		});
 	}
 	

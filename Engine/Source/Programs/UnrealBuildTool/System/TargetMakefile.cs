@@ -21,7 +21,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// The version number to write
 		/// </summary>
-		public const int CurrentVersion = 19;
+		public const int CurrentVersion = 21;
 
 		/// <summary>
 		/// The time at which the makefile was created
@@ -87,6 +87,11 @@ namespace UnrealBuildTool
 		/// Scripts which should be run before building anything
 		/// </summary>
 		public FileReference[] PreBuildScripts;
+
+		/// <summary>
+		/// Targets which should be build before building anything
+		/// </summary>
+		public TargetInfo[] PreBuildTargets;
 
 		/// <summary>
 		/// Every action in the action graph
@@ -223,6 +228,7 @@ namespace UnrealBuildTool
 			bHasProjectScriptPlugin = Reader.ReadBool();
 			AdditionalArguments = Reader.ReadArray(() => Reader.ReadString());
 			PreBuildScripts = Reader.ReadArray(() => Reader.ReadFileReference());
+			PreBuildTargets = Reader.ReadArray(() => new TargetInfo(Reader));
 			Actions = Reader.ReadList(() => new Action(Reader));
 			EnvironmentVariables = Reader.ReadList(() => Tuple.Create(Reader.ReadString(), Reader.ReadString()));
 			OutputItems = Reader.ReadList(() => Reader.ReadFileItem());
@@ -257,6 +263,7 @@ namespace UnrealBuildTool
 			Writer.WriteBool(bHasProjectScriptPlugin);
 			Writer.WriteArray(AdditionalArguments, Item => Writer.WriteString(Item));
 			Writer.WriteArray(PreBuildScripts, Item => Writer.WriteFileReference(Item));
+			Writer.WriteArray(PreBuildTargets, Item => Item.Write(Writer));
 			Writer.WriteList(Actions, Action => Action.Write(Writer));
 			Writer.WriteList(EnvironmentVariables, x => { Writer.WriteString(x.Item1); Writer.WriteString(x.Item2); });
 			Writer.WriteList(OutputItems, Item => Writer.WriteFileItem(Item));
@@ -664,12 +671,13 @@ namespace UnrealBuildTool
 		/// <param name="ProjectFile">Project file for the build</param>
 		/// <param name="TargetName">Name of the target being built</param>
 		/// <param name="Platform">The platform that the target is being built for</param>
+		/// <param name="Architecture">The architecture the target is being built for (can be blank to signify a default)</param>
 		/// <param name="Configuration">The configuration being built</param>
 		/// <returns>Path to the makefile</returns>
-		public static FileReference GetLocation(FileReference ProjectFile, string TargetName, UnrealTargetPlatform Platform, UnrealTargetConfiguration Configuration)
+		public static FileReference GetLocation(FileReference ProjectFile, string TargetName, UnrealTargetPlatform Platform, string Architecture, UnrealTargetConfiguration Configuration)
 		{
 			DirectoryReference BaseDirectory = DirectoryReference.FromFile(ProjectFile) ?? UnrealBuildTool.EngineDirectory;
-			return FileReference.Combine(BaseDirectory, "Intermediate", "Build", Platform.ToString(), TargetName, Configuration.ToString(), "Makefile.bin");
+			return FileReference.Combine(BaseDirectory, UEBuildTarget.GetPlatformIntermediateFolder(Platform, Architecture), TargetName, Configuration.ToString(), "Makefile.bin");
 		}
 
 		/// <inheritdoc/>

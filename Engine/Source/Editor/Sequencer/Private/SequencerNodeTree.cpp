@@ -11,6 +11,7 @@
 #include "DisplayNodes/SequencerTrackNode.h"
 #include "MovieSceneSequence.h"
 #include "Tracks/MovieSceneCinematicShotTrack.h"
+#include "Tracks/MovieSceneSubTrack.h"
 #include "Sequencer.h"
 #include "MovieSceneFolder.h"
 #include "ISequencerTrackEditor.h"
@@ -21,6 +22,50 @@
 #include "SequencerTrackFilters.h"
 #include "Channels/MovieSceneChannel.h"
 #include "ScopedTransaction.h"
+#include "SequencerUtilities.h"
+#include "SequencerLog.h"
+#include "SequencerCommonHelpers.h"
+
+
+/**
+ * A spacer node that is unselectable
+ */
+class FSequencerSpacerNode : public FSequencerDisplayNode
+{
+public:
+
+	/**
+	 * Create and initialize a new instance.
+	 * 
+	 * @param InParentTree The tree this node is in.
+	 */
+	FSequencerSpacerNode(float InSize, int32 InSortingOrder, FSequencerNodeTree& InParentTree)
+		: FSequencerDisplayNode(NAME_None, InParentTree)
+		, Size(InSize)
+		, SortingOrder(InSortingOrder)
+	{ }
+
+public:
+
+	// FSequencerDisplayNode interface
+	virtual bool CanRenameNode() const override { return false; }
+	virtual int32 GetSortingOrder() const override { return SortingOrder; }
+	virtual FText GetDisplayName() const override { return FText(); }
+	virtual float GetNodeHeight() const override { return Size; }
+	virtual FNodePadding GetNodePadding() const override { return FNodePadding(0.f); }
+	virtual ESequencerNode::Type GetType() const override { return ESequencerNode::Object; }
+	virtual void SetDisplayName(const FText& NewDisplayName) override { }
+	virtual TSharedRef<SWidget> GenerateContainerWidgetForOutliner(const TSharedRef<SSequencerTreeViewRow>& InRow) override { return SNew(SBox).HeightOverride(Size); }
+	virtual bool IsSelectable() const override { return false; }
+
+private:
+
+	/** The size of the spacer */
+	float Size;
+
+	/** The sorting order for the spacer */
+	int32 SortingOrder;
+};
 
 FSequencerNodeTree::~FSequencerNodeTree()
 {
@@ -37,6 +82,7 @@ FSequencerNodeTree::~FSequencerNodeTree()
 
 FSequencerNodeTree::FSequencerNodeTree(FSequencer& InSequencer)
 	: RootNode(MakeShared<FSequencerRootNode>(*this))
+	, BottomSpacerNode(MakeShared<FSequencerSpacerNode>(30.f, INT_MAX, *this))
 	, SerialNumber(0)
 	, Sequencer(InSequencer)
 	, bFilterUpdateRequested(false)
@@ -191,6 +237,10 @@ void FSequencerNodeTree::RefreshNodes(UMovieScene* MovieScene)
 	// @todo sequencer: Newly added sections may need to be visible even when there is a filter
 	bFilterUpdateRequested = true;
 	UpdateFilters();
+
+	// Always add the bottom spacer node
+	BottomSpacerNode->SetParent(RootNode);
+	FilteredNodes.Add(BottomSpacerNode);
 }
 
 TSharedPtr<FSequencerTrackNode> FSequencerNodeTree::CreateOrUpdateTrack(UMovieSceneTrack* Track, ETrackType TrackType)
@@ -275,7 +325,11 @@ TSharedRef<FSequencerFolderNode> FSequencerNodeTree::CreateOrUpdateFolder(UMovie
 
 bool FSequencerNodeTree::HasActiveFilter() const
 {
-	return (!FilterString.IsEmpty() || TrackFilters->Num() > 0 || TrackFilterLevelFilter->IsActive() || Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly());
+	return (!FilterString.IsEmpty()
+		|| TrackFilters->Num() > 0
+		|| TrackFilterLevelFilter->IsActive()
+		|| Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly()
+		|| Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->GetNodeGroups().HasAnyActiveFilter());
 }
 
 TSharedPtr<FSequencerObjectBindingNode> FSequencerNodeTree::FindOrCreateObjectBinding(const FGuid& BindingID, const TSortedMap<FGuid, const FMovieSceneBinding*>& AllBindings, const TSortedMap<FGuid, FGuid>& ChildToParentBinding, TMap<FSequencerDisplayNode*, TSharedPtr<FSequencerDisplayNode>>* OutChildToParentMap)
@@ -319,7 +373,14 @@ void FSequencerNodeTree::Update()
 	SectionToHandle.Empty();
 	HoveredNode = nullptr;
 
-	UMovieScene* MovieScene = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene();
+	UMovieSceneSequence* CurrentSequence = Sequencer.GetFocusedMovieSceneSequence();
+	if (WeakCurrentSequence != CurrentSequence)
+	{
+		DestroyAllNodes();
+		WeakCurrentSequence = CurrentSequence;
+	}
+
+	UMovieScene* MovieScene = CurrentSequence->GetMovieScene();
 	RefreshNodes(MovieScene);
 
 	// Re-filter the tree after updating 
@@ -851,6 +912,11 @@ bool FSequencerNodeTree::IsNodeFiltered(const TSharedRef<const FSequencerDisplay
 
 void FSequencerNodeTree::SetHoveredNode(const TSharedPtr<FSequencerDisplayNode>& InHoveredNode)
 {
+	if (InHoveredNode.IsValid() && !InHoveredNode->IsSelectable())
+	{
+		return;
+	}
+
 	if (InHoveredNode != HoveredNode)
 	{
 		HoveredNode = InHoveredNode;
@@ -970,8 +1036,9 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 		return bAnyChildPassed;
 	}
 
-	bool bPasssedAnyFilters = false;
+	bool bPassedAnyFilters = false;
 	bool bIsTrackOrObjectBinding = false;
+	bool bIsSubTrack = false;
 
 	switch(StartNode->GetType())
 	{
@@ -980,6 +1047,15 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 			bIsTrackOrObjectBinding = true;
 
 			UMovieSceneTrack* Track = static_cast<const FSequencerTrackNode&>(StartNode.Get()).GetTrack();
+
+			// Always show subsequence tracks so that the user can navigate up and down the hierarchy with the filter
+			if (Track && Track->IsA<UMovieSceneSubTrack>())
+			{
+				bPassedAnyFilters = true;
+				bIsSubTrack = true;
+				break;
+			}
+
 			TSharedPtr<FSequencerSectionKeyAreaNode> TopLevelKeyArea = static_cast<const FSequencerTrackNode&>(StartNode.Get()).GetTopLevelKeyNode();
 			if (TopLevelKeyArea.IsValid())
 			{
@@ -990,16 +1066,16 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 					{
 						if (Filters->Num() == 0 || Filters->PassesAnyFilters(Channel))
 						{
-							bPasssedAnyFilters = true;
+							bPassedAnyFilters = true;
 							break;
 						}
 					}
 				}
 			}
 		
-			if (bPasssedAnyFilters || Filters->Num() == 0 || Filters->PassesAnyFilters(Track, StartNode->GetDisplayName()))
+			if (bPassedAnyFilters || Filters->Num() == 0 || Filters->PassesAnyFilters(Track, StartNode->GetDisplayName()))
 			{
-				bPasssedAnyFilters = true;
+				bPassedAnyFilters = true;
 
 				// Track nodes do not belong to a level, but might be a child of an objectbinding node that does
 				if (LevelTrackFilter->IsActive())
@@ -1010,7 +1086,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 						if (ParentNode->GetType() == ESequencerNode::Object)
 						{
 							// The track belongs to an objectbinding node, start by assuming it doesn't match the level filter
-							bPasssedAnyFilters = false;
+							bPassedAnyFilters = false;
 
 							const FSequencerObjectBindingNode* ObjectNode = static_cast<const FSequencerObjectBindingNode*>(ParentNode.Get());
 							for (TWeakObjectPtr<>& Object : Sequencer.FindObjectsInCurrentSequence(ObjectNode->GetObjectBinding()))
@@ -1018,7 +1094,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 								if (Object.IsValid() && LevelTrackFilter->PassesFilter(Object.Get()))
 								{
 									// If at least one of the objects on the objectbinding node pass the level filter, show the track
-									bPasssedAnyFilters = true;
+									bPassedAnyFilters = true;
 									break;
 								}
 							}
@@ -1029,7 +1105,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 					}
 				}
 
-				if (bPasssedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
+				if (bPassedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
 				{
 					TSharedPtr<const FSequencerDisplayNode> ParentNode = StartNode->GetParent();
 					while (ParentNode.IsValid())
@@ -1067,12 +1143,12 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 				if (Object.IsValid() && (Filters->Num() == 0 || Filters->PassesAnyFilters(Object.Get(), StartNode->GetDisplayName()))
 					&& LevelTrackFilter->PassesFilter(Object.Get()))
 				{
-					bPasssedAnyFilters = true;
+					bPassedAnyFilters = true;
 					break;
 				}
 			}
 
-			if (bPasssedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly() && !StartNode->IsPinned())
+			if (bPassedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly() && !StartNode->IsPinned())
 			{
 				UMovieScene* MovieScene = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene();
 				const FMovieSceneBinding* Binding = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->FindBinding(ObjectNode.GetObjectBinding());
@@ -1090,10 +1166,10 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 				UMovieSceneTrack* Track = TrackNode->GetTrack();
 				if (Filters->Num() == 0 || Filters->PassesAnyFilters(Track, StartNode->GetDisplayName()))
 				{
-					bPasssedAnyFilters = true;
+					bPassedAnyFilters = true;
 				}
 			}
-			if (bPasssedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
+			if (bPassedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
 			{
 				TSharedPtr<const FSequencerDisplayNode> ParentNode = StartNode->GetParent();
 				while (ParentNode.IsValid())
@@ -1110,7 +1186,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 						const FMovieSceneBinding* Binding = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->FindBinding(ObjectNode->GetObjectBinding());
 						if (!(Binding && Sequencer.IsBindingVisible(*Binding)))
 						{
-							bPasssedAnyFilters = false;
+							bPassedAnyFilters = false;
 						}
 
 						break;
@@ -1130,12 +1206,12 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 				{
 					if (Filters->Num() == 0 || Filters->PassesAnyFilters(Channel))
 					{
-						bPasssedAnyFilters = true;
+						bPassedAnyFilters = true;
 						break;
 					}
 				}
 			}
-			if (bPasssedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
+			if (bPassedAnyFilters && Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
 			{
 				TSharedPtr<const FSequencerDisplayNode> ParentNode = StartNode->GetParent();
 				while (ParentNode.IsValid())
@@ -1152,7 +1228,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 						const FMovieSceneBinding* Binding = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->FindBinding(ObjectNode->GetObjectBinding());
 						if (!(Binding && Sequencer.IsBindingVisible(*Binding)))
 						{
-							bPasssedAnyFilters = false;
+							bPassedAnyFilters = false;
 						}
 
 						break;
@@ -1167,19 +1243,19 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 			// Special case: If we're pinned, then we should pass regardless
 			if (StartNode->IsPinned())
 			{
-				bPasssedAnyFilters = true;
+				bPassedAnyFilters = true;
 				break;
 			}
 
 			// Special case: If we're only filtering on text search, include folders and key areas in the search
 			if (Filters->Num() == 0 && FilterStrings.Num() > 0)
 			{
-				bPasssedAnyFilters = true;
+				bPassedAnyFilters = true;
 
 				// Special case: but don't include if only showing selected bindings and we don't have child that passed
 				if (Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly() && !bAnyChildPassed)
 				{
-					bPasssedAnyFilters = false;
+					bPassedAnyFilters = false;
 
 					// Special case: unless we're the child of a node that is a selected binding
 					TSharedPtr<const FSequencerDisplayNode> ParentNode = StartNode->GetParent();
@@ -1188,6 +1264,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 						// Pinned tracks should be visible whether selected or not
 						if (ParentNode->IsPinned())
 						{
+							bPassedAnyFilters = true;
 							break;
 						}
 
@@ -1197,7 +1274,7 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 							const FMovieSceneBinding* Binding = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->FindBinding(ObjectNode->GetObjectBinding());
 							if (Binding && Sequencer.IsBindingVisible(*Binding))
 							{
-								bPasssedAnyFilters = true;
+								bPassedAnyFilters = true;
 							}
 
 							break;
@@ -1210,8 +1287,39 @@ static bool FilterNodesRecursive(FSequencer& Sequencer, const TSharedRef<FSequen
 		}
 	}
 
+	if (bPassedAnyFilters && !bIsSubTrack)
+	{
+		// If filtering on selection set is enabled, we need to run another pass to verify we're in an enabled node group
+		UMovieSceneNodeGroupCollection& NodeGroups = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->GetNodeGroups();
+		if (NodeGroups.HasAnyActiveFilter())
+		{
+			bPassedAnyFilters = false;
 
-	if (bPasssedAnyFilters)
+			TSharedPtr<const FSequencerDisplayNode> CurrentNode = StartNode;
+			while (CurrentNode.IsValid() && !bPassedAnyFilters)
+			{
+				// Special case: Pinned tracks should be visible whether in the node group or not
+				if (CurrentNode->IsPinned())
+				{
+					bPassedAnyFilters = true;
+					break;
+				}
+
+				for (const UMovieSceneNodeGroup* NodeGroup : NodeGroups)
+				{
+					if (NodeGroup->GetEnableFilter() && NodeGroup->ContainsNode(CurrentNode->GetPathName()))
+					{
+						bPassedAnyFilters = true;
+						break;
+					}
+				}
+
+				CurrentNode = CurrentNode->GetParent();
+			}
+		}
+	}
+
+	if (bPassedAnyFilters)
 	{
 		OutFilteredNodes.Add(StartNode);
 		AddParentNodes(StartNode, OutFilteredNodes);
@@ -1243,7 +1351,7 @@ void FSequencerNodeTree::UpdateFilters()
 	UWorld* World = PlaybackContext ? PlaybackContext->GetWorld() : nullptr;
 	TrackFilterLevelFilter->UpdateWorld(World);
 
-	if (TrackFilters->Num() > 0 || !FilterString.IsEmpty() || TrackFilterLevelFilter->IsActive() || Sequencer.GetSequencerSettings()->GetShowSelectedNodesOnly())
+	if (HasActiveFilter())
 	{
 		// Build a list of strings that must be matched
 		TArray<FString> FilterStrings;
@@ -1259,7 +1367,17 @@ void FSequencerNodeTree::UpdateFilters()
 		}
 	}
 
+	bFilteringOnNodeGroups = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->GetNodeGroups().HasAnyActiveFilter();
 	bFilterUpdateRequested = false;
+
+	// Count the total number of display nodes
+	TSet<TSharedRef<FSequencerDisplayNode>> Nodes;
+	for (const TSharedRef<FSequencerDisplayNode>& Node : GetRootNodes())
+	{
+		SequencerHelpers::GetDescendantNodes(RootNode, Nodes);
+	}
+
+	DisplayNodeCount = Nodes.Num();
 }
 
 void FSequencerNodeTree::FilterNodes(const FString& InFilter)
@@ -1268,6 +1386,14 @@ void FSequencerNodeTree::FilterNodes(const FString& InFilter)
 	{
 		FilterString = InFilter;
 		bFilterUpdateRequested = true;
+	}
+}
+
+void FSequencerNodeTree::NodeGroupsCollectionChanged()
+{
+	if (Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->GetNodeGroups().HasAnyActiveFilter() || bFilteringOnNodeGroups)
+	{
+		RequestFilterUpdate();
 	}
 }
 
@@ -1287,13 +1413,54 @@ TArray< TSharedRef<FSequencerDisplayNode> > FSequencerNodeTree::GetAllNodes() co
 
 void FSequencerNodeTree::UpdateCurveEditorTree()
 {
-	FCurveEditor* CurveEditor = Sequencer.GetCurveEditor().Get();
+	FCurveEditor*     CurveEditor     = Sequencer.GetCurveEditor().Get();
+	FCurveEditorTree* CurveEditorTree = CurveEditor->GetTree();
 
 	// Guard against multiple broadcasts here and defer them until the end of this function
-	FScopedCurveEditorTreeEventGuard ScopedEventGuard = CurveEditor->GetTree()->ScopedEventGuard();
+	FScopedCurveEditorTreeEventGuard ScopedEventGuard = CurveEditorTree->ScopedEventGuard();
+
+	// Remove any curve editor tree items which are now parented incorrectly - we remove invalid entries before adding new ones below
+	// to ensure that we do not add new tree items as children of stale tree items
+	for (auto It = CurveEditorTreeItemIDs.CreateIterator(); It; ++It)
+	{
+		TSharedPtr<FSequencerDisplayNode> Node = It->Key.Pin();
+
+		bool bIsStillRelevant = Node.IsValid() && Node->TreeSerialNumber == SerialNumber && Node->IsVisible();
+		if (bIsStillRelevant)
+		{
+			// It's possible that the item was removed by a previous iteration of this loop, so we have to handle that case here
+			TSharedPtr<FSequencerDisplayNode> Parent = Node->GetParent();
+			FCurveEditorTreeItemID CachedParentID = Parent ? CurveEditorTreeItemIDs.FindRef(Parent) : FCurveEditorTreeItemID::Invalid();
+
+			const FCurveEditorTreeItem* TreeItem = CurveEditorTree->FindItem(It->Value);
+
+			bIsStillRelevant = TreeItem && TreeItem->GetParentID() == CachedParentID;
+		}
+
+		// Remove this item and all its children if it is no longer relevant, or it needs reparenting
+		if (!bIsStillRelevant)
+		{
+			CurveEditor->RemoveTreeItem(It->Value);
+			It.RemoveCurrent();
+		}
+	}
+
+	// Do a second pass to remove any items that were removed recursively above
+	for (auto It = CurveEditorTreeItemIDs.CreateIterator(); It; ++It)
+	{
+		if (CurveEditorTree->FindItem(It->Value) == nullptr)
+		{
+			It.RemoveCurrent();
+		}
+	}
 
 	auto Traverse_AddToCurveEditor = [this, CurveEditor](FSequencerDisplayNode& InNode)
 	{
+		if (!InNode.IsVisible())
+		{
+			return true;
+		}
+
 		if (InNode.GetType() == ESequencerNode::Track)
 		{
 			// Track nodes with top level key area's must be added
@@ -1314,16 +1481,7 @@ void FSequencerNodeTree::UpdateCurveEditorTree()
 	static const bool bIncludeThisNode = false;
 	RootNode->Traverse_ChildFirst(Traverse_AddToCurveEditor, bIncludeThisNode);
 
-	// Remove no longer valid elements from the curve editor tree
-	for (auto It = CurveEditorTreeItemIDs.CreateIterator(); It; ++It)
-	{
-		TSharedPtr<FSequencerDisplayNode> Node = It->Key.Pin();
-		if (!Node.IsValid() || Node->TreeSerialNumber != SerialNumber || !Node->IsVisible())
-		{
-			CurveEditor->RemoveTreeItem(It->Value);
-			It.RemoveCurrent();
-		}
-	}
+	CurveEditorTreeItemIDs.Compact();
 }
 
 bool FSequencerNodeTree::KeyAreaHasCurves(const FSequencerSectionKeyAreaNode& KeyAreaNode) const
@@ -1378,4 +1536,30 @@ void FSequencerNodeTree::UnpinAllNodes()
 		InNode.Unpin();
 		return true;
 	}, bIncludeRootNode);
+}
+
+void FSequencerNodeTree::DestroyAllNodes()
+{
+	for (TSharedRef<FSequencerDisplayNode> RootChild : CopyTemp(RootNode->GetChildNodes()))
+	{
+		RootChild->SetParent(nullptr);
+	}
+
+	ObjectBindingToNode.Empty();
+	TrackToNode.Empty();
+	FolderToNode.Empty();
+	SectionToHandle.Empty();
+	FilteredNodes.Empty();
+	HoveredNode = nullptr;
+
+	if (FCurveEditor* CurveEditor = Sequencer.GetCurveEditor().Get())
+	{
+		FScopedCurveEditorTreeEventGuard ScopedEventGuard = CurveEditor->GetTree()->ScopedEventGuard();
+
+		for (auto It = CurveEditorTreeItemIDs.CreateIterator(); It; ++It)
+		{
+			CurveEditor->RemoveTreeItem(It->Value);
+		}
+	}
+	CurveEditorTreeItemIDs.Empty();
 }

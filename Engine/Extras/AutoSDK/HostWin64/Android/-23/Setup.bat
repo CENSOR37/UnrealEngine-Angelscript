@@ -11,8 +11,8 @@ del "%OutputEnvVarsFolder%OutputEnvVars.txt"
 
 
 REM set android sdk environment variables
-echo ANDROID_HOME=%CurrentFolder%android-sdk-windows>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
-echo ANDROID_SDK_HOME=%CurrentFolder%android-sdk-windows>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
+echo ANDROID_HOME=%CurrentFolder%>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
+echo ANDROID_SDK_HOME=%CurrentFolder%>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
 
 REM set ndk environment variables
 echo ANDROID_NDK_ROOT=%CurrentFolder%ndk\21.0.6113669>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
@@ -23,7 +23,7 @@ REM set JDK directory
 echo JAVA_HOME=%CurrentFolder%jre>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
 
 REM Set the Andriod SWT path 
-echo ANDROID_SWT=%CurrentFolder%android-sdk-windows\tools\lib\x86_64>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
+echo ANDROID_SWT=%CurrentFolder%\tools\lib\x86_64>>"%OutputEnvVarsFolder%OutputEnvVars.txt"
 
 
 

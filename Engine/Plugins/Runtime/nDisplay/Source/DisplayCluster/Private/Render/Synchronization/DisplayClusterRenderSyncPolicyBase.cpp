@@ -3,38 +3,28 @@
 #include "Render/Synchronization/DisplayClusterRenderSyncPolicyBase.h"
 
 #include "Cluster/IPDisplayClusterClusterManager.h"
-#include "Cluster/Controller/IPDisplayClusterNodeController.h"
+#include "Cluster/Controller/IDisplayClusterNodeController.h"
 
-#include "DisplayClusterGlobals.h"
-#include "DisplayClusterLog.h"
-
-
-FDisplayClusterRenderSyncPolicyBase::FDisplayClusterRenderSyncPolicyBase()
-{
-}
-
-FDisplayClusterRenderSyncPolicyBase::~FDisplayClusterRenderSyncPolicyBase()
-{
-}
+#include "Misc/DisplayClusterGlobals.h"
+#include "Misc/DisplayClusterLog.h"
 
 
 void FDisplayClusterRenderSyncPolicyBase::SyncBarrierRenderThread()
 {
-	DISPLAY_CLUSTER_FUNC_TRACE(LogDisplayClusterRenderSync);
-
 	if (GDisplayCluster->GetOperationMode() == EDisplayClusterOperationMode::Disabled)
 	{
 		return;
 	}
 
-	double tTime = 0.f;
-	double bTime = 0.f;
+	double ThreadTime  = 0.f;
+	double BarrierTime = 0.f;
 
-	IPDisplayClusterNodeController* const pController = GDisplayCluster->GetPrivateClusterMgr()->GetController();
+	IDisplayClusterNodeController* const pController = GDisplayCluster->GetPrivateClusterMgr()->GetController();
 	if (pController)
 	{
-		pController->WaitForSwapSync(&tTime, &bTime);
+		TRACE_CPUPROFILER_EVENT_SCOPE(nDisplay SyncPolicyBase::SyncBarrier);
+		pController->WaitForSwapSync(&ThreadTime, &BarrierTime);
 	}
 
-	UE_LOG(LogDisplayClusterRenderSync, Verbose, TEXT("Render barrier wait: t=%lf b=%lf"), tTime, bTime);
+	UE_LOG(LogDisplayClusterRenderSync, VeryVerbose, TEXT("Render barrier wait: t=%lf b=%lf"), ThreadTime, BarrierTime);
 }

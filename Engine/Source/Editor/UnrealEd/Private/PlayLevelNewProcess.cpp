@@ -98,7 +98,7 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 	//	-Override GameUserSettings.ini
 	//	-Force no steam
 	//	-Allow saving of config files (since we are giving them an override INI)
-	CommandLine += FString::Printf(TEXT("GameUserSettingsINI=\"%s\" -MultiprocessSaveConfig -MultiprocessOSS "), *GameUserSettingsOverride);
+	CommandLine += FString::Printf(TEXT(" GameUserSettingsINI=\"%s\" -MultiprocessSaveConfig -MultiprocessOSS"), *GameUserSettingsOverride);
 
 	if (bIsDedicatedServer)
 	{
@@ -177,7 +177,7 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 	if (InParams.SessionPreviewTypeOverride.Get(EPlaySessionPreviewType::NoPreview) == EPlaySessionPreviewType::VRPreview)
 	{
 		CommandLine += TEXT(" -nohmd");
-		UE_LOG(LogHMD, Warning, TEXT("Standalone Game VR not supported, please use VR Preview."));
+		GLog->CategorizedLogf(FName("LogHMD"), ELogVerbosity::Warning, TEXT("Standalone Game VR not supported, please use VR Preview."));
 	}
 
 	// Allow disabling the sound in the new clients.
@@ -233,11 +233,22 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 
 	if (!bIsDedicatedServer)
 	{
-		// Calculate a location for this window to be displayed.
-		FIntPoint WindowSize, WindowPosition;
-		GetWindowSizeAndPositionForInstanceIndex(*InParams.EditorPlaySettings, 0, WindowSize, WindowPosition);
+		// We don't use GetWindowSizeAndPositionForInstanceIndex here because that is for PIE windows and uses a separate system for saving window positions,
+		// so we'll just respect the settings object for viewport size. If you're in standlone (non multiplayer) we respect viewport resolution, while
+		// networked modes respect the multiplayer version.
+		FIntPoint WindowSize;
+		if (NetMode == EPlayNetMode::PIE_Standalone)
+		{
+			WindowSize.X = InParams.EditorPlaySettings->NewWindowWidth;
+			WindowSize.Y = InParams.EditorPlaySettings->NewWindowHeight;
+		}
+		else
+		{
+			InParams.EditorPlaySettings->GetClientWindowSize(WindowSize);
+		}
 
-		if (!InParams.EditorPlaySettings->CenterNewWindow)
+		// If not center window nor NewWindowPosition is FIntPoint::NoneValue (-1,-1)
+		if (!InParams.EditorPlaySettings->CenterNewWindow && InParams.EditorPlaySettings->NewWindowPosition != FIntPoint::NoneValue)
 		{
 			// If they don't want to center the new window, we add a specific location. This will get saved to user settings
 			// via SAVEWINPOS and not end up reflected in our PlayInEditor settings.
@@ -247,6 +258,17 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 		// Get desktop metrics
 		FDisplayMetrics DisplayMetrics;
 		FSlateApplication::Get().GetCachedDisplayMetrics(DisplayMetrics);
+
+		// If the user didn't specify a resolution in the settings, default to full resolution.
+		if (WindowSize.X <= 0)
+		{
+			WindowSize.X = DisplayMetrics.PrimaryDisplayWidth;
+		}
+
+		if (WindowSize.Y <= 0)
+		{
+			WindowSize.Y = DisplayMetrics.PrimaryDisplayHeight;
+		}
 
 		CommandLine += FString::Printf(TEXT(" -ResX=%d -ResY=%d"), WindowSize.X, WindowSize.Y);
 

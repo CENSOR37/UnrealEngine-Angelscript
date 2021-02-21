@@ -156,6 +156,15 @@ namespace UnrealBuildTool
 		public abstract SDKStatus HasRequiredSDKsInstalled();
 
 		/// <summary>
+		/// Returns SDK string as required by the platform
+		/// </summary>
+		/// <returns>Valid SDK string</returns>
+		public virtual string GetRequiredSDKString()
+		{
+			return "";
+		}
+
+		/// <summary>
 		/// Whether this platform requires specific Visual Studio version.
 		/// </summary>
 		public virtual VCProjectFileFormat GetRequiredVisualStudioVersion()
@@ -170,6 +179,16 @@ namespace UnrealBuildTool
 		public static IEnumerable<UnrealTargetPlatform> GetRegisteredPlatforms()
 		{
 			return BuildPlatformDictionary.Keys;
+		}
+
+		/// <summary>
+		/// Returns true if this platform is capable of building the specified architectures in a single pass
+		/// (e.g. creating a fat binary).
+		/// </summary>
+		/// <param name="InArchitectures">Architectures that are being built</param>
+		public virtual bool CanBuildArchitecturesInSinglePass(IEnumerable<string> InArchitectures)
+		{
+			return false;
 		}
 
 		/// <summary>

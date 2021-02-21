@@ -1246,16 +1246,12 @@ namespace {
 
 void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClass, EHotReloadedClassFlags Flags)
 {
-	TPair<UClass*, UClass*> Pair;
-	
-	Pair.Key = OldClass;
-	Pair.Value = NewClass;
-
 	// Don't allow reinstancing of UEngine classes
 	if (!OldClass->IsChildOf(UEngine::StaticClass()))
 	{
-		TArray<TPair<UClass*, UClass*> >& ClassesToReinstance = GetClassesToReinstance();
-		ClassesToReinstance.Add(MoveTemp(Pair));
+		TMap<UClass*, UClass*>& ClassesToReinstance = GetClassesToReinstanceForHotReload();
+		checkf(!ClassesToReinstance.Contains(OldClass) || ClassesToReinstance[OldClass] == NewClass, TEXT("Attempting to hot reload a class which is already being hot reloaded as a different class"));
+		ClassesToReinstance.Add(OldClass, NewClass);
 	}
 	else if (EnumHasAnyFlags(Flags, EHotReloadedClassFlags::Changed))
 	{
@@ -1296,7 +1292,7 @@ void FHotReloadModule::ReinstanceClasses()
 	}
 #endif // WITH_HOT_RELOAD
 
-	TArray<TPair<UClass*, UClass*> >& ClassesToReinstance = GetClassesToReinstance();
+	TMap<UClass*, UClass*>& ClassesToReinstance = GetClassesToReinstanceForHotReload();
 
 	TMap<UClass*, UClass*> OldToNewClassesMap;
 	for (const TPair<UClass*, UClass*>& Pair : ClassesToReinstance)
@@ -2129,10 +2125,17 @@ void FHotReloadModule::CheckForFinishedModuleDLLCompile(EHotReloadFlags Flags, b
 		ChangedModules.Reserve(ModulesThatWereBeingRecompiled.Num());
 		for( FModuleToRecompile& CurModule : ModulesThatWereBeingRecompiled )
 		{
+			bool bModuleChanged = !CurModule.NewModuleFilename.IsEmpty();
+
 			// Were we asked to assign a new file name for this module?
-			if( CurModule.NewModuleFilename.IsEmpty() )
+			if (!bModuleChanged)
 			{
-				continue;
+				FModuleManager& ModuleManager = FModuleManager::Get();
+
+				// This is a new module, so reset the cache and find the name of it.
+				ModuleManager.ResetModulePathsCache();
+				ModuleManager.RefreshModuleFilenameFromManifest(CurModule.ModuleName);
+				CurModule.NewModuleFilename = ModuleManager.GetModuleFilename(CurModule.ModuleName);
 			}
 
 			if (IFileManager::Get().FileSize(*CurModule.NewModuleFilename) <= 0)
@@ -2157,8 +2160,11 @@ void FHotReloadModule::CheckForFinishedModuleDLLCompile(EHotReloadFlags Flags, b
 			// If the compile succeeded, update the module info entry with the new file name for this module
 			OnModuleCompileSucceeded(CurModule.ModuleName, CurModule.NewModuleFilename);
 
-			// Move modules
-			ChangedModules.Emplace(CurModule.ModuleName, MoveTemp(CurModule.NewModuleFilename));
+			if (bModuleChanged)
+			{
+				// Move modules
+				ChangedModules.Emplace(CurModule.ModuleName, MoveTemp(CurModule.NewModuleFilename));
+			}
 		}
 	}
 	ModulesThatWereBeingRecompiled.Empty();

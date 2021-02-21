@@ -14,7 +14,6 @@
 #include "Mac/MacMallocZone.h"
 #include "Apple/ApplePlatformSymbolication.h"
 #include "Mac/MacPlatformCrashContext.h"
-#include "PLCrashReporter.h"
 #include "GenericPlatform/GenericPlatformDriver.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "HAL/PlatformOutputDevices.h"
@@ -30,7 +29,7 @@
 #include "Modules/ModuleManager.h"
 #include "GenericPlatform/GenericPlatformChunkInstall.h"
 #include "BuildSettings.h"
-
+#include "PLCrashReporter.h"
 #include "Apple/PreAppleSystemHeaders.h"
 #include <dlfcn.h>
 #include <IOKit/IOKitLib.h>
@@ -76,6 +75,83 @@ static TAutoConsoleVariable<int32> CVarMacPlatformDumpAllThreadsOnHang(
 	TEXT("Mac.DumpAllThreadsOnHang"),
 	1,
 	TEXT("If > 0, then when reporting a hang generate a backtrace for all threads."));
+
+/*------------------------------------------------------------------------------
+ Platform property discovery.
+ ------------------------------------------------------------------------------*/
+
+#define PLATFORM_MAC_IOSERVICE_MATCHING_NAME_ARM64	"AppleARMIODevice"
+#define PLATFORM_MAC_IOSERVICE_MATCHING_NAME_X86	"IOPCIDevice"
+#define PLATFORM_MAC_CLASS_CODE_NAME_ARM64			"device_type"
+#define PLATFORM_MAC_CLASS_CODE_NAME_X86			"class-code"
+
+#define PLATFORM_MAC_MAKE_FOURCC(ch0, ch1, ch2, ch3)							\
+   ((uint32_t)(uint8_t)(ch0)		| ((uint32_t)(uint8_t)(ch1) << 8	)	|	\
+   ((uint32_t)(uint8_t)(ch2) << 16) | ((uint32_t)(uint8_t)(ch3) << 24	))
+
+#if PLATFORM_MAC_ARM64
+
+inline bool IsRunningOnAppleSilicon()
+{
+	return true;
+}
+
+static const char* GetIOServiceMatchingName()
+{
+	return PLATFORM_MAC_IOSERVICE_MATCHING_NAME_ARM64;
+}
+
+static const char* GetClassCode()
+{
+	return PLATFORM_MAC_CLASS_CODE_NAME_ARM64;
+}
+
+#elif PLATFORM_MAC_X86
+
+#define MAC_PROCESS_TYPE_NATIVE		 0
+#define MAC_PROCESS_TYPE_TRANSLATED	 1
+#define MAC_PROCESS_TYPE_UNKNOWN	-1
+
+static int32 GetProcessTranslationType()
+{
+	static int32 MacProcessType = MAC_PROCESS_TYPE_UNKNOWN;
+
+	if (MacProcessType == MAC_PROCESS_TYPE_UNKNOWN)
+	{
+		int32 Value = 0;
+		size_t ValueSize = sizeof(Value);
+		if (sysctlbyname("sysctl.proc_translated", &Value, &ValueSize, NULL, 0) == -1)
+		{
+			if (errno == ENOENT)
+			{
+				Value = MAC_PROCESS_TYPE_NATIVE;
+			}
+		}
+		MacProcessType = Value;
+	}
+
+	return MacProcessType;
+}
+
+inline bool IsRunningOnAppleSilicon()
+{
+	return MAC_PROCESS_TYPE_TRANSLATED == GetProcessTranslationType();
+}
+
+static const char* GetIOServiceMatchingName()
+{
+	return IsRunningOnAppleSilicon() ? PLATFORM_MAC_IOSERVICE_MATCHING_NAME_ARM64 : PLATFORM_MAC_IOSERVICE_MATCHING_NAME_X86;
+}
+
+static const char* GetClassCode()
+{
+	return IsRunningOnAppleSilicon() ? PLATFORM_MAC_CLASS_CODE_NAME_ARM64 : PLATFORM_MAC_CLASS_CODE_NAME_X86;
+}
+
+#else
+	#error "Undefined Mac platform"
+
+#endif // PLATFORM_MAC_XXXXX
 
 /*------------------------------------------------------------------------------
  FMacApplicationInfo - class to contain all state for crash reporting that is unsafe to acquire in a signal.
@@ -702,71 +778,25 @@ void FMacPlatformMisc::NormalizePath(FString& InPath)
 	}
 }
 
-FMacPlatformMisc::FGPUDescriptor::FGPUDescriptor()
-: RegistryID(0)
-, PCIDevice(0)
-, GPUName(nil)
-, GPUMetalBundle(nil)
-, GPUOpenGLBundle(nil)
-, GPUBundleID(nil)
-, GPUVendorId(0)
-, GPUDeviceId(0)
-, GPUMemoryMB(0)
-, GPUIndex(0)
-, GPUHeadless(false)
+template<typename T>
+FMacPlatformMisc::FGPUDescriptorCommon<T>::~FGPUDescriptorCommon()
 {
-}
-
-FMacPlatformMisc::FGPUDescriptor::FGPUDescriptor(FGPUDescriptor const& Other)
-: RegistryID(0)
-, PCIDevice(0)
-, GPUName(nil)
-, GPUMetalBundle(nil)
-, GPUOpenGLBundle(nil)
-, GPUBundleID(nil)
-, GPUVendorId(0)
-, GPUDeviceId(0)
-, GPUMemoryMB(0)
-, GPUIndex(0)
-, GPUHeadless(false)
-{
-	operator=(Other);
-}
-
-FMacPlatformMisc::FGPUDescriptor::~FGPUDescriptor()
-{
-	if(PCIDevice)
-	{
-		IOObjectRelease((io_registry_entry_t)PCIDevice);
-	}
 	[GPUName release];
 	[GPUMetalBundle release];
 	[GPUOpenGLBundle release];
 	[GPUBundleID release];
 }
 
-FMacPlatformMisc::FGPUDescriptor& FMacPlatformMisc::FGPUDescriptor::operator=(FGPUDescriptor const& Other)
+template<typename T>
+void FMacPlatformMisc::FGPUDescriptorCommon<T>::CopyFrom(FMacPlatformMisc::FGPUDescriptorCommon<T> const& Other)
 {
-	if(this != &Other)
+	if (this != &Other)
 	{
-		RegistryID = Other.RegistryID;
-		
-		if(Other.PCIDevice)
-		{
-			IOObjectRetain((io_registry_entry_t)Other.PCIDevice);
-		}
-		if(PCIDevice)
-		{
-			IOObjectRelease((io_registry_entry_t)PCIDevice);
-		}
-		PCIDevice = Other.PCIDevice;
-		
-		
 		[Other.GPUName retain];
 		[Other.GPUMetalBundle retain];
 		[Other.GPUOpenGLBundle retain];
 		[Other.GPUBundleID retain];
-		
+
 		[GPUName release];
 		[GPUMetalBundle release];
 		[GPUOpenGLBundle release];
@@ -776,21 +806,68 @@ FMacPlatformMisc::FGPUDescriptor& FMacPlatformMisc::FGPUDescriptor::operator=(FG
 		GPUMetalBundle = Other.GPUMetalBundle;
 		GPUOpenGLBundle = Other.GPUOpenGLBundle;
 		GPUBundleID = Other.GPUBundleID;
-		
+
 		GPUVendorId = Other.GPUVendorId;
 		GPUDeviceId = Other.GPUDeviceId;
 		GPUMemoryMB = Other.GPUMemoryMB;
 		GPUIndex = Other.GPUIndex;
 		GPUHeadless = Other.GPUHeadless;
+
+		static_cast<T*>(this)->CopyFromImpl(Other);
 	}
+}
+
+template<typename T>
+FMacPlatformMisc::FGPUDescriptorCommon<T>& FMacPlatformMisc::FGPUDescriptorCommon<T>::operator=(FGPUDescriptorCommon<T> const& Other)
+{
+	CopyFrom(Other);
 	return *this;
 }
 
-TMap<FString, float> FMacPlatformMisc::FGPUDescriptor::GetPerformanceStatistics() const
+template<typename T>
+TMap<FString, float> FMacPlatformMisc::FGPUDescriptorCommon<T>::GetPerformanceStatistics() const
+{
+	return static_cast<T const*>(this)->GetPerformanceStatisticsImpl();
+}
+
+#if PLATFORM_MAC_X86
+FMacPlatformMisc::FGPUDescriptorX86_64::FGPUDescriptorX86_64(FGPUDescriptorX86_64 const& Other)
+{
+	CopyFrom(Other);
+}
+
+FMacPlatformMisc::FGPUDescriptorX86_64::~FGPUDescriptorX86_64()
+{
+	if (PCIDevice)
+	{
+		IOObjectRelease((io_registry_entry_t)PCIDevice);
+	}
+}
+
+void FMacPlatformMisc::FGPUDescriptorX86_64::CopyFromImpl(FGPUDescriptorCommon<FMacPlatformMisc::FGPUDescriptorX86_64> const& Other)
+{
+	FMacPlatformMisc::FGPUDescriptorX86_64 const& ConcreteOther = static_cast<FMacPlatformMisc::FGPUDescriptorX86_64 const&>(Other);
+
+	RegistryID = ConcreteOther.RegistryID;
+
+	if (ConcreteOther.PCIDevice)
+	{
+		IOObjectRetain((io_registry_entry_t)ConcreteOther.PCIDevice);
+	}
+	if(PCIDevice)
+	{
+		IOObjectRelease((io_registry_entry_t)PCIDevice);
+	}
+	PCIDevice = ConcreteOther.PCIDevice;
+}
+
+TMap<FString, float> FMacPlatformMisc::FGPUDescriptorX86_64::GetPerformanceStatisticsImpl() const
 {
 	SCOPED_AUTORELEASE_POOL;
+
 	static CFStringRef PerformanceStatisticsRef = CFSTR("PerformanceStatistics");
 	TMap<FString, float> Data;
+
 	const CFDictionaryRef PerformanceStats = (const CFDictionaryRef)IORegistryEntrySearchCFProperty(PCIDevice, kIOServicePlane, PerformanceStatisticsRef, kCFAllocatorDefault, kIORegistryIterateRecursively);
 	if(PerformanceStats)
 	{
@@ -805,8 +882,36 @@ TMap<FString, float> FMacPlatformMisc::FGPUDescriptor::GetPerformanceStatistics(
 		}
 		CFRelease(PerformanceStats);
 	}
+
 	return Data;
 }
+
+#elif PLATFORM_MAC_ARM64
+FMacPlatformMisc::FGPUDescriptorARM64::FGPUDescriptorARM64(FGPUDescriptorARM64 const& Other)
+{
+	CopyFrom(Other);
+}
+
+FMacPlatformMisc::FGPUDescriptorARM64::~FGPUDescriptorARM64()
+{
+}
+
+void FMacPlatformMisc::FGPUDescriptorARM64::CopyFromImpl(FGPUDescriptorCommon<FMacPlatformMisc::FGPUDescriptorARM64> const& Other)
+{
+	FMacPlatformMisc::FGPUDescriptorARM64 const& ConcreteOther = static_cast<FMacPlatformMisc::FGPUDescriptorARM64 const&>(Other);
+
+	RegistryID = ConcreteOther.RegistryID;
+}
+
+TMap<FString, float> FMacPlatformMisc::FGPUDescriptorARM64::GetPerformanceStatisticsImpl() const
+{
+	return TMap<FString, float>();
+}
+
+#else
+	#error "Undefined Mac platform"
+
+#endif // PLATFORM_MAC_XXXXXX
 
 class FMacPlatformGPUManager
 {
@@ -814,8 +919,103 @@ class FMacPlatformGPUManager
 	TArray<FMacPlatformMisc::FGPUDescriptor> CurrentGPUs;
 	TArray<FMacPlatformMisc::FGPUDescriptor> UpdatedGPUs;
 	TAtomic<bool> bRequiresUpdate;
-	
-	void InitialiseDescriptor(FMacPlatformMisc::FGPUDescriptor& Desc, io_registry_entry_t ServiceEntry, CFMutableDictionaryRef ServiceInfo)
+
+	void InitializeDescriptorFromDeviceEntryM(FMacPlatformMisc::FGPUDescriptor& Desc, io_registry_entry_t ServiceEntry, CFMutableDictionaryRef ServiceInfo)
+	{
+		static CFStringRef IOMatchCategoryRef	= CFSTR("IOMatchCategory");
+		static CFStringRef IOAcceleratorRef		= CFSTR("IOAccelerator");
+		static CFStringRef CFBundleIdentifier	= CFSTR("CFBundleIdentifier");
+		static CFStringRef VendorIDRef			= CFSTR("vendor-id");
+		static CFStringRef MetalPluginNameRef	= CFSTR("MetalPluginName");
+		static CFStringRef GLBundleNameRef		= CFSTR("IOGLBundleName");
+		static CFStringRef ModelRef				= CFSTR("model");
+
+		io_iterator_t ChildIterator;
+		if(IORegistryEntryGetChildIterator(ServiceEntry, kIOServicePlane, &ChildIterator) == kIOReturnSuccess)
+		{
+			io_registry_entry_t ChildEntry;
+			while ((Desc.RegistryID == 0) && (ChildEntry = IOIteratorNext(ChildIterator)))
+			{
+				CFStringRef IOMatchCategory = (CFStringRef)IORegistryEntrySearchCFProperty(ChildEntry, kIOServicePlane, IOMatchCategoryRef, kCFAllocatorDefault, 0);
+				if (IOMatchCategory && (CFGetTypeID(IOMatchCategory) == CFStringGetTypeID()) && (CFStringCompare(IOMatchCategory, IOAcceleratorRef, 0) == kCFCompareEqualTo))
+				{
+					CFMutableDictionaryRef Properties = nullptr;
+					if (kIOReturnSuccess == IORegistryEntryCreateCFProperties(ChildEntry, &Properties, kCFAllocatorDefault, kIORegistryIterateRecursively))
+					{
+						kern_return_t Result = IORegistryEntryGetRegistryEntryID(ChildEntry, &Desc.RegistryID);
+						check(Result == kIOReturnSuccess);
+
+						CFStringRef BundleID = (CFStringRef)CFDictionaryGetValue(Properties, CFBundleIdentifier);
+						if (BundleID && (CFGetTypeID(BundleID) == CFStringGetTypeID()))
+						{
+							Desc.GPUBundleID = [[NSString alloc] initWithString:(__bridge NSString*)BundleID];
+						}
+
+						{
+							char Buffer[0x40] = { 0 };
+							size_t BufferSize = sizeof(Buffer) / sizeof(Buffer[0]);
+							if (0 == sysctlbyname("hw.targettype", &Buffer, &BufferSize, NULL, 0))
+							{
+								uint32_t Value = PLATFORM_MAC_MAKE_FOURCC(Buffer[0], Buffer[1], Buffer[2], Buffer[3]);
+								Desc.GPUDeviceId = Value;
+							}
+						}
+
+						CFDataRef VendorID = (CFDataRef)CFDictionaryGetValue(Properties, VendorIDRef);
+						if (VendorID && (CFGetTypeID(VendorID) == CFDataGetTypeID()))
+						{
+							const uint32_t* Value = reinterpret_cast<const uint32_t*>(CFDataGetBytePtr(VendorID));
+							Desc.GPUVendorId = *Value;
+						}
+
+						CFStringRef MetalPluginName = (CFStringRef)CFDictionaryGetValue(Properties, MetalPluginNameRef);
+						if (MetalPluginName && (CFGetTypeID(MetalPluginName) == CFStringGetTypeID()))
+						{
+							Desc.GPUMetalBundle = [[NSString alloc] initWithString:(__bridge NSString*)MetalPluginName];
+						}
+
+						CFStringRef GLBundleName = (CFStringRef)CFDictionaryGetValue(Properties, GLBundleNameRef);
+						if (GLBundleName && (CFGetTypeID(GLBundleName) == CFStringGetTypeID()))
+						{
+							Desc.GPUOpenGLBundle = [[NSString alloc] initWithString:(__bridge NSString*)GLBundleName];
+						}
+
+						CFStringRef ModelName = (CFStringRef)CFDictionaryGetValue(Properties, ModelRef);
+						if (ModelName && (CFGetTypeID(ModelName) == CFStringGetTypeID()))
+						{
+							Desc.GPUName = [[NSString alloc] initWithString:(__bridge NSString*)ModelName];
+						}
+
+						{
+							uint64_t Value = 0;
+							size_t ValueSize = sizeof(Value);
+							if (0 == sysctlbyname("hw.memsize", &Value, &ValueSize, NULL, 0))
+							{
+								Desc.GPUMemoryMB = uint64(float(Value) * 0.75f) / 1024 / 1024;
+							}
+						}
+					}
+
+					if (Properties)
+					{
+						CFRelease(Properties);
+					}
+				}
+
+				if (IOMatchCategory)
+				{
+					CFRelease(IOMatchCategory);
+				}
+
+				IOObjectRelease(ChildEntry);
+			}
+
+			IOObjectRelease(ChildIterator);
+		}
+	}
+
+#if PLATFORM_MAC_X86
+	void InitializeDescriptorFromDeviceEntry(FMacPlatformMisc::FGPUDescriptor& Desc, io_registry_entry_t ServiceEntry, CFMutableDictionaryRef ServiceInfo)
 	{
 		IOObjectRetain(ServiceEntry);
 		Desc.PCIDevice = (uint32)ServiceEntry;
@@ -936,20 +1136,25 @@ class FMacPlatformGPUManager
 			}
 		}
 	}
+#endif // PLATFORM_MAC_X86
+    
 public:
 	static FMacPlatformGPUManager& Get()
 	{
 		static FMacPlatformGPUManager sSelf;
 		return sSelf;
 	}
-	
+
 	FMacPlatformGPUManager()
 	{
 		FScopeLock Lock(&Mutex);
-		
+
+		CFStringRef ClassCodeRef = CFStringCreateWithCString(kCFAllocatorDefault, GetClassCode(), kCFStringEncodingUTF8);
+		check(ClassCodeRef);
+
 		// Enumerate the GPUs via IOKit to avoid dragging in OpenGL
 		io_iterator_t Iterator;
-		CFMutableDictionaryRef MatchDictionary = IOServiceMatching("IOPCIDevice");
+		CFMutableDictionaryRef MatchDictionary = IOServiceMatching(GetIOServiceMatchingName());
 		if(IOServiceGetMatchingServices(kIOMasterPortDefault, MatchDictionary, &Iterator) == kIOReturnSuccess)
 		{
 			uint32 Index = 0;
@@ -959,25 +1164,49 @@ public:
 				CFMutableDictionaryRef ServiceInfo;
 				if(IORegistryEntryCreateCFProperties(ServiceEntry, &ServiceInfo, kCFAllocatorDefault, kNilOptions) == kIOReturnSuccess)
 				{
-					// GPUs are class-code 0x30000 || 0x38000
-					static CFStringRef ClassCodeRef = CFSTR("class-code");
 					const CFDataRef ClassCode = (const CFDataRef)CFDictionaryGetValue(ServiceInfo, ClassCodeRef);
 					if(ClassCode && CFGetTypeID(ClassCode) == CFDataGetTypeID())
 					{
-						const uint32* ClassCodeValue = reinterpret_cast<const uint32*>(CFDataGetBytePtr(ClassCode));
-						if(ClassCodeValue && (*ClassCodeValue == 0x30000 || *ClassCodeValue == 0x38000))
+						if (IsRunningOnAppleSilicon())
 						{
-							FMacPlatformMisc::FGPUDescriptor Desc;
-							
-							InitialiseDescriptor(Desc, ServiceEntry, ServiceInfo);
-							
-							if (Desc.GPUMetalBundle)
+							const char* ClassCodeValue = reinterpret_cast<const char*>(CFDataGetBytePtr(ClassCode));
+							if (!strncasecmp(ClassCodeValue, "sgx", 3))
 							{
-								Desc.GPUIndex = Index++;
-								
-								CurrentGPUs.Add(Desc);
+								FMacPlatformMisc::FGPUDescriptor Desc;
+#if PLATFORM_MAC_X86
+								// Default initialized to 0 on ARM64, but initialized here for X86 due to
+								// 4.26.0 compatibility requirements.
+								Desc.RegistryID = 0;
+#endif // PLATFORM_MAC_X86
+								InitializeDescriptorFromDeviceEntryM(Desc, ServiceEntry, ServiceInfo);
+								if (Desc.GPUMetalBundle)
+								{
+									Desc.GPUIndex = Index++;
+									CurrentGPUs.Add(Desc);
+								}
 							}
 						}
+#if PLATFORM_MAC_X86
+						else
+						{
+							const uint32* ClassCodeValue = reinterpret_cast<const uint32*>(CFDataGetBytePtr(ClassCode));
+
+							// GPUs are class-code 0x30000 || 0x38000
+							if (ClassCodeValue && (*ClassCodeValue == 0x30000 || *ClassCodeValue == 0x38000))
+							{
+								FMacPlatformMisc::FGPUDescriptor Desc;
+
+								InitializeDescriptorFromDeviceEntry(Desc, ServiceEntry, ServiceInfo);
+
+								if (Desc.GPUMetalBundle)
+								{
+									Desc.GPUIndex = Index++;
+
+									CurrentGPUs.Add(Desc);
+								}
+							}
+						}
+#endif // PLATFORM_MAC_X86
 					}
 					CFRelease(ServiceInfo);
 				}
@@ -985,6 +1214,9 @@ public:
 			}
 			IOObjectRelease(Iterator);
 		}
+
+		CFRelease(ClassCodeRef);
+
 		UpdatedGPUs = CurrentGPUs;
 	}
 	
@@ -1001,6 +1233,7 @@ public:
 	
 	void Notify(uint64_t DeviceRegistryID, FMacPlatformMisc::EMacGPUNotification Notification)
 	{
+#if PLATFORM_MAC_X86
 		switch (Notification)
 		{
 			case FMacPlatformMisc::EMacGPUNotification::Added:
@@ -1032,7 +1265,7 @@ public:
 											
 											FMacPlatformMisc::FGPUDescriptor Desc;
 											
-											InitialiseDescriptor(Desc, ServiceEntry, ServiceInfo);
+                                            InitializeDescriptorFromDeviceEntry(Desc, ServiceEntry, ServiceInfo);
 											
 											if (Desc.GPUMetalBundle)
 											{
@@ -1086,6 +1319,7 @@ public:
 				break;
 			}
 		}
+#endif // PLATFORM_MAC_X86
 	}
 };
 
@@ -1190,7 +1424,7 @@ FGPUDriverInfo FMacPlatformMisc::GetGPUDriverInfo(const FString& DeviceDescripti
 			bool bGotInternalVersionInfo = false;
 			bool bGotUserVersionInfo = false;
 			bool bGotDate = false;
-			
+
 			for(uint32 Index = 0; Index < _dyld_image_count(); Index++)
 			{
 				char const* IndexName = _dyld_get_image_name(Index);
@@ -1259,8 +1493,10 @@ FGPUDriverInfo FMacPlatformMisc::GetGPUDriverInfo(const FString& DeviceDescripti
 					}
 				}
 			}
-			
-			if(!GMacAppInfo.bIsSandboxed)
+
+			bool bCanPullDriverInfo = !GMacAppInfo.bIsSandboxed;
+
+			if(bCanPullDriverInfo)
 			{
 				if(!bGotDate || !bGotInternalVersionInfo || !bGotUserVersionInfo)
 				{
@@ -1368,6 +1604,9 @@ bool FMacPlatformMisc::HasSeparateChannelForDebugOutput()
 
 FString FMacPlatformMisc::GetCPUVendor()
 {
+#if PLATFORM_MAC_ARM64
+    return TEXT("Apple");
+#else
 	union
 	{
 		char Buffer[12+1];
@@ -1389,6 +1628,7 @@ FString FMacPlatformMisc::GetCPUVendor()
 	VendorResult.Buffer[12] = 0;
 
 	return ANSI_TO_TCHAR(VendorResult.Buffer);
+#endif
 }
 
 FString FMacPlatformMisc::GetCPUBrand()
@@ -1398,24 +1638,35 @@ FString FMacPlatformMisc::GetCPUBrand()
 
 	if (!bHaveResult)
 	{
-		// @see for more information http://msdn.microsoft.com/en-us/library/vstudio/hskdteyh(v=vs.100).aspx
+		// @see (x86_64) for more information http://msdn.microsoft.com/en-us/library/vstudio/hskdteyh(v=vs.100).aspx
 		ANSICHAR BrandString[0x40] = { 0 };
-		int32 CPUInfo[4] = { -1 };
-		const SIZE_T CPUInfoSize = sizeof(CPUInfo);
 
-		asm( "cpuid" : "=a" (CPUInfo[0]), "=b" (CPUInfo[1]), "=c" (CPUInfo[2]), "=d" (CPUInfo[3]) : "a" (0x80000000));
-		const uint32 MaxExtIDs = CPUInfo[0];
-
-		if (MaxExtIDs >= 0x80000004)
+		if (IsRunningOnAppleSilicon())
 		{
-			const uint32 FirstBrandString = 0x80000002;
-			const uint32 NumBrandStrings = 3;
-			for (uint32 Index = 0; Index < NumBrandStrings; ++Index)
+			size_t BrandStringLength = sizeof(BrandString) / sizeof(BrandString[0]);
+			sysctlbyname("machdep.cpu.brand_string", &BrandString, &BrandStringLength, NULL, 0);
+		}
+#if PLATFORM_MAC_X86
+		else
+		{
+			int32 CPUInfo[4] = { -1 };
+			const SIZE_T CPUInfoSize = sizeof(CPUInfo);
+
+			asm( "cpuid" : "=a" (CPUInfo[0]), "=b" (CPUInfo[1]), "=c" (CPUInfo[2]), "=d" (CPUInfo[3]) : "a" (0x80000000));
+			const uint32 MaxExtIDs = CPUInfo[0];
+
+			if (MaxExtIDs >= 0x80000004)
 			{
-				asm( "cpuid" : "=a" (CPUInfo[0]), "=b" (CPUInfo[1]), "=c" (CPUInfo[2]), "=d" (CPUInfo[3]) : "a" (FirstBrandString + Index));
-				FPlatformMemory::Memcpy(BrandString + CPUInfoSize * Index, CPUInfo, CPUInfoSize);
+				const uint32 FirstBrandString = 0x80000002;
+				const uint32 NumBrandStrings = 3;
+				for (uint32 Index = 0; Index < NumBrandStrings; ++Index)
+				{
+					asm( "cpuid" : "=a" (CPUInfo[0]), "=b" (CPUInfo[1]), "=c" (CPUInfo[2]), "=d" (CPUInfo[3]) : "a" (FirstBrandString + Index));
+					FPlatformMemory::Memcpy(BrandString + CPUInfoSize * Index, CPUInfo, CPUInfoSize);
+				}
 			}
 		}
+#endif // PLATFORM_MAC_X86
 
 		Result = BrandString;
 
@@ -1427,10 +1678,15 @@ FString FMacPlatformMisc::GetCPUBrand()
 
 uint32 FMacPlatformMisc::GetCPUInfo()
 {
+#if PLATFORM_MAC_ARM64
+    // not implenented, this is an optional function
+    return FGenericPlatformMisc::GetCPUInfo();
+#else
 	uint32 Args[4];
 	asm( "cpuid" : "=a" (Args[0]), "=b" (Args[1]), "=c" (Args[2]), "=d" (Args[3]) : "a" (1));
 
 	return Args[0];
+#endif
 }
 
 FText FMacPlatformMisc::GetFileManagerName()
@@ -1691,10 +1947,18 @@ void FMacPlatformMisc::SetCrashHandler(void (* CrashHandler)(const FGenericCrash
 		// Configure the crash handler malloc zone to reserve some VM space for itself
 		GCrashMalloc = new FMacMallocCrashHandler( 128 * 1024 * 1024 );
 		
+	#if defined(USE_UNTESTED_PL_CRASHREPORTER)
+		// #agrant todo - Needs examined
+		PLCrashReporterConfig* Config = [[[PLCrashReporterConfig alloc] initWithSignalHandlerType: PLCrashReporterSignalHandlerTypeBSD
+																		symbolicationStrategy: PLCrashReporterSymbolicationStrategyNone
+																		] autorelease];
+	#else
 		PLCrashReporterConfig* Config = [[[PLCrashReporterConfig alloc] initWithSignalHandlerType: PLCrashReporterSignalHandlerTypeBSD
 																		symbolicationStrategy: PLCrashReporterSymbolicationStrategyNone
 																		crashReportFolder:FMacApplicationInfo::TemporaryCrashReportFolder().GetNSString()
 																		crashReportName:FMacApplicationInfo::TemporaryCrashReportName().GetNSString()] autorelease];
+	#endif
+
 		FMacApplicationInfo::CrashReporter = [[PLCrashReporter alloc] initWithConfiguration: Config];
 		
 		PLCrashReporterCallbacks CrashReportCallback = {
@@ -2108,7 +2372,7 @@ void FMacCrashContext::AddThreadContext(
 		FString CallstackStr;
 		for (const FCrashStackFrame& StFrame : PortableCallStack)
 		{
-			CallstackStr += FString::Printf(TEXT("%-*s 0x%016x + %-8x"), MaxModuleNameLen + 1, *StFrame.ModuleName, StFrame.BaseAddress, StFrame.Offset);
+			CallstackStr += FString::Printf(TEXT("%-*s 0x%016llx + %-16llx"), MaxModuleNameLen + 1, *StFrame.ModuleName, StFrame.BaseAddress, StFrame.Offset);
 			CallstackStr += LINE_TERMINATOR;
 		}
 		AppendEscapedXMLString(AllThreadContexts, *CallstackStr);
@@ -2222,29 +2486,59 @@ bool FMacPlatformMisc::HasPlatformFeature(const TCHAR* FeatureName)
 {
 	if (FCString::Stricmp(FeatureName, TEXT("Metal")) == 0)
 	{
-		bool bHasMetal = false;
-		
-		if (FModuleManager::Get().ModuleExists(TEXT("MetalRHI")))
-		{
-			// Find out if there are any Metal devices on the system - some Mac's have none
-			void* DLLHandle = FPlatformProcess::GetDllHandle(TEXT("/System/Library/Frameworks/Metal.framework/Metal"));
-			if (DLLHandle)
-			{
-				TArray<FMacPlatformMisc::FGPUDescriptor> const& GPUs = FPlatformMisc::GetGPUDescriptors();
-				for (FMacPlatformMisc::FGPUDescriptor const& GPU : GPUs)
-				{
-					if (GPU.GPUMetalBundle && GPU.GPUMetalBundle.length > 0)
-					{
-						bHasMetal = true;
-						break;
-					}
-				}
-				
-				FPlatformProcess::FreeDllHandle(DLLHandle);
-			}
-		}
+#if PLATFORM_MAC_ARM64
+        return true;
+#else
+        static bool bHasCheckedForMetal = false;
+		static bool bHasMetal = false;
+        
+		if (!bHasCheckedForMetal)
+        {
+            bHasCheckedForMetal = true;
+            if (FModuleManager::Get().ModuleExists(TEXT("MetalRHI")))
+            {
+                // Find out if there are any Metal devices on the system - some Mac's have none
+                void* DLLHandle = FPlatformProcess::GetDllHandle(TEXT("/System/Library/Frameworks/Metal.framework/Metal"));
+                if (DLLHandle)
+                {
+                    TArray<FMacPlatformMisc::FGPUDescriptor> const& GPUs = FPlatformMisc::GetGPUDescriptors();
+                    
+                    if (GPUs.Num() > 0)
+                    {
+                        for (FMacPlatformMisc::FGPUDescriptor const& GPU : GPUs)
+                        {
+                            NSString* GPUName = [GPU.GPUName length] > 0 ? GPU.GPUName : @"Unnamed GPU";
+                            NSString* GPUMetalBundle = [GPU.GPUMetalBundle length] > 0 ? GPU.GPUMetalBundle : @"null";
+                            
+                            UE_LOG(LogMac, Display, TEXT("Checking GPU: %s (MetalBundle: %s)"), *FString(GPUName), *FString(GPUMetalBundle));
 
-		return bHasMetal;
+                            if ([GPU.GPUMetalBundle length] > 0)
+                            {
+                                bHasMetal = true;
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        UE_LOG(LogMac, Error, TEXT("No GPUs found!"));
+                    }
+                    
+                    FPlatformProcess::FreeDllHandle(DLLHandle);
+                }
+                else
+                {
+                    UE_LOG(LogMac, Error, TEXT("Could not get handle to Metal.Framework"));
+                }
+            }
+            else
+            {
+                UE_LOG(LogMac, Error, TEXT("No MetalRHI Module"));
+            }
+        }
+        
+        return bHasMetal;
+#endif
 	}
 
 	return FGenericPlatformMisc::HasPlatformFeature(FeatureName);

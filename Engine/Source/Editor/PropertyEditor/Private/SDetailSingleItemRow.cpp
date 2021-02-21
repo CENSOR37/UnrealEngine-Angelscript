@@ -13,6 +13,9 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "Editor.h"
 #include "PropertyHandleImpl.h"
+#include "PropertyEditorModule.h"
+#include "Modules/ModuleInterface.h"
+#include "Modules/ModuleManager.h"
 
 
 void SConstrainedBox::Construct(const FArguments& InArgs)
@@ -223,7 +226,7 @@ FReply SDetailSingleItemRow::OnArrayHeaderDrop(const FDragDropEvent& DragDropEve
 	return FReply::Handled();
 }
 
-TSharedPtr<FPropertyNode> SDetailSingleItemRow::GetCopyPastePropertyNode() const
+TSharedPtr<FPropertyNode> SDetailSingleItemRow::GetPropertyNode() const
 {
 	TSharedPtr<FPropertyNode> PropertyNode = Customization->GetPropertyNode();
 	if (!PropertyNode.IsValid() && Customization->DetailGroup.IsValid())
@@ -243,6 +246,23 @@ TSharedPtr<FPropertyNode> SDetailSingleItemRow::GetCopyPastePropertyNode() const
 	}
 
 	return PropertyNode;
+}
+
+TSharedPtr<IPropertyHandle> SDetailSingleItemRow::GetPropertyHandle() const
+{
+	TSharedPtr<IPropertyHandle> Handle;
+	TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode();
+	if (PropertyNode.IsValid())
+	{
+		Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), OwnerTreeNode.Pin()->GetDetailsView()->GetNotifyHook(), OwnerTreeNode.Pin()->GetDetailsView()->GetPropertyUtilities());
+	}
+	else if (Customization->GetWidgetRow().PropertyHandles.Num() > 0)
+	{
+		// @todo: Handle more than 1 property handle?
+		Handle = Customization->GetWidgetRow().PropertyHandles[0];
+	}
+
+	return Handle;
 }
 
 const FSlateBrush* SDetailSingleItemRow::GetFavoriteButtonBrush() const
@@ -307,6 +327,12 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 				ExtensionWidget->SetEnabled(Row.IsEnabledAttr);
 			}
 
+			TArray<TSharedRef<SWidget>> GlobalWidgetExtensions;
+			FOnGenerateGlobalRowExtensionArgs Args{ GetPropertyHandle(), GetPropertyNode(), OwnerTreeNode };
+
+			FPropertyEditorModule& Module = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+			Module.GetGlobalRowExtensionDelegate().Broadcast(Args, FOnGenerateGlobalRowExtensionArgs::EWidgetPosition::Left, GlobalWidgetExtensions);
+
 			TSharedRef<SWidget> KeyFrameButton = CreateKeyframeButton(*Customization, InOwnerTreeNode);
 			TAttribute<bool> IsPropertyEditingEnabled = InOwnerTreeNode->IsPropertyEditingEnabled();
 
@@ -316,7 +342,31 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 				SNew(SHorizontalBox)
 				.Clipping(EWidgetClipping::OnDemand);
 
-			if(bEnableFavoriteSystem)
+			if(GlobalWidgetExtensions.Num() > 0)
+			{
+				TSharedRef<SHorizontalBox> LeftExtensions = SNew(SHorizontalBox);
+
+				for (TSharedRef<SWidget>& GlobalExtensionWidget : GlobalWidgetExtensions)
+				{
+					LeftExtensions->AddSlot()
+					.AutoWidth()
+					[
+						MoveTemp(GlobalExtensionWidget)
+					];
+				}
+
+				InternalLeftColumnRowBox->AddSlot()
+					.Padding(0.0f, 0.0f)
+					.HAlign(HAlign_Left)
+					.VAlign(VAlign_Center)
+					.AutoWidth()
+					[
+						MoveTemp(LeftExtensions)
+					];
+
+			}
+
+			if (bEnableFavoriteSystem)
 			{
 				InternalLeftColumnRowBox->AddSlot()
 					.Padding(0.0f, 0.0f)
@@ -410,6 +460,31 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 					[
 						KeyFrameButton
 					];
+
+				GlobalWidgetExtensions.Reset();
+				Module.GetGlobalRowExtensionDelegate().Broadcast(Args, FOnGenerateGlobalRowExtensionArgs::EWidgetPosition::Right, GlobalWidgetExtensions);
+				if (GlobalWidgetExtensions.Num() > 0)
+				{
+					TSharedRef<SHorizontalBox> RightExtensions = SNew(SHorizontalBox);
+
+					for (TSharedRef<SWidget>& GlobalRowExtension: GlobalWidgetExtensions)
+					{
+						RightExtensions->AddSlot()
+						.AutoWidth()
+						[
+							MoveTemp(GlobalRowExtension)
+						];
+					}
+
+					InternalLeftColumnRowBox->AddSlot()
+						.Padding(0.0f, 0.0f)
+						.HAlign(HAlign_Right)
+						.VAlign(VAlign_Center)
+						.AutoWidth()
+						[
+							MoveTemp(RightExtensions)
+						];
+				}
 
 				TSharedRef<SSplitter> Splitter =
 					SNew(SSplitter)
@@ -518,7 +593,7 @@ bool SDetailSingleItemRow::OnContextMenuOpening(FMenuBuilder& MenuBuilder)
 	}
 	else
 	{
-		TSharedPtr<FPropertyNode> PropertyNode = GetCopyPastePropertyNode();
+		TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode();
 		static const FName DisableCopyPasteMetaDataName("DisableCopyPaste");
 		if (PropertyNode.IsValid() && !PropertyNode->ParentOrSelfHasMetaData(DisableCopyPasteMetaDataName))
 		{
@@ -587,7 +662,7 @@ void SDetailSingleItemRow::OnCopyProperty()
 {
 	if (OwnerTreeNode.IsValid())
 	{
-		TSharedPtr<FPropertyNode> PropertyNode = GetCopyPastePropertyNode();
+		TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode();
 		if (PropertyNode.IsValid())
 		{
 			TSharedPtr<IPropertyHandle> Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), OwnerTreeNode.Pin()->GetDetailsView()->GetNotifyHook(), OwnerTreeNode.Pin()->GetDetailsView()->GetPropertyUtilities());
@@ -608,7 +683,7 @@ void SDetailSingleItemRow::OnPasteProperty()
 
 	if (!ClipboardContent.IsEmpty() && OwnerTreeNode.IsValid())
 	{
-		TSharedPtr<FPropertyNode> PropertyNode = GetCopyPastePropertyNode();
+		TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode();
 		if (!PropertyNode.IsValid() && Customization->DetailGroup.IsValid())
 		{
 			PropertyNode = Customization->DetailGroup->GetHeaderPropertyNode();
@@ -618,54 +693,8 @@ void SDetailSingleItemRow::OnPasteProperty()
 			TSharedPtr<IPropertyHandle> Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), OwnerTreeNode.Pin()->GetDetailsView()->GetNotifyHook(), OwnerTreeNode.Pin()->GetDetailsView()->GetPropertyUtilities());
 
 			Handle->SetValueFromFormattedString(ClipboardContent);
-			PropertyNode->RebuildChildren();
-			TArray<TSharedPtr<IPropertyHandle>> CopiedHandles;
 
-			CopiedHandles.Add(Handle);
-
-			while (CopiedHandles.Num() > 0)
-			{
-
-				Handle = CopiedHandles.Pop();
-
-				// Add all child properties to the list so we can check them next
-				uint32 NumChildren;
-				Handle->GetNumChildren(NumChildren);
-				for (uint32 ChildIndex = 0; ChildIndex < NumChildren; ChildIndex++)
-				{
-					CopiedHandles.Add(Handle->GetChildHandle(ChildIndex));
-				}
-
-				UObject* NewValueAsObject = nullptr;
-				if (FPropertyAccess::Success == Handle->GetValue(NewValueAsObject))
-				{
-				
-					// if the object is instanced, then we need to do a deep copy.
-					if (Handle->GetProperty() != nullptr
-						&& (Handle->GetProperty()->PropertyFlags & (CPF_InstancedReference | CPF_ContainsInstancedReference)) != 0)
-					{
-						UObject* DuplicateOuter = nullptr;
-
-						TArray<UObject*> Outers;
-						Handle->GetOuterObjects(Outers);
-
-						// Update the duplicate's outer to point to this outer. The source's outer may be some other object/asset
-						// but we want this to own the duplicate.
-						if (Outers.Num() > 0)
-						{
-							DuplicateOuter = Outers[0];
-						}
-
-						// This does a deep copy of NewValueAsObject. It's subobjects and property data will be 
-						// copied.
-						UObject* DuplicateOfNewValue = DuplicateObject<UObject>(NewValueAsObject, DuplicateOuter);
-						TArray<FString> DuplicateValueAsString;
-						DuplicateValueAsString.Add(DuplicateOfNewValue->GetPathName());
-						Handle->SetPerObjectValues(DuplicateValueAsString);
-
-					}
-				}
-			}
+			FPropertyValueImpl::RebuildInstancedProperties(Handle, PropertyNode.Get());
 
 			// Need to refresh the details panel in case a property was pasted over another.
 			OwnerTreeNode.Pin()->GetDetailsView()->ForceRefresh();

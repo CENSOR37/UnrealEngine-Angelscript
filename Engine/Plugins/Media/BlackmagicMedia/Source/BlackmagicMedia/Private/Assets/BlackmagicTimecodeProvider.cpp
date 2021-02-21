@@ -139,11 +139,19 @@ UBlackmagicTimecodeProvider::UBlackmagicTimecodeProvider(const FObjectInitialize
 	MediaConfiguration.bIsInput = true;
 }
 
-FQualifiedFrameTime UBlackmagicTimecodeProvider::GetQualifiedFrameTime() const
+bool UBlackmagicTimecodeProvider::FetchTimecode(FQualifiedFrameTime& OutFrameTime)
 {
-	FFrameRate Rate = MediaConfiguration.MediaMode.FrameRate;
-	FTimecode Timecode = EventCallback && EventCallback->GetSynchronizationState() == ETimecodeProviderSynchronizationState::Synchronized ? EventCallback->GetTimecode() : FTimecode();
-	return FQualifiedFrameTime(Timecode, Rate);
+	if (!EventCallback || (EventCallback->GetSynchronizationState() != ETimecodeProviderSynchronizationState::Synchronized))
+	{
+		return false;
+	}
+
+	const FFrameRate Rate = MediaConfiguration.MediaMode.FrameRate;
+	const FTimecode Timecode = EventCallback->GetTimecode();
+
+	OutFrameTime = FQualifiedFrameTime(Timecode, Rate);
+
+	return true;
 }
 
 ETimecodeProviderSynchronizationState UBlackmagicTimecodeProvider::GetSynchronizationState() const
@@ -186,6 +194,21 @@ bool UBlackmagicTimecodeProvider::Initialize(class UEngine* InEngine)
 	BlackmagicDesign::FInputChannelOptions ChannelOptions;
 	ChannelOptions.CallbackPriority = 5;
 	ChannelOptions.FormatInfo.DisplayMode = MediaConfiguration.MediaMode.DeviceModeIdentifier;
+	ChannelOptions.FormatInfo.FrameRateNumerator = MediaConfiguration.MediaMode.FrameRate.Numerator;
+	ChannelOptions.FormatInfo.FrameRateDenominator = MediaConfiguration.MediaMode.FrameRate.Denominator;
+	switch (MediaConfiguration.MediaMode.Standard)
+	{
+	case EMediaIOStandardType::Interlaced:
+		ChannelOptions.FormatInfo.FieldDominance = BlackmagicDesign::EFieldDominance::Interlaced;
+		break;
+	case EMediaIOStandardType::ProgressiveSegmentedFrame:
+		ChannelOptions.FormatInfo.FieldDominance = BlackmagicDesign::EFieldDominance::ProgressiveSegmentedFrame;
+		break;
+	case EMediaIOStandardType::Progressive:
+	default:
+		ChannelOptions.FormatInfo.FieldDominance = BlackmagicDesign::EFieldDominance::Progressive;
+		break;
+	}
 
 	ChannelOptions.TimecodeFormat = BlackmagicDesign::ETimecodeFormat::TCF_None;
 	switch (TimecodeFormat)

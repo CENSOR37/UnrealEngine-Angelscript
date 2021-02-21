@@ -59,7 +59,7 @@ namespace
 	FString GetComparisonAsString(EComparisonMethod comparison)
 	{
 		UEnum* Enum = StaticEnum<EComparisonMethod>();
-		return Enum->GetNameStringByValue((uint8)comparison).ToLower().Replace(TEXT("_"), TEXT(" "));
+		return Enum->GetNameStringByValue((uint8)comparison).ToLower().Replace(TEXT("_"), TEXT(" "), ESearchCase::CaseSensitive);
 	}
 
 	FString TransformToString(const FTransform &transform)
@@ -193,28 +193,31 @@ void AFunctionalTest::OnConstruction(const FTransform& Transform)
 
 bool AFunctionalTest::RunTest(const TArray<FString>& Params)
 {
-	ensure(GetWorld()->HasBegunPlay());
+	UWorld* World = GetWorld();
+	ensure(World->HasBegunPlay());
 
 	FFunctionalTestBase* FunctionalTest = static_cast<FFunctionalTestBase*>(FAutomationTestFramework::Get().GetCurrentTest());
 
 	// Set handling of warnings/errors based on this test. Tests can either specify an explicit option or choose to go with the
 	// project defaults.
-	TOptional<bool> bLogErrorsAreErrors, bLogWarningsAreErrors;
+	TOptional<bool> bSuppressErrors, bSuppressWarnings, bWarningsAreErrors;
 
 	if (LogErrorHandling != EFunctionalTestLogHandling::ProjectDefault)
 	{
-		bLogErrorsAreErrors = LogErrorHandling == EFunctionalTestLogHandling::OutputIsError ? true : false;
+		bSuppressErrors = LogErrorHandling == EFunctionalTestLogHandling::OutputIgnored ? true : false;
 	}
 
 	if (LogWarningHandling != EFunctionalTestLogHandling::ProjectDefault)
 	{
-		bLogWarningsAreErrors = LogWarningHandling == EFunctionalTestLogHandling::OutputIsError ? true : false;
+		// warnings can be set to be suppressed, or elevated to errors
+		bSuppressWarnings = LogWarningHandling == EFunctionalTestLogHandling::OutputIgnored ? true : false;
+		bWarningsAreErrors = LogWarningHandling == EFunctionalTestLogHandling::OutputIsError;
 	}
 
 	if (FunctionalTest)
 	{
-		FunctionalTest->SetLogErrorAndWarningHandling(bLogErrorsAreErrors, bLogWarningsAreErrors);
-		FunctionalTest->SetFunctionalTestRunning(true);
+		FunctionalTest->SetLogErrorAndWarningHandling(bSuppressErrors, bSuppressWarnings, bWarningsAreErrors);
+		FunctionalTest->SetFunctionalTestRunning(GetName());
 	}
 
 	FailureMessage = TEXT("");
@@ -223,7 +226,7 @@ bool AFunctionalTest::RunTest(const TArray<FString>& Params)
 	//GEngine->DelayGarbageCollection();
 
 	RunFrame = GFrameNumber;
-	RunTime = GetWorld()->GetTimeSeconds();
+	RunTime = World->GetTimeSeconds();
 
 	TotalTime = 0.f;
 	if (TimeLimit >= 0)
@@ -370,7 +373,7 @@ void AFunctionalTest::FinishTest(EFunctionalTestResult TestResult, const FString
 	FFunctionalTestBase* FunctionalTest = static_cast<FFunctionalTestBase*>(FAutomationTestFramework::Get().GetCurrentTest());
 	if (FunctionalTest)
 	{
-		FunctionalTest->SetFunctionalTestRunning(false);
+		FunctionalTest->SetFunctionalTestComplete(GetName());
 	}
 
 	bIsRunning = false;
@@ -587,7 +590,7 @@ UBillboardComponent* AFunctionalTest::GetSpriteComponent()
 
 //////////////////////////////////////////////////////////////////////////
 
-bool AFunctionalTest::AssertTrue(bool Condition, FString Message, const UObject* ContextObject)
+bool AFunctionalTest::AssertTrue(bool Condition, const FString& Message, const UObject* ContextObject)
 {
 	if ( !Condition )
 	{
@@ -601,12 +604,12 @@ bool AFunctionalTest::AssertTrue(bool Condition, FString Message, const UObject*
 	}
 }
 
-bool AFunctionalTest::AssertFalse(bool Condition, FString Message, const UObject* ContextObject)
+bool AFunctionalTest::AssertFalse(bool Condition, const FString& Message, const UObject* ContextObject)
 {
 	return AssertTrue(!Condition, Message, ContextObject);
 }
 
-bool AFunctionalTest::AssertIsValid(UObject* Object, FString Message, const UObject* ContextObject)
+bool AFunctionalTest::AssertIsValid(UObject* Object, const FString& Message, const UObject* ContextObject)
 {
 	if ( !IsValid(Object) )
 	{
@@ -718,6 +721,19 @@ bool AFunctionalTest::AssertEqual_Name(const FName Actual, const FName Expected,
 	}
 }
 
+bool AFunctionalTest::AssertEqual_Object(UObject* Actual, UObject* Expected, const FString& What, const UObject* ContextObject)
+{
+	if (Actual != Expected)
+	{
+		LogStep(ELogVerbosity::Error, FString::Printf(TEXT("Expected '%s' to be {%s}, but it was {%s} for context '%s'"), *What, *GetNameSafe(Expected), *GetNameSafe(Actual), ContextObject ? *ContextObject->GetName() : TEXT("")));
+		return false;
+	}
+	else
+	{
+		LogStep(ELogVerbosity::Log, FString::Printf(TEXT("Object assertion passed (%s)"), *What));
+		return true;
+	}
+}
 
 bool AFunctionalTest::AssertEqual_Transform(const FTransform& Actual, const FTransform& Expected, const FString& What, const float Tolerance, const UObject* ContextObject)
 {
@@ -836,19 +852,24 @@ bool AFunctionalTest::AssertEqual_TraceQueryResults(const UTraceQueryTestResults
 	return Actual->AssertEqual(Expected, What, ContextObject, *this);
 }
 
-void AFunctionalTest::AddWarning(const FString Message)
+void AFunctionalTest::AddWarning(const FString& Message)
 {
 	LogStep(ELogVerbosity::Warning, Message);
 }
 
-void AFunctionalTest::AddError(const FString Message)
+void AFunctionalTest::AddError(const FString& Message)
 {
 	LogStep(ELogVerbosity::Error, Message);
 }
 
 void AFunctionalTest::LogStep(ELogVerbosity::Type Verbosity, const FString& Message)
 {
-	FString FullMessage(Message);
+	TStringBuilder<256> FullMessage;
+
+	FullMessage.Append(GetName());
+	FullMessage.Append(TEXT(": "));
+	FullMessage.Append(Message);
+
 	if ( IsInStep() )
 	{
 		FullMessage.Append(TEXT(" in step: "));
@@ -860,20 +881,69 @@ void AFunctionalTest::LogStep(ELogVerbosity::Type Verbosity, const FString& Mess
 		FullMessage.Append(StepName);
 	}
 
-	switch ( Verbosity )
+	const int32 STACK_OFFSET = 2;
+	FFunctionalTestBase* CurrentFunctionalTest = static_cast<FFunctionalTestBase*>(FAutomationTestFramework::Get().GetCurrentTest());
+
+	// Warn if we do not have a current functional test. Such a situation prevents Warning/Error results from being associated with an actual test
+	if (!CurrentFunctionalTest)
 	{
-		case ELogVerbosity::Display:
-		case ELogVerbosity::Log:
+		UE_LOG(LogFunctionalTest, Warning, TEXT("FunctionalTest '%s' ran test '%s' when no functional test was active. This result will not be tracked."), *GetName(), *Message);
+	}
+
+	/* 
+		Note - unlike FAutomationTestOutputDevice::Serialize logging we do not downgrade/suppress logging levels based on the properties of the functional test 
+		actor or the project. While AFunctionalTest uses the verbosity enums these messages are  added directly by the test 
+		// (e.g. via AddWarning, AddError, Assert_Equal) so they are not considered side-effect warnings/errors	that may be optionally ignored.
+	*/
+
+	switch (Verbosity)
+	{
+	case ELogVerbosity::Log:
+		if (CurrentFunctionalTest)
+		{
+			CurrentFunctionalTest->AddInfo(*FullMessage, STACK_OFFSET);
+		}
+		else
+		{
+			UE_VLOG(this, LogFunctionalTest, Log, TEXT("%s"), *FullMessage);
+			UE_LOG(LogFunctionalTest, Log, TEXT("%s"), *FullMessage);
+		}
+		break;
+
+	case ELogVerbosity::Display:
+		if (CurrentFunctionalTest)
+		{
+			CurrentFunctionalTest->AddInfo(*FullMessage, STACK_OFFSET);
+		}
+		else
+		{
 			UE_VLOG(this, LogFunctionalTest, Display, TEXT("%s"), *FullMessage);
 			UE_LOG(LogFunctionalTest, Display, TEXT("%s"), *FullMessage);
+		}
 		break;
-		case ELogVerbosity::Warning:
+
+	case ELogVerbosity::Warning:
+		if (CurrentFunctionalTest)
+		{
+			CurrentFunctionalTest->AddWarning(*FullMessage, STACK_OFFSET);
+		}
+		else
+		{
 			UE_VLOG(this, LogFunctionalTest, Warning, TEXT("%s"), *FullMessage);
 			UE_LOG(LogFunctionalTest, Warning, TEXT("%s"), *FullMessage);
+		}
 		break;
-		case ELogVerbosity::Error:
+
+	case ELogVerbosity::Error:
+		if (CurrentFunctionalTest)
+		{
+			CurrentFunctionalTest->AddError(*FullMessage, STACK_OFFSET);
+		}
+		else
+		{
 			UE_VLOG(this, LogFunctionalTest, Error, TEXT("%s"), *FullMessage);
 			UE_LOG(LogFunctionalTest, Error, TEXT("%s"), *FullMessage);
+		}
 		break;
 	}
 }

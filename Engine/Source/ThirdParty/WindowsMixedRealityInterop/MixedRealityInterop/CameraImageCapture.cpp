@@ -159,8 +159,7 @@ void OnFrameRecevied(MediaFrameReader SendingFrameReader, MediaFrameArrivedEvent
 			winrt::com_ptr<ABI::Windows::Perception::Spatial::ISpatialCoordinateSystem> TrackingCoordinateSystemABI;
 			winrt::Windows::Perception::Spatial::SpatialCoordinateSystem TrackingCoordinateSystemWinRT = nullptr;
 
-			WindowsMixedReality::HMDTrackingOrigin origin;
-			if (WindowsMixedReality::MixedRealityInterop::QueryCoordinateSystem(*TrackingCoordinateSystemABI.put(), origin))
+			if (WindowsMixedReality::MixedRealityInterop::QueryCoordinateSystem(*TrackingCoordinateSystemABI.put()))
 			{
 				TrackingCoordinateSystemWinRT = convert_from_abi<winrt::Windows::Perception::Spatial::SpatialCoordinateSystem>((::IUnknown*)TrackingCoordinateSystemABI.get());
 				if (TrackingCoordinateSystemWinRT != nullptr)
@@ -347,6 +346,12 @@ void CameraImageCapture::StartCameraCapture(void(*FunctionPointer)(void*, Direct
 		winrt::agile_ref < winrt::Windows::Media::Capture::MediaCapture > Capture{ MediaCapture() };
 		Capture.get().InitializeAsync(CaptureSettings).Completed([=](auto&& asyncInfo, auto&& asyncStatus)
 		{
+			if (asyncStatus != winrt::Windows::Foundation::AsyncStatus::Completed)
+			{
+				Log(L"Failed to open camera, please check Webcam capability");
+				return;
+			}
+			
 			// Get the frame source from the source info we got earlier
 			MediaFrameSource FrameSource = Capture.get().FrameSources().Lookup(ChosenSourceInfo.Id());
 

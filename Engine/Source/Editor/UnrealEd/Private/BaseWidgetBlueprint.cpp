@@ -9,7 +9,15 @@ UBaseWidgetBlueprint::UBaseWidgetBlueprint(const FObjectInitializer& ObjectIniti
 	: Super(ObjectInitializer)
 {
 	WidgetTree = CreateDefaultSubobject<UWidgetTree>(TEXT("WidgetTree"));
-	WidgetTree->SetFlags(RF_Transactional);
+	WidgetTree->SetFlags(RF_Transactional | RF_ArchetypeObject);
+}
+
+void UBaseWidgetBlueprint::PostLoad()
+{
+	Super::PostLoad();
+
+	// Update any older widget trees that don't have the same flags.
+	WidgetTree->SetFlags(RF_Transactional | RF_ArchetypeObject);
 }
 
 TArray<UWidget*> UBaseWidgetBlueprint::GetAllSourceWidgets()
@@ -45,19 +53,18 @@ void UBaseWidgetBlueprint::ForEachSourceWidgetImpl(TFunctionRef<void(UWidget*)> 
 	// functions may create a CDO before the class has been linked, or even before
 	// all member variables have been generated:
 	UWidgetTree* WidgetTreeForCapture = WidgetTree;
+	bool bIncludeNestedObjects = true;
 	ForEachObjectWithOuter(
 		WidgetTree,
 		[Fn, WidgetTreeForCapture](UObject* Inner)
-	{
-		if (UWidget* AsWidget = Cast<UWidget>(Inner))
 		{
-			// Widgets owned by another UWidgetBlueprint aren't really 'source' widgets, E.g. widgets
-			// created by the user *in this blueprint*
-			if (AsWidget->GetTypedOuter<UWidgetTree>() == WidgetTreeForCapture)
+			if (UWidget* AsWidget = Cast<UWidget>(Inner))
 			{
 				Fn(AsWidget);
 			}
-		}
-	}
+		},
+		!bIncludeNestedObjects,// Reject nested objects
+		RF_NoFlags,
+		EInternalObjectFlags::PendingKill // Exclude Pending Kills
 	);
 }

@@ -17,7 +17,67 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogAutomationTest, Warning, All);
 
-void FAutomationTestFramework::FAutomationTestFeedbackContext::Serialize( const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category )
+/*
+	Determine the level that a log item should be written to the automation log based on the properties of the current test. 
+	only Display/Warning/Error are supported in the automation log so anything with NoLogging/Log will not be shown
+	(Should be moved under a namespace for 4.27).
+*/
+CORE_API ELogVerbosity::Type GetAutomationLogLevel(ELogVerbosity::Type LogVerbosity, FAutomationTestBase* CurrentTest)
+{
+	ELogVerbosity::Type EffectiveVerbosity = LogVerbosity;
+
+	// agrant-todo: these should be controlled by FAutomationTestBase for 4.27 with the same project-level override that
+	// FunctionalTest has. Now that warnings are correctly associated with tests they need to be something all tests
+	// can leverage, not just functional tests
+	static bool bSuppressLogWarnings = false;
+	static bool bSuppressLogErrors = false;
+	static bool bTreatLogWarningsAsTestErrors = false;
+
+	static FAutomationTestBase* LastTest = nullptr;
+
+	if (CurrentTest != LastTest)
+	{
+		// These can be changed in the editor so can't just be cached for the whole session
+		GConfig->GetBool(TEXT("/Script/AutomationController.AutomationControllerSettings"), TEXT("bSuppressLogErrors"), bSuppressLogErrors, GEngineIni);
+		GConfig->GetBool(TEXT("/Script/AutomationController.AutomationControllerSettings"), TEXT("bSuppressLogWarnings"), bSuppressLogWarnings, GEngineIni);
+		GConfig->GetBool(TEXT("/Script/AutomationController.AutomationControllerSettings"), TEXT("bTreatLogWarningsAsTestErrors"), bTreatLogWarningsAsTestErrors, GEngineIni);
+		LastTest = CurrentTest;
+	}
+
+	if (CurrentTest)
+	{
+		if (CurrentTest->SuppressLogs())
+		{
+			EffectiveVerbosity = ELogVerbosity::NoLogging;
+		}
+		else
+		{
+			if (EffectiveVerbosity == ELogVerbosity::Warning)
+			{
+				if (CurrentTest->SuppressLogWarnings() || bSuppressLogWarnings)
+				{
+					EffectiveVerbosity = ELogVerbosity::NoLogging;
+				}
+				else if (CurrentTest->ElevateLogWarningsToErrors() || bTreatLogWarningsAsTestErrors)
+				{
+					EffectiveVerbosity = ELogVerbosity::Error;
+				}
+			}
+
+			if (EffectiveVerbosity == ELogVerbosity::Error)
+			{
+				if (CurrentTest->SuppressLogErrors() ||  bSuppressLogErrors)
+				{
+					EffectiveVerbosity = ELogVerbosity::NoLogging;
+				}
+			}
+		}
+	}
+
+	return EffectiveVerbosity;
+}
+
+void FAutomationTestFramework::FAutomationTestOutputDevice::Serialize( const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category )
 {
 	const int32 STACK_OFFSET = 5;//FMsg::Logf_InternalImpl
 	// TODO would be nice to search for the first stack frame that isn't in outputdevice or other logging files, would be more robust.
@@ -28,23 +88,23 @@ void FAutomationTestFramework::FAutomationTestFeedbackContext::Serialize( const 
 	}
 
 	// Ensure there's a valid unit test associated with the context
-	if ( CurTest )
+	if (CurTest)
 	{
-		bool CaptureLog = !CurTest->SuppressLogs() 
-					&& (Verbosity == ELogVerbosity::Error || Verbosity == ELogVerbosity::Warning || Verbosity == ELogVerbosity::Display);
+		bool CaptureLog = !CurTest->SuppressLogs()
+			&& (Verbosity == ELogVerbosity::Error || Verbosity == ELogVerbosity::Warning || Verbosity == ELogVerbosity::Display);
 
 		if (CaptureLog)
 		{
-			bool IsError = (Verbosity == ELogVerbosity::Error && CurTest->TreatLogErrorsAsErrors()) || (Verbosity == ELogVerbosity::Warning && CurTest->TreatLogWarningsAsErrors());
-			bool IsWarning = (Verbosity == ELogVerbosity::Warning || Verbosity == ELogVerbosity::Error) && !IsError;
+		
+			ELogVerbosity::Type EffectiveVerbosity = GetAutomationLogLevel(Verbosity, CurTest);
 			
 			// Errors
-			if (IsError)
+			if (EffectiveVerbosity == ELogVerbosity::Error)
 			{
 				CurTest->AddError(FString(V), STACK_OFFSET);
 			}
 			// Warnings
-			else if (IsWarning)
+			else if (EffectiveVerbosity == ELogVerbosity::Warning)
 			{
 				CurTest->AddWarning(FString(V), STACK_OFFSET);
 			}
@@ -76,6 +136,22 @@ void FAutomationTestFramework::FAutomationTestFeedbackContext::Serialize( const 
 			//	CurTest->AddInfo(LogString, STACK_OFFSET);
 			//}
 		}
+	}
+}
+
+void FAutomationTestFramework::FAutomationTestMessageFilter::Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category)
+{
+	if (DestinationContext)
+	{
+		if ((Verbosity == ELogVerbosity::Warning) || (Verbosity == ELogVerbosity::Error))
+		{
+			if (CurTest->IsExpectedError(FString(V)))
+			{
+				Verbosity = ELogVerbosity::Verbose;
+			}
+		}
+
+		DestinationContext->Serialize(V, Verbosity, Category);
 	}
 }
 
@@ -169,6 +245,8 @@ bool FAutomationTestFramework::RunSmokeTests()
 			// We disable capturing the stack when running smoke tests, it adds too much overhead to do it at startup.
 			FAutomationTestFramework::Get().SetCaptureStack(false);
 
+			double SlowestTestDuration = 0.0f;
+			FString SlowestTestName;
 			for ( int TestIndex = 0; TestIndex < TestInfo.Num(); ++TestIndex )
 			{
 				SlowTask.EnterProgressFrame(1);
@@ -182,17 +260,24 @@ bool FAutomationTestFramework::RunSmokeTests()
 					const bool CurTestSuccessful = StopTest(CurExecutionInfo);
 
 					bAllSuccessful = bAllSuccessful && CurTestSuccessful;
+
+					if (CurTestSuccessful && CurExecutionInfo.Duration > SlowestTestDuration)
+					{
+						SlowestTestDuration = CurExecutionInfo.Duration;
+						SlowestTestName = MoveTemp(TestCommand);
+					}
 				}
 			}
 
 			FAutomationTestFramework::Get().SetCaptureStack(true);
 
-			const double EndTime = FPlatformTime::Seconds();
-			const double TimeForTest = static_cast<float>(EndTime - SmokeTestStartTime);
+			const double TimeForTest = FPlatformTime::Seconds() - SmokeTestStartTime;
 			if (TimeForTest > 2.0f)
 			{
 				//force a failure if a smoke test takes too long
-				UE_LOG(LogAutomationTest, Warning, TEXT("Smoke tests took > 2s to run: %.2fs"), (float)TimeForTest);
+				UE_LOG(LogAutomationTest, Warning, TEXT("Smoke tests took >2s to run (%.2fs). '%s' took %dms. "
+					"SmokeFilter tier tests should take less than 1ms. Please optimize or move '%s' to a slower tier than SmokeFilter."), 
+					TimeForTest, *SlowestTestName, static_cast<int32>(1000*SlowestTestDuration), *SlowestTestName);
 			}
 
 			FAutomationTestFramework::DumpAutomationTestExecutionInfo( OutExecutionInfoMap );
@@ -670,11 +755,10 @@ void FAutomationTestFramework::PrepForAutomationTests()
 	// about them.
 	PreTestingEvent.Broadcast();
 
-	// Cache the contents of GWarn, as unit testing is going to forcibly replace GWarn with a specialized feedback context
-	// designed for unit testing
-	AutomationTestFeedbackContext.TreatWarningsAsErrors = GWarn->TreatWarningsAsErrors;
-	//GWarn = &AutomationTestFeedbackContext;
-	GLog->AddOutputDevice(&AutomationTestFeedbackContext);
+	OriginalGWarn = GWarn;
+	AutomationTestMessageFilter.SetDestinationContext(GWarn);
+	GWarn = &AutomationTestMessageFilter;
+	GLog->AddOutputDevice(&AutomationTestOutputDevice);
 
 	// Mark that unit testing has begun
 	GIsAutomationTesting = true;
@@ -687,8 +771,10 @@ void FAutomationTestFramework::ConcludeAutomationTests()
 	// Mark that unit testing is over
 	GIsAutomationTesting = false;
 
-	//GWarn = CachedContext;
-	GLog->RemoveOutputDevice(&AutomationTestFeedbackContext);
+	GLog->RemoveOutputDevice(&AutomationTestOutputDevice);
+	GWarn = OriginalGWarn;
+	AutomationTestMessageFilter.SetDestinationContext(nullptr);
+	OriginalGWarn = nullptr;
 
 	// Fire off callback signifying that unit testing has concluded.
 	PostTestingEvent.Broadcast();
@@ -747,8 +833,9 @@ void FAutomationTestFramework::InternalStartTest( const FString& InTestToRun )
 		// Clear any execution info from the test in case it has been run before
 		CurrentTest->ClearExecutionInfo();
 
-		// Associate the test that is about to be run with the special unit test feedback context
-		AutomationTestFeedbackContext.SetCurrentAutomationTest( CurrentTest );
+		// Associate the test that is about to be run with the special unit test output device and feedback context
+		AutomationTestOutputDevice.SetCurrentAutomationTest(CurrentTest);
+		AutomationTestMessageFilter.SetCurrentAutomationTest(CurrentTest);
 
 		StartTime = FPlatformTime::Seconds();
 
@@ -779,14 +866,18 @@ bool FAutomationTestFramework::InternalStopTest(FAutomationTestExecutionInfo& Ou
 		UE_LOG(LogAutomationTest, Log, TEXT("%s %s ran in %f"), *CurrentTest->GetBeautifiedTestName(), *Parameters, TimeForTest);
 	}
 
-	// Disassociate the test from the feedback context
-	AutomationTestFeedbackContext.SetCurrentAutomationTest( NULL );
-
 	// Determine if the test was successful based on three criteria:
 	// 1) Did the test itself report success?
 	// 2) Did any errors occur and were logged by the feedback context during execution?++----
 	// 3) Did we meet any errors that were expected with this test
 	bTestSuccessful = bTestSuccessful && !CurrentTest->HasAnyErrors() && CurrentTest->HasMetExpectedErrors();
+
+	// Re-enable log parsing if it was disabled and empty the expected errors list
+	if (CurrentTest->ExpectedErrors.Num())
+	{
+		GLog->Logf(ELogVerbosity::Display, TEXT("<-- Resume Log Parsing -->"));
+	}
+	CurrentTest->ExpectedErrors.Empty();
 
 	// Set the success state of the test based on the above criteria
 	CurrentTest->SetSuccessState( bTestSuccessful );
@@ -797,12 +888,9 @@ bool FAutomationTestFramework::InternalStopTest(FAutomationTestExecutionInfo& Ou
 	// Save off timing for the test
 	OutExecutionInfo.Duration = TimeForTest;
 
-	// Re-enable log parsing if it was disabled and empty the expected errors list
-	if (CurrentTest->ExpectedErrors.Num())
-	{
-		GLog->Logf(ELogVerbosity::Display, TEXT("<-- Resume Log Parsing -->"));
-	}
-	CurrentTest->ExpectedErrors.Empty();
+	// Disassociate the test from the output device and feedback context
+	AutomationTestOutputDevice.SetCurrentAutomationTest(nullptr);
+	AutomationTestMessageFilter.SetCurrentAutomationTest(nullptr);
 
 	// Release pointers to now-invalid data
 	CurrentTest = NULL;
@@ -993,7 +1081,7 @@ FAutomationEvent FAutomationScreenshotCompareResults::ToAutomationEvent(const FS
 
 			if (ErrorMessage.IsEmpty())
 			{
-				Event.Message = FString::Printf(TEXT("Screenshot '%s' test failed, Screnshots were different!  Global Difference = %f, Max Local Difference = %f"),
+				Event.Message = FString::Printf(TEXT("Screenshot '%s' test failed, Screenshots were different!  Global Difference = %f, Max Local Difference = %f"),
 					*ScreenhotName, GlobalDifference, MaxLocalDifference);
 			}
 			else
@@ -1214,7 +1302,6 @@ bool FAutomationTestBase::TestEqual(const TCHAR* What, const int32 Actual, const
 	return true;
 }
 
-
 bool FAutomationTestBase::TestEqual(const TCHAR* What, const int64 Actual, const int64 Expected)
 {
 	if (Actual != Expected)
@@ -1224,6 +1311,18 @@ bool FAutomationTestBase::TestEqual(const TCHAR* What, const int64 Actual, const
 	}
 	return true;
 }
+
+#if PLATFORM_64BITS
+bool FAutomationTestBase::TestEqual(const TCHAR* What, const SIZE_T Actual, const SIZE_T Expected)
+{
+	if (Actual != Expected)
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to be %" PRIuPTR ", but it was %" PRIuPTR "."), What, Expected, Actual), 1);
+		return false;
+	}
+	return true;
+}
+#endif
 
 bool FAutomationTestBase::TestEqual(const TCHAR* What, const float Actual, const float Expected, float Tolerance)
 {
@@ -1246,6 +1345,16 @@ bool FAutomationTestBase::TestEqual(const TCHAR* What, const double Actual, cons
 }
 
 bool FAutomationTestBase::TestEqual(const TCHAR* What, const FVector Actual, const FVector Expected, float Tolerance)
+{
+	if (!Expected.Equals(Actual, Tolerance))
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to be %s, but it was %s within tolerance %f."), What, *Expected.ToString(), *Actual.ToString(), Tolerance), 1);
+		return false;
+	}
+	return true;
+}
+
+bool FAutomationTestBase::TestEqual(const TCHAR* What, const FRotator Actual, const FRotator Expected, float Tolerance)
 {
 	if (!Expected.Equals(Actual, Tolerance))
 	{

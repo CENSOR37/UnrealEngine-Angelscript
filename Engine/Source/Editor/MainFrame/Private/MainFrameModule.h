@@ -15,6 +15,7 @@
 /**
  * Editor main frame module
  */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FMainFrameModule
 	: public IMainFrameModule
 {
@@ -25,6 +26,8 @@ public:
 	virtual void CreateDefaultMainFrame( const bool bStartImmersive, const bool bStartPIE ) override;
 	virtual void RecreateDefaultMainFrame(const bool bStartImmersive, const bool bStartPIE) override;
 	virtual TSharedRef<SWidget> MakeMainMenu(const TSharedPtr<FTabManager>& TabManager, const FName MenuName, FToolMenuContext& ToolMenuContext) const override;
+	
+	// deprecated in 4.26
 	virtual TSharedRef<SWidget> MakeMainTabMenu(const TSharedPtr<FTabManager>& TabManager, const FName MenuName, FToolMenuContext& ToolMenuContext) const override;
 	virtual TSharedRef<SWidget> MakeDeveloperTools( const TArray<FMainFrameDeveloperTool>& AdditionalTools ) const override;
 
@@ -55,6 +58,8 @@ public:
 
 	virtual void RequestCloseEditor( ) override
 	{
+		ClearDelayedShowMainFrameDelegate();
+
 		if ( MainFrameHandler->CanCloseEditor() )
 		{
 			MainFrameHandler->ShutDownEditor();
@@ -72,7 +77,7 @@ public:
 		return LoadedLevelName; 
 	}
 
-	virtual const TSharedRef<FUICommandList>& GetMainFrameCommandBindings( ) override
+	virtual TSharedRef<FUICommandList>& GetMainFrameCommandBindings( ) override
 	{
 		return FMainFrameCommands::ActionList;
 	}
@@ -108,6 +113,22 @@ public:
 	void BroadcastMainFrameSDKNotInstalled(const FString& PlatformName, const FString& DocLink) override
 	{
 		return MainFrameSDKNotInstalled.Broadcast(PlatformName, DocLink);
+	}
+
+	virtual void EnableDelayedShowMainFrame() override
+	{
+		bDelayedShowMainFrame = true;
+	}
+
+	virtual void ShowDelayedMainFrame() override
+	{
+		bDelayedShowMainFrame = false;
+
+		if (DelayedShowMainFrameDelegate.IsBound())
+		{
+			DelayedShowMainFrameDelegate.Execute();
+			ClearDelayedShowMainFrameDelegate();
+		}
 	}
 
 public:
@@ -161,6 +182,12 @@ private:
 	// Handles launching code accessor
 	void HandleCodeAccessorLaunching( );
 
+	// Reset delegate
+	void ClearDelayedShowMainFrameDelegate()
+	{
+		DelayedShowMainFrameDelegate.Unbind();
+	}
+
 private:
 
 	// Weak pointer to the level editor's compile notification item.
@@ -193,8 +220,11 @@ private:
 	// Weak pointer to the code accessor's notification item.
 	TWeakPtr<class SNotificationItem> CodeAccessorNotificationPtr;
 
-	// Sounds used for compilation.
-	class USoundBase* CompileStartSound;
-	class USoundBase* CompileSuccessSound;
-	class USoundBase* CompileFailSound;
+	// Delegate that holds a delayed call to ShowMainFrameWindow
+	FSimpleDelegate DelayedShowMainFrameDelegate;
+
+	// Allow delaying when to show main frame's window
+	bool bDelayedShowMainFrame;
 };
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+

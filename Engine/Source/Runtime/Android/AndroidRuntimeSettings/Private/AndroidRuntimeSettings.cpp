@@ -34,6 +34,7 @@ UAndroidRuntimeSettings::UAndroidRuntimeSettings(const FObjectInitializer& Objec
 	, TextureFormatPriority_ETC2(0.2f)
 	, TextureFormatPriority_DXT(0.6f)
 	, TextureFormatPriority_ASTC(0.9f)
+	, bStreamLandscapeMeshLODs(false)
 {
 	bBuildForES31 = bBuildForES31 || !bSupportsVulkan;
 }
@@ -201,17 +202,6 @@ void UAndroidRuntimeSettings::PostInitProperties()
 		UpdateDefaultConfigFile();
 	}
 
-	// Upgrade old Oculus packaging settings as necessary.
-	const TCHAR* AndroidSettings = TEXT("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings");
-	bool bPackageForGearVR = false;
-	GConfig->GetBool(AndroidSettings, TEXT("bPackageForGearVR"), bPackageForGearVR, GEngineIni);
-	if (bPackageForGearVR)
-	{
-		// Update default config
-		PackageForOculusMobile.Add(EOculusMobileDevice::GearGo);
-		UpdateDefaultConfigFile();
-	}
-
 	EnsureValidGPUArch();
 	HandlesRGBHWSupport();
 }
@@ -219,7 +209,7 @@ void UAndroidRuntimeSettings::PostInitProperties()
 void UAndroidRuntimeSettings::EnsureValidGPUArch()
 {
 	// Ensure that at least one GPU architecture is supported
-	if (!bSupportsVulkan && !bBuildForES31)
+	if (!bSupportsVulkan && !bBuildForES31 && !bSupportsVulkanSM5)
 	{
 		bBuildForES31 = true;
 		UpdateSinglePropertyInConfigFile(GetClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UAndroidRuntimeSettings, bBuildForES31)), GetDefaultConfigFilename());

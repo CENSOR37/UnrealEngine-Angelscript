@@ -59,6 +59,11 @@ public:
 	{
 	}
 
+	virtual UMaterialInterface* GetMaterialInterface() const override
+	{ 
+		return Parent ? Parent->GetMaterialInterface() : nullptr; 
+	}
+
 	void CheckValidity(FMaterialRenderProxy* InCurrentParent)
 	{
 		if (InCurrentParent != Parent)
@@ -99,6 +104,11 @@ public:
 	virtual const FMaterial& GetMaterialWithFallback(ERHIFeatureLevel::Type InFeatureLevel, const FMaterialRenderProxy*& OutFallbackMaterialRenderProxy) const override
 	{
 		return Parent->GetMaterialWithFallback(InFeatureLevel, OutFallbackMaterialRenderProxy);
+	}
+
+	virtual FMaterial* GetMaterialNoFallback(ERHIFeatureLevel::Type InFeatureLevel) const override
+	{
+		return Parent->GetMaterialNoFallback(InFeatureLevel);
 	}
 
 	virtual bool GetVectorValue(const FHashedMaterialParameterInfo& ParameterInfo, FLinearColor* OutValue, const FMaterialRenderContext& Context) const override
