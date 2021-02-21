@@ -1283,9 +1283,25 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 			return;
 		}
 
-
 		UClass* TemplateClass = (UClass*)SubType->GetUserData();
-		if (InClass->IsChildOf(TemplateClass))
+
+		bool bWillBecomeCorrect = false;
+
+#if AS_CAN_HOTRELOAD
+		// We could be inside a hotreload, and have an asset that isn't
+		// reinstanced to the new class yet set to a property of the new class.
+		// We should allow this, the class asset will be reinstanced later to the correct class.
+		if (auto* ASTemplate = Cast<UASClass>(TemplateClass))
+		{
+			if (UASClass* ASAsset = UASClass::GetFirstASClass(InClass))
+			{
+				if (ASAsset->GetMostUpToDateClass()->IsChildOf(ASTemplate))
+					bWillBecomeCorrect = true;
+			}
+		}
+#endif
+
+		if (InClass->IsChildOf(TemplateClass) || bWillBecomeCorrect)
 		{
 			*Ptr = InClass;
 		}

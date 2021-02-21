@@ -50,8 +50,15 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 	if (!ensure(Component))
 		return nullptr;
 
-	Component->CreationMethod = InActor->IsRunningUserConstructionScript() ? EComponentCreationMethod::UserConstructionScript : EComponentCreationMethod::Instance;
-	InActor->BlueprintCreatedComponents.Add(Component);
+	struct FHelper_PostCreateBlueprintComponent : public AActor
+	{
+		void Helper_PostCreateBlueprintComponent(UActorComponent* Component)
+		{
+			// I regret nothing.
+			PostCreateBlueprintComponent(Component);
+		}
+	};
+	((FHelper_PostCreateBlueprintComponent*)InActor)->Helper_PostCreateBlueprintComponent(Component);
 
 	FAngelscriptCodeModule::GetComponentCreated().ExecuteIfBound(Component);
 	Component->OnComponentCreated();

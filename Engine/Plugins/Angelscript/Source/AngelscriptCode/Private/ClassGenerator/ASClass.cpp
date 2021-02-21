@@ -871,17 +871,18 @@ void UASClass::EnsureObjectFullyConstructed(UObject* Object)
 
 	if (auto* ScriptClass = Cast<UASClass>(Object->GetClass()))
 	{
-		// Fully initialize this object
-		TGuardValue<UObject*> ScopedConstructingObject(UASClass::OverrideConstructingObject, Object);
-		ExecuteConstructFunction(Object, ScriptClass);
-		ExecuteDefaultsFunctions(Object, ScriptClass);
-
 		// Make sure all the default subobjects we create in script are also initialized
 		TArray<UObject*> AllSubObjects;
 		GetObjectsWithOuter(Object, AllSubObjects);
 
 		for (UObject* SubObject : AllSubObjects)
 			UASClass::EnsureObjectFullyConstructed(SubObject);
+
+		// Fully initialize this object
+		TGuardValue<UObject*> ScopedConstructingObject(UASClass::OverrideConstructingObject, Object);
+
+		ExecuteConstructFunction(Object, ScriptClass);
+		ExecuteDefaultsFunctions(Object, ScriptClass);
 	}
 	else
 		ensure(false);

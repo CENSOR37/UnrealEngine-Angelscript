@@ -399,10 +399,17 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 							{
 								bWouldAssetBeLoaded = true;
 							}
-							else if (ActorBPClass->SimpleConstructionScript != nullptr
-								&& ActorBPClass->SimpleConstructionScript->FindSCSNode(Component->GetFName()) != nullptr)
+
+							auto* CheckBPClass = ActorBPClass;
+							while (CheckBPClass != nullptr)
 							{
-								bWouldAssetBeLoaded = true;
+								if (CheckBPClass->SimpleConstructionScript != nullptr
+									&& CheckBPClass->SimpleConstructionScript->FindSCSNode(Component->GetFName()) != nullptr)
+								{
+									bWouldAssetBeLoaded = true;
+								}
+
+								CheckBPClass = Cast<UBlueprintGeneratedClass>(CheckBPClass->GetSuperClass());
 							}
 						}
 					}
