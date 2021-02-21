@@ -114,10 +114,10 @@ public:
 
 	// Ability functions
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
-	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
+	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
 	
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
-	FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, UObject* OptionalSourceObject = nullptr);
+	FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
 
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void BP_SetRemoveAbilityOnEnd(FGameplayAbilitySpecHandle AbilitySpecHandle);
@@ -199,8 +199,8 @@ public:
 	UAngelscriptAbilitySystemComponent();
 
 protected:
-	virtual FGameplayAbilitySpecHandle GiveAbility_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject);
-	virtual FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, UObject* OptionalSourceObject);
+	virtual FGameplayAbilitySpecHandle GiveAbility_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject);
+	virtual FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject);
 	virtual void ClearAbility_Internal(const FGameplayAbilitySpecHandle& AbilitySpecHandle);
 	virtual void OnGameplayEffectEnded(const FActiveGameplayEffect& EndedGameplayEffect);
 
