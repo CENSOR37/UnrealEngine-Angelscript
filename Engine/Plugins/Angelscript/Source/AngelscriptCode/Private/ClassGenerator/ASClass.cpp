@@ -37,6 +37,28 @@ UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
 {
 }
 
+FORCEINLINE void CheckGameThreadExecution(UASFunction* Function)
+{
+#if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
+	// During initial compile we are allowed to do gamethread stuff in other threads
+	if (!FAngelscriptManager::bIsInitialCompileFinished)
+		return;
+
+#if WITH_EDITOR
+	auto* ConstructingObject = UASClass::GetConstructingASObject();
+	if (!IsInGameThread() || ConstructingObject != nullptr)
+#else
+	if (!IsInGameThread())
+#endif
+	{
+		AS_ENSURE(false,
+			TEXT("BlueprintEvent/BlueprintOverride %s is being called from a `default` statement or a different thread.\n")
+			TEXT("This is not allowed unless declared as thread safe. (default statements can run in the async loading thread)"),
+			*Function->GetPathName());
+	}
+#endif
+}
+
 FORCEINLINE static asCScriptFunction* ResolveScriptVirtual(UASFunction* Function, UObject* Object)
 {
 	asCScriptFunction* VirtualScriptFunction = (asCScriptFunction*)Function->ScriptFunction;
@@ -60,6 +82,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 	if (ASFunction->ScriptFunction == nullptr)
 		return;
 #endif
+
+	if (!TThreadSafe)
+		CheckGameThreadExecution(ASFunction);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(ASFunction, Object);
 	auto* JitFunction = RealFunction->jitFunction;
@@ -241,9 +266,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			if (bInGameThread)
 			{
 				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::CurrentWorldContext = Object;
+				FAngelscriptManager::AssignWorldContext(Object);
 				bChangedWorldContext = true;
-				check(IsInGameThread());
 			}
 			Context->SetObject(Object);
 		}
@@ -256,9 +280,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			if (bInGameThread)
 			{
 				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::CurrentWorldContext = WorldContext;
+				FAngelscriptManager::AssignWorldContext(WorldContext);
 				bChangedWorldContext = true;
-				check(IsInGameThread());
 
 				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
@@ -270,9 +293,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			if (bInGameThread)
 			{
 				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::CurrentWorldContext = WorldContext;
+				FAngelscriptManager::AssignWorldContext(WorldContext);
 				bChangedWorldContext = true;
-				check(IsInGameThread());
 
 				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 			}
@@ -299,10 +321,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 		}
 
 		if (!TThreadSafe || bChangedWorldContext)
-		{
-			*(volatile UObject**)&FAngelscriptManager::CurrentWorldContext = PrevWorldContext;
-			check(IsInGameThread());
-		}
+			FAngelscriptManager::AssignWorldContext(PrevWorldContext);
 	}
 }
 
@@ -315,6 +334,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 	if (ASFunction->ScriptFunction == nullptr)
 		return;
 #endif
+
+	if (!TThreadSafe)
+		CheckGameThreadExecution(ASFunction);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(ASFunction, Object);
 	auto* JitFunction = RealFunction->jitFunction_ParmsEntry;
@@ -379,9 +401,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		if (bInGameThread)
 		{
 			PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-			FAngelscriptManager::CurrentWorldContext = Object;
+			FAngelscriptManager::AssignWorldContext(Object);
 			bChangedWorldContext = true;
-			check(IsInGameThread());
 		}
 		Context->SetObject(Object);
 	}
@@ -393,9 +414,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		if (bInGameThread)
 		{
 			PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-			FAngelscriptManager::CurrentWorldContext = WorldContext;
+			FAngelscriptManager::AssignWorldContext(WorldContext);
 			bChangedWorldContext = true;
-			check(IsInGameThread());
 
 			AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
@@ -407,9 +427,8 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		if (bInGameThread)
 		{
 			PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-			FAngelscriptManager::CurrentWorldContext = WorldContext;
+			FAngelscriptManager::AssignWorldContext(WorldContext);
 			bChangedWorldContext = true;
-			check(IsInGameThread());
 
 			AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
@@ -466,8 +485,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 
 	if (!TThreadSafe || bChangedWorldContext)
 	{
-		*(volatile UObject**)&FAngelscriptManager::CurrentWorldContext = PrevWorldContext;
-		check(IsInGameThread());
+		FAngelscriptManager::AssignWorldContext(PrevWorldContext);
 	}
 }
 
@@ -1354,6 +1372,8 @@ void UASFunction_NoParams::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1380,6 +1400,8 @@ void UASFunction_NoParams::RuntimeCallEvent(UObject* Object, void* Parms, void* 
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1401,6 +1423,8 @@ void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	if (ScriptFunction == nullptr)
 		return;
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1437,6 +1461,8 @@ void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms, void* 
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1466,6 +1492,8 @@ void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 	if (ScriptFunction == nullptr)
 		return;
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1502,6 +1530,8 @@ void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms, void* 
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1531,6 +1561,8 @@ void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RE
 	if (ScriptFunction == nullptr)
 		return;
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1567,6 +1599,8 @@ void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms, void* R
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1601,6 +1635,8 @@ void UASFunction_ReferenceArg::RuntimeCallEvent(UObject* Object, void* Parms, vo
 		return;
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1630,6 +1666,8 @@ void UASFunction_ObjectReturn::RuntimeCallFunction(UObject* Object, FFrame& Stac
 		return;
 	}
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1664,6 +1702,8 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms, vo
 		return;
 	}
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1701,6 +1741,8 @@ void UASFunction_DWordReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1735,6 +1777,8 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms, voi
 		return;
 	}
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1772,6 +1816,8 @@ void UASFunction_FloatReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1805,6 +1851,8 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms, voi
 		return;
 	}
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
@@ -1842,6 +1890,8 @@ void UASFunction_ByteReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack,
 	}
 #endif
 
+	CheckGameThreadExecution(this);
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1875,6 +1925,8 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms, void
 		return;
 	}
 #endif
+
+	CheckGameThreadExecution(this);
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)

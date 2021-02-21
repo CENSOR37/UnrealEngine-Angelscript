@@ -120,6 +120,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 		return (asIScriptObject*)Object;
 	}
 
+	static FORCEINLINE bool CanUseGameThreadData()
+	{
+		return IsInGameThread() || !bIsInitialCompileFinished;
+	}
+
 	/* Throw an exception to the angelscript VM. */
 	static void Throw(const ANSICHAR* Exception);
 
@@ -191,7 +196,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	UStruct* GetUnrealStructFromAngelscriptTypeId(int TypeId);
 
+
 private:
+	bool ShouldInitializeThreaded();
+	void PreInitialize_GameThread();
+	void Initialize_AnyThread();
+	void PostInitialize_GameThread();
+
 	void SetOutdated(asIScriptModule* OldModule);
 
 	/* Internal state of active modules. */
@@ -252,7 +263,7 @@ public:
 	TArray<FString> FileChangesDetectedForReload;
 
 	bool bDidInitialCompileSucceed = true;
-	bool bIsInitialCompileFinished = false;
+	static bool bIsInitialCompileFinished;
 
 	struct FAngelscriptDebugFrame
 	{
@@ -321,6 +332,12 @@ public:
 	{
 		return StaticNames[Index];
 	}
+
+	FORCEINLINE static void AssignWorldContext(UObject* NewWorldContext)
+	{
+		*(UObject* volatile*)&CurrentWorldContext = NewWorldContext;
+		check(FAngelscriptManager::CanUseGameThreadData());
+	}
 };
 
 struct FAngelscriptContextPool
@@ -374,15 +391,13 @@ struct FAngelscriptGameThreadScopeWorldContext
 {
 	FAngelscriptGameThreadScopeWorldContext(UObject* WorldContext)
 	{
-		check(IsInGameThread());
 		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
-		FAngelscriptManager::CurrentWorldContext = WorldContext;
+		FAngelscriptManager::AssignWorldContext(WorldContext);
 	}
 
 	~FAngelscriptGameThreadScopeWorldContext()
 	{
-		check(IsInGameThread());
-		FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+		FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 	}
 private:
 	UObject* PreviousWorldContext;
@@ -397,10 +412,10 @@ struct FAngelscriptContext : public FAngelscriptPooledContextBase
 
 	FAngelscriptContext(UObject* WorldContext)
 	{
-		if (IsInGameThread())
+		if (FAngelscriptManager::CanUseGameThreadData())
 		{
 			PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
-			FAngelscriptManager::CurrentWorldContext = WorldContext;
+			FAngelscriptManager::AssignWorldContext(WorldContext);
 			bChangedWorldContext = true;
 		}
 		else
@@ -413,8 +428,7 @@ struct FAngelscriptContext : public FAngelscriptPooledContextBase
 	{
 		if (bChangedWorldContext)
 		{
-			check(IsInGameThread());
-			FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+			FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 		}
 	}
 private:
@@ -427,15 +441,13 @@ struct FAngelscriptGameThreadContext : public FAngelscriptPooledContextBase
 	FAngelscriptGameThreadContext(UObject* WorldContext)
 		: FAngelscriptPooledContextBase(FAngelscriptManager::GameThreadTLD)
 	{
-		check(IsInGameThread());
 		PreviousWorldContext = FAngelscriptManager::CurrentWorldContext;
-		FAngelscriptManager::CurrentWorldContext = WorldContext;
+		FAngelscriptManager::AssignWorldContext(WorldContext);
 	}
 
 	~FAngelscriptGameThreadContext()
 	{
-		check(IsInGameThread());
-		FAngelscriptManager::CurrentWorldContext = PreviousWorldContext;
+		FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 	}
 private:
 	UObject* PreviousWorldContext;

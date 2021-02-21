@@ -48,6 +48,7 @@ FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
 static FAngelscriptManager* GAngelscriptManager = nullptr;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
+bool FAngelscriptManager::bIsInitialCompileFinished = false;
 bool FAngelscriptManager::bScriptDevelopmentMode = false;
 bool FAngelscriptManager::bTestErrors = false;
 bool FAngelscriptManager::bIsHotReloading = false;
@@ -103,7 +104,69 @@ UPackage* FAngelscriptManager::GetPackage()
 	return GAngelscriptManager->AngelscriptPackage;
 }
 
+bool FAngelscriptManager::ShouldInitializeThreaded()
+{
+	static bool bSkipThreadedInitialize = FParse::Param(FCommandLine::Get(), TEXT("as-skip-threaded-initialize"));
+	return !WITH_EDITOR && !bSkipThreadedInitialize;
+}
+
 void FAngelscriptManager::Initialize()
+{
+	PreInitialize_GameThread();
+
+	if (ShouldInitializeThreaded())
+	{
+		volatile bool bInitializationDone = false;
+		AsyncTask(ENamedThreads::AnyHiPriThreadHiPriTask, [&] {
+			FGCScopeGuard GCLock;
+
+			auto* RealGameThreadTLD = GameThreadTLD;
+			GameThreadTLD = asCThreadManager::GetLocalData();
+			GameThreadTLD->primaryContext = RealGameThreadTLD->primaryContext;
+
+			Initialize_AnyThread();
+
+			GameThreadTLD->primaryContext = nullptr;
+			GameThreadTLD = RealGameThreadTLD;
+
+			bInitializationDone = true;
+		});
+
+		while (!bInitializationDone)
+		{
+			FCoreDelegates::OnAsyncLoadingFlushUpdate.Broadcast();
+			FPlatformProcess::Sleep(0.002f);
+		}
+	}
+	else
+	{
+		Initialize_AnyThread();
+	}
+
+	PostInitialize_GameThread();
+}
+
+void FAngelscriptManager::PreInitialize_GameThread()
+{
+	/**
+	 * Tell angelscript to use the appropriate allocators.
+	 */
+	asSetGlobalMemoryFunctions(&AngelscriptMalloc, &AngelscriptFree);
+	asSetAllocScriptObjectFunction(&UASClass::AllocScriptObject, &UASClass::FinishConstructObject);
+	asIScriptObject::OffsetToClass = offsetof(UObject, ClassPrivate);
+	asIScriptObject::OffsetToScriptType = offsetof(UClass, ScriptTypePtr);
+
+	/**
+	 * Set up angelscript engine, used to bind c++ functions
+	 * and compile script modules.
+	 */
+	Engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+
+	// Set up thread local data for game thread
+	GameThreadTLD = asCThreadManager::GetLocalData();
+}
+
+void FAngelscriptManager::Initialize_AnyThread()
 {
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
@@ -120,20 +183,6 @@ void FAngelscriptManager::Initialize()
 	auto& FileManager = IFileManager::Get();
 	if (!FileManager.DirectoryExists(*GetScriptRootDirectory()))
 		FileManager.MakeDirectory(*GetScriptRootDirectory(), true);
-
-	/**
-	 * Tell angelscript to use the appropriate allocators.
-	 */
-	asSetGlobalMemoryFunctions(&AngelscriptMalloc, &AngelscriptFree);
-	asSetAllocScriptObjectFunction(&UASClass::AllocScriptObject, &UASClass::FinishConstructObject);
-	asIScriptObject::OffsetToClass = offsetof(UObject, ClassPrivate);
-	asIScriptObject::OffsetToScriptType = offsetof(UClass, ScriptTypePtr);
-
-	/**
-	 * Set up angelscript engine, used to bind c++ functions
-	 * and compile script modules.
-	 */
-	Engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
 
 	Engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 1);
 	Engine->SetEngineProperty(asEP_USE_CHARACTER_LITERALS, 1);
@@ -222,7 +271,20 @@ void FAngelscriptManager::Initialize()
 	{
 		FAngelscriptScopeTimer Timer(TEXT("load precompiled data"));
 
-		FString Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript.Cache");
+		FString Filename;
+			
+		// Try configuration-specific precompiled script files for easier debugging
+#if UE_BUILD_SHIPPING
+		Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript_Shipping.Cache");
+#elif UE_BUILD_TEST
+		Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript_Test.Cache");
+#elif UE_BUILD_DEVELOPMENT
+		Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript_Development.Cache");
+#endif
+
+		if (!IFileManager::Get().FileExists(*Filename))
+			Filename = GetScriptRootDirectory() / TEXT("PrecompiledScript.Cache");
+
 		if (IFileManager::Get().FileExists(*Filename))
 		{
 			PrecompiledData = new FAngelscriptPrecompiledData(Engine);
@@ -250,7 +312,6 @@ void FAngelscriptManager::Initialize()
 	}
 
 	// Setup thread local data
-	GameThreadTLD = asCThreadManager::GetLocalData();
 	GameThreadTLD->primaryContext = CreateContext();
 
 	// Perform the initial compile of all script files
@@ -308,6 +369,10 @@ void FAngelscriptManager::Initialize()
 #if !UE_BUILD_SHIPPING
 	FCoreDelegates::OnGetOnScreenMessages.AddRaw(this, &FAngelscriptManager::GetOnScreenMessages);
 #endif
+}
+
+void FAngelscriptManager::PostInitialize_GameThread()
+{
 }
 
 void FAngelscriptManager::StartHotReloadThread()
@@ -502,10 +567,10 @@ FAngelscriptContextPool::~FAngelscriptContextPool()
 {
 	// NOTE: Don't access FAngelscriptManager here since this destructor is being called at the destruction of every thread (it's a thread_local)
 	// and there's no guarantee AngelscriptManager is still around (e.g. if another global static destroys a thread in the destructor).
+	if (IsEngineExitRequested())
+		return;
 	for (auto* Context : FreeContexts)
-	{
 		Context->Release();
-	}
 }
 
 void FAngelscriptManager::BindScriptTypes()
@@ -1053,6 +1118,10 @@ void FAngelscriptManager::Tick(float DeltaTime)
 	if(DebugServer != nullptr)
 		DebugServer->Tick();
 #endif
+
+	// If this is ever not null during this tick, something changed
+	// the world context without resetting it. Very bad
+	UE_CLOG(CurrentWorldContext != nullptr, Angelscript, Fatal, TEXT("Angelscript world context was improperly restored after use!"));
 }
 
 TStatId FAngelscriptManager::GetStatId() const
