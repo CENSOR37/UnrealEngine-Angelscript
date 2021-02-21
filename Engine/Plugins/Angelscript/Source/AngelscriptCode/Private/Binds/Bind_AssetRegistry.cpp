@@ -109,5 +109,12 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 				return GetAssetRegistry().GetAllAssets(OutAssetData, bIncludeOnlyOnDiskAssets);
 			}
 		);
+
+		FAngelscriptBinds::BindGlobalFunction(
+			"void AssetCreated(UObject NewAsset)",
+			[](UObject* NewAsset) -> void {
+				GetAssetRegistry().AssetCreated(NewAsset);
+			}
+		);
 	}
 });

@@ -17,4 +17,11 @@ FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOrder::Late, []
 	{
 		return Volume->EncompassesPoint(Point, SphereRadius, &OutDistanceToPoint);
 	});
+
+	AVolume_.Method("void SetBrushColor(FLinearColor InBrushColor)", [](AVolume* Volume, FLinearColor InBrushColor)
+	{
+		Volume->BrushColor = InBrushColor.ToFColor(true);
+		Volume->bColored = true;
+	});
+
 });

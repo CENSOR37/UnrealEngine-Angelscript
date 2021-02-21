@@ -204,7 +204,10 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 
 	FString_.Method("bool Split(const FString& Needle, FString& OutLeft, FString& OutRight, "
 		"ESearchCase SearchCase = ESearchCase::IgnoreCase, ESearchDir SearchDir = ESearchDir::FromStart) const",
-		METHOD_TRIVIAL(FString, Split));
+	[](const FString& Str, const FString& Needle, FString& OutLeft, FString& OutRight, ESearchCase::Type SearchCase, ESearchDir::Type SearchDir)
+	{
+		return Str.Split(Needle, &OutLeft, &OutRight, SearchCase, SearchDir);
+	});
 
 	FString_.Method("FString Replace(const FString& From, const FString& To, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
 	[](const FString& Str, const FString& From, const FString& To, ESearchCase::Type SearchCase) -> FString

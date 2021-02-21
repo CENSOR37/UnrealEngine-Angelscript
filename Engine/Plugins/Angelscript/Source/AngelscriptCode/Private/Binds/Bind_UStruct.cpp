@@ -1005,7 +1005,6 @@ void HardCodeCallingMetaForUnrealStructs()
 			Struct->SetMetaData(NAME_Meta_PassAsMemory, TEXT(""));
 	};
 
-
 	PassAsInt(TEXT("/Script/GameplayTags.GameplayTag"));
 	PassAsInt(TEXT("/Script/Engine.SourceEffectChainEntry"));
 	PassAsInt(TEXT("/Script/Engine.TimerHandle"));
@@ -1043,5 +1042,9 @@ void HardCodeCallingMetaForUnrealStructs()
 	PassAsInt(TEXT("/Script/MovieScene.OptionalMovieSceneBlendType"));
 
 	PassAsInt(TEXT("/Script/Engine.MaterialParameterInfo"));
+
+#if WITH_EDITOR
+	PassAsInt(TEXT("/Script/FunctionalTesting.AutomationWaitForLoadingOptions"));
+#endif
 }
 #endif // AS_USE_BIND_DB

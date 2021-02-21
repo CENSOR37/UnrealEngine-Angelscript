@@ -22,7 +22,7 @@ struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
-		if (InValue == TEXT("None") || InValue == TEXT("NAME_None"))
+		if (InValue == TEXT("None") || InValue == TEXT("NAME_None") || InValue.IsEmpty())
 		{
 			OutValue = TEXT("NAME_None");
 			return true;

@@ -2941,7 +2941,7 @@ void FAngelscriptPreprocessor::PostProcessLiteralSettings(FFile& File)
 			TEXT("	ComposableSettings::AssetUpdatedInRuntime(__Global_{Name});")
 			TEXT("	return __Global_{Name};")
 			TEXT("} ")
-			TEXT("void __Init_{Name}({Type} {Name})");
+			TEXT("void __Init_{Name}({Type} {Name})\n");
 
 
 		TMap<FString, FStringFormatArg> Args;

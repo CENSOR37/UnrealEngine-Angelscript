@@ -45,6 +45,16 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("bool IsPowerOfTwo(int32 Value)", FUNC_TRIVIAL(FMath::IsPowerOfTwo<int32>));
 
+	FAngelscriptBinds::BindGlobalFunction("float SmoothStep(float A, float B, float X)", FUNC_TRIVIAL(FMath::SmoothStep));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "* Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
+	 "* Clamped to 0 for X <= A and 1 for X >= B.\n"
+	 "* @param A Minimum value of X\n"
+	 "* @param B Maximum value of X\n"
+	 "* @param X Parameter\n"
+	 "* @return Smoothed value between 0 and 1\n"
+	)
+
 	FAngelscriptBinds::BindGlobalFunction("float Clamp(float X, float Min, float Max)", FUNC_TRIVIAL(FMath::Clamp<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Clamp<int32>));
 	FAngelscriptBinds::BindGlobalFunction("double Clamp(double X, double Min, double Max)", FUNC_TRIVIAL(FMath::Clamp<double>));
@@ -218,6 +228,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("float GridSnap(float Location, float Grid)", FUNCPR_TRIVIAL(float, FMath::GridSnap, (float, float)));
 	FAngelscriptBinds::BindGlobalFunction("double GridSnap(double Location, double Grid)", FUNCPR_TRIVIAL(double, FMath::GridSnap, (double, double)));
+
+	FAngelscriptBinds::BindGlobalFunction("bool SegmentIntersection2D(const FVector& SegmentStartA, const FVector& SegmentEndA, const FVector& SegmentStartB, const FVector& SegmentEndB, FVector& out_IntersectionPoint)", FUNC_TRIVIAL(FMath::SegmentIntersection2D));
 
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float EaseIn(const float& A, const float& B, float Alpha, float Exp)", [](const float& A, const float& B, float Alpha, float Exp)

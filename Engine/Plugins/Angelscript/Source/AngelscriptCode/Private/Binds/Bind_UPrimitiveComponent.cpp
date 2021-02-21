@@ -44,4 +44,9 @@ FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
 	{
 		Component->bSelectable = bSelectable;
 	});
+
+	UPrimitiveComponent_.Method("void SetLightmapType(ELightmapType Type)", [](UPrimitiveComponent* Component, ELightmapType Type)
+	{
+		Component->LightmapType = Type;
+	});
 });

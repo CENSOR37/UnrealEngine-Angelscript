@@ -488,8 +488,8 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 	// SpawnPersistentActor is a special case for player-tied things that should always stick around
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None)",
-	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name) -> UObject*
+	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false)",
+	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn) -> UObject*
 	{
 		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
 		UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
@@ -507,6 +507,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 		FActorSpawnParameters Params;
 		Params.Name = Name;
+		Params.bDeferConstruction = bDeferredSpawn;
 
 		return World->SpawnActor(Class, &Location, &Rotation, Params);
 	});

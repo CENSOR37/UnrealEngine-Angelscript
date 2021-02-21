@@ -65,7 +65,7 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 
 	FKeyEvent_.Method("FKey GetKey() const", &FKeyEvent::GetKey);
 	FKeyEvent_.Method("uint32 GetCharacter() const", &FKeyEvent::GetCharacter);
-	FKeyEvent_.Method("FKey GetKeyCode() const", &FKeyEvent::GetKeyCode);
+	FKeyEvent_.Method("uint32 GetKeyCode() const", &FKeyEvent::GetKeyCode);
 
 	auto FPointerEvent_ = FAngelscriptBinds::ExistingClass("FPointerEvent");
 	FPointerEvent_.Method("bool IsRepeat() const", &FPointerEvent::IsRepeat);
@@ -86,7 +86,7 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 
 	FPointerEvent_.Method("const FVector2D& GetScreenSpacePosition() const", &FPointerEvent::GetScreenSpacePosition);
 	FPointerEvent_.Method("const FVector2D& GetLastScreenSpacePosition() const", &FPointerEvent::GetLastScreenSpacePosition);
-	FPointerEvent_.Method("FVector2D GetCursorDelta() const", &FPointerEvent::GetCursorDelta);
+	FPointerEvent_.Method("const FVector2D& GetCursorDelta() const", &FPointerEvent::GetCursorDelta);
 	FPointerEvent_.Method("bool IsMouseButtonDown(FKey MouseButton) const", &FPointerEvent::IsMouseButtonDown);
 	FPointerEvent_.Method("FKey GetEffectingButton() const", &FPointerEvent::GetEffectingButton);
 	FPointerEvent_.Method("float GetWheelDelta() const", &FPointerEvent::GetWheelDelta);
@@ -137,6 +137,32 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return FEventReply(false);
 		});
 	}
+
+	auto FNavigationEvent_ = FAngelscriptBinds::ExistingClass("FNavigationEvent");
+	FNavigationEvent_.Method("bool IsRepeat() const", &FNavigationEvent::IsRepeat);
+	FNavigationEvent_.Method("bool IsShiftDown() const", &FNavigationEvent::IsShiftDown);
+	FNavigationEvent_.Method("bool IsLeftShiftDown() const", &FNavigationEvent::IsLeftShiftDown);
+	FNavigationEvent_.Method("bool IsRightShiftDown() const", &FNavigationEvent::IsRightShiftDown);
+	FNavigationEvent_.Method("bool IsControlDown() const", &FNavigationEvent::IsControlDown);
+	FNavigationEvent_.Method("bool IsLeftControlDown() const", &FNavigationEvent::IsLeftControlDown);
+	FNavigationEvent_.Method("bool IsRightControlDown() const", &FNavigationEvent::IsRightControlDown);
+	FNavigationEvent_.Method("bool IsAltDown() const", &FNavigationEvent::IsAltDown);
+	FNavigationEvent_.Method("bool IsLeftAltDown() const", &FNavigationEvent::IsLeftAltDown);
+	FNavigationEvent_.Method("bool IsRightAltDown() const", &FNavigationEvent::IsRightAltDown);
+	FNavigationEvent_.Method("bool IsCommandDown() const", &FNavigationEvent::IsCommandDown);
+	FNavigationEvent_.Method("bool IsLeftCommandDown() const", &FNavigationEvent::IsLeftCommandDown);
+	FNavigationEvent_.Method("bool IsRightCommandDown() const", &FNavigationEvent::IsRightCommandDown);
+	FNavigationEvent_.Method("bool AreCapsLocked() const", &FNavigationEvent::AreCapsLocked);
+	FNavigationEvent_.Method("uint32 GetUserIndex() const", &FNavigationEvent::GetUserIndex);
+
+	FNavigationEvent_.Method("EUINavigation GetNavigationType() const", &FNavigationEvent::GetNavigationType);
+	FNavigationEvent_.Method("ENavigationGenesis GetNavigationGenesis() const", &FNavigationEvent::GetNavigationGenesis);
+
+	auto FAnalogInputEvent_ = FAngelscriptBinds::ExistingClass("FAnalogInputEvent");
+	FAnalogInputEvent_.Method("float GetAnalogValue() const", &FAnalogInputEvent::GetAnalogValue);
+	FAnalogInputEvent_.Method("uint32 GetUserIndex() const", &FAnalogInputEvent::GetUserIndex);
+	FAnalogInputEvent_.Method("FKey GetKey() const", &FAnalogInputEvent::GetKey);
+	FAnalogInputEvent_.Method("uint32 GetKeyCode() const", &FAnalogInputEvent::GetKeyCode);
 
 	auto FFocusEvent_ = FAngelscriptBinds::ExistingClass("FFocusEvent");
 	FFocusEvent_.Method("EFocusCause GetCause() const", &FFocusEvent::GetCause);

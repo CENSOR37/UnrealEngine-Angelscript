@@ -134,6 +134,8 @@ FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscriptBinds::EOrder::Late
 		FAngelscriptBinds::BindGlobalFunction("FQuat FastBilerp(const FQuat& P00, const FQuat& P10, const FQuat& P01, const FQuat& P11, float FracX, float FracY)", FUNC_TRIVIAL(FQuat::FastBilerp));
 		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float Slerp)", FUNC_TRIVIAL(FQuat::Slerp_NotNormalized));
 		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp(const FQuat& Quat1, const FQuat& Quat2, float Slerp)", FUNC_TRIVIAL(FQuat::Slerp));
+		FAngelscriptBinds::BindGlobalFunction("float Error(const FQuat& Q1, const FQuat& Q2)", FUNC_TRIVIAL(FQuat::Error));
+		FAngelscriptBinds::BindGlobalFunction("float ErrorAutoNormalize(const FQuat& A, const FQuat& B)", FUNC_TRIVIAL(FQuat::ErrorAutoNormalize));
 		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float Slerp)", FUNC_TRIVIAL(FQuat::SlerpFullPath_NotNormalized));
 		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath(const FQuat& Quat1, const FQuat& Quat2, float Slerp)", FUNC_TRIVIAL(FQuat::SlerpFullPath));
 		FAngelscriptBinds::BindGlobalFunction("FQuat Squad(const FQuat& Quat1, const FQuat& Tang1, const FQuat& Quat2, const FQuat& Tang2, float Alpha)", FUNC_TRIVIAL(FQuat::Squad));
