@@ -98,6 +98,13 @@ TEXT("#endif\n")
 TEXT("#endif\n")
 ;
 
+// Hack because some of the properties in NoExportTypes.h
+// are named differently from how they're named in the real C++ types. :sweeney:
+static const TSet<FString> GTypesExcludedFromPropertyNativization =
+{
+	TEXT("/Script/CoreUObject.Matrix"),
+};
+
 FJITFile& FAngelscriptStaticJIT::GetFile(asIScriptModule* Module)
 {
 	if (!JITFiles.Contains(Module))
@@ -249,6 +256,18 @@ void FStaticJITContext::AdvanceBC()
 	asEBCInstr Instr = (asEBCInstr)*(asBYTE*)BC;
 	int32 InstrSize = asBCTypeSize[asBCInfo[Instr].type];
 	AdvanceBC(InstrSize);
+}
+
+asDWORD* FStaticJITContext::GetNextBC(asDWORD* FromBC)
+{
+	asEBCInstr Instr = (asEBCInstr)*(asBYTE*)FromBC;
+	int32 InstrSize = asBCTypeSize[asBCInfo[Instr].type];
+	return FromBC + InstrSize;
+}
+
+asEBCInstr FStaticJITContext::GetInstr(asDWORD* FromBC)
+{
+	return (asEBCInstr)*(asBYTE*)FromBC;
 }
 
 asEBCInstr FStaticJITContext::GetInstr()
@@ -1214,7 +1233,8 @@ FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 					&& Property->HasAllPropertyFlags(CPF_NativeAccessSpecifierPublic))
 				{
 					FString ASName = ANSI_TO_TCHAR(ASProperty->name.AddressOf());
-					if (Property->GetNameCPP().Equals(ASName, ESearchCase::IgnoreCase))
+					if (Property->GetNameCPP().Equals(ASName, ESearchCase::IgnoreCase)
+						&& !GTypesExcludedFromPropertyNativization.Contains(UnrealType->GetPathName()))
 					{
 						if (CppForm.CppHeader.Len() != 0)
 							AddHeader(CppForm.CppHeader);

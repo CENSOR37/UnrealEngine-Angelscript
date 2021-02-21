@@ -76,12 +76,21 @@ struct FAssignCall
 	void CallAssign(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression);
 };
 
-void ExceptionCleanup(FStaticJITContext& Context)
+void ExceptionCleanup(FStaticJITContext& Context, bool bAfterCurrentOp = false)
 {
 	// Destruct any objects that are alive at this point in the bytecode
-	asUINT bcPos = Context.BC - Context.ScriptFunction->scriptData->byteCode.AddressOf();
-	// Don't consider the last instruction to have been executed
-	bcPos -= 1;
+	asDWORD* CleanupBC = Context.BC;
+	if (bAfterCurrentOp)
+	{
+		// Move to next instruction for determining object live status
+		CleanupBC = Context.GetNextBC(CleanupBC);
+
+		// Skip a JITEntry if there is one at this point as well
+		if (Context.GetInstr(CleanupBC) == asBC_JitEntry)
+			CleanupBC = Context.GetNextBC(CleanupBC);
+	}
+
+	asUINT bcPos = CleanupBC - Context.BC_FunctionStart;
 
 	auto& objVariableInfo = Context.ScriptFunction->scriptData->objVariableInfo;
 	auto& objVariablePos = Context.ScriptFunction->scriptData->objVariablePos;
@@ -568,7 +577,7 @@ struct FScriptSystemCall
 			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -576,7 +585,7 @@ struct FScriptSystemCall
 		{
 			Context.Line("if (Execution.bExceptionThrown)");
 			Context.Line("{");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -585,7 +594,7 @@ struct FScriptSystemCall
 			Context.Line("if (Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -691,7 +700,7 @@ struct FScriptSystemCall
 			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -699,7 +708,7 @@ struct FScriptSystemCall
 		{
 			Context.Line("if (Execution.bExceptionThrown)");
 			Context.Line("{");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -708,7 +717,7 @@ struct FScriptSystemCall
 			Context.Line("if (Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -927,7 +936,7 @@ struct FScriptSystemCall
 			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -935,7 +944,7 @@ struct FScriptSystemCall
 		{
 			Context.Line("if (Execution.bExceptionThrown)");
 			Context.Line("{");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -944,7 +953,7 @@ struct FScriptSystemCall
 			Context.Line("if (Object == nullptr)");
 			Context.Line("{");
 			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 			Context.Line(" return false;");
 			Context.Line("}");
 		}
@@ -1045,7 +1054,7 @@ struct FScriptSystemCall
 
 		Context.Line("if (Execution.bExceptionThrown)");
 		Context.Line("{");
-		ExceptionCleanup(Context);
+		ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
 		Context.Line("    return false;");
 		Context.Line("}");
 
@@ -3854,7 +3863,7 @@ IMPL_BYTECODE(asBC_WRTV1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("**(asBYTE**)&l_valueRegister = *(asBYTE*){0};", Context.VArg(0));
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asBYTE));", Context.VArg(0));
 		return true;
 	}
 
@@ -3868,7 +3877,7 @@ IMPL_BYTECODE(asBC_WRTV2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("**(asWORD**)&l_valueRegister = *(asWORD*){0};", Context.VArg(0));
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asWORD));", Context.VArg(0));
 		return true;
 	}
 
@@ -3882,7 +3891,7 @@ IMPL_BYTECODE(asBC_WRTV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("**(asDWORD**)&l_valueRegister = *(asDWORD*){0};", Context.VArg(0));
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asDWORD));", Context.VArg(0));
 		return true;
 	}
 
@@ -3896,7 +3905,7 @@ IMPL_BYTECODE(asBC_WRTV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("**(asQWORD**)&l_valueRegister = *(asQWORD*){0};", Context.VArg(0));
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asQWORD));", Context.VArg(0));
 		return true;
 	}
 
@@ -3910,7 +3919,10 @@ IMPL_BYTECODE(asBC_RDR1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (asDWORD)**(asBYTE**)&l_valueRegister;", Context.VArg(0));
+		Context.Line("{");
+		Context.Line("asDWORD ExtendedValue = (asDWORD)**(asBYTE**)&l_valueRegister;");
+		Context.Line("memcpy((void*){0}, &ExtendedValue, sizeof(asDWORD));", Context.VArg(0));
+		Context.Line("}");
 		return true;
 	}
 
@@ -3924,7 +3936,10 @@ IMPL_BYTECODE(asBC_RDR2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (asDWORD)**(asWORD**)&l_valueRegister;", Context.VArg(0));
+		Context.Line("{");
+		Context.Line("asDWORD ExtendedValue = (asDWORD)**(asWORD**)&l_valueRegister;");
+		Context.Line("memcpy((void*){0}, &ExtendedValue, sizeof(asDWORD));", Context.VArg(0));
+		Context.Line("}");
 		return true;
 	}
 
@@ -3938,7 +3953,7 @@ IMPL_BYTECODE(asBC_RDR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = **(asDWORD**)&l_valueRegister;", Context.VArg(0));
+		Context.Line("memcpy((void*){0}, (void*)l_valueRegister, sizeof(asDWORD));", Context.VArg(0));
 		return true;
 	}
 
@@ -3952,7 +3967,7 @@ IMPL_BYTECODE(asBC_RDR8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = **(asQWORD**)&l_valueRegister;", Context.VArg(0));
+		Context.Line("memcpy((void*){0}, (void*)l_valueRegister, sizeof(asQWORD));", Context.VArg(0));
 		return true;
 	}
 

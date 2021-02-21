@@ -130,6 +130,9 @@ struct FStaticJITContext
 	asEBCInstr GetInstr();
 	int32 GetInstrSize();
 
+	asDWORD* GetNextBC(asDWORD* FromBC);
+	asEBCInstr GetInstr(asDWORD* FromBC);
+
 	void GenerateNewFunction(asIScriptFunction* ScriptFunction, int32 JITEntryCount);
 	void WriteOutFunction();
 
