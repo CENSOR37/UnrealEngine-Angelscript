@@ -111,6 +111,13 @@ enum asEFuncTrait
 	asTRAIT_PROPERTY    = 512
 };
 
+enum class asECompileOutType
+{
+	CompileCalls,
+	CompileOutEntirely,
+	ReplaceWithFirstParam,
+};
+
 struct asSFunctionTraits
 {
 	asSFunctionTraits() : traits(0) {}
@@ -366,6 +373,7 @@ public:
 	int                          id;
 	asEFuncType                  funcType;
 	asSFunctionTraits            traits;
+	asECompileOutType            compileOutType = asECompileOutType::CompileCalls;
 
 	// Stub functions and delegates don't own the object and parameters
 	mutable bool                 gcFlag;

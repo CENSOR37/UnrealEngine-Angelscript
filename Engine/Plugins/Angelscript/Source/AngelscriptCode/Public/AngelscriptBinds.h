@@ -391,6 +391,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void BindGlobalVariable(FBindString Signature, const void* Address);
 	static int BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv = asCALL_THISCALL, void* UserData = nullptr);
 
+	static int CompileOutInTest(int FunctionId);
+	static int CompileOutIfNoLog(int FunctionId);
+	static int CompileOutAsEnsure(int FunctionId);
+	static int CompileReplaceWithFirstArgInTest(int FunctionId);
+
 	asITypeInfo* GetTypeInfo();
 	bool HasMethod(const FString& MethodName);
 	bool HasGetter(const FString& PropertyName);

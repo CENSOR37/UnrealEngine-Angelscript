@@ -11457,6 +11457,58 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 
 					ns = engine->GetParentNameSpace(ns);
 				}
+
+				// Compile out the entire function call if we're instructed to do so
+				if (objectType == nullptr && funcs.GetLength() != 0)
+				{
+					asCScriptFunction* firstFunc = builder->GetFunctionDescription(funcs[0]);
+					for (int i = 1, Count = funcs.GetLength(); i < Count; ++i)
+					{
+						asCScriptFunction* otherFunc = builder->GetFunctionDescription(funcs[0]);
+						if (otherFunc->compileOutType != firstFunc->compileOutType)
+						{
+							asCString msg;
+							msg.Format("Compile out type does not match between several functions named %s.", name.AddressOf());
+							Error(msg, node);
+							return -1;
+						}
+					}
+
+					if (firstFunc->compileOutType == asECompileOutType::CompileOutEntirely)
+					{
+						ctx->SetVoidExpression();
+						return 0;
+					}
+					else if (firstFunc->compileOutType == asECompileOutType::ReplaceWithFirstParam)
+					{
+						// Count arguments
+						asCScriptNode* arg = node->lastChild->firstChild;
+						int argCount = 0;
+						for (; arg; arg = arg->next)
+						{
+							asCScriptNode* valueNode = arg;
+							if (arg->nodeType == snNamedArgument)
+							{
+								auto argName = asCString(&script->code[arg->firstChild->tokenPos], arg->firstChild->tokenLength);
+								if (firstFunc->parameterNames.GetLength() == 0 || argName != firstFunc->parameterNames[0])
+									continue;
+								valueNode = arg->firstChild->next;
+							}
+
+							asCExprContext expr(engine);
+							int r = CompileAssignment(valueNode, &expr);
+							if (r < 0) return r;
+
+							MergeExprBytecodeAndType(ctx, &expr);
+							return 0;
+						}
+
+						asCString msg;
+						msg.Format("Compile out type is replace with first argument, but function has no arguments.", name.AddressOf());
+						Error(msg, node);
+						return -1;
+					}
+				}
 			}
 			else
 			{

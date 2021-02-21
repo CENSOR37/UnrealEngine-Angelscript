@@ -55,7 +55,8 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 
 	FAngelscriptBinds::BindGlobalFunction("void DebugBreak()", &ASDebugBreak);
 
-	FAngelscriptBinds::BindGlobalFunction("bool ensure(bool Condition)", [](bool Condition) -> bool
+	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
+	"bool ensure(bool Condition)", [](bool Condition) -> bool
 	{
 		if (!Condition)
 		{
@@ -67,9 +68,10 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 			}
 		}
 		return Condition;
-	});
+	}));
 
-	FAngelscriptBinds::BindGlobalFunction("bool ensure(bool Condition, const FString& Message)",
+	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
+	"bool ensure(bool Condition, const FString& Message)",
 	[](bool Condition, const FString& Message) -> bool
 	{
 #if DO_CHECK
@@ -84,9 +86,10 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		}
 #endif
 		return Condition;
-	});
+	}));
 
-	FAngelscriptBinds::BindGlobalFunction("bool ensureAlways(bool Condition)", [](bool Condition) -> bool
+	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
+	"bool ensureAlways(bool Condition)", [](bool Condition) -> bool
 	{
 #if DO_CHECK
 		if (!Condition)
@@ -97,9 +100,10 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		}
 #endif
 		return Condition;
-	});
+	}));
 
-	FAngelscriptBinds::BindGlobalFunction("bool ensureAlways(bool Condition, const FString& Message)",
+	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
+	"bool ensureAlways(bool Condition, const FString& Message)",
 	[](bool Condition, const FString& Message) -> bool
 	{
 #if DO_CHECK
@@ -111,7 +115,7 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		}
 #endif
 		return Condition;
-	});
+	}));
 
 	FAngelscriptBinds::BindGlobalFunction("void throw(const FString& Message)",
 	[](const FString& Message)
