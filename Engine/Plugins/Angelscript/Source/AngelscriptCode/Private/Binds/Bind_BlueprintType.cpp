@@ -178,9 +178,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			OutValue = TEXT("this");
 			return true;
 		}
-		if (InValue == TEXT("WorldContext"))
+		if (InValue == TEXT("__WorldContext"))
 		{
-			OutValue = TEXT("WorldContext");
+			OutValue = TEXT("__WorldContext");
 			return true;
 		}
 		return false;

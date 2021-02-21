@@ -20,7 +20,7 @@ FAngelscriptBinds::FBind Bind_WorldType((int32)FAngelscriptBinds::EOrder::Early,
 
 FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 {
-	FAngelscriptBinds::BindGlobalVariable("UObject WorldContext", &FAngelscriptManager::CurrentWorldContext);
+	FAngelscriptBinds::BindGlobalVariable("UObject __WorldContext", &FAngelscriptManager::CurrentWorldContext);
 	FAngelscriptBinds::BindGlobalFunction("UWorld GetCurrentWorld()",
 	[]() -> UWorld*
 	{

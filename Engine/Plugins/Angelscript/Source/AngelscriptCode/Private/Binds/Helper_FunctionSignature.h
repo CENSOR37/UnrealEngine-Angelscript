@@ -106,7 +106,7 @@ struct FAngelscriptFunctionSignature
 			{
 				if (ArgumentNames[ArgIndex] == WorldContextParam)
 				{
-					ArgumentDefaults[ArgIndex] = TEXT("WorldContext");
+					ArgumentDefaults[ArgIndex] = TEXT("__WorldContext");
 					WorldContextArgument = ArgIndex;
 					break;
 				}
@@ -303,7 +303,7 @@ struct FAngelscriptFunctionSignature
 			if (ScriptFunction != nullptr)
 			{
 				ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
-				ScriptFunction->hiddenArgumentDefault = "WorldContext";
+				ScriptFunction->hiddenArgumentDefault = "__WorldContext";
 			}
 		}
 		
