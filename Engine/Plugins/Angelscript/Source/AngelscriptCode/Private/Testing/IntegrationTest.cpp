@@ -116,13 +116,7 @@ public:
 		int Line;
 		int Column;
 
-		if (!GetCurrentLineAndColumn(Line, Column))
-		{
-			UE_LOG(Angelscript, Error, TEXT(
-				"You cannot add latent actions inside other latent actions."));
-			return FLatentCommandContext(0, 0, World, TimeoutSecs);
-		}
-
+		GetCurrentLineAndColumn(Line, Column);
 		return FLatentCommandContext(Line, Column, World, TimeoutSecs);
 	}
 
@@ -159,6 +153,76 @@ struct FTestInMemory
 	TSharedPtr<FAngelscriptIntegrationTest> Test;
 };
 
+
+struct FEditorState
+{
+	int WindowWidth;
+	int WindowHeight;
+
+#if WITH_EDITOR
+	EPlayNetMode NetMode;
+	bool bAutoRecompileBlueprints;
+#endif // WITH_EDITOR
+};
+
+void MaybeConfigureEditor(FEditorState& OutOriginalState)
+{
+#if WITH_EDITOR
+	// To give the tests a predictable environment: ignore any user settings for the game server.
+	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+	PlayInSettings->GetPlayNetMode(OutOriginalState.NetMode);
+
+	// Work around a bug where the window size gets slightly smaller for each test.
+	// Note: we will force the center-new-window setting to true, otherwise PlayLevel.cpp
+	// will overwrite our restored window size. I reckon forcing centered is less annoying
+	// than forcing the PIE window size.
+	OutOriginalState.WindowWidth = PlayInSettings->NewWindowWidth;
+	OutOriginalState.WindowHeight = PlayInSettings->NewWindowHeight;
+	PlayInSettings->CenterNewWindow = true;
+	PlayInSettings->NewWindowWidth = 0;
+	PlayInSettings->NewWindowHeight = 0;
+
+	// Don't recompile unrelated blueprints before running tests (this could recompile stuff in
+	// dev folders, for instance, and we're not interested in those errors).
+	OutOriginalState.bAutoRecompileBlueprints = PlayInSettings->AutoRecompileBlueprints;
+	PlayInSettings->AutoRecompileBlueprints = false;
+
+	// Integration tests must run in net-offline mode or the FExitGameCommand will fail and the
+	// test gamemode will malfunction.
+	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("NullRHI")))
+	{
+		// Don't try to save the windows that get launched for integration tests. This is only a
+		// problem in headless mode. This setting needs to be false all the way to shutdown so
+		// we don't restore this one.
+		FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
+	}
+
+	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
+	if (Settings->bThrottleCPUWhenNotForeground)
+	{
+		UE_LOG(Angelscript, Error, TEXT(
+			"bThrottleCPUWhenNotForeground is set: integration tests will run at 3 FPS in headless mode. "
+			"Please uncheck \"Use less CPU when in Background\" in Editor Preferences > Editor Performance "
+			"or edit the relevant .ini files."));
+	}
+
+
+#endif // WITH_EDITOR
+}
+
+void MaybeRestoreEditor(const FEditorState& OriginalState)
+{
+#if WITH_EDITOR
+	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);	
+	PlayInSettings->NewWindowWidth = OriginalState.WindowWidth;
+	PlayInSettings->NewWindowHeight = OriginalState.WindowHeight;	
+	PlayInSettings->AutoRecompileBlueprints = OriginalState.bAutoRecompileBlueprints;
+#endif // WITH_EDITOR
+}
+
 // Copied from AutomationCommon.cpp. This heuristic must match the one in AutomationCommon.cpp
 // for now; otherwise we have to re-implement the map loading code in there.
 UWorld* GetTestWorld()
@@ -186,13 +250,17 @@ bool FEnsureWorldLoaded::Update()
 		// Report straight to the test framework here, we don't have a FAngelscriptIntegrationTest yet.
 		FAutomationTestFramework::Get().GetCurrentTest()->AddError(ErrorMessage);
 	}
+
 	return true;
 }
 
-DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FFreeTest, FTestInMemory*, Test);
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCleanupTest, FTestInMemory*, Test, FEditorState*, OriginalState);
 
-bool FFreeTest::Update()
+bool FCleanupTest::Update()
 {
+	MaybeRestoreEditor(*OriginalState);
+
+	delete OriginalState;
 	delete Test;
 	return true;
 }
@@ -344,58 +412,6 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 	return true;
 }
 
-struct FEditorState
-{
-#if WITH_EDITOR
-	EPlayNetMode NetMode;
-	bool bAutoRecompileBlueprints;
-#endif // WITH_EDITOR
-};
-
-void MaybeConfigureEditor(FEditorState& OutOriginalState)
-{
-#if WITH_EDITOR
-	// To give the tests a predictable environment: ignore any user settings for the game server.
-	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
-	PlayInSettings->GetPlayNetMode(OutOriginalState.NetMode);
-
-	// Don't recompile unrelated blueprints before running tests (this could recompile stuff in
-	// dev folders, for instance, and we're not interested in those errors).
-	OutOriginalState.bAutoRecompileBlueprints = PlayInSettings->AutoRecompileBlueprints;
-	PlayInSettings->AutoRecompileBlueprints = false;
-
-	// Integration tests must run in net-offline mode or the FExitGameCommand will fail and the
-	// test gamemode will malfunction.
-	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
-
-	if (FParse::Param(FCommandLine::Get(), TEXT("NullRHI")))
-	{
-		// Don't try to save the windows that get launched for integration tests. This is only a
-		// problem in headless mode. This setting needs to be false all the way to shutdown so
-		// we don't restore this one.
-		FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
-	}
-
-	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
-	if (Settings->bThrottleCPUWhenNotForeground)
-	{
-		UE_LOG(Angelscript, Error, TEXT(
-			"bThrottleCPUWhenNotForeground is set: integration tests will run at 3 FPS in headless mode. "
-			"Please uncheck \"Use less CPU when in Background\" in Editor Preferences > Editor Performance "
-			"or edit the relevant .ini files."));
-	}
-#endif // WITH_EDITOR
-}
-
-void MaybeRestoreEditor(const FEditorState& OriginalState)
-{
-#if WITH_EDITOR
-	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
-	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);
-	PlayInSettings->AutoRecompileBlueprints = OriginalState.bAutoRecompileBlueprints;
-#endif // WITH_EDITOR
-}
-
 // Runs one test listed by GetTests.
 bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 {
@@ -421,8 +437,8 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 		return false;
 	}
 
-	FEditorState OriginalState;
-	MaybeConfigureEditor(OriginalState);
+	FEditorState* OriginalState = new FEditorState;
+	MaybeConfigureEditor(*OriginalState);
 
 	// Start loading the map. AutomationOpenMap will create a test world which we can use to
 	// set up the Angelscript context, even if the map load isn't complete.
@@ -433,7 +449,8 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 	if (World == nullptr)
 	{
 		UE_LOG(Angelscript, Error, TEXT("Something went wrong loading the test map."));
-		MaybeRestoreEditor(OriginalState);
+		MaybeRestoreEditor(*OriginalState);
+		delete OriginalState;
 		return false;
 	}
 
@@ -452,9 +469,7 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 
 	// Enqueue latent actions to end the test after all test actions are finished.
 	ADD_LATENT_AUTOMATION_COMMAND(FExitGameCommand());
-	ADD_LATENT_AUTOMATION_COMMAND(FFreeTest(TestInMemory));
-
-	MaybeRestoreEditor(OriginalState);
+	ADD_LATENT_AUTOMATION_COMMAND(FCleanupTest(TestInMemory, OriginalState));
 	return true;
 }
 

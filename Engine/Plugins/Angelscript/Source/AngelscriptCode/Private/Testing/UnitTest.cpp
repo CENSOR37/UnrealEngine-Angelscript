@@ -12,6 +12,7 @@
 #include "HAL/Platform.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FeedbackContext.h"
+#include "NavigationSystem.h"
 #include "Templates/Models.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -50,34 +51,38 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 		});
 }
 
+void BindAddExpectedError(FAngelscriptBinds& T)
+{
+	T.Method("void AddExpectedError(FString Regex, int Occurrences = 1)",
+		[](FAngelscriptTest& Self, const FString& Regex, int Occurrences) {
+			// Only Contains is supported for now (need bindings for EAutomationExpectedErrorFlags?)
+			Self.AddExpectedError(Regex, EAutomationExpectedErrorFlags::MatchType::Contains, Occurrences);
+		});
+}
+
 // This class picks up Angelscript errors that aren't coming through ReportError in FAngelscriptTest.
 // Otherwise a test would fail in the Unreal test framework but not on hot reload if a test used, say, Error().
 // We only need this for hot reload: if we run tests through Unreal it has its own similar output device.
 class FUnitTestHotReloadFeedbackContext : public FFeedbackContext
 {
 public:
-	FUnitTestHotReloadFeedbackContext() : NumErrors(0)
-	{
-	}
-
 	// FOutputDevice interface.
 	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
 	{
 		if (Verbosity == ELogVerbosity::Error)
 		{
-			// We just need to look for errors, the errors have already been printed to the log.
-			NumErrors++;
+			ErrorMessages.Add(FString(V));
 		}
 	}
 
-	// Returns the number of errors in the log.
-	int GetNumErrors() const
+	// Returns any Error-level logs received while this object was registered as a log device.
+	const TArray<FString>& GetErrorMessages() const
 	{
-		return NumErrors;
+		return ErrorMessages;
 	}
 
 private:
-	int NumErrors;
+	TArray<FString> ErrorMessages;
 };
 
 FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] {
@@ -89,7 +94,25 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	FAngelscriptTest::BindAsserts(T);
 
 	BindAdvanceTime(T);
+	BindAddExpectedError(T);
 });
+
+// Call once per running test.
+void MaybeGarbageCollect()
+{
+	static int TestsRun = 0;
+
+	int N = GetDefault<UAngelscriptTestSettings>()->GarbageCollectEveryNTests;
+	if (N == 0)
+	{
+		return;
+	}
+	if (++TestsRun % N == 0)
+	{
+		UE_LOG(Angelscript, Log, TEXT("Unit tests: Forcing GC to avoid running out of engine resources..."));
+		GEngine->ForceGarbageCollection(true);
+	}
+}
 
 void ConfigureUnitTestWorld(UWorld* World)
 {
@@ -99,6 +122,11 @@ void ConfigureUnitTestWorld(UWorld* World)
 	UGameInstance* GameInstance = NewObject<UGameInstance>();
 	World->SetGameState(TestGamestate);
 	World->SetGameInstance(GameInstance);
+
+	UNavigationSystemV1* NavigationSystem = NewObject<UNavigationSystemV1>(World);
+	World->SetNavigationSystem(NavigationSystem);
+
+	World->CreateAISystem();
 
 	// Try to retrieve the UnitTest game mode alias. If it isn't set, this .uproject hasn't configured
 	// it and we'll run without a game mode.
@@ -113,15 +141,14 @@ void ConfigureUnitTestWorld(UWorld* World)
 	World->SetGameMode(URL);
 }
 
-bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelscriptModuleDesc> Module, asIScriptFunction* TestFunction)
+void RunOneUnitTest(FAngelscriptTest& T)
 {
+	MaybeGarbageCollect();
+
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"));
 
 	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
 	WorldContext.SetCurrentWorld(World);
-
-	FUnitTestHotReloadFeedbackContext LogDevice;
-	GLog->AddOutputDevice(&LogDevice);
 
 	ConfigureUnitTestWorld(World);
 
@@ -131,33 +158,61 @@ bool RunOneUnitTest(FAngelscriptManager* AngelscriptManager, TSharedRef<FAngelsc
 	// Cache global frame counter so we can "tick" it internally in tests.
 	const int GFrameCounterBefore = GFrameCounter;
 
-	double TestStartTime = FPlatformTime::Seconds();
-	FAngelscriptTest T(&(*Module), TestFunction, AngelscriptManager);
-	UE_LOG(Angelscript, Log, TEXT("[RUN]    %s"), *T.QualifiedTestName());
-
 	FAngelscriptContext Context(World);
-
 	T.StartTest(Context);
 
-	GLog->RemoveOutputDevice(&LogDevice);
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 
+	// Restore global frame counter
+	GFrameCounter = GFrameCounterBefore;
+}
+
+bool RunOneUnitTestHotReload(FAngelscriptTest& T)
+{
+	// On hot reload we need to install our own log device so we pick up Error-level logs outside the
+	// test framework.
+	FUnitTestHotReloadFeedbackContext LogDevice;
+	GLog->AddOutputDevice(&LogDevice);
+
+	double TestStartTime = FPlatformTime::Seconds();
+	UE_LOG(Angelscript, Log, TEXT("[RUN]    %s"), *T.QualifiedTestName());
+
+	RunOneUnitTest(T);
+
+	GLog->RemoveOutputDevice(&LogDevice);
 	double ElapsedSecs = FPlatformTime::Seconds() - TestStartTime;
-	bool bFailed = LogDevice.GetNumErrors() > 0;
-	if (bFailed)
+
+	// We also need to replicate the AddExpectedError mechanism from Unreal's test framework.
+	int NumErrors = 0;
+	for (const FString& ErrorMsg: LogDevice.GetErrorMessages())
+	{
+		if (T.IsExpectedError(ErrorMsg))
+		{
+			if (ErrorMsg.StartsWith("Assertion failed"))
+			{
+				T.ReportErrorOnCurrentLine(FString::Printf(
+					TEXT("Incorrect test: %s squelched the assertion error %s with an AddExpectedError. This is not allowed."),
+					*T.QualifiedTestName(), *ErrorMsg));
+				NumErrors++;
+			}
+		}
+		else
+		{
+			NumErrors++;
+		}
+	}
+
+	if (NumErrors > 0 || !T.HasMetExpectedErrors())
 	{
 		UE_LOG(Angelscript, Log, TEXT("[FAILED] %s (%.4f ms)"), *T.QualifiedTestName(), ElapsedSecs * 1000.0);
+		return false;
 	}
 	else
 	{
 		UE_LOG(Angelscript, Log, TEXT("[OK]     %s (%.4f ms)"), *T.QualifiedTestName(), ElapsedSecs * 1000.0);
+		return true;
 	}
-
-	// Restore global frame counter
-	GFrameCounter = GFrameCounterBefore;
-
-	return !bFailed;
 }
 
 // This is the entry point for running the scripts on hot reload.
@@ -176,7 +231,9 @@ bool RunAngelscriptUnitTests(
 	{
 		for (auto Element : Module->UnitTestFunctions)
 		{
-			bAllTestsPass &= RunOneUnitTest(AngelscriptManager, Module, Element.Value);
+			asIScriptFunction* TestFunction = Element.Value;
+			FAngelscriptTest T(&(*Module), TestFunction, AngelscriptManager);
+			bAllTestsPass &= RunOneUnitTestHotReload(T);
 		}
 	}
 #endif  // WITH_EDITOR
@@ -230,7 +287,9 @@ bool FAngelscriptUnitTests::RunTest(const FString& ModuleAndTestName)
 	{
 		return false;
 	}
-	return RunOneUnitTest(&FAngelscriptManager::Get(), Module.ToSharedRef(), TestFunction);
+	FAngelscriptTest T(&(*Module), TestFunction, &FAngelscriptManager::Get());
+	RunOneUnitTest(T);
+	return true;
 }
 
 // Returns the list of tests to execute independently.

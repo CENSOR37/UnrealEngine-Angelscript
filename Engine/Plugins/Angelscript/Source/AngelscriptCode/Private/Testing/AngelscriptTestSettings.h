@@ -23,4 +23,8 @@ public:
 	/** Whether tests on hot reload is enabled. */
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
 	bool bRunUnitTestsOnHotReload;
+
+	/** Force garbage collection every N tests. Set to 0 to disable. */
+	UPROPERTY(EditAnywhere, config, Category = UnitTests)
+	int GarbageCollectEveryNTests;
 };

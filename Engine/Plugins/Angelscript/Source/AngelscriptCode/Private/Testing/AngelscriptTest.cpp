@@ -381,32 +381,124 @@ void FAngelscriptTest::ReportErrorOnCurrentLine(const FString& Message)
 {
 	int Line;
 	int Column;
-	if (!GetCurrentLineAndColumn(Line, Column))
-	{
-		return;
-	}
+	GetCurrentLineAndColumn(Line, Column);
 	ReportError(Message, Line, Column);
 }
 
-bool FAngelscriptTest::GetCurrentLineAndColumn(int& Line, int& Column) const
+void FAngelscriptTest::GetCurrentLineAndColumn(int& Line, int& Column) const
 {
 	asIScriptContext* ActiveContext = asGetActiveContext();
 	if (ActiveContext == nullptr) {
-		// This can for instance happen if you call this method in a latent action,
-		// when the test function has already returned.
-		UE_LOG(Angelscript, Error, TEXT(
-			"Tried to retrieve the current Angelscript line, "
-			"but not executing inside an Angelscript context."));
-		return false;
+		// Looks like we've exited the current context, fall back to the
+		// line the test function was declared on instead.
+		asCScriptFunction* InternalFunction = (asCScriptFunction*)TestFunction;
+		Line = InternalFunction->scriptData->declaredAt & 0xFFFFF;
+		Column = (InternalFunction->scriptData->declaredAt >> 20) & 0xFFF;
+	} else {
+		Line = ActiveContext->GetLineNumber(0, &Column);
 	}
-
-	Line = ActiveContext->GetLineNumber(0, &Column);
-	return true;
 }
 
 FString FAngelscriptTest::QualifiedTestName() const
 {
 	return Module->ModuleName + "." + TestFunction->GetName();
+}
+
+void FAngelscriptTest::AddExpectedError(FString ExpectedPatternString, EAutomationExpectedErrorFlags::MatchType CompareType, int32 Occurrences)
+{
+	// Hand to the automation framework or our own list if we're hot reloading.
+	FAutomationTestBase* CurrentTest = FAutomationTestFramework::Get().GetCurrentTest();
+	if (CurrentTest) {
+		CurrentTest->AddExpectedError(ExpectedPatternString, CompareType, Occurrences);
+	}
+	else
+	{
+		FAutomationExpectedError* FoundEntry = ExpectedErrors.FindByPredicate(
+			[ExpectedPatternString](const FAutomationExpectedError& InItem)
+				{
+					return InItem.ErrorPatternString == ExpectedPatternString;
+				}
+		);
+
+		if (FoundEntry)
+		{
+			UE_LOG(Angelscript, Warning, TEXT("Adding expected error matching '%s' failed: cannot add duplicate entries"), *ExpectedPatternString)
+			return;
+		}
+		ExpectedErrors.Add(FAutomationExpectedError(ExpectedPatternString, CompareType, Occurrences));
+	}
+}
+
+bool FAngelscriptTest::IsExpectedError(const FString& Message)
+{
+	if (FAutomationTestFramework::Get().GetCurrentTest() != nullptr)
+	{
+		// Only use this function when hot reloading.
+		return false;
+	}
+
+	for (auto& EError : ExpectedErrors)
+	{
+		FRegexMatcher ErrorMatcher(EError.ErrorPattern, Message);
+
+		if (ErrorMatcher.FindNext())
+		{
+			EError.ActualNumberOfOccurrences++;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Note: copied from AutomationTest.cpp, keep this in sync with that algorithm.
+bool FAngelscriptTest::HasMetExpectedErrors()
+{
+	if (FAutomationTestFramework::Get().GetCurrentTest() != nullptr)
+	{
+		// Only use this function when hot reloading.
+		return true;
+	}
+
+	bool HasMetAllExpectedErrors = true;
+
+	for (auto& EError : ExpectedErrors)
+	{
+		if ((EError.ExpectedNumberOfOccurrences > 0) && (EError.ExpectedNumberOfOccurrences != EError.ActualNumberOfOccurrences))
+		{
+			HasMetAllExpectedErrors = false;
+
+			// Report the error on line 1, 0 here. Figure out how to get the test function start line?
+			ReportError(FString::Printf(
+				TEXT("%s: Expected Error or Warning matching '%s' to occur %d times with %s match type, but it was found %d time(s).")
+					, *QualifiedTestName()
+					, *EError.ErrorPatternString
+					, EError.ExpectedNumberOfOccurrences
+					, EAutomationExpectedErrorFlags::ToString(EError.CompareType)
+					, EError.ActualNumberOfOccurrences),
+				1, 0);
+		}
+		else if (EError.ExpectedNumberOfOccurrences == 0)
+		{
+			if (EError.ActualNumberOfOccurrences == 0)
+			{
+				HasMetAllExpectedErrors = false;
+
+				ReportError(FString::Printf(TEXT("%s: Expected suppressed Error or Warning matching '%s' did not occur.")
+					, *QualifiedTestName()
+					, *EError.ErrorPatternString),
+				1, 0);
+			}
+			else
+			{
+				UE_LOG(Angelscript, Log,
+					TEXT("Suppressed expected Error or Warning matching '%s' %d times.")
+						, *EError.ErrorPatternString
+						, EError.ActualNumberOfOccurrences);
+			}
+		}
+	}
+
+	return HasMetAllExpectedErrors;
 }
 
 void FAngelscriptTest::Fail(const FString& Message)

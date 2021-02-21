@@ -9,6 +9,7 @@ namespace UnrealBuildTool.Rules
 		{
 			PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+			/* Link to libraries used in core angelscript code */
 			PublicDependencyModuleNames.AddRange(new string[]
 			{
 				"Core",
@@ -17,6 +18,13 @@ namespace UnrealBuildTool.Rules
 				"EngineSettings",
 				"Json",
 				"JsonUtilities",
+			});
+
+			/* Link to libraries used in bindings */
+			PrivateDependencyModuleNames.AddRange(new string[]
+			{
+				"AIModule",
+				"NavigationSystem",
 				"Landscape",
 				"Networking",
 				"Sockets",
@@ -32,7 +40,7 @@ namespace UnrealBuildTool.Rules
 			{
 				PublicDependencyModuleNames.AddRange(new string[] 
 				{
-					"UnrealEd", 
+					"UnrealEd",
 				});
 			}
 

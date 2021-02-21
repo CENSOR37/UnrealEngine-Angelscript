@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AngelscriptManager.h"
+#include "Misc/AutomationTest.h"
 
 class AssertFormatter;
 struct FAngelscriptBinds;
@@ -36,6 +37,17 @@ public:
 	 * @return ModuleName.Testname.
 	 */
 	FString QualifiedTestName() const;
+
+	/**
+	 * See documentation on FAutomationTestBase::AddExpectedError.
+	 */
+	void AddExpectedError(FString ExpectedPatternString, EAutomationExpectedErrorFlags::MatchType CompareType, int32 Occurrences);
+
+	// If hot reloading: feed in all test errors here and then call HasMetExpectedErrors.
+	bool IsExpectedError(const FString& Message);
+
+	// If hot reloading: call this to discover if we missed any expected errors.
+	bool HasMetExpectedErrors();
 
 public:
 	/**
@@ -78,7 +90,10 @@ public:
 	 */
 	void FailTest();
 
-protected:
+	// Reports error on the current Angelscript line (or the test function
+	// declaration if the test is no longer running).
+	void ReportErrorOnCurrentLine(const FString& Message);
+
 	/**
 	 * Reports an error through the Angelscript manager.
 	 *
@@ -93,19 +108,14 @@ protected:
 	 */
 	void ReportError(const FString& Message, int Line, int Column);
 
+protected:
 	/**
 	 * Get the current Angelscript line and column.
 	 *
-	 * Can only be called while StartTest is running.
 	 * @param Line Line to be filled in.
 	 * @param Column Column to be filled in.
-	 * @return False if we're outside StartTest.
 	 */
-	bool GetCurrentLineAndColumn(int& Line, int& Column) const;
-
-private:
-	// Reports error on the current Angelscript line. Can only be used while Angelscript is executing.
-	void ReportErrorOnCurrentLine(const FString& Message);
+	void GetCurrentLineAndColumn(int& Line, int& Column) const;
 
 private:
 	FAngelscriptModuleDesc* Module;
@@ -113,6 +123,8 @@ private:
 	FAngelscriptManager* AngelscriptManager;
 
 	AssertFormatter* Formatter;
+
+	TArray<FAutomationExpectedError> ExpectedErrors;
 };
 
 // Returns true if WITH_EDITOR is defined.
