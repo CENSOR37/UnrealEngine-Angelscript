@@ -13146,6 +13146,31 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						ctx->type.isRefSafe = true;
 					}
 
+					// Is the property access allowed?
+					if (isProcessingInitDefault)
+					{
+						if (!prop->Editable())
+						{
+							isConst = true;
+
+							asCString str;
+							str.Format(TXT_PROPERTY_WITHOUT_EDITABLE_s, prop->name.AddressOf());
+							Error(str, node);
+						}
+					}
+					else
+					{
+						if (!prop->Readable())
+						{
+							asCString str;
+							str.Format(TXT_PROPERTY_WITHOUT_READABLE_s, prop->name.AddressOf());
+							Error(str, node);
+						}
+
+						if (!prop->Writeable())
+							isConst = true;
+					}
+
 					ctx->type.dataType.MakeReadOnly(isConst ? true : prop->type.IsReadOnly());
 				}
 				else

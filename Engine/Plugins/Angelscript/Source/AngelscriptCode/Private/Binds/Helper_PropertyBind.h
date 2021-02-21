@@ -32,18 +32,6 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 		Params.bCanWrite = false;
 		Params.bCanEdit = false;
 	}
-	else if (bHasScriptReadOnly)
-	{
-		Params.bCanRead = true;
-		Params.bCanWrite = false;
-		Params.bCanEdit = false;
-	}
-	else if(bHasScriptReadWrite)
-	{
-		Params.bCanRead = true;
-		Params.bCanWrite = true;
-		Params.bCanEdit = true;
-	}
 	else
 	{
 		Params.bCanRead = false;
@@ -54,10 +42,15 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 		// We need to make the component editable and readwrite to be able to change the params as expected
 		const bool bIsComponent = Property->HasAnyPropertyFlags(CPF_InstancedReference); 
 
-		if (Property->HasAnyPropertyFlags(CPF_BlueprintAssignable))
+		if (bHasScriptReadOnly)
+		{
+			Params.bCanRead = true;
+		}
+		else if (bHasScriptReadWrite)
 		{
 			Params.bCanRead = true;
 			Params.bCanWrite = true;
+			Params.bCanEdit = true;
 		}
 		else if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible))
 		{
@@ -69,7 +62,15 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 				Params.bCanWrite = true;
 		}
 
-		if (Property->HasAnyPropertyFlags(CPF_Edit))
+		// This overrides everything to be able to handle delegates
+		if (Property->HasAnyPropertyFlags(CPF_BlueprintAssignable))
+		{
+			Params.bCanRead = true;
+			Params.bCanWrite = true;
+			Params.bCanEdit = true;
+		}
+		// We can still edit even if its script read only
+		else if (Property->HasAnyPropertyFlags(CPF_Edit))
 		{
 			if(bIsComponent)
 				Params.bCanEdit = true;
