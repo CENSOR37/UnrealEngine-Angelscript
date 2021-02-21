@@ -90,6 +90,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	/* Verify Unreal Property specifiers in a module. */
 	bool VerifyPropertySpecifiers(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
 
+	bool VerifyRepFunc(FString* FuncDesc, const TSharedRef<struct FAngelscriptPropertyDesc>& Property,
+		const TSharedRef<struct FAngelscriptClassDesc>& Class,
+		const TSharedRef<struct FAngelscriptModuleDesc>& Module);
+
+	bool VerifyBlueprintSetFunc(FString* FuncDesc, const TSharedRef<struct FAngelscriptPropertyDesc>& Property,
+		const TSharedRef<struct FAngelscriptClassDesc>& Class, const TSharedRef<struct FAngelscriptModuleDesc>& Module);
+
+	bool VerifyBlueprintGetFunc(FString* FuncDesc, const TSharedRef<struct FAngelscriptPropertyDesc>& Property,
+		const TSharedRef<struct FAngelscriptClassDesc>& Class, const TSharedRef<struct FAngelscriptModuleDesc>& Module);
+
+
 	/* Manager ticks to detect hot reloads*/
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;

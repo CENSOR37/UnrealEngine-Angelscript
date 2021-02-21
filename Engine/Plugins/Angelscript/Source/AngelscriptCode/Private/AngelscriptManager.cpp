@@ -40,6 +40,8 @@
 DEFINE_LOG_CATEGORY(Angelscript);
 
 static FName NAME_ReplicatedUsing("ReplicatedUsing");
+static FName NAME_BlueprintSetter("BlueprintSetter");
+static FName NAME_BlueprintGetter("BlueprintGetter");
 
 TArray<FName> FAngelscriptManager::StaticNames;
 TMap<FName, int32> FAngelscriptManager::StaticNamesByIndex;
@@ -971,66 +973,215 @@ bool FAngelscriptManager::VerifyPropertySpecifiers(const TArray<TSharedRef<FAnge
 			for (const TSharedRef<FAngelscriptPropertyDesc>& Property : Class->Properties)
 			{
 				FString* RepNotifyFunc = Property->Meta.Find(NAME_ReplicatedUsing);
-				if (RepNotifyFunc != nullptr)
-				{
-					auto FuncDesc = Class->GetMethod(*RepNotifyFunc);
-					// First make sure we can find the method
-					if (!FuncDesc.IsValid())
-					{
-						ScriptCompileError(Module, Property->LineNumber,
-							FString::Printf(
-								TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s could not be found within the script class. (It also has to be UFUNCTION())"),
-								**RepNotifyFunc,
-								*Class->ClassName,
-								*Property->PropertyName
-							)
-						);
-						bPassedVerification = false;
-						continue;
-					}
+				bPassedVerification &= VerifyRepFunc(RepNotifyFunc, Property, Class, Module);
 
-					//Having an ReplicatedUsing callback with 0 arguments is OK, we only need to verify the argument if we actually have one!
-					if (FuncDesc->Arguments.Num() > 0)
-					{
-						if (FuncDesc->Arguments.Num() > 1)
-						{
-							ScriptCompileError(Module, FuncDesc->LineNumber,
-								FString::Printf(TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s can not have more than 1 argument."),
-									**RepNotifyFunc,
-									*Class->ClassName,
-									*Property->PropertyName
-								)
-							);
-							bPassedVerification = false;
-							continue;
-						}
+				FString* BlueprintSetFunc = Property->Meta.Find(NAME_BlueprintSetter);
+				bPassedVerification &= VerifyBlueprintSetFunc(BlueprintSetFunc, Property, Class, Module);
 
-						const FAngelscriptTypeUsage& FuncArgType = FuncDesc->Arguments[0].Type;
-						const FAngelscriptTypeUsage& PropType = Property->PropertyType;
-
-						// The type of the argument in the function has to be the same as the type of the variable we're replicating!
-						if (!FuncArgType.EqualsUnqualified(PropType))
-						{
-							ScriptCompileError(Module, FuncDesc->LineNumber,
-								FString::Printf(
-									TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s takes an argument of type '%s', but the value replicated is of type '%s'."),
-									**RepNotifyFunc, 
-									*Class->ClassName, 
-									*Property->PropertyName,
-									*FuncArgType.GetFriendlyTypeName(),
-									*PropType.GetFriendlyTypeName()
-								)
-							);
-							bPassedVerification = false;
-							continue;
-						}
-					}
-				}
+				FString* BlueprintGetFunc = Property->Meta.Find(NAME_BlueprintGetter);
+				bPassedVerification &= VerifyBlueprintGetFunc(BlueprintGetFunc, Property, Class, Module);
 			}
 		}
 	}
 
 	return bPassedVerification;
+}
+
+bool FAngelscriptManager::VerifyRepFunc(FString* FuncName, const TSharedRef<FAngelscriptPropertyDesc>& Property,
+	const TSharedRef<FAngelscriptClassDesc>& Class, const TSharedRef<FAngelscriptModuleDesc>& Module)
+{
+	if (FuncName != nullptr)
+	{
+		auto FuncDesc = Class->GetMethod(*FuncName);
+		// First make sure we can find the method
+		if (!FuncDesc.IsValid())
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for %s on property %s::%s "
+									 "could not be found within the script class. (It also has to be UFUNCTION())"),
+					**FuncName,
+					*Property->PropertyName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+
+		// Having an ReplicatedUsing callback with 0 arguments is OK, we only need to verify the argument if we actually
+		// have one!
+		if (FuncDesc->Arguments.Num() > 0)
+		{
+			if (FuncDesc->Arguments.Num() > 1)
+			{
+				ScriptCompileError(Module, FuncDesc->LineNumber,
+					FString::Printf(TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s "
+										 "can not have more than 1 argument."),
+						**FuncName,
+						*Class->ClassName,
+						*Property->PropertyName
+					)
+				);
+				return false;
+			}
+
+			const FAngelscriptTypeUsage& FuncArgType = FuncDesc->Arguments[0].Type;
+			const FAngelscriptTypeUsage& PropType = Property->PropertyType;
+
+			// The type of the argument in the function has to be the same as the type of the variable we're
+			// replicating!
+			if (!FuncArgType.EqualsUnqualified(PropType))
+			{
+				ScriptCompileError(Module, FuncDesc->LineNumber,
+					FString::Printf(TEXT("The function '%s' which is specified for ReplicatedUsing on property %s::%s "
+										 "takes an argument of type '%s', but the value replicated is of type '%s'."),
+						**FuncName,
+						*Class->ClassName,
+						*Property->PropertyName,
+						*FuncArgType.GetFriendlyTypeName(),
+						*PropType.GetFriendlyTypeName()
+					)
+				);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool FAngelscriptManager::VerifyBlueprintSetFunc(FString* FuncName,
+	const TSharedRef<FAngelscriptPropertyDesc>& Property, const TSharedRef<FAngelscriptClassDesc>& Class,
+	const TSharedRef<FAngelscriptModuleDesc>& Module)
+{
+	if (FuncName != nullptr)
+	{
+		auto FuncDesc = Class->GetMethod(*FuncName);
+		// First make sure we can find the method
+		if (!FuncDesc.IsValid())
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for BlueprintSetter on property %s::%s "
+									 "could not be found within the script class. (It also has to be UFUNCTION())"),
+					**FuncName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+
+		// Having an BlueprintSetter callback requires a func with one argument matching the property type
+		if (FuncDesc->Arguments.Num() == 1)
+		{
+			const FAngelscriptTypeUsage& FuncArgType = FuncDesc->Arguments[0].Type;
+			const FAngelscriptTypeUsage& PropType = Property->PropertyType;
+
+			// The type of the argument in the function has to be the same as the type of the variable we're
+			// replicating!
+			if (!FuncArgType.EqualsUnqualified(PropType))
+			{
+				ScriptCompileError(Module, FuncDesc->LineNumber,
+					FString::Printf(TEXT("The function '%s' which is specified for BlueprintSetter on property %s::%s "
+										 "takes an argument of type '%s', but the value written is of type '%s'."),
+						**FuncName,
+						*Class->ClassName,
+						*Property->PropertyName,
+						*FuncArgType.GetFriendlyTypeName(),
+						*PropType.GetFriendlyTypeName()
+					)
+				);
+				return false;
+			}
+		}
+		else
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for BlueprintSetter on property %s::%s "
+									 "should take exactly 1 argument."),
+					**FuncName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+	}
+	return true;
+}
+
+bool FAngelscriptManager::VerifyBlueprintGetFunc(FString* FuncName,
+	const TSharedRef<FAngelscriptPropertyDesc>& Property, const TSharedRef<FAngelscriptClassDesc>& Class,
+	const TSharedRef<FAngelscriptModuleDesc>& Module)
+{
+	if (FuncName != nullptr)
+	{
+		auto FuncDesc = Class->GetMethod(*FuncName);
+		// First make sure we can find the method
+		if (!FuncDesc.IsValid())
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for BlueprintGetter on property %s::%s "
+									 "could not be found within the script class. (It also has to be UFUNCTION())"),
+					**FuncName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+
+		// BlueprintGetters need to be BlueprintPure
+		if (!FuncDesc->bBlueprintPure)
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for BlueprintGetter on property %s::%s "
+									 "needs to be marked as BlueprintPure."),
+					**FuncName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+
+		// Having an BlueprintGetter callback requires a function with 0 arguments
+		if (FuncDesc->Arguments.Num() == 0)
+		{
+			const FAngelscriptTypeUsage& FuncRetType = FuncDesc->ReturnType;
+			const FAngelscriptTypeUsage& PropType = Property->PropertyType;
+
+			// The type of the argument in the function has to be the same as the type of the variable we're
+			// replicating!
+			if (!FuncRetType.EqualsUnqualified(PropType))
+			{
+				FString FriendlyTypeName = FuncRetType.Type == NULL ? FString("void") : *FuncRetType.GetFriendlyTypeName();
+				ScriptCompileError(Module, FuncDesc->LineNumber,
+					FString::Printf(TEXT("The function '%s' which is specified for BlueprintGetter on property %s::%s "
+										 "returns type '%s', but the value read is of type '%s'."),
+						**FuncName,
+						*Class->ClassName,
+						*Property->PropertyName,
+						*FriendlyTypeName,
+						*PropType.GetFriendlyTypeName()
+					)
+				);
+				return false;
+			}
+		}
+		else
+		{
+			ScriptCompileError(Module, Property->LineNumber,
+				FString::Printf(TEXT("The function '%s' which is specified for BlueprintGetter on property %s::%s "
+									 "should not take any arguments."),
+					**FuncName,
+					*Class->ClassName,
+					*Property->PropertyName
+				)
+			);
+			return false;
+		}
+	}
+	return true;
 }
 
 void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
