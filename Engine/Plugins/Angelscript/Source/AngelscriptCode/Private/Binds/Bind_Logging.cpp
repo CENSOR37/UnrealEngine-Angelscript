@@ -15,7 +15,7 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	"void LogInfo(const FString& Text)", [](const FString& Text)
 	{
 		UE_LOG(Angelscript, Log, TEXT("[Information] %s"), *Text);
-	});
+	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void LogDisplay(const FString& Text)", [](const FString& Text)
@@ -36,26 +36,35 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	}));
 
 	// Logging with category, though not allowing verbosity suppression
-	FAngelscriptBinds::BindGlobalFunction("void Log(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void Log(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
 	{
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Log, TEXT("%s"), *Text);
-	});
-	FAngelscriptBinds::BindGlobalFunction("void LogInfo(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void LogInfo(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
 	{
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Log, TEXT("[Information] %s"), *Text);
-	});
-	FAngelscriptBinds::BindGlobalFunction("void LogDisplay(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void LogDisplay(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
 	{
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Display, TEXT("[Display] %s"), *Text);
-	});
-	FAngelscriptBinds::BindGlobalFunction("void Error(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void Error(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
 	{
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Error, TEXT("%s"), *Text);
-	});
-	FAngelscriptBinds::BindGlobalFunction("void Warning(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void Warning(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
 	{
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Warning, TEXT("%s"), *Text);
-	});
+	}));
 
 	FAngelscriptBinds::BindGlobalFunction("void Throw(const FString& Text)", [](const FString& Text)
 	{
