@@ -255,11 +255,11 @@ UObject* UAngelscriptAbilitySystemComponent::GetAbilitySpecSourceObject(FGamepla
 	return Spec->SourceObject;
 }
 
-FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject)
+FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::BP_GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject)
 {
 	return GiveAbility_Internal(InAbilityClass, Level, OptionalInputID, OptionalSourceObject);
 }
-FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject)
+FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::BP_GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject)
 {
 	return GiveAbilityAndActivateOnce_Internal(InAbilityClass, Level, OptionalInputID, OptionalSourceObject);
 }
