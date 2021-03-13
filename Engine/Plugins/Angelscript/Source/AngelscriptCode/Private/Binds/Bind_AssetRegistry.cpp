@@ -116,5 +116,19 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 				GetAssetRegistry().AssetCreated(NewAsset);
 			}
 		);
+
+		FAngelscriptBinds::BindGlobalFunction(
+			"void LoadAllBlueprintsUnderPath(FName PathToLoadFrom)",
+			[](FName PathToLoadFrom) -> void {
+				IAssetRegistry& AssetRegistry = GetAssetRegistry();
+
+				TArray<FAssetData> AllSubAssets;
+				AssetRegistry.GetAssetsByPath(PathToLoadFrom, AllSubAssets, true);
+				for (FAssetData& AssetData : AllSubAssets)
+				{
+					AssetData.GetAsset();
+				}
+			}
+		);
 	}
 });
