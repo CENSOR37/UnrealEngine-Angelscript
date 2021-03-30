@@ -24,7 +24,20 @@ bool AppendUStructToJsonObjectString(void* Data, int TypeId, FString& InOutStrin
 
 	// Merge the new JSON with any potential old JSON
 	InOutString += NewJsonString;
-	InOutString = InOutString.Replace(TEXT("\r\n}{"), TEXT(","));
+
+	if (Indent == 0)
+	{
+		InOutString = InOutString.Replace(TEXT("\r\n}{"), TEXT(","));
+	}
+	else
+	{
+		FString IndentStr;
+		for (int i = 0; i < Indent; ++i)
+		{
+			IndentStr += "\t";
+		}
+		InOutString = InOutString.Replace(*(FString(TEXT("\r\n")) + IndentStr + FString(TEXT("}{"))), TEXT(","));
+	}
 
 	return bConversionResult;
 }
