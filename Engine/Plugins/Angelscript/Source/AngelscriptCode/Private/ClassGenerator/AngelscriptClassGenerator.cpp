@@ -65,6 +65,7 @@ static const FName NAME_ExposeOnSpawn(TEXT("ExposeOnSpawn"));
 static const FName NAME_EditFixedSize(TEXT("EditFixedSize"));
 static const FName NAME_DisplayName(TEXT("DisplayName"));
 static const FName NAME_Evt_ScriptName(TEXT("ScriptName"));
+static const FName NAME_AllowPrivateAccess(TEXT("AllowPrivateAccess"));
 
 static const FName NAME_Class_DefaultConfig(TEXT("DefaultConfig"));
 static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
@@ -2341,7 +2342,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			}
 
 			// Read property specifiers from descriptor
-			if ((PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable) && !PropDesc->bIsPrivate)
+			if ((PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable) && (!PropDesc->bIsPrivate || PropDesc->Meta.Find(NAME_AllowPrivateAccess)))
 			{
 				NewProperty->SetPropertyFlags(CPF_BlueprintVisible);
 				if (!PropDesc->bBlueprintWritable)
