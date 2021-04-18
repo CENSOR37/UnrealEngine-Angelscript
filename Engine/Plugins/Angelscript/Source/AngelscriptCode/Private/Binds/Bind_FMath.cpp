@@ -59,6 +59,10 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Clamp<int32>));
 	FAngelscriptBinds::BindGlobalFunction("double Clamp(double X, double Min, double Max)", FUNC_TRIVIAL(FMath::Clamp<double>));
 
+	FAngelscriptBinds::BindGlobalFunction("float Wrap(float X, float Min, float Max)", FUNC_TRIVIAL(FMath::Wrap<float>));
+	FAngelscriptBinds::BindGlobalFunction("int32 Wrap(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Wrap<int32>));
+	FAngelscriptBinds::BindGlobalFunction("double Wrap(double X, double Min, double Max)", FUNC_TRIVIAL(FMath::Wrap<double>));
+
 	FAngelscriptBinds::BindGlobalFunction("void SinCos(float& ScalarSin, float& ScalarCos, float Value)", &FMath::SinCos);
 	FAngelscriptBinds::BindGlobalFunction("float FastAsin(float Value)", FUNC_TRIVIAL(FMath::FastAsin));
 
