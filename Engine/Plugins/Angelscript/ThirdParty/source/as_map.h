@@ -444,7 +444,10 @@ public:
 			if (Elem->second.Single != nullptr)
 			{
 				if (Matches(Elem->second.Single, name))
-					callback(Elem->second.Single);
+				{
+					if (callback(Elem->second.Single))
+						return true;
+				}
 			}
 			else for (asUINT i = 0, Num = Elem->second.List.GetLength(); i < Num; ++i)
 			{
