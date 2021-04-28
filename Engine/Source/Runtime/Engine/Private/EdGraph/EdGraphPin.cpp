@@ -195,11 +195,7 @@ bool FEdGraphPinType::Serialize(FArchive& Ar)
 	{
 		UObject* Object = PinSubCategoryObject.Get(true);
 		Ar << Object;
-// AS FIX(LV): This branch is wrong, if we have a ModifyingWeakAndStrongReferences archive we want to 
-// AS FIX(LV): replace the reference even if it's a reference collector.
-		//if(!Ar.IsObjectReferenceCollector() && ( Ar.IsLoading() || Ar.IsModifyingWeakAndStrongReferences() ))
 		if(Ar.IsLoading() || Ar.IsModifyingWeakAndStrongReferences())
-// END AS FIX
 		{
 			PinSubCategoryObject = Object;
 		}
