@@ -1,6 +1,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
+#include "Misc/MessageDialog.h"
 
 #include "GenericPlatform/GenericPlatformMisc.h"
 
