@@ -27,4 +27,10 @@ public:
 	/** Force garbage collection every N tests. Set to 0 to disable. */
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
 	int GarbageCollectEveryNTests;
+
+	/** Turn on code coverage measurements. Reports are written to Saved/CodeCoverage/.
+	 *  Needs a restart to take effect.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = CodeCoverage)
+	bool bEnableCodeCoverage;
 };
