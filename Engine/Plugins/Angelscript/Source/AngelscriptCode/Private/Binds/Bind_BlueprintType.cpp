@@ -33,6 +33,8 @@ static const FName NAME_NotInAngelscript("NotInAngelscript");
 static const FName NAME_ScriptCallable("ScriptCallable");
 static const FName NAME_Func_Tooltip("ToolTip");
 
+static void BindUClassLookup();
+
 /**
  * Type operations for an UObject type.
  */
@@ -83,6 +85,15 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 
 	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
 	{
+		// Properties of type UClass* should emit a FClassProperty
+		if (Class == UClass::StaticClass())
+		{
+			auto* Property = new FClassProperty(Params.Outer, Params.PropertyName, RF_Public);
+			Property->PropertyClass = Class;
+			Property->MetaClass = UObject::StaticClass();
+			return Property;
+		}
+
 		auto* Property = new FObjectProperty(Params.Outer, Params.PropertyName, RF_Public);
 		if (Class != nullptr)
 			Property->PropertyClass = Class;
@@ -129,8 +140,6 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 				return PropClassName == CheckName;
 			}
 		}
-
-		UClass* CheckClass = Class ? Class : (UClass*)Usage.ScriptClass->GetUserData();
 	}
 
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -276,7 +285,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 
 		FDebuggerValue NameValue;
 		NameValue.Name = TEXT("Name");
-		NameValue.Type = TEXT("FString");
+		NameValue.Type = TEXT("FName");
 		NameValue.Value = TEXT("n\"") + Object->GetName() + TEXT("\"");
 		Scope.Values.Add(MoveTemp(NameValue));
 
@@ -392,7 +401,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		if (Member == TEXT("Name"))
 		{
 			Value.Name = TEXT("Name");
-			Value.Type = TEXT("FString");
+			Value.Type = TEXT("FName");
 			Value.Value = TEXT("n\"") + Object->GetName() + TEXT("\"");
 			return true;
 		}
@@ -556,25 +565,6 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 	if (Tooltip.Len() != 0)
 		FAngelscriptDocs::AddUnrealDocumentationForType(TypeInfo->GetTypeId(), Tooltip);
 #endif
-}
-
-static void BindUClassLookup()
-{
-	// Register a type finder into the type system that
-	// can look up an ObjectProperty's inner angelscript type.
-	FAngelscriptType::RegisterTypeFinder([](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
-	{
-		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
-		if (ObjectProperty == nullptr)
-			return false;
-
-		Usage.Type = FAngelscriptType::GetByClass(ObjectProperty->PropertyClass);
-		return true;
-	});
-
-	// Register a type that handles script object types generically
-	auto ScriptObjectType = MakeShared<FUObjectType>(nullptr, TEXT("UObject"));
-	FAngelscriptType::SetScriptObject(ScriptObjectType);
 }
 
 static void BindTypeCasting(FAngelscriptBinds& Binds, const FString& TypeName)
@@ -1159,30 +1149,45 @@ FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
+	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 
-	auto TSubclassOf_ = FAngelscriptBinds::ValueClass<UClass*>("TSubclassOf<class T>", Flags);
-	TSubclassOf_.Constructor("void f()", [](UClass** Ptr)
+	auto TSubclassOf_ = FAngelscriptBinds::ValueClass<TSubclassOf<UObject>>("TSubclassOf<class T>", Flags);
+	TSubclassOf_.Constructor("void f()", [](TSubclassOf<UObject>* Ptr)
 	{
-		*Ptr = nullptr;
+		new (Ptr) TSubclassOf<UObject>(nullptr);
 	});
 
-	TSubclassOf_.Constructor("void f(int&in Type, const TSubclassOf<T>& Other)", [](UClass** Ptr, asITypeInfo* TemplateType, UClass** Other)
+	TSubclassOf_.Constructor("void f(const TSubclassOf<T>& Other)", [](TSubclassOf<UObject>* Ptr, TSubclassOf<UObject>* Other)
 	{
-		*Ptr = *Other;
+		new (Ptr) TSubclassOf<UObject>(*Other);
 	});
 
-	TSubclassOf_.Method("TSubclassOf<T> opAssign(const TSubclassOf<T>& Other)", [](UClass** Ptr, UClass** Other)
+	TSubclassOf_.Method("TSubclassOf<T>& opAssign(const TSubclassOf<T>& Other)", [](TSubclassOf<UObject>* Ptr, TSubclassOf<UObject>* Other) -> TSubclassOf<UObject>&
 	{
 		*Ptr = *Other;
+		return *Ptr;
 	});
 });
 
 struct FSubclassOfType : FUObjectType
 {
-	FSubclassOfType()
+	static asITypeInfo* BaseTypeInfo;
+
+	virtual FString GetAngelscriptTypeName() const override
 	{
-		Class = UClass::StaticClass();
-		ClassName = TEXT("TSubclassOf");
+		return TEXT("TSubclassOf");
+	}
+
+	virtual FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return TEXT("TSubclassOf");
+	}
+
+	UClass* GetMetaClass(const FAngelscriptTypeUsage& Usage) const
+	{
+		if (Usage.SubTypes.Num() == 0)
+			return nullptr;
+		return Usage.SubTypes[0].GetClass();
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
@@ -1213,10 +1218,47 @@ struct FSubclassOfType : FUObjectType
 		check(SubClass);
 
 		auto* Property = new FClassProperty(Params.Outer, Params.PropertyName, RF_Public);
+		Property->PropertyFlags |= CPF_UObjectWrapper;
 		Property->PropertyClass = UClass::StaticClass();
 		Property->SetMetaClass(SubClass);
 
 		return Property;
+	}
+
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	{
+		FClassProperty* ClassProp = CastField<FClassProperty>(Property);
+		if (ClassProp == nullptr)
+			return false;
+		if ((ClassProp->PropertyFlags & CPF_UObjectWrapper) == 0)
+			return false;
+
+		UClass* AssociatedClass = GetMetaClass(Usage);
+		if (AssociatedClass != nullptr)
+		{
+			return ClassProp->MetaClass == AssociatedClass;
+		}
+		else
+		{
+			if (Usage.SubTypes.Num() == 0)
+				return false;
+			if (Usage.SubTypes[0].ScriptClass == nullptr)
+				return false;
+
+			// Workaround: We don't know our actual type yet, so
+			// we compare the script types by name.
+			FString CheckName = ANSI_TO_TCHAR(Usage.SubTypes[0].ScriptClass->GetName());
+			CheckName.RemoveFromStart(TEXT("U"));
+			CheckName.RemoveFromStart(TEXT("A"));
+
+			FString PropClassName = ClassProp->MetaClass->GetName();
+			return PropClassName == CheckName;
+		}
+	}
+
+	bool CanQueryPropertyType() const override
+	{
+		return false;
 	}
 
 	virtual UClass* GetClass(const FAngelscriptTypeUsage& Usage) const override
@@ -1226,18 +1268,72 @@ struct FSubclassOfType : FUObjectType
 
 	bool DescribesCompleteType(const FAngelscriptTypeUsage& Usage) const override
 	{
-		return Usage.SubTypes.Num() >= 1;
+		return Usage.SubTypes.Num() >= 1 && Usage.SubTypes[0].IsValid();
+	}
+
+	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
+	{
+		TSubclassOf<UObject>* StructMemory = (TSubclassOf<UObject>*)Data.StackPtr;
+		new (StructMemory) TSubclassOf<UObject>();
+
+		if (Usage.bIsReference)
+		{
+			TSubclassOf<UObject>& RefValue = Stack.StepCompiledInRef<FClassProperty, TSubclassOf<UObject>>(StructMemory);
+			Context->SetArgAddress(ArgumentIndex, &RefValue);
+		}
+		else
+		{
+			Stack.StepCompiledIn<FClassProperty>(StructMemory);
+			Context->SetArgObject(ArgumentIndex, StructMemory);
+		}
+	}
+
+	void GetReturnValue(const FAngelscriptTypeUsage& Usage, class asIScriptContext* Context, void* Destination) const override
+	{
+		if (Usage.bIsReference)
+		{
+			*(void**)Destination = Context->GetReturnAddress();
+		}
+		else
+		{
+			void* ReturnedObject = Context->GetReturnObject();
+			if (ReturnedObject == nullptr)
+				return;
+
+			*(TSubclassOf<UObject>*)Destination = *(TSubclassOf<UObject>*)(ReturnedObject);
+		}
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		UClass* MetaClass = GetMetaClass(Usage);
+		if (MetaClass != nullptr)
+		{
+			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(MetaClass);
+			if (ClassHeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TSubclassOf<%s%s>"), MetaClass->GetPrefixCPP(), *MetaClass->GetName());
+				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			}
+		}
+
+		OutCppForm.CppGenericType = TEXT("TSubclassOf<UObject>");
+		return true;
 	}
 };
 
-FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late, []
+asITypeInfo* FSubclassOfType::BaseTypeInfo = nullptr;
+
+FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late-10, []
 {
 	auto TSubclassOf_ = FAngelscriptBinds::ExistingClass("TSubclassOf<T>");
-	TSubclassOf_.Constructor("void f(UClass Class)", [](UClass** Ptr, UClass* InClass)
+	FSubclassOfType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TSubclassOf");
+
+	TSubclassOf_.ImplicitConstructor("void f(UClass Class)", [](TSubclassOf<UObject>* Ptr, UClass* InClass)
 	{
 		if (InClass == nullptr)
 		{
-			*Ptr = nullptr;
+			new (Ptr) TSubclassOf<UObject>(nullptr);
 			return;
 		}
 
@@ -1245,28 +1341,92 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 		auto* SubType = TemplateType->GetSubType(0);
 		if (SubType->GetFlags() & asOBJ_VALUE)
 		{
-			*Ptr = nullptr;
+			new (Ptr) TSubclassOf<UObject>(nullptr);
 			return;
 		}
 
 		UClass* TemplateClass = (UClass*)SubType->GetUserData();
 		if (InClass->IsChildOf(TemplateClass))
 		{
-			*Ptr = InClass;
+			new (Ptr) TSubclassOf<UObject>(InClass);
 		}
 		else
 		{
 			FAngelscriptManager::Throw("Class set to TSubclassOf<> was not a child of templated class.");
-			*Ptr = nullptr;
+			new (Ptr) TSubclassOf<UObject>(nullptr);
 		}
 	});
 
-	TSubclassOf_.Method("UClass opImplConv() const", [](UClass** Ptr)
+	TSubclassOf_.ImplicitConstructor("void f(const ?&in Class)", [](TSubclassOf<UObject>* Ptr, void* ValuePtr, int TypeId)
 	{
-		return *Ptr;
+		auto* ToTemplateType = (asCObjectType*)FAngelscriptManager::GetCurrentFunctionObjectType();
+		auto* ToSubType = ToTemplateType->GetSubType(0);
+
+		// Make sure what we passed in was a different TSubclassOf
+		asITypeInfo* ValueTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+		if (ValueTypeInfo == nullptr)
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Cannot convert value to %s."), ANSI_TO_TCHAR(ToTemplateType->GetName()))));
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+			return;
+		}
+
+		if (ValueTypeInfo->GetSubTypeCount() == 0)
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Cannot convert value from %s to %s."),
+				ANSI_TO_TCHAR(ValueTypeInfo->GetName()), ANSI_TO_TCHAR(ToTemplateType->GetName()))));
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+			return;
+		}
+
+		asCObjectType* ObjType = (asCObjectType*)ValueTypeInfo;
+		if (ObjType->templateBaseType != FSubclassOfType::BaseTypeInfo)
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Cannot convert value from %s to %s."),
+				ANSI_TO_TCHAR(ObjType->GetName()), ANSI_TO_TCHAR(ToTemplateType->GetName()))));
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+			return;
+		}
+
+		auto* FromSubType = ObjType->GetSubType(0);
+		UClass* FromTemplateClass = (UClass*)FromSubType->GetUserData();
+		UClass* ToTemplateClass = (UClass*)ToSubType->GetUserData();
+
+		if (ToTemplateClass == nullptr || FromTemplateClass == nullptr)
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Cannot convert value from %s to %s."),
+				ANSI_TO_TCHAR(ObjType->GetName()), ANSI_TO_TCHAR(ToTemplateType->GetName()))));
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+			return;
+		}
+
+		if (!FromTemplateClass->IsChildOf(ToTemplateClass))
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Cannot convert value from %s to %s.\nClass %s is not a child of class %s."),
+				ANSI_TO_TCHAR(ObjType->GetName()), ANSI_TO_TCHAR(ToTemplateType->GetName()),
+				*FromTemplateClass->GetName(), *ToTemplateClass->GetName())));
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+			return;
+		}
+
+		UClass* InClass = ((TSubclassOf<UObject>*)ValuePtr)->Get();
+		if (InClass->IsChildOf(ToTemplateClass))
+		{
+			new (Ptr) TSubclassOf<UObject>(InClass);
+		}
+		else
+		{
+			FAngelscriptManager::Throw("Class set to TSubclassOf<> was not a child of templated class.");
+			new (Ptr) TSubclassOf<UObject>(nullptr);
+		}
 	});
 
-	auto SetTSubclassOf = [](UClass** Ptr, UClass* InClass)
+	TSubclassOf_.Method("UClass opImplConv() const", [](TSubclassOf<UObject>* Ptr)
+	{
+		return Ptr->Get();
+	});
+
+	auto SetTSubclassOf = [](TSubclassOf<UObject>* Ptr, UClass* InClass)
 	{
 		if (InClass == nullptr)
 		{
@@ -1315,17 +1475,15 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 	TSubclassOf_.Method("void Set(UClass Class) const", SetTSubclassOf);
 	TSubclassOf_.Method("void opAssign(UClass Class) const", SetTSubclassOf);
 
-	TSubclassOf_.Method("UClass Get() const", [](UClass** Ptr)
+	TSubclassOf_.Method("UClass Get() const", [](TSubclassOf<UObject>* Ptr)
 	{
-		return *Ptr;
+		return Ptr->Get();
 	});
 
-	TSubclassOf_.Method("bool IsValid() const", [](UClass** Ptr)
+	TSubclassOf_.Method("bool IsValid() const", [](TSubclassOf<UObject>* Ptr)
 	{
-		return *Ptr != nullptr;
+		return Ptr->Get() != nullptr;
 	});
-
-	FAngelscriptType::Register(MakeShared<FSubclassOfType>());
 });
 
 FAngelscriptBinds::FBind Bind_UClass((int32)FAngelscriptBinds::EOrder::Late, []
@@ -1341,3 +1499,37 @@ FAngelscriptBinds::FBind Bind_UClass((int32)FAngelscriptBinds::EOrder::Late, []
 		return Class->IsChildOf(CheckClass);
 	});
 });
+
+static void BindUClassLookup()
+{
+	// Rgeister the type used by TSubclassOf
+	auto SubclassOfType = MakeShared<FSubclassOfType>();
+	FAngelscriptType::Register(SubclassOfType);
+
+	// Register a type that handles script object types generically
+	auto ScriptObjectType = MakeShared<FUObjectType>(nullptr, TEXT("UObject"));
+	FAngelscriptType::SetScriptObject(ScriptObjectType);
+
+	// Register a type finder into the type system that
+	// can look up an ObjectProperty's inner angelscript type.
+	FAngelscriptType::RegisterTypeFinder([SubclassOfType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	{
+		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
+		if (ObjectProperty == nullptr)
+			return false;
+
+		// Class properties are sometimes TSubclassOf<>
+		FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
+		if (ClassProperty != nullptr && (ClassProperty->PropertyFlags & CPF_UObjectWrapper) != 0)
+		{
+			Usage.Type = SubclassOfType;
+			Usage.SubTypes.SetNum(1);
+			Usage.SubTypes[0].Type = FAngelscriptType::GetByClass(ClassProperty->MetaClass);
+			return true;
+		}
+
+		// Look up a regular object property type
+		Usage.Type = FAngelscriptType::GetByClass(ObjectProperty->PropertyClass);
+		return true;
+	});
+}

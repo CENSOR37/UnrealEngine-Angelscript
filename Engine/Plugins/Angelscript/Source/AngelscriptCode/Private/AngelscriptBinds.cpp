@@ -8,6 +8,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptfunction.h"
+#include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
 struct FBindFunction
@@ -146,6 +147,16 @@ asIScriptFunction* FAngelscriptBinds::GetPreviousBind()
 
 	auto& Manager = FAngelscriptManager::Get();
 	return Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+}
+
+void FAngelscriptBinds::MarkAsImplicitConstructor()
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_IMPLICITCONSTRUCTOR, true);
+		if (auto* ObjectType = Function->objectType)
+			ObjectType->hasImplicitConstructors = true;
+	}
 }
 
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData)

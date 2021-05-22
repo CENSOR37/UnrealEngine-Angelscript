@@ -273,6 +273,19 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	}
 
 	template<typename Value, typename... Args>
+	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	{
+		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), UserData);
+		MarkAsImplicitConstructor();
+	}
+
+	template<typename T>
+	inline void ImplicitConstructor(FBindString Signature, T Function, void* UserData = nullptr)
+	{
+		ImplicitConstructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+	}
+
+	template<typename Value, typename... Args>
 	inline void TemplateCallback(FBindString Signature, Value(CDECL *Fun)(Args...))
 	{
 		return BindStaticBehaviour(asBEHAVE_TEMPLATE_CALLBACK, Signature, asFUNCTION(Fun));
@@ -422,6 +435,8 @@ private:
 	int BindExternMethod(FBindString Signature, asSFuncPtr Ptr, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr);
 	void BindProperty(FBindString Signature, size_t Offset);
 	void BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams);
+
+	void MarkAsImplicitConstructor();
 
 	static void OnBind(int FunctionId, void* UserData);
 	static int PreviouslyBoundFunction;
