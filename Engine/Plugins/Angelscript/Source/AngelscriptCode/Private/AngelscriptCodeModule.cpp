@@ -53,6 +53,36 @@ FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetPostCompile()
 	return Delegate;
 }
 
+FAngelscriptClassAnalyzeDelegate& FAngelscriptCodeModule::GetClassAnalyze()
+{
+	static FAngelscriptClassAnalyzeDelegate Delegate;
+	return Delegate;
+}
+
+FAngelscriptPostCompileClassCollection& FAngelscriptCodeModule::GetPostCompileClassCollection()
+{
+	static FAngelscriptPostCompileClassCollection Delegate;
+	return Delegate;
+}
+
+FAngelscriptLiteralAssetCreated& FAngelscriptCodeModule::GetOnLiteralAssetCreated()
+{
+	static FAngelscriptLiteralAssetCreated Delegate;
+	return Delegate;
+}
+
+FAngelscriptLiteralAssetCreated& FAngelscriptCodeModule::GetPostLiteralAssetSetup()
+{
+	static FAngelscriptLiteralAssetCreated Delegate;
+	return Delegate;
+}
+
+FAngelscriptDebugListAssets& FAngelscriptCodeModule::GetDebugListAssets()
+{
+	static FAngelscriptDebugListAssets Delegate;
+	return Delegate;
+}
+
 void FAngelscriptCodeModule::InitializeAngelscript()
 {
 	static bool bInitialized = false;

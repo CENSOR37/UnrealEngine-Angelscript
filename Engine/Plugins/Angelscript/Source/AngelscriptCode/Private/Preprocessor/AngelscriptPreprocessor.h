@@ -3,8 +3,11 @@
 #include "CoreMinimal.h"
 
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 
-struct FAngelscriptPreprocessor
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAngelscriptPreprocessHook, struct FAngelscriptPreprocessor&);
+
+struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 {
 	FAngelscriptPreprocessor(const FString& ScriptRootDir);
 
@@ -20,9 +23,11 @@ struct FAngelscriptPreprocessor
 	/* List of preprocessor flags that can be used in #if statements. */
 	TMap<FString, bool> PreprocessorFlags;
 
-private:
 	/* Convert a file path to an angelscript module name. */
 	FString FilenameToModuleName(const FString& Filename);
+
+	static FOnAngelscriptPreprocessHook OnProcessChunks;
+	static FOnAngelscriptPreprocessHook OnPostProcessCode;
 
 	enum class EMacroType : uint8
 	{
@@ -168,7 +173,7 @@ private:
 	void CondenseFromChunks(FFile& File);
 
 	void PostProcessRangeBasedFor(FFile& file);
-	void PostProcessLiteralSettings(FFile& file);
+	void PostProcessLiteralAssets(FFile& file);
 
 	void DetectClasses(FFile& File);
 	void DetectClasses(FFile& File, FChunk& Chunk);
@@ -191,8 +196,6 @@ private:
 	void ProcessDefaults(FFile& File, FChunk& Chunk);
 	void ProcessImports(FFile& File, TArray<FFile>& OutSortedFiles, FImportChain* Chain);
 	void ProcessDelegates(FFile& File);
-
-	void ProcessComposableSettings(FFile& File, FChunk& Chunk);
 
 	FString GenerateStaticName(FFile& File, const FString& Name);
 	FString MakeIdentifier(const FString& Str);

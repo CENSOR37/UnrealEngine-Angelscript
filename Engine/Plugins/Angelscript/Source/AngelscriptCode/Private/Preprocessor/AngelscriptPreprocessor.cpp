@@ -11,8 +11,14 @@
 #include "Internationalization/Regex.h"
 #include "Misc/FileHelper.h"
 
+#include "AngelscriptCodeModule.h"
+
 #define XXH_PRIVATE_API
 #include "Hash/xxhash.h"
+
+FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
+FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
+
 FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	: RootDirectory(ScriptRootDir)
 {
@@ -147,15 +153,8 @@ bool FAngelscriptPreprocessor::Preprocess()
 		}
 	}
 
-	// Process any composable settings tags
-	for (FFile& File : Files)
-	{
-		for (FChunk& Chunk : File.ChunkedCode)
-		{
-			ProcessComposableSettings(File, Chunk);
-		}
-	}
-
+	OnProcessChunks.Broadcast(*this);
+	
 	// Condense the chunks back into final processed code
 	for (FFile& File : Files)
 		CondenseFromChunks(File);
@@ -164,8 +163,10 @@ bool FAngelscriptPreprocessor::Preprocess()
 	for (FFile& File : Files)
 	{
 		PostProcessRangeBasedFor(File);
-		PostProcessLiteralSettings(File);
+		PostProcessLiteralAssets(File);
 	}
+
+	OnPostProcessCode.Broadcast(*this);
 
 	// Add the processed code into the module
 	for (FFile& File : Files)
@@ -721,25 +722,9 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 			bHasStatics = true;
 		}
-		else if (ClassDesc->CodeSuperClass != nullptr && ClassDesc->CodeSuperClass->GetName().StartsWith(TEXT("HazeLocomotionFeature")))
-		{
-			//TODO: This is HAZE-specific preprocessing, but harmless otherwise
 
-			GeneratedStatics += FString::Printf(
-				TEXT("\n %s Get(AHazeCharacter Character) {")
-				TEXT("if(Character != nullptr) {")
-				TEXT("UHazeCharacterSkeletalMeshComponent Mesh = Cast<UHazeCharacterSkeletalMeshComponent>(Character.Mesh);")
-				TEXT("if(Mesh != nullptr) { return Cast<%s>(Mesh.GetFeatureByClass(%s)); }")
-				TEXT("}")
-				TEXT("return nullptr;")
-				TEXT("}"),
-				*ClassDesc->ClassName,
-				*ClassDesc->ClassName,
-				*ClassDesc->StaticClassGlobalVariableName
-			);
-
-			bHasStatics = true;
-		}
+		if(FAngelscriptCodeModule::GetClassAnalyze().IsBound())
+			FAngelscriptCodeModule::GetClassAnalyze().Execute(GeneratedStatics, ClassDesc, bHasStatics);
 
 		GeneratedStatics += TEXT("}");
 
@@ -926,6 +911,7 @@ static FName PP_NAME_NotBlueprintCallable("NotBlueprintCallable");
 static FName PP_NAME_BlueprintPure("BlueprintPure");
 static FName PP_NAME_BlueprintEvent("BlueprintEvent");
 static FName PP_NAME_NetFunction("NetFunction");
+static FName PP_NAME_CrumbFunction("CrumbFunction");
 static FName PP_NAME_NetMulticast("NetMulticast");
 static FName PP_NAME_WithValidation("WithValidation");
 static FName PP_NAME_NetClient("Client");
@@ -1035,7 +1021,7 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 			}
 		}
 #if WITH_ANGELSCRIPT_HAZE
-		else if (Spec.Name == PP_NAME_NetFunction)
+		else if (Spec.Name == PP_NAME_NetFunction || Spec.Name == PP_NAME_CrumbFunction)
 		{
 			if (FunctionDesc->bIsStatic)
 			{
@@ -1055,6 +1041,8 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 
 			if (!bHadNotCallable)
 				FunctionDesc->bBlueprintCallable = true;
+			if (Spec.Name == PP_NAME_CrumbFunction)
+				FunctionDesc->Meta.Add(Spec.Name, FString());
 
 			FunctionDesc->bBlueprintEvent = true;
 			FunctionDesc->bNetFunction = true;
@@ -1227,248 +1215,6 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 	ReplaceWithBlank(Chunk, Macro.MacroStartPos, Macro.MacroEndPos);
 }
 
-const static FName NAME_ComposeSettingsOnto("ComposeSettingsOnto");
-const static FName NAME_EditCondition("EditCondition");
-const static FName NAME_InlineEditConditionToggle("InlineEditConditionToggle");
-const static FName NAME_NoCompose("NoCompose");
-const static FName NAME_CustomCompose("CustomCompose");
-const static FName NAME_ComposedStruct("ComposedStruct");
-void FAngelscriptPreprocessor::ProcessComposableSettings(FFile& File, FChunk& Chunk)
-{
-	//TODO: This is HAZE-specific preprocessing, but harmless otherwise
-
-	if (Chunk.Type != EChunkType::Class && Chunk.Type != EChunkType::Struct)
-		return;
-
-	auto ClassDesc = Chunk.ClassDesc;
-
-	// If the class has compile errors then we don't have a classdesc.
-	if (!ClassDesc.IsValid())
-		return;
-
-	FString ComposeOntoClass;
-	bool bIsDataAsset = false;
-
-	if (Chunk.Type == EChunkType::Class)
-	{
-		FString* ComposeMeta = ClassDesc->Meta.Find(NAME_ComposeSettingsOnto);
-		if (ComposeMeta != nullptr)
-		{
-			ComposeOntoClass = *ComposeMeta;
-			bIsDataAsset = true;
-		}
-	}
-	else if (Chunk.Type == EChunkType::Struct)
-	{
-		if (ClassDesc->Meta.Contains(NAME_ComposedStruct))
-		{
-			ComposeOntoClass = ClassDesc->ClassName;
-		}
-	}
-
-	if (ComposeOntoClass.Len() == 0)
-		return;
-
-	// Find the class desc for our compose onto type
-	TSharedPtr<FAngelscriptClassDesc> ComposeOntoDesc;
-
-	ComposeOntoDesc = GetClassDescFor(ComposeOntoClass);
-	if (!ComposeOntoDesc.IsValid())
-		ComposeOntoDesc = FAngelscriptManager::Get().GetClass(ComposeOntoClass);
-
-	if (!ComposeOntoDesc.IsValid())
-	{
-		ChunkError(File, Chunk, FString::Printf(TEXT("Error in class %s in module %s: Could not find class %s to compose onto."),
-			*ClassDesc->ClassName, *File.Module->ModuleName, *ComposeOntoClass));
-		bHasError = true;
-		return;
-	}
-
-	FString ComposeCode;
-	FString PropertyCode;
-	FString StaticsCode;
-
-	TArray<TSharedRef<FAngelscriptPropertyDesc>> NewProperties;
-
-	// Generate code for any properties added by the script class
-	for (auto Property : ClassDesc->Properties)
-	{
-		if (Property->Meta.Contains(NAME_NoCompose))
-			continue;
-
-		const FString& PropertyName = Property->PropertyName;
-		const FString& PropertyLiteralType = Property->LiteralType;
-
-		if (Property->Meta.Contains(NAME_ComposedStruct))
-		{
-			ComposeCode += FString::Printf(
-				TEXT("%s.ComposeOnto(Base.%s);"),
-				*Property->PropertyName, *Property->PropertyName);
-
-			StaticsCode += FString::Printf(
-				TEXT(" void Apply%s(AHazeActor Actor, %s NewValue, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
-				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
-				TEXT("TransientSettings.%s = NewValue;")
-				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
-				TEXT("} "),
-				*PropertyName,
-				*PropertyLiteralType,
-				*ClassDesc->ClassName,
-				*PropertyName,
-				*PropertyName
-			);
-
-			StaticsCode += FString::Printf(
-				TEXT(" void Clear%s(AHazeActor Actor, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
-				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
-				TEXT("TransientSettings.%s = %s();")
-				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
-				TEXT("} "),
-				*PropertyName,
-				*ClassDesc->ClassName,
-				*PropertyName,
-				*PropertyLiteralType
-			);
-			continue;
-		}
-
-		// Generate the edit condition bool for the property
-		FString EditConditionPropertyName = TEXT("bOverride_");
-		EditConditionPropertyName += PropertyName;
-
-		auto CondProp = MakeShared<FAngelscriptPropertyDesc>();
-		CondProp->PropertyName = EditConditionPropertyName;
-		CondProp->bBlueprintReadable = true;
-		CondProp->bBlueprintWritable = true;
-		CondProp->bEditConst = false;
-		CondProp->bEditableOnDefaults = true;
-		CondProp->bEditableOnInstance = true;
-		CondProp->Meta.Add(NAME_InlineEditConditionToggle, TEXT("true"));
-
-		NewProperties.Add(CondProp);
-		PropertyCode += FString::Printf(TEXT("bool %s = false; "), *EditConditionPropertyName);
-
-		// Set the property to be hidden by an edit condition
-		Property->Meta.Add(NAME_EditCondition, EditConditionPropertyName);
-
-		// Add the compose call to the compose function
-		FString* ComposeCall = Property->Meta.Find(NAME_CustomCompose);
-		if (ComposeCall == nullptr)
-		{
-			ComposeCode += FString::Printf(
-				TEXT("if(%s) { Base.%s = %s; }; "),
-				*EditConditionPropertyName,
-				*PropertyName, *PropertyName);
-		}
-		else
-		{
-			ComposeCode += FString::Printf(
-				TEXT("if(%s) { %s(Base.%s, %s); }; "),
-				*EditConditionPropertyName,
-				**ComposeCall,
-				*PropertyName, *PropertyName);
-		}
-
-		// Add the statics to set and clear it on an actor
-		if (bIsDataAsset)
-		{
-			StaticsCode += FString::Printf(
-				TEXT(" void Set%s(AHazeActor Actor, %s NewValue, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
-				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
-				TEXT("TransientSettings.bOverride_%s = true;")
-				TEXT("TransientSettings.%s = NewValue;")
-				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
-				TEXT("} "),
-				*PropertyName,
-				*PropertyLiteralType,
-				*ClassDesc->ClassName,
-				*PropertyName,
-				*PropertyName
-			);
-
-			StaticsCode += FString::Printf(
-				TEXT(" void Clear%s(AHazeActor Actor, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) {")
-				TEXT("auto TransientSettings = %s::TakeTransientSettings(Actor, Instigator, Priority);")
-				TEXT("TransientSettings.bOverride_%s = false;")
-				TEXT("Actor.ReturnTransientSettings(TransientSettings);")
-				TEXT("} "),
-				*PropertyName,
-				*ClassDesc->ClassName,
-				*PropertyName
-			);
-		}
-	}
-
-	ClassDesc->Properties.Append(NewProperties);
-
-	// Write out all the generated code and stick it in the class
-	if (bIsDataAsset)
-	{
-		// Generate the FAngelscriptFunctionDesc for the function we're about to override
-		auto FuncDesc = MakeShared<FAngelscriptFunctionDesc>();
-		FuncDesc->FunctionName = TEXT("_Internal_ComposeOnto");
-		FuncDesc->ScriptFunctionName = TEXT("_Internal_ComposeOnto_Implementation");
-		FuncDesc->bBlueprintCallable = false;
-		FuncDesc->bBlueprintOverride = true;
-
-		ClassDesc->Methods.Add(FuncDesc);
-
-		// We should also call the super's compose function, to compose any properties we inherited
-		if (!ClassDesc->bSuperIsCodeClass)
-			ComposeCode += TEXT(" Super::_Internal_ComposeOnto(GenericBase);");
-
-		FString Code = FString::Printf(
-			TEXT("%s; void _Internal_ComposeOnto_Implementation(UHazeComposableSettings GenericBase) const")
-			TEXT("{ auto Base = Cast<%s>(GenericBase); %s }"),
-			*PropertyCode,
-			*ComposeOntoClass,
-			*ComposeCode
-		);
-		ReplaceInChunk(Chunk, Chunk.Content.Len()-1, Chunk.Content.Len()-1, Code);
-	}
-	else
-	{
-		FString Code = FString::Printf(
-			TEXT("%s; void ComposeOnto(%s& Base) const")
-			TEXT("{ %s }"),
-			*PropertyCode,
-			*ComposeOntoClass,
-			*ComposeCode
-		);
-		ReplaceInChunk(Chunk, Chunk.Content.Len()-1, Chunk.Content.Len()-1, Code);
-	}
-
-	// Set the composable settings type on the class
-	ClassDesc->ComposeOntoClass = ComposeOntoDesc;
-
-	// Generate a static function to get this data asset from an actor using the
-	// component without manually casting.
-	if (bIsDataAsset)
-	{
-		if (ComposeOntoClass == ClassDesc->ClassName)
-		{
-			StaticsCode += FString::Printf(
-				TEXT("%s GetSettings(AHazeActor Actor) { return Cast<%s>(Actor.GetSettings(%s)); }"),
-				*ClassDesc->ClassName,
-				*ClassDesc->ClassName,
-				*ClassDesc->StaticClassGlobalVariableName
-			);
-		}
-
-		StaticsCode += FString::Printf(
-			TEXT("%s TakeTransientSettings(AHazeActor Actor, UObject Instigator, EHazeSettingsPriority Priority = EHazeSettingsPriority::Script) { return Cast<%s>(Actor.TakeTransientSettings(%s, Instigator, Priority)); }"),
-			*ClassDesc->ClassName,
-			*ClassDesc->ClassName,
-			*ClassDesc->StaticClassGlobalVariableName
-		);
-
-		File.GeneratedCode.Add(FString::Printf(
-			TEXT("namespace %s { %s }"),
-			*ClassDesc->ClassName,
-			*StaticsCode
-		));
-	}
-}
 
 FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst, bool& OutProperty)
 {
@@ -2939,13 +2685,13 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 	File.ProcessedCode = NewCode;
 }
 
-void FAngelscriptPreprocessor::PostProcessLiteralSettings(FFile& File)
+void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 {
-	static const FRegexPattern LiteralSettingsPattern(TEXT("settings\\s+([A-Za-z0-9]+)\\s+for\\s+([A-Za-z0-9]+)\\s*($|\\r|\\n)"));
+	static const FRegexPattern LiteralAssetsPattern(TEXT("asset\\s+([A-Za-z0-9_]+)\\s+of\\s+([A-Za-z0-9]+)\\s*($|\\r|\\n)"));
 
 	FString NewCode;
 	int32 PrevPosition = 0;
-	FRegexMatcher MatchSettings(LiteralSettingsPattern, File.ProcessedCode);
+	FRegexMatcher MatchSettings(LiteralAssetsPattern, File.ProcessedCode);
 
 	while (MatchSettings.FindNext())
 	{
@@ -2957,17 +2703,16 @@ void FAngelscriptPreprocessor::PostProcessLiteralSettings(FFile& File)
 		FString SettingsType = MatchSettings.GetCaptureGroup(2);
 
 		const TCHAR* FormatStr =
-			TEXT("{Type} __Global_{Name};")
+			TEXT("{Type} __Asset_{Name};")
 			TEXT("{Type} Get{Name}() property")
-			TEXT("`{")
-			TEXT("	if (__Global_{Name} != nullptr)")
-			TEXT("		return __Global_{Name};")
+			TEXT("{")
+			TEXT("	if (__Asset_{Name} != nullptr)")
+			TEXT("		return __Asset_{Name};")
 			TEXT("")
-			TEXT("	__Global_{Name} = Cast<{Type}>(ComposableSettings::GetOrCreateScriptSettingsAsset({Type}::StaticClass(), \"{Name}\"));")
-			TEXT("	__Init_{Name}(__Global_{Name});")
-			TEXT("	__Global_{Name}.OverrideAll();")
-			TEXT("	ComposableSettings::AssetUpdatedInRuntime(__Global_{Name});")
-			TEXT("	return __Global_{Name};")
+			TEXT("	__Asset_{Name} = Cast<{Type}>(__CreateLiteralAsset({Type}::StaticClass(), \"{Name}\"));")
+			TEXT("	__Init_{Name}(__Asset_{Name});")
+			TEXT("	__PostLiteralAssetSetup(__Asset_{Name});")
+			TEXT("	return __Asset_{Name};")
 			TEXT("} ")
 			TEXT("void __Init_{Name}({Type} {Name})\n");
 

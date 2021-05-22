@@ -11,7 +11,7 @@
 
 class asIScriptEngine;
 
-struct FAngelscriptDocs
+struct ANGELSCRIPTCODE_API FAngelscriptDocs
 {
 	static void AddUnrealDocumentation(int FunctionId, const FString& Documentation, const FString& Category, UFunction* Function);
 	static void AddUnrealDocumentationForType(int TypeId, const FString& Documentation);

@@ -4,6 +4,7 @@
 #include "Tickable.h"
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/CoreNetTypes.h"
+#include "ClassGenerator/AngelscriptAdditionalCompileChecks.h"
 
 #include "AngelscriptType.h"
 
@@ -207,6 +208,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	UStruct* GetUnrealStructFromAngelscriptTypeId(int TypeId);
 
+	// Can be filled by the game module to provide additional compile checks in editor
+	// depending on what code class is being compiled.
+	TMap<UClass*, TSharedPtr<FAngelscriptAdditionalCompileChecks>> AdditionalCompileChecks;
+
 
 private:
 	bool ShouldInitializeThreaded();
@@ -382,6 +387,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptPooledContextBase
 
 	bool operator==(asCContext* Ptr) const { return Context == Ptr; }
 	bool operator!=(asCContext* Ptr) const { return Context != Ptr; }
+
+	void PrepareExternal(class asIScriptFunction* Function);
+	void ExecuteExternal();
 
 	FORCEINLINE asCContext* operator->() const
 	{

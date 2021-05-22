@@ -10,7 +10,11 @@ DECLARE_DELEGATE_RetVal_TwoParams(bool, FAngelscriptDebugCheckBreakOptions, cons
 DECLARE_DELEGATE_OneParam(FAngelscriptGetDebugBreakFilters, FAngelscriptDebugBreakFilters&);
 DECLARE_DELEGATE_TwoParams(FAngelscriptDebugObjectSuffix, UObject*, FString&);
 DECLARE_DELEGATE_OneParam(FAngelscriptComponentCreated, class UActorComponent*);
+DECLARE_DELEGATE_ThreeParams(FAngelscriptClassAnalyzeDelegate, FString&, TSharedPtr<struct FAngelscriptClassDesc>, bool&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPostCompileClassCollection, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
 DECLARE_MULTICAST_DELEGATE(FAngelscriptCompilationDelegate);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptLiteralAssetCreated, UObject*);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptDebugListAssets, TArray<FString>);
 
 class ANGELSCRIPTCODE_API FAngelscriptCodeModule : public FDefaultModuleImpl
 {
@@ -26,6 +30,11 @@ public:
 	static FAngelscriptComponentCreated& GetComponentCreated();
 	static FAngelscriptCompilationDelegate& GetPreCompile();
 	static FAngelscriptCompilationDelegate& GetPostCompile();
+	static FAngelscriptClassAnalyzeDelegate& GetClassAnalyze();
+	static FAngelscriptPostCompileClassCollection& GetPostCompileClassCollection();
+	static FAngelscriptLiteralAssetCreated& GetOnLiteralAssetCreated();
+	static FAngelscriptLiteralAssetCreated& GetPostLiteralAssetSetup();
+	static FAngelscriptDebugListAssets& GetDebugListAssets();
 
 	static void InitializeAngelscript();
 

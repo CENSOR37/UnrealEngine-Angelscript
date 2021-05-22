@@ -115,6 +115,8 @@ public:
 	uint8 OptimizedCall_ByteReturn(UObject* Object);
 	void OptimizedCall_FloatArg(UObject* Object, float Argument);
 	void OptimizedCall(UObject* Object);
+	void OptimizedCall_RefArg(UObject* Object, void* Argument);
+	uint8 OptimizedCall_RefArg_ByteReturn(UObject* Object, void* Argument);
 
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms, void* RetPtr) override;

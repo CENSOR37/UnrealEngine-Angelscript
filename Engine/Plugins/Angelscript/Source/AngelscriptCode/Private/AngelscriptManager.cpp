@@ -474,6 +474,16 @@ FAngelscriptPooledContextBase::FAngelscriptPooledContextBase()
 	Init(asCThreadManager::GetLocalData());
 }
 
+void FAngelscriptPooledContextBase::PrepareExternal(asIScriptFunction* Function)
+{
+	(*this)->Prepare(Function);
+}
+
+void FAngelscriptPooledContextBase::ExecuteExternal()
+{
+	(*this)->Execute();
+}
+
 void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 {
 	asCContext* ActiveContext = tld->activeContext;
@@ -958,6 +968,13 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 		{
 			EmitDiagnostics();
 		}
+	}
+
+	if(Result == ECompileResult::FullyHandled || Result == ECompileResult::PartiallyHandled)
+	{
+		FAngelscriptPostCompileClassCollection& PostCompileDelegate = FAngelscriptCodeModule::GetPostCompileClassCollection();
+			if (PostCompileDelegate.IsBound())
+				PostCompileDelegate.Broadcast(Preprocessor.GetModulesToCompile());
 	}
 
 	return true;

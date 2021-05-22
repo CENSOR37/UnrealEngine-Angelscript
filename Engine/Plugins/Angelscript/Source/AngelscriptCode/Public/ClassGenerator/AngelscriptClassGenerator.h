@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-
+#include "ClassGenerator/AngelscriptAdditionalCompileChecks.h"
 #include "AngelscriptManager.h"
 
 typedef const TArray<TPair<FName, int64>>& EnumNameList;

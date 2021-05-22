@@ -71,10 +71,13 @@ static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
 static const FName NAME_Actor_RootComponent(TEXT("RootComponent"));
 static const FName NAME_Actor_Attach(TEXT("Attach"));
 static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
+static const FName NAME_AnyStructRef(TEXT("__ANY_STRUCT_REF"));
+static const FName NAME_ScriptAdditionalCompileChecks(TEXT("ScriptAdditionalCompileChecks"));
 
 const static FName FUNCMETA_BlueprintThreadSafe("BlueprintThreadSafe");
 const static FName FUNCMETA_NotBlueprintThreadSafe("NotBlueprintThreadSafe");
 const static FName FUNCMETA_BlueprintProtected("BlueprintProtected");
+const static FName FUNCMETA_CrumbFunction("CrumbFunction");
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
@@ -685,6 +688,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				bool bASReturnsVoid = !FunctionDesc->ReturnType.IsValid();
 				bool bUEReturnsVoid = ParentFunction->GetReturnProperty() == nullptr;
 
+				bool bArgCountMismatch = false;
 				bool bTypeMismatch = false;
 				if (bASReturnsVoid != bUEReturnsVoid)
 					bTypeMismatch = true;
@@ -696,15 +700,43 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					UEParmCount -= 1;
 
 				if (FunctionDesc->Arguments.Num() != UEParmCount)
-					bTypeMismatch = true;
+					bArgCountMismatch = true;
 
 				int32 ArgumentIndex = 0;
-				for( TFieldIterator<FProperty> It(ParentFunction); It && (It->PropertyFlags & CPF_Parm); ++It )
+				for (TFieldIterator<FProperty> It(ParentFunction); It && (It->PropertyFlags & CPF_Parm); ++It)
 				{
 					FProperty* Property = *It;
 					if (Property->PropertyFlags & CPF_ReturnParm)
 						continue;
 
+					// Dummy arguments can match any reference to a struct
+					if (Property->GetFName() == NAME_AnyStructRef)
+					{
+						if (FunctionDesc->Arguments.Num() == 0)
+						{
+							bArgCountMismatch = false;
+							continue;
+						}
+
+						auto& OverrideArg = FunctionDesc->Arguments[ArgumentIndex];
+						if (!OverrideArg.Type.bIsReference
+							|| OverrideArg.Type.bIsConst != Property->HasAnyPropertyFlags(CPF_ConstParm)
+							|| !OverrideArg.Type.Type.IsValid()
+							|| !OverrideArg.Type.Type->IsUnrealStruct())
+						{
+							bTypeMismatch = true;
+						}
+						else
+						{
+							OverrideArg.bBlueprintByValue = false;
+							OverrideArg.bBlueprintInRef = true;
+							OverrideArg.bBlueprintOutRef = false;
+						}
+
+						continue;
+					}
+
+					// Check regular argument signatures
 					if (ArgumentIndex < FunctionDesc->Arguments.Num())
 					{
 						if (!FunctionDesc->Arguments[ArgumentIndex].Type.ImplementsProperty(Property))
@@ -749,8 +781,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					ArgumentIndex += 1;
 				}
 
-				if (bTypeMismatch)
-				{ 
+				if (bTypeMismatch || bArgCountMismatch)
+				{
 					FString ExpectedSignature;
 					if (ScriptType != nullptr)
 					{
@@ -768,12 +800,25 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				}
 
 				// Check const correctness separately so we can emit a more specific error
-				if (!ScriptFunction->IsReadOnly() && ParentFunction->HasAnyFunctionFlags(FUNC_Const))
+				if (ParentFunction->HasAnyFunctionFlags(FUNC_Const))
 				{
-					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
-						TEXT("BlueprintOverride method %s in class %s is not const, but is overriding a const method. Please add 'const' to the end of the function declaration."),
-						*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
-					ClassData.ReloadReq = EReloadRequirement::Error;
+					if (!ScriptFunction->IsReadOnly())
+					{
+						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+							TEXT("BlueprintOverride method %s in class %s is not const, but is overriding a const method. Please add 'const' to the end of the function declaration."),
+							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+						ClassData.ReloadReq = EReloadRequirement::Error;
+					}
+				}
+				else
+				{
+					if (ScriptFunction->IsReadOnly())
+					{
+						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+							TEXT("BlueprintOverride method %s in class %s is specified as const, but is overriding a non const method. Please remove 'const' from the end of the function declaration."),
+							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+						ClassData.ReloadReq = EReloadRequirement::Error;
+					}
 				}
 			}
 		}
@@ -1115,6 +1160,28 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					*Property->PropertyName));
 				ClassData.ReloadReq = EReloadRequirement::Error;
 			}
+		}
+	}
+#endif
+
+#if WITH_EDITOR
+	// Apply additional compile errors that the code class wants if applicable
+	if (ClassData.NewClass.IsValid())
+	{
+		auto& AdditionalCompileChecks = FAngelscriptManager::Get().AdditionalCompileChecks;
+		UClass* CodeParent = ClassData.NewClass->CodeSuperClass;
+		while (CodeParent != nullptr)
+		{
+			auto* CheckBind = AdditionalCompileChecks.Find(CodeParent);
+			if (CheckBind != nullptr && (*CheckBind).IsValid())
+			{
+				if (!(*CheckBind)->ScriptCompileAdditionalChecks(ModuleData.NewModule, ClassData.NewClass))
+				{
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+			}
+
+			CodeParent = CodeParent->GetSuperClass();
 		}
 	}
 #endif
@@ -2758,6 +2825,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			NewFunction->FunctionFlags |= FUNC_NetFunction;
 			if (!FunctionDesc->bUnreliable)
 				NewFunction->FunctionFlags |= FUNC_NetReliable;
+			if (FunctionDesc->Meta.Contains(FUNCMETA_CrumbFunction))
+				NewFunction->HazeFunctionFlags = (EHazeFunctionFlags)((uint32)NewFunction->HazeFunctionFlags | (uint32)HAZEFUNC_CrumbFunction);
 		}
 		if (FunctionDesc->bDevFunction)
 			NewFunction->FunctionFlags |= FUNC_DevFunction;

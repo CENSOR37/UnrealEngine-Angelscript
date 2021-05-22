@@ -548,6 +548,28 @@ FORCEINLINE TReturnValue MakeRawJITCall_ReturnValue(UObject* Object, asIScriptFu
 	return ReturnValue;
 }
 
+template<typename TArgument, typename TReturnValue>
+FORCEINLINE TReturnValue MakeRawJITCall_Arg_ReturnValue(UObject* Object, asIScriptFunction* InFunction, TArgument ArgValue)
+{
+	AS_LLM_SCOPE
+
+	auto* ScriptFunction = (asCScriptFunction*)(InFunction);
+	auto* JitFunction = ScriptFunction->jitFunction_Raw;
+
+	check(FAngelscriptManager::GameThreadTLD == asCThreadManager::GetLocalData());
+
+	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
+	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD, ScriptFunction);
+
+	TReturnValue ReturnValue{};
+	using TFuncPtr = bool(*)(FScriptExecution&, void*, void*, TArgument Arg);
+	((TFuncPtr)(JitFunction))(
+		Execution, &ReturnValue, Object, ArgValue
+	);
+	
+	return ReturnValue;
+}
+
 void UASFunction::FinalizeArguments()
 {
 	ArgStackSize = 0;
@@ -1260,6 +1282,50 @@ void UASFunction::OptimizedCall(UObject* Object)
 		Context->Execute();
 	}
 }
+
+uint8 UASFunction::OptimizedCall_RefArg_ByteReturn(UObject* Object, void* Argument)
+{
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		return MakeRawJITCall_Arg_ReturnValue<void*,uint8>(Object, RealFunction, Argument);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->SetArgAddress(0, Argument);
+
+		Context->Execute();
+		
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			return 0;
+
+		return Context->GetReturnByte();
+	}
+}
+
+void UASFunction::OptimizedCall_RefArg(UObject* Object, void* Argument)
+{
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_Arg<void*>(Object, RealFunction, Argument);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->SetArgAddress(0, Argument);
+
+		Context->Execute();
+	}
+}
+
 
 UASFunction* UASFunction::AllocateFunctionFor(UClass* InClass, FName ObjectName, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc)
 {
