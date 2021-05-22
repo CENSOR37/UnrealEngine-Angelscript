@@ -343,6 +343,7 @@ struct FBlueprintEventSignature
 	UObject* StaticObject = nullptr;
 	bool bInitReturn = false;
 	bool bZeroReturnPtr = false;
+	UFunction* UnrealFunction = nullptr;
 };
 
 void CallStaticWithSignature(asIScriptGeneric* Generic)
@@ -412,6 +413,7 @@ static const FName NAME_Event_DeprecatedFunction("DeprecatedFunction");
 static const FName NAME_Event_NotInAngelscript("NotInAngelscript");
 static const FName NAME_Event_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
 static const FName NAME_Event_ConstructionScript("UserConstructionScript");
+static const FName NAME_Event_AllowAngelscriptOverride("AllowAngelscriptOverride");
 void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
 {
 
@@ -429,7 +431,7 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 		return;
 
 	// BlueprintInternalUseOnly functions are not bound, with the hardcoded exception of constructionscript
-	if (Function->HasMetaData(NAME_Event_BlueprintInternalUseOnly) && Function->GetFName() != NAME_Event_ConstructionScript)
+	if (Function->HasMetaData(NAME_Event_BlueprintInternalUseOnly) && Function->GetFName() != NAME_Event_ConstructionScript && !Function->HasMetaData(NAME_Event_AllowAngelscriptOverride))
 		return;
 
 	FAngelscriptFunctionSignature Signature(InType, Function);
@@ -554,7 +556,45 @@ void CallDelegateEvent(asIScriptGeneric* Generic)
 	}
 }
 
-void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool bIsMulticast)
+void CallSparseDelegate(asIScriptGeneric* Generic)
+{
+	auto* Function = Generic->GetFunction();
+	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
+	void* Object = Generic->GetObject();
+
+	FSparseDelegate& ScriptDelegate = *(FSparseDelegate*)Object;
+	if (!ScriptDelegate.IsBound())
+		return;
+
+	FScriptCall& Call = CurrentCall();
+	for (int32 Arg = 0; Arg < Sig->ArgCount; ++Arg)
+		Call.PushArgument<false>(Sig->Arguments[Arg], Generic->GetAddressOfArg(Arg));
+	if (Sig->ReturnType.IsValid())
+	{
+		void* ReturnPtr = Generic->GetAddressOfReturnLocation();
+		if (Sig->bInitReturn)
+			Sig->ReturnType.ConstructValue(ReturnPtr);
+		else if (Sig->bZeroReturnPtr)
+			*(void**)ReturnPtr = nullptr;
+		Call.PushArgument<false,false>(Sig->ReturnType, &ReturnPtr);
+	}
+
+	USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Sig->UnrealFunction);
+	UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(ScriptDelegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
+	FMulticastScriptDelegate* MulticastDelegate = FSparseDelegateStorage::GetMulticastDelegate(OwningObject, SparseDelegateFunc->DelegateName);
+	if (MulticastDelegate != nullptr)
+	{
+		Call.ExecuteMulticastDelegate(*MulticastDelegate);
+	}
+	else
+	{
+		// This probably shouldn't happen, but call an empty delegate to be safe
+		FMulticastScriptDelegate EmptyDelegate;
+		Call.ExecuteMulticastDelegate(EmptyDelegate);
+	}
+}
+
+void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool bIsMulticast, bool bIsSparse)
 {
 	FAngelscriptTypeUsage ReturnType;
 	TArray<FAngelscriptTypeUsage> ArgumentTypes;
@@ -584,6 +624,12 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 		{
 			ArgumentTypes.Add(Type);
 			ArgumentNames.Add(Property->GetName());
+
+			// This is a hack!
+			//  We want to add the &in to the parameter if it is a const reference,
+			//  that way we know that this requires an inref.
+			if ((Property->PropertyFlags & CPF_OutParm) && (Property->PropertyFlags & CPF_ConstParm))
+				ArgumentNames.Last() = TEXT("in ") + ArgumentNames.Last();
 		}
 	}
 
@@ -594,6 +640,7 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 		return;
 
 	auto* Sig = new FBlueprintEventSignature;
+	Sig->UnrealFunction = Function;
 	Sig->FunctionName = Function->GetFName();
 	Sig->ArgCount = ArgumentTypes.Num();
 	Sig->ReturnType = ReturnType;
@@ -608,7 +655,13 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 		Sig->bZeroReturnPtr = !Sig->bInitReturn && Sig->ReturnType.Type->IsObjectPointer();
 	}
 
-	if (bIsMulticast)
+	if (bIsSparse)
+	{
+		Delegate_.GenericMethod(
+			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Broadcast"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),
+			&CallSparseDelegate, Sig);
+	}
+	else if (bIsMulticast)
 	{
 		Delegate_.GenericMethod(
 			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Broadcast"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),

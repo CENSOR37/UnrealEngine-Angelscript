@@ -13,7 +13,7 @@ struct FDelegateOps
 };
 
 // From Bind_BlueprintEvent.cpp
-extern void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool bIsMulticast);
+extern void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool bIsMulticast, bool bIsSparse);
 
 struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 {
@@ -240,7 +240,12 @@ bool CheckAngelscriptDelegateCompatibility(UFunction* Signature, UFunction* Chec
 			FProperty* PropB = *IteratorB;
 
 			// Check the flags as well
-			const uint64 PropertyMash = PropA->PropertyFlags ^ PropB->PropertyFlags;
+			uint64 PropertyMash = PropA->PropertyFlags ^ PropB->PropertyFlags;
+
+			// Ignore ReferenceParm if the signature has an OutParm and the implementation has a ReferenceParm
+			if ((PropA->PropertyFlags & CPF_OutParm) && (PropB->PropertyFlags & CPF_ReferenceParm))
+				PropertyMash &= ~CPF_ReferenceParm;
+
 			if (!CheckAngelscriptPropertyCompatibility(PropA, PropB) || ((PropertyMash & ~IgnoreFlags) != 0))
 			{
 				// Type mismatch between an argument of A and B
@@ -400,7 +405,7 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 
 	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", BindDelegateUFunction, Ops);
 
-	BindDelegateEvent(Delegate_, Function, false);
+	BindDelegateEvent(Delegate_, Function, false, false);
 }
 
 struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelegate>
@@ -639,7 +644,7 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 		Delegate->RemoveAll(Object);
 	});
 
-	BindDelegateEvent(Delegate_, Function, true);
+	BindDelegateEvent(Delegate_, Function, true, false);
 }
 
 struct FScriptSparseDelegateType : public FAngelscriptType
@@ -837,6 +842,8 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 
 		FSparseDelegateStorage::RemoveAll(OwningObject, SparseDelegateFunc->DelegateName, Object);
 	}, Ops);
+
+	BindDelegateEvent(Delegate_, Function, true, true);
 }
 
 FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::Early, []
