@@ -35,6 +35,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override;
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override;
 	bool IsParamForcedOutParam() const override { return true; }
+	bool CanBeTemplateSubType() const override { return false; }
 };
 
 struct ANGELSCRIPTCODE_API FArrayOperations

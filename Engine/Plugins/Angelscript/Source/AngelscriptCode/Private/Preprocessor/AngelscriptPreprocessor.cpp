@@ -32,6 +32,9 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 		PreprocessorFlags.Add(Flag, true);
 	}
 
+	DefaultPropertyEditSpecifier = AngelscriptSettings->DefaultPropertyEditSpecifier;
+	DefaultPropertyBlueprintSpecifier = AngelscriptSettings->DefaultPropertyBlueprintSpecifier;
+
 #if WITH_EDITOR
 	if (FAngelscriptManager::bSimulateCooked)
 	{
@@ -1582,13 +1585,45 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 	PropDesc->PropertyName = Macro.Name;
 	PropDesc->LiteralType = Macro.SubjectType;
-
-	// Default access level for properties
-	PropDesc->bBlueprintReadable = true;
-	PropDesc->bBlueprintWritable = true;
-	PropDesc->bEditableOnDefaults = true;
-	PropDesc->bEditableOnInstance = true;
 	PropDesc->bEditConst = false;
+
+	// Default Editable level for properties
+	switch (DefaultPropertyEditSpecifier)
+	{
+	case EAngelscriptPropertyEditSpecifier::EditAnywhere:
+		PropDesc->bEditableOnDefaults = true;
+		PropDesc->bEditableOnInstance = true;
+	break;
+	case EAngelscriptPropertyEditSpecifier::EditInstanceOnly:
+		PropDesc->bEditableOnDefaults = false;
+		PropDesc->bEditableOnInstance = true;
+	break;
+	case EAngelscriptPropertyEditSpecifier::EditDefaultsOnly:
+		PropDesc->bEditableOnDefaults = true;
+		PropDesc->bEditableOnInstance = false;
+	break;
+	case EAngelscriptPropertyEditSpecifier::NotEditable:
+		PropDesc->bEditableOnDefaults = false;
+		PropDesc->bEditableOnInstance = false;
+	break;
+	}
+
+	// Default blueprint access level for properties
+	switch (DefaultPropertyBlueprintSpecifier)
+	{
+	case EAngelscriptPropertyBlueprintSpecifier::BlueprintReadWrite:
+		PropDesc->bBlueprintReadable = true;
+		PropDesc->bBlueprintWritable = true;
+	break;
+	case EAngelscriptPropertyBlueprintSpecifier::BlueprintReadOnly:
+		PropDesc->bBlueprintReadable = true;
+		PropDesc->bBlueprintWritable = false;
+	break;
+	case EAngelscriptPropertyBlueprintSpecifier::BlueprintHidden:
+		PropDesc->bBlueprintReadable = false;
+		PropDesc->bBlueprintWritable = false;
+	break;
+	}
 
 	bool bHadShowOnActor = false;
 

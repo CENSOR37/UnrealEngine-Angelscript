@@ -4,8 +4,25 @@
 
 #include "AngelscriptSettings.generated.h"
 
-UCLASS(Config=Engine)
-class UAngelscriptSettings : public UObject
+UENUM()
+enum class EAngelscriptPropertyEditSpecifier
+{
+	EditAnywhere,
+	EditInstanceOnly,
+	EditDefaultsOnly,
+	NotEditable,
+};
+
+UENUM()
+enum class EAngelscriptPropertyBlueprintSpecifier
+{
+	BlueprintReadWrite,
+	BlueprintReadOnly,
+	BlueprintHidden,
+};
+
+UCLASS(Config=Engine, DefaultConfig)
+class ANGELSCRIPTCODE_API UAngelscriptSettings : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -14,7 +31,24 @@ public:
 	//   [/Script/AngelscriptCode.AngelscriptSettings]
 	//   +PreprocessorFlags="FOO"
 	//   +PreprocessorFlags="BAR"
-	UPROPERTY(config)
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	TArray<FString> PreprocessorFlags;
+
+	/* Whether to allow Asset() references to be used within script. (Requires editor restart) */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bAllowScriptAssetReferences = true;
+
+	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier = EAngelscriptPropertyEditSpecifier::EditAnywhere;
+
+	/* Default Blueprint access specifier for script UPROPERTY()s without explicit Blueprint specifier. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier = EAngelscriptPropertyBlueprintSpecifier::BlueprintReadWrite;
+
+	static UAngelscriptSettings& Get()
+	{
+		return *GetMutableDefault<UAngelscriptSettings>();
+	}
 };
 

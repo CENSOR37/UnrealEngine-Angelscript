@@ -7,6 +7,8 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
+#include "AngelscriptCodeModule.h"
+#include "AngelscriptSettings.h"
 
 #include "IAssetRegistry.h"
 #include "AssetRegistryModule.h"
@@ -291,262 +293,320 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		return FindObject<UObject>(Outer, *Name);
 	});
 
-	auto AssetRef = FAngelscriptBinds::ReferenceClass("Asset");
-	AssetRef.Factory("Asset f(const FString& Path)", [](const FString& Path) -> UObject*
+	// Used by asset literal blocks to create their asset objects
+	FAngelscriptBinds::BindGlobalFunction(
+	  "UObject __CreateLiteralAsset(UClass AssetClass, const FString& Name)",
+	[](UClass* AssetClass, const FString& AssetName) -> UObject*
 	{
-#if WITH_EDITOR
-		UObject* Asset = nullptr;
-		bool bShouldForceLoad = false;
-
-		UObject* ConstructingObject = UASClass::GetConstructingASObject();
-		if (ConstructingObject == nullptr)
-			ConstructingObject = GetASConstructionScriptObject();
-
-		if (ConstructingObject == nullptr)
+		auto* ScriptPackage = FAngelscriptManager::Get().AngelscriptPackage;
+		auto* ExistingObject = FindObject<UObject>(ScriptPackage, *(TEXT("Asset_") + AssetName));
+		if (ExistingObject != nullptr)
 		{
-			FAngelscriptManager::TraceError("Asset() can only resolve paths within 'default' statements or construction scripts.");
-			return nullptr;
-		}
-
-		UASClass* ASClass = UASClass::GetFirstASClass(ConstructingObject);
-
-		if (!ConstructingObject->GetClass()->IsChildOf(AActor::StaticClass())
-			&& !ConstructingObject->GetClass()->IsChildOf(UActorComponent::StaticClass()))
-		{
-			FAngelscriptManager::TraceError("Asset() can only resolve paths on actor or component classes.");
-			return nullptr;
-		}
-
-		// Force load in editor, but not in PIE
-		bShouldForceLoad = !IsPlayingPIE() || IsInAsyncLoadingThread();
-
-		bool bMissingIsError = true;
-		bool bMissingIsThrow = IsPlayingPIE();
-
-		// Determine whether what we're creating is a script CDO or a template in a script CDO
-		bool bCreatingScriptCDO = false;
-		if (ConstructingObject != nullptr)
-		{
-			const bool bIsCDO = ConstructingObject->HasAnyFlags(RF_ClassDefaultObject);
-			const bool bIsArchetype = ConstructingObject->HasAnyFlags(RF_ArchetypeObject);
-			const bool bIsASClass = ConstructingObject->GetClass()->bIsScriptClass;
-			if (bIsASClass && bIsCDO)
+			if (ExistingObject->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
 			{
-				// CDOs for script classes should not resolve assets during cook
-				bCreatingScriptCDO = true;
+				static int32 AssetReplacementCounter = 1;
+				FString NewName = FString::Printf(TEXT("REPLACED_ASSET_%s_%d"), *AssetName, AssetReplacementCounter++);
+				ExistingObject->Rename(*NewName, nullptr, REN_DontCreateRedirectors);
+				ExistingObject = nullptr;
 			}
-			else if (bIsASClass && bIsArchetype)
+			else if (!ExistingObject->IsA(AssetClass))
 			{
-				// Archetypes of components inside CDOs for script actor classes should not resolve during cook
-				UObject* OuterObject = ConstructingObject->GetOuter();
-				if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
-					bCreatingScriptCDO = true;
-			}
-		}
-
-		const bool bIsCooking = IsRunningCommandlet();
-		if (bIsCooking)
-		{
-			if (bCreatingScriptCDO)
+				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Script literal asset %s of type %s was already declared before as a different type (%s)."),
+					*AssetName, *AssetClass->GetName(),
+					*ExistingObject->GetClass()->GetName())));
 				return nullptr;
-
-			if (!FAngelscriptManager::bTestErrors)
-				bMissingIsError = false;
+			}
 		}
 
-		// In PIE, if we're dynamically spawning an object (no force load),
-		// and the object we're constructing is not a BP subclass, then this
-		// load will fail in cooked, so we should error out now.
-		if (!bShouldForceLoad)
+		if (ExistingObject == nullptr)
 		{
-			bool bWouldAssetBeLoaded = false;
-
-			// If the level we're in is not yet visible, we're duplicating
-			// a level during PIE, which should be fine for loading assets
-			ULevel* FoundLevel = nullptr;
-			auto* CheckForLevel = ConstructingObject;
-			while (CheckForLevel != nullptr)
+			// Create a new object for this asset
+			ExistingObject = NewObject<UObject>(
+				ScriptPackage,
+				AssetClass,
+				*(TEXT("Asset_") + AssetName),
+				RF_Public | RF_Standalone | RF_MarkAsRootSet);
+		}
+		else
+		{
+			// Reset all the properties in the asset, we're soft reloading it and want new data
+			auto* CDO = AssetClass->GetDefaultObject();
+			for (TFieldIterator<FProperty> It(AssetClass); It; ++It)
 			{
-				FoundLevel = Cast<ULevel>(CheckForLevel);
-				if (FoundLevel != nullptr)
-					break;
-				CheckForLevel = CheckForLevel->GetOuter();
+				FProperty* Prop = *It;
+				Prop->CopyCompleteValue_InContainer(ExistingObject, CDO);
+			}
+		}
+
+		FAngelscriptCodeModule::GetOnLiteralAssetCreated().Broadcast(ExistingObject);
+		return ExistingObject;
+	});
+
+	FAngelscriptBinds::BindGlobalFunction(
+	  "void __PostLiteralAssetSetup(UObject Asset)",
+	[](UObject* Asset)
+	{
+		FAngelscriptCodeModule::GetPostLiteralAssetSetup().Broadcast(Asset);
+	});
+
+	if (UAngelscriptSettings::Get().bAllowScriptAssetReferences)
+	{
+		auto AssetRef = FAngelscriptBinds::ReferenceClass("Asset");
+		AssetRef.Factory("Asset f(const FString& Path)", [](const FString& Path) -> UObject*
+		{
+	#if WITH_EDITOR
+			UObject* Asset = nullptr;
+			bool bShouldForceLoad = false;
+
+			UObject* ConstructingObject = UASClass::GetConstructingASObject();
+			if (ConstructingObject == nullptr)
+				ConstructingObject = GetASConstructionScriptObject();
+
+			if (ConstructingObject == nullptr)
+			{
+				FAngelscriptManager::TraceError("Asset() can only resolve paths within 'default' statements or construction scripts.");
+				return nullptr;
 			}
 
-			if (FoundLevel != nullptr && !FoundLevel->bIsVisible)
+			UASClass* ASClass = UASClass::GetFirstASClass(ConstructingObject);
+
+			if (!ConstructingObject->GetClass()->IsChildOf(AActor::StaticClass())
+				&& !ConstructingObject->GetClass()->IsChildOf(UActorComponent::StaticClass()))
 			{
-				bWouldAssetBeLoaded = true;
+				FAngelscriptManager::TraceError("Asset() can only resolve paths on actor or component classes.");
+				return nullptr;
 			}
 
-			// If we have a blueprint class, then the property in the blueprint class would
-			// have been set, so the asset would definitely be loaded
-			if (auto* BPClass = Cast<UBlueprintGeneratedClass>(ConstructingObject->GetClass()))
-			{
-				bWouldAssetBeLoaded = true;
-			}
+			// Force load in editor, but not in PIE
+			bShouldForceLoad = !IsPlayingPIE() || IsInAsyncLoadingThread();
 
-			// If we are a being created as a default object that's part of a class that
-			// is a blueprint class, then the asset will definitely be loaded
-			if (auto* Component = Cast<UActorComponent>(ConstructingObject))
+			bool bMissingIsError = true;
+			bool bMissingIsThrow = IsPlayingPIE();
+
+			// Determine whether what we're creating is a script CDO or a template in a script CDO
+			bool bCreatingScriptCDO = false;
+			if (ConstructingObject != nullptr)
 			{
-				if (auto* Actor = Component->GetOwner())
+				const bool bIsCDO = ConstructingObject->HasAnyFlags(RF_ClassDefaultObject);
+				const bool bIsArchetype = ConstructingObject->HasAnyFlags(RF_ArchetypeObject);
+				const bool bIsASClass = ConstructingObject->GetClass()->bIsScriptClass;
+				if (bIsASClass && bIsCDO)
 				{
-					if (!Actor->HasActorBegunPlay())
-					{
-						if (auto* ActorBPClass = Cast<UBlueprintGeneratedClass>(Actor->GetClass()))
-						{
-							if (ActorBPClass->GetDefaultSubobjectByName(Component->GetFName()) != nullptr)
-							{
-								bWouldAssetBeLoaded = true;
-							}
+					// CDOs for script classes should not resolve assets during cook
+					bCreatingScriptCDO = true;
+				}
+				else if (bIsASClass && bIsArchetype)
+				{
+					// Archetypes of components inside CDOs for script actor classes should not resolve during cook
+					UObject* OuterObject = ConstructingObject->GetOuter();
+					if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
+						bCreatingScriptCDO = true;
+				}
+			}
 
-							auto* CheckBPClass = ActorBPClass;
-							while (CheckBPClass != nullptr)
+			const bool bIsCooking = IsRunningCommandlet();
+			if (bIsCooking)
+			{
+				if (bCreatingScriptCDO)
+					return nullptr;
+
+				if (!FAngelscriptManager::bTestErrors)
+					bMissingIsError = false;
+			}
+
+			// In PIE, if we're dynamically spawning an object (no force load),
+			// and the object we're constructing is not a BP subclass, then this
+			// load will fail in cooked, so we should error out now.
+			if (!bShouldForceLoad)
+			{
+				bool bWouldAssetBeLoaded = false;
+
+				// If the level we're in is not yet visible, we're duplicating
+				// a level during PIE, which should be fine for loading assets
+				ULevel* FoundLevel = nullptr;
+				auto* CheckForLevel = ConstructingObject;
+				while (CheckForLevel != nullptr)
+				{
+					FoundLevel = Cast<ULevel>(CheckForLevel);
+					if (FoundLevel != nullptr)
+						break;
+					CheckForLevel = CheckForLevel->GetOuter();
+				}
+
+				if (FoundLevel != nullptr && !FoundLevel->bIsVisible)
+				{
+					bWouldAssetBeLoaded = true;
+				}
+
+				// If we have a blueprint class, then the property in the blueprint class would
+				// have been set, so the asset would definitely be loaded
+				if (auto* BPClass = Cast<UBlueprintGeneratedClass>(ConstructingObject->GetClass()))
+				{
+					bWouldAssetBeLoaded = true;
+				}
+
+				// If we are a being created as a default object that's part of a class that
+				// is a blueprint class, then the asset will definitely be loaded
+				if (auto* Component = Cast<UActorComponent>(ConstructingObject))
+				{
+					if (auto* Actor = Component->GetOwner())
+					{
+						if (!Actor->HasActorBegunPlay())
+						{
+							if (auto* ActorBPClass = Cast<UBlueprintGeneratedClass>(Actor->GetClass()))
 							{
-								if (CheckBPClass->SimpleConstructionScript != nullptr
-									&& CheckBPClass->SimpleConstructionScript->FindSCSNode(Component->GetFName()) != nullptr)
+								if (ActorBPClass->GetDefaultSubobjectByName(Component->GetFName()) != nullptr)
 								{
 									bWouldAssetBeLoaded = true;
 								}
 
-								CheckBPClass = Cast<UBlueprintGeneratedClass>(CheckBPClass->GetSuperClass());
+								auto* CheckBPClass = ActorBPClass;
+								while (CheckBPClass != nullptr)
+								{
+									if (CheckBPClass->SimpleConstructionScript != nullptr
+										&& CheckBPClass->SimpleConstructionScript->FindSCSNode(Component->GetFName()) != nullptr)
+									{
+										bWouldAssetBeLoaded = true;
+									}
+
+									CheckBPClass = Cast<UBlueprintGeneratedClass>(CheckBPClass->GetSuperClass());
+								}
 							}
 						}
 					}
 				}
+
+				// If this is part of a hot reload, don't bother checking for loaded
+				if (FAngelscriptManager::bIsHotReloading)
+					bWouldAssetBeLoaded = true;
+
+				// RF_WasLoaded usually indicates we're being loaded or duplicated
+				// from something in the level already, which we should allow
+				if (ConstructingObject->HasAnyFlags(RF_WasLoaded))
+					bWouldAssetBeLoaded = true;
+
+				// If we're instantiating a script CDO during PIE that must mean
+				// we're in EnsureFullyConstructed for a partially constructed script class.
+				// These are fine to load in PIE, since cooked will have them present at all times.
+				if (bCreatingScriptCDO)
+					bWouldAssetBeLoaded = true;
+
+				if (!bWouldAssetBeLoaded)
+				{
+					FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);
+					FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
+					return nullptr;
+				}
+				else
+				{
+					// If the asset would be loaded, that means we should load it now,
+					// even if it isn't already loaded. This will cause a hitch but only in editor.
+					bShouldForceLoad = true;
+				}
 			}
 
-			// If this is part of a hot reload, don't bother checking for loaded
-			if (FAngelscriptManager::bIsHotReloading)
-				bWouldAssetBeLoaded = true;
+			// Load or find the asset depending on where we're executing
+			if (bShouldForceLoad)
+				Asset = LoadObject<UObject>(nullptr, *Path);
+			else
+				Asset = FindObject<UObject>(nullptr, *Path);
 
-			// RF_WasLoaded usually indicates we're being loaded or duplicated
-			// from something in the level already, which we should allow
-			if (ConstructingObject->HasAnyFlags(RF_WasLoaded))
-				bWouldAssetBeLoaded = true;
-
-			// If we're instantiating a script CDO during PIE that must mean
-			// we're in EnsureFullyConstructed for a partially constructed script class.
-			// These are fine to load in PIE, since cooked will have them present at all times.
-			if (bCreatingScriptCDO)
-				bWouldAssetBeLoaded = true;
-
-			if (!bWouldAssetBeLoaded)
+			// Show the appropriate error if the asset is missing
+			if (Asset == nullptr)
 			{
-				FString Msg = FString::Printf(TEXT("Asset() is only allowed on actors/components placed in the level, or if a blueprint subclass exists. Dynamically spawned script class %s cannot load asset at path '%s'."), *ConstructingObject->GetName(), *Path);
-				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
+				if (bMissingIsThrow)
+				{
+					FString Msg = FString::Printf(TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+					FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
+				}
+				else if (bMissingIsError)
+				{
+					if (bShouldForceLoad)
+					{
+						UE_LOG(Angelscript, Error, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+					}
+					else
+					{
+						UE_LOG(Angelscript, Error, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
+					}
+				}
+				else
+				{
+					if (bShouldForceLoad)
+					{
+						UE_LOG(Angelscript, Warning, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
+					}
+					else
+					{
+						UE_LOG(Angelscript, Warning, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
+					}
+				}
+
 				return nullptr;
 			}
-			else
-			{
-				// If the asset would be loaded, that means we should load it now,
-				// even if it isn't already loaded. This will cause a hitch but only in editor.
-				bShouldForceLoad = true;
-			}
-		}
 
-		// Load or find the asset depending on where we're executing
-		if (bShouldForceLoad)
-			Asset = LoadObject<UObject>(nullptr, *Path);
-		else
-			Asset = FindObject<UObject>(nullptr, *Path);
-
-		// Show the appropriate error if the asset is missing
-		if (Asset == nullptr)
-		{
-			if (bMissingIsThrow)
+			// Make sure the asset manager knows that there is a dependency here that wasn't there in editor!
+			if (IsRunningCommandlet() && Asset != nullptr)
 			{
-				FString Msg = FString::Printf(TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
-				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Msg));
-			}
-			else if (bMissingIsError)
-			{
-				if (bShouldForceLoad)
+				UPackage* PackageCausingLoad = ConstructingObject->GetOutermost();
+				UPackage* PackageOfObject = Asset->GetOutermost();
+				if (PackageCausingLoad != nullptr && PackageOfObject != nullptr)
 				{
-					UE_LOG(Angelscript, Error, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
-				}
-				else
-				{
-					UE_LOG(Angelscript, Error, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
-				}
-			}
-			else
-			{
-				if (bShouldForceLoad)
-				{
-					UE_LOG(Angelscript, Warning, TEXT("Could not find default Asset() at path %s while constructing %s."), *Path, *ConstructingObject->GetName());
-				}
-				else
-				{
-					UE_LOG(Angelscript, Warning, TEXT("Default Asset() at path %s was not loaded when object %s was constructed."), *Path, *ConstructingObject->GetName());
+					if (IAssetRegistry* AssetRegistry = GetBindAssetRegistry())
+					{
+						extern ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage);
+						Hack_AddManualAssetDependency(*AssetRegistry, PackageCausingLoad->GetFName(), PackageOfObject->GetFName());
+					}
 				}
 			}
 
+			// Resolve a redirector if we loaded one
+			if (auto* Redirector = Cast<UObjectRedirector>(Asset))
+				Asset = Redirector->DestinationObject;
+
+			return Asset;
+	#else
+			// Outside the editor we should *never* load anything.
 			return nullptr;
-		}
+	#endif
+		});
 
-		// Make sure the asset manager knows that there is a dependency here that wasn't there in editor!
-		if (IsRunningCommandlet() && Asset != nullptr)
+		AssetRef.Method("void opImplCast(?&out)", [](UObject* Object, void* OutAddress, int TypeId)
 		{
-			UPackage* PackageCausingLoad = ConstructingObject->GetOutermost();
-			UPackage* PackageOfObject = Asset->GetOutermost();
-			if (PackageCausingLoad != nullptr && PackageOfObject != nullptr)
+			// Can't cast if it's not a handle, need to store somewhere
+			if (!(TypeId & asTYPEID_OBJHANDLE))
+				return;
+
+			auto& Manager = FAngelscriptManager::Get();
+			asITypeInfo* ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+
+			// Structs cannot be cast to uobjects
+			if (ScriptType->GetFlags() & asOBJ_VALUE)
+				return;
+
+			check(ScriptType != nullptr);
+
+			UClass* AssociatedClass = (UClass*)ScriptType->GetUserData();
+
+			check(AssociatedClass != nullptr);
+
+			// The cast is valid if the script type we're casting to
+			// has a UClass associated with it that is one of the
+			// parent classes of our UObject.
+			bool bCastIsValid = false;
+			if (Object->IsA(AssociatedClass))
+				bCastIsValid = true;
+
+			if (bCastIsValid)
 			{
-				if (IAssetRegistry* AssetRegistry = GetBindAssetRegistry())
-				{
-					extern ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage);
-					Hack_AddManualAssetDependency(*AssetRegistry, PackageCausingLoad->GetFName(), PackageOfObject->GetFName());
-				}
+				*(UObject**)OutAddress = Object;
 			}
-		}
-
-		// Resolve a redirector if we loaded one
-		if (auto* Redirector = Cast<UObjectRedirector>(Asset))
-			Asset = Redirector->DestinationObject;
-
-		return Asset;
-#else
-		// Outside the editor we should *never* load anything.
-		return nullptr;
-#endif
-	});
-
-	AssetRef.Method("void opImplCast(?&out)", [](UObject* Object, void* OutAddress, int TypeId)
-	{
-		// Can't cast if it's not a handle, need to store somewhere
-		if (!(TypeId & asTYPEID_OBJHANDLE))
-			return;
-
-		auto& Manager = FAngelscriptManager::Get();
-		asITypeInfo* ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
-
-		// Structs cannot be cast to uobjects
-		if (ScriptType->GetFlags() & asOBJ_VALUE)
-			return;
-
-		check(ScriptType != nullptr);
-
-		UClass* AssociatedClass = (UClass*)ScriptType->GetUserData();
-
-		check(AssociatedClass != nullptr);
-
-		// The cast is valid if the script type we're casting to
-		// has a UClass associated with it that is one of the
-		// parent classes of our UObject.
-		bool bCastIsValid = false;
-		if (Object->IsA(AssociatedClass))
-			bCastIsValid = true;
-
-		if (bCastIsValid)
-		{
-			*(UObject**)OutAddress = Object;
-		}
-		else
-		{
-			FAngelscriptManager::Throw("Asset() is not of the right type for variable.");
-		}
-	});
-
+			else
+			{
+				FAngelscriptManager::Throw("Asset() is not of the right type for variable.");
+			}
+		});
+	}
 });
 
 IAssetRegistry* GetBindAssetRegistry()

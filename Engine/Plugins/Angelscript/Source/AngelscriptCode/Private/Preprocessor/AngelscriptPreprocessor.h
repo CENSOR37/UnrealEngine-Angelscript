@@ -157,6 +157,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	bool bIsPreprocessed = false;
 	bool bHasError = false;
 
+	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier;
+	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier;
+
 	FString RootDirectory;
 	TArray<FFile> Files;
 	TMap<FString, TSharedPtr<FAngelscriptClassDesc>> PreprocessingClasses;
