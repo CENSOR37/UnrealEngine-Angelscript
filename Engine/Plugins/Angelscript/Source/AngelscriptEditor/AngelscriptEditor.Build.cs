@@ -20,6 +20,8 @@ namespace UnrealBuildTool.Rules
 				"Kismet",
 				"DirectoryWatcher",
 				"ApplicationCore",
+				"Slate",
+				"SlateCore",
 			});
 		}
 	}

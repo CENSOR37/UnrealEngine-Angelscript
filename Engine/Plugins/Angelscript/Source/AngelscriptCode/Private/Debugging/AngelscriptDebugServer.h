@@ -48,6 +48,12 @@ enum class EDebugMessageType : uint8
 	BreakFilters,
 
 	Disconnect,
+
+	DebugDatabaseFinished,
+	AssetDatabaseInit,
+	AssetDatabase,
+	AssetDatabaseFinished,
+	FindAssets,
 };
 
 struct FDebugMessage
@@ -266,11 +272,38 @@ struct FAngelscriptBreakFilters : FDebugMessage
 	}
 };
 
+struct FAngelscriptAssetDatabase : FDebugMessage
+{
+	TArray<FString> Assets;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptAssetDatabase& Msg)
+	{
+		int32 Version = 1;
+		Ar << Version;
+		Ar << Msg.Assets;
+		return Ar;
+	}
+};
+
+struct FAngelscriptFindAssets : FDebugMessage
+{
+	TArray<FString> Assets;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptFindAssets& Msg)
+	{
+		int32 Version = 1;
+		Ar << Version;
+		Ar << Msg.Assets;
+		return Ar;
+	}
+};
+
 class FAngelscriptDebugServer
 {
 	class FTcpListener* Listener;
 	TQueue<class FSocket*, EQueueMode::Mpsc> PendingClients;
 	TArray<class FSocket*> Clients;
+	TArray<class FSocket*> ClientsThatWantDebugDatabase;
 
 	bool HandleConnectionAccepted(class FSocket* ClientSocket, const FIPv4Endpoint& ClientEndpoint);
 
@@ -287,6 +320,7 @@ public:
 	void ProcessException(class asIScriptContext* Context);
 	void PauseExecution(FStoppedMessage* StopMessage = nullptr);
 	void SleepForCommunicate(float Duration);
+
 
 public:
 
@@ -362,6 +396,7 @@ public:
 	}
 
 	void SendDebugDatabase(FSocket* Client);
+	void SendAssetDatabase(FSocket* Client);
 	void SendCallStack(FSocket* Client);
 
 	struct FFileBreakpoints
@@ -393,4 +428,7 @@ public:
 	int32 ConditionBreakFrame = -1;
 
 	void* StackFrameThis[32];
+
+	bool bAssetRegistryBound = false;
+	void BindAssetRegistry();
 };

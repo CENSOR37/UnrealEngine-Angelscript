@@ -579,6 +579,14 @@ struct FDebuggerValue
 		return (void*)Align(LiteralValue.GetData(), 16);
 	}
 
+	template<typename T>
+	T& AllocatePODLiteral()
+	{
+		ClearLiteral();
+		LiteralValue.SetNumUninitialized(sizeof(T) + 32);
+		return *(T*)GetLiteral();
+	}
+
 	void* AllocateLiteral(const FAngelscriptTypeUsage& InType)
 	{
 		ensureAlways(!LiteralType.IsValid());

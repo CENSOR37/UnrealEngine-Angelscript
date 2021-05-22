@@ -8,6 +8,9 @@
 #include "Serialization/JsonSerializer.h"
 #include "Policies/CondensedJsonPrintPolicy.h" 
 
+#include "IAssetRegistry.h"
+#include "AssetRegistryModule.h"
+
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 #include "as_scriptfunction.h"
@@ -18,6 +21,8 @@
 #if WITH_EDITOR
 #include "SourceCodeNavigation.h"
 #endif
+
+const FName NAME_ScriptKeywords("ScriptKeywords");
 
 bool FAngelscriptDebugServer::HandleConnectionAccepted(class FSocket* ClientSocket, const FIPv4Endpoint& ClientEndpoint)
 {
@@ -231,6 +236,8 @@ void FAngelscriptDebugServer::ProcessMessages()
 		{
 			UE_LOG(Angelscript, Log, TEXT("Removing angelscript debug client from %s"), *Clients[ClientIndex]->GetDescription());
 			Clients[ClientIndex]->Close();
+
+			ClientsThatWantDebugDatabase.RemoveSwap(Clients[ClientIndex]);
 			QueuedSends.Remove(Clients[ClientIndex]);
 			Clients.RemoveAtSwap(ClientIndex);
 		}
@@ -297,6 +304,7 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 {
 	if (MessageType == EDebugMessageType::RequestDebugDatabase)
 	{
+		ClientsThatWantDebugDatabase.Add(Client);
 		SendDebugDatabase(Client);
 		FAngelscriptManager::Get().EmitDiagnostics(Client);
 	}
@@ -576,6 +584,13 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		SendMessageToClient(Client, EDebugMessageType::BreakFilters, Filters);
 	}
+	else if (MessageType == EDebugMessageType::FindAssets)
+	{
+		FAngelscriptFindAssets AssetList;
+		*Datagram << AssetList;
+
+		FAngelscriptCodeModule::GetDebugListAssets().Broadcast(AssetList.Assets);
+	}
 	else if (MessageType == EDebugMessageType::Disconnect)
 	{
 		Client->Close();
@@ -763,6 +778,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		int32 ArgCount = ScriptFunction->GetParamCount();
 		int32 HiddenParam = ((asCScriptFunction*)ScriptFunction)->hiddenArgumentIndex;
+		asCObjectType* ObjType = ((asCScriptFunction*)ScriptFunction)->objectType;
 
 		asDWORD Flags;
 		FString ReturnType = GetDecl(ScriptFunction->GetReturnTypeId(&Flags), &Flags);
@@ -799,6 +815,11 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 			ScriptFunction->GetParam(ArgIndex, &ParamType, &ParamFlags, &ParamNameRaw, &ParamDefaultRaw);
 
+			// Ignore parameters starting with __, these are usually internal only
+			//  We don't need to check string length, because there would be a null in the first char
+			if (ParamNameRaw != nullptr && ParamNameRaw[0] == '_' && ParamNameRaw[1] == '_')
+				continue;
+
 			auto& ScriptParam = ((asCScriptFunction*)ScriptFunction)->parameterTypes[ArgIndex];
 			if (ScriptParam.GetTokenType() == ttQuestion)
 			{
@@ -830,7 +851,13 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 					ParamDesc->SetStringField(TEXT("default"), ParamDefault);
 			}
 
-			ParamDesc->SetStringField(TEXT("type"), GetDecl(ParamType, &ParamFlags));
+			FString Decl = GetDecl(ParamType, &ParamFlags);
+
+			// Check if we should add an &in to the type
+			if ((ParamFlags & asTM_INOUTREF) == asTM_INREF && ObjType != nullptr && ObjType->templateSubTypes.GetLength() == 0)
+				Decl += TEXT("&in");
+
+			ParamDesc->SetStringField(TEXT("type"), Decl);
 
 			ArgDesc.Add(MakeShared<FJsonValueObject>(ParamDesc));
 		}
@@ -847,6 +874,12 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			{
 				FuncDesc->SetBoolField(TEXT("event"), true);
 			}
+
+#if WITH_EDITOR
+			const FString& Keywords = UnrealFunction->GetMetaData(NAME_ScriptKeywords);
+			if (Keywords.Len() != 0)
+				FuncDesc->SetStringField(TEXT("keywords"), Keywords);
+#endif
 		}
 
 		if (!bParamsValid)
@@ -970,6 +1003,19 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		const FString& TypeDoc = FAngelscriptDocs::GetUnrealDocumentationForType(ClassTypeId);
 		if (TypeDoc.Len() != 0)
 			TypeDesc->SetStringField(TEXT("doc"), TypeDoc);
+
+		if (ScriptType->GetFlags() & asOBJ_REF)
+		{
+			UClass* UnrealClass = (UClass*)ScriptType->GetUserData();
+			if (UnrealClass)
+			{
+#if WITH_EDITOR
+				const FString& Keywords = UnrealClass->GetMetaData(NAME_ScriptKeywords);
+				if (Keywords.Len() != 0)
+					TypeDesc->SetStringField(TEXT("keywords"), Keywords);
+#endif
+			}
+		}
 
 		TypeDesc->SetObjectField(TEXT("properties"), Properties);
 		TypeDesc->SetArrayField(TEXT("methods"), Methods);
@@ -1115,6 +1161,151 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	}
 	
 	SendTypes();
+
+	FEmptyMessage Message;
+	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseFinished, Message);
+
+	SendAssetDatabase(Client);
+}
+
+void AddAssetToMessage(FAngelscriptAssetDatabase& Message, const FAssetData& AssetData)
+{
+	// Send blueprints that inherit from a script class
+	FString NativeClassName;
+	if (AssetData.GetTagValue(FBlueprintTags::NativeParentClassPath, NativeClassName))
+	{
+		if (NativeClassName.StartsWith("ASClass'/Script/Angelscript."))
+		{
+			FString AssetPath = AssetData.PackageName.ToString();
+			FString ClassName = FPackageName::ObjectPathToObjectName(NativeClassName.Mid(8, NativeClassName.Len() - 9));
+
+			Message.Assets.Emplace(MoveTemp(AssetPath));
+			Message.Assets.Emplace(MoveTemp(ClassName));
+		}
+	}
+	else
+	{
+		// Send any actual instances of a script class (data assets)
+		Message.Assets.Emplace(AssetData.PackageName.ToString());
+		Message.Assets.Emplace(AssetData.AssetClass.ToString());
+	}
+}
+
+void FAngelscriptDebugServer::BindAssetRegistry()
+{
+	if (bAssetRegistryBound)
+		return;
+	bAssetRegistryBound = true;
+
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+	TFunction<void()> BindAssetRegistryChanges = [this]()
+	{
+		FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+		// Sign up to sending newly changed assets to the clients
+		AssetRegistry.OnAssetAdded().AddLambda([this](const FAssetData& AssetData)
+		{
+			if (ClientsThatWantDebugDatabase.Num() == 0)
+				return;
+			FAngelscriptAssetDatabase UpdateMessage;
+			AddAssetToMessage(UpdateMessage, AssetData);
+
+			for (auto* ConnectedClient : ClientsThatWantDebugDatabase)
+				SendMessageToClient(ConnectedClient, EDebugMessageType::AssetDatabase, UpdateMessage);
+		});
+		AssetRegistry.OnAssetRemoved().AddLambda([this](const FAssetData& AssetData)
+		{
+			if (ClientsThatWantDebugDatabase.Num() == 0)
+				return;
+			FAngelscriptAssetDatabase UpdateMessage;
+			UpdateMessage.Assets.Emplace(AssetData.PackageName.ToString());
+			UpdateMessage.Assets.Emplace(FString());
+
+			for (auto* ConnectedClient : ClientsThatWantDebugDatabase)
+				SendMessageToClient(ConnectedClient, EDebugMessageType::AssetDatabase, UpdateMessage);
+		});
+		AssetRegistry.OnAssetRenamed().AddLambda([this](const FAssetData& AssetData, const FString& OldObjectPath)
+		{
+			if (ClientsThatWantDebugDatabase.Num() == 0)
+				return;
+			FAngelscriptAssetDatabase UpdateMessage;
+			UpdateMessage.Assets.Emplace(OldObjectPath);
+			UpdateMessage.Assets.Emplace(FString());
+			AddAssetToMessage(UpdateMessage, AssetData);
+
+			for (auto* ConnectedClient : ClientsThatWantDebugDatabase)
+				SendMessageToClient(ConnectedClient, EDebugMessageType::AssetDatabase, UpdateMessage);
+		});
+	};
+
+	if (AssetRegistry.IsLoadingAssets())
+	{
+		//  Send the registry as soon as it becomes available
+		AssetRegistry.OnFilesLoaded().AddLambda([this, BindAssetRegistryChanges]()
+		{
+			FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+			// Send asset registry to all clients that want it
+			for (auto* ConnectedClient : ClientsThatWantDebugDatabase)
+				SendAssetDatabase(ConnectedClient);
+
+			BindAssetRegistryChanges();
+		});
+	}
+	else
+	{
+		// Already loaded, sign up to changes now
+		BindAssetRegistryChanges();
+	}
+}
+
+void FAngelscriptDebugServer::SendAssetDatabase(FSocket* Client)
+{
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+	if (!bAssetRegistryBound)
+		BindAssetRegistry();
+
+	if (AssetRegistry.IsLoadingAssets())
+	{
+		// Can't send asset registry yet, still loading
+		return;
+	}
+
+	{
+		FEmptyMessage InitMessage;
+		SendMessageToClient(Client, EDebugMessageType::AssetDatabaseInit, InitMessage);
+	}
+
+	const FName ClassName_Blueprint("Blueprint");
+
+	FAngelscriptAssetDatabase Message;
+	AssetRegistry.EnumerateAllAssets([&](const FAssetData& AssetData) -> bool
+	{
+		AddAssetToMessage(Message, AssetData);
+		if (Message.Assets.Num() > 50)
+		{
+			SendMessageToClient(Client, EDebugMessageType::AssetDatabase, Message);
+			Message.Assets.Reset();
+		}
+		return true;
+	}, true);
+
+	if (Message.Assets.Num() != 0)
+	{
+		SendMessageToClient(Client, EDebugMessageType::AssetDatabase, Message);
+		Message.Assets.Reset();
+	}
+
+	{
+		FEmptyMessage FinishedMessage;
+		SendMessageToClient(Client, EDebugMessageType::AssetDatabaseFinished, FinishedMessage);
+	}
 }
 
 struct FExprElem
