@@ -8,6 +8,7 @@
 #if WITH_EDITOR
 inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 {
+	static const FName NAME_ScriptEditOnly("ScriptEditOnly");
 	static const FName NAME_ScriptReadOnly("ScriptReadOnly");
 	static const FName NAME_ScriptReadWrite("ScriptReadWrite");
 	static const FName NAME_NotInAngelscript("NotInAngelscript");
@@ -22,6 +23,7 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 		return Params;
 	}
 
+	const bool bHasScriptEditOnly = Property->HasMetaData(NAME_ScriptEditOnly);
 	const bool bHasScriptReadOnly = Property->HasMetaData(NAME_ScriptReadOnly);
 	const bool bHasScriptReadWrite = Property->HasMetaData(NAME_ScriptReadWrite);
 	const bool bHasNotInAngelscript = Property->HasMetaData(NAME_NotInAngelscript);
@@ -50,6 +52,12 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 		{
 			Params.bCanRead = true;
 			Params.bCanWrite = true;
+			Params.bCanEdit = true;
+		}
+		else if(bHasScriptEditOnly)
+		{
+			Params.bCanRead = false;
+			Params.bCanWrite = false;
 			Params.bCanEdit = true;
 		}
 		else if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible))
