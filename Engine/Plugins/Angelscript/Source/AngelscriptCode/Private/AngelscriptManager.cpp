@@ -1798,7 +1798,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	// Add all code we need
 	for (auto& Section : Module->Code)
 	{
-		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_ANSI(*Section.Code));
+		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_UTF8(*Section.Code));
 	}
 	
 	// Set the code hash as userdata so we can find it later

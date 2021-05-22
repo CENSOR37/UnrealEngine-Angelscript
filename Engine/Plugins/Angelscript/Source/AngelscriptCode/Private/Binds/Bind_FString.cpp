@@ -278,7 +278,9 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	{
 		const void* GetStringConstant(const char* Data, asUINT Length) override
 		{
-			auto* Str = new FString(Length, ANSI_TO_TCHAR(Data));
+			FUTF8ToTCHAR Convertor(Data, Length);
+			auto* Str = new FString();
+			Str->AppendChars(Convertor.Get(), Convertor.Length());
 			return Str;
 		}
 
@@ -290,14 +292,25 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 
 		int GetRawStringData(const void* Str, char* Data, asUINT* Length) const override
 		{
+			FString* UnrealString = (FString*)Str;
+			if (UnrealString->Len() == 0)
+			{
+				if (Length != nullptr)
+					*Length = 0;
+				return 0;
+			}
+
+			FTCHARToUTF8 Convertor(&(*UnrealString)[0], UnrealString->Len());
+
 			if (Length != nullptr)
 			{
-				*Length = ((FString*)Str)->Len();
+				*Length = Convertor.Length();
 			}
 			if (Data != nullptr)
 			{
-				FMemory::Memcpy(Data, TCHAR_TO_ANSI(**((FString*)Str)), ((FString*)Str)->Len());
+				FMemory::Memcpy(Data, Convertor.Get(), Convertor.Length());
 			}
+
 			return 0;
 		}
 	};
