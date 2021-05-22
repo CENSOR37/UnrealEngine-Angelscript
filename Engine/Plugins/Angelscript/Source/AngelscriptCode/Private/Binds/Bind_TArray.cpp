@@ -1338,14 +1338,14 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	{
 		if (Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy())
 		{
-			Ops->bValid = true;
 			Ops->NumBytesPerElement = Type.GetValueSize();
-			check(Ops->NumBytesPerElement > 0);
 			Ops->Type = Type;
 			Ops->bNeedConstruct = Type.NeedConstruct();
 			Ops->bIsObjectPointer = Type.IsObjectPointer();
 			Ops->bNeedDestruct = Type.NeedDestruct();
 			Ops->bNeedCopy = Type.NeedCopy();
+
+			Ops->bValid = Ops->NumBytesPerElement > 0;
 		}
 	}
 
