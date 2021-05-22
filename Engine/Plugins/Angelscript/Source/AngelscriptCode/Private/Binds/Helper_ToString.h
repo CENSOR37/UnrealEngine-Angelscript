@@ -12,4 +12,5 @@ struct FToStringHelper
 	}
 
 	static void ANGELSCRIPTCODE_API Register(const FString& TypeName, FToStringFunction ToString, bool bImplicitConversion = false, bool bIsHandleType = false);
+	static void ANGELSCRIPTCODE_API Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId);
 }; 

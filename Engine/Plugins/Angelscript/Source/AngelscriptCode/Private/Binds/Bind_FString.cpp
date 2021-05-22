@@ -328,6 +328,7 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 struct FToStringType
 {
 	FString TypeName;
+	asITypeInfo* TypeInfo = nullptr;
 	FToStringHelper::FToStringFunction ToString;
 	bool bImplicitConversion;
 	bool bIsHandleType;
@@ -341,7 +342,7 @@ static TArray<FToStringType>& GetToStringList()
 
 void FToStringHelper::Register(const FString& TypeName, FToStringHelper::FToStringFunction ToString, bool bImplicitConversion, bool bIsHandleType)
 {
-	GetToStringList().Add({TypeName, ToString, bImplicitConversion, bIsHandleType});
+	GetToStringList().Add({TypeName, nullptr, ToString, bImplicitConversion, bIsHandleType});
 }
 
 static FString Type_ToString(void* Obj)
@@ -352,13 +353,26 @@ static FString Type_ToString(void* Obj)
 	return Str;
 }
 
-static void Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId)
+void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId)
 {
 	asITypeInfo* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
-	if (TypeInfo != nullptr)
+
+	// If it's a UObject, print its name
+	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_REF) != 0)
+	{
+		UObject* Object = *(UObject**)ValuePtr;
+		if (Object == nullptr)
+			AppendTo += TEXT("nullptr");
+		else
+			AppendTo += FString::Printf(TEXT("%s (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		return;
+	}
+
+	// If it's an enum, print it like that
+	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
 	{
 		asUINT EnumCount = TypeInfo->GetEnumValueCount();
-		if (EnumCount == 0 && (TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
+		if (EnumCount == 0)
 		{
 			AppendTo += FString::Printf(
 				TEXT("%s::%d"),
@@ -392,6 +406,19 @@ static void Generic_AppendToString(FString& AppendTo, void* ValuePtr, int TypeId
 				*(uint8*)ValuePtr
 			);
 			return;
+		}
+	}
+
+	// See if we have any ToString helper functions
+	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_VALUE))
+	{
+		for (auto& ToString : GetToStringList())
+		{
+			if (ToString.TypeInfo == TypeInfo)
+			{
+				ToString.ToString(ValuePtr, AppendTo);
+				return;
+			}
 		}
 	}
 
@@ -437,6 +464,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		auto* Type = FAngelscriptManager::Get().Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*ObjectType));
 		if (Type != nullptr)
 		{
+			ToString.TypeInfo = Type;
 			FAngelscriptBinds::BindMethodDirect(Type->GetName(), "FString ToString() const",
 				asFUNCTION(Type_ToString), asCALL_CDECL_OBJFIRST, (void*)ToString.ToString);
 		}
@@ -473,14 +501,14 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 	[](const FString& Str, void* ValuePtr, int TypeId) -> FString
 	{
 		FString NewStr = Str;
-		Generic_AppendToString(NewStr, ValuePtr, TypeId);
+		FToStringHelper::Generic_AppendToString(NewStr, ValuePtr, TypeId);
 		return NewStr;
 	});
 
 	FString_.Method("FString& opAddAssign(const ?& Value) const",
 	[](FString& Str, void* ValuePtr, int TypeId) -> FString&
 	{
-		Generic_AppendToString(Str, ValuePtr, TypeId);
+		FToStringHelper::Generic_AppendToString(Str, ValuePtr, TypeId);
 		return Str;
 	});
 
