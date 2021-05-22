@@ -12,19 +12,41 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float RandRange(float Min, float Max)", FUNCPR_TRIVIAL(float, FMath::RandRange, (float, float)));
 	FAngelscriptBinds::BindGlobalFunction("bool RandBool()", FUNC_TRIVIAL(FMath::RandBool));
 	FAngelscriptBinds::BindGlobalFunction("FVector VRand()", FUNC_TRIVIAL(FMath::VRand));
+	SCRIPT_BIND_DOCUMENTATION("Returns a random vector with length of 1");
 
 	FAngelscriptBinds::BindGlobalFunction("FVector VRandCone(const FVector& DDir, float ConeHalfAngleRad)",
 		FUNCPR_TRIVIAL(FVector, FMath::VRandCone, (const FVector&, float)));
 
+
+
 	FAngelscriptBinds::BindGlobalFunction("FVector VRandCone(const FVector& DDir, float HorizontalConeHalfAngleRad, float VerticalConeHalfAngleRad)",
 		FUNCPR_TRIVIAL(FVector, FMath::VRandCone, (const FVector&, float, float)));
-
+	SCRIPT_BIND_DOCUMENTATION(
+    "Returns a random unit vector, uniformly distributed, within the specified cone\n"
+    "ConeHalfAngleRad is the half-angle of cone, in radians.  Returns a normalized vector."
+    );
+	
 	FAngelscriptBinds::BindGlobalFunction("FVector2D RandPointInCircle(float Radius)",
 		FUNCPR_TRIVIAL(FVector2D, FMath::RandPointInCircle, (float)));
 	SCRIPT_BIND_DOCUMENTATION("Get a random point on a unit circle, evenly spread across the circumference.");
 
 	FAngelscriptBinds::BindGlobalFunction("FVector GetReflectionVector(const FVector& Direction, const FVector& SurfaceNormal)", FUNC_TRIVIAL(FMath::GetReflectionVector));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Given a direction vector and a surface normal, returns the vector reflected across the surface normal.\n"
+    "Produces a result like shining a laser at a mirror!\n"
+    "@param Direction Direction vector the ray is coming from.\n"
+    "@param SurfaceNormal A normal of the surface the ray should be reflected on.\n"
+    "@returns Reflected vector."
+    );
+	
 	FAngelscriptBinds::BindGlobalFunction("float MakePulsatingValue( const double InCurrentTime, const float InPulsesPerSecond, const float InPhase = 0.0f )", FUNC_TRIVIAL(FMath::MakePulsatingValue));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Simple function to create a pulsating scalar value\n"
+    "@param  InCurrentTime  Current absolute time\n"
+    "@param  InPulsesPerSecond  How many full pulses per second?\n"
+    "@param  InPhase  Optional phase amount, between 0.0 and 1.0 (to synchronize pulses)\n"
+    "@return  Pulsating value (0.0-1.0)"
+    );
 
 	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float& TestValue, const float&  MinValue, const float&  MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<float>));
 	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const int32& TestValue, const int32& MinValue, const int32& MaxValue)", FUNC_TRIVIAL(FMath::IsWithin<int32>));
@@ -47,12 +69,12 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("float SmoothStep(float A, float B, float X)", FUNC_TRIVIAL(FMath::SmoothStep));
 	SCRIPT_BIND_DOCUMENTATION(
-	 "* Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
-	 "* Clamped to 0 for X <= A and 1 for X >= B.\n"
-	 "* @param A Minimum value of X\n"
-	 "* @param B Maximum value of X\n"
-	 "* @param X Parameter\n"
-	 "* @return Smoothed value between 0 and 1\n"
+	 "Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
+	 "Clamped to 0 for X <= A and 1 for X >= B.\n"
+	 "@param A Minimum value of X\n"
+	 "@param B Maximum value of X\n"
+	 "@param X Parameter\n"
+	 "@return Smoothed value between 0 and 1\n"
 	)
 
 	FAngelscriptBinds::BindGlobalFunction("float Clamp(float X, float Min, float Max)", FUNC_TRIVIAL(FMath::Clamp<float>));
@@ -71,8 +93,11 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float FindDeltaAngleRadians(float A1, float A2)", FUNC_TRIVIAL(FMath::FindDeltaAngleRadians));
 
 	FAngelscriptBinds::BindGlobalFunction("float UnwindDegrees(float A)", FUNC_TRIVIAL(FMath::UnwindDegrees));
+	SCRIPT_BIND_DOCUMENTATION("Utility to ensure angle is between +/- 180 degrees by unwinding.")
+	
 	FAngelscriptBinds::BindGlobalFunction("float UnwindRadians(float A)", FUNC_TRIVIAL(FMath::UnwindRadians));
-
+	SCRIPT_BIND_DOCUMENTATION("Utility to ensure angle is between +/- 180 degrees by unwinding.")
+	
 	FAngelscriptBinds::BindGlobalFunction(
 		"float LerpStable(const float& A, const float& B, float Alpha)",
 		FUNCPR_TRIVIAL(float, FMath::LerpStable<float>, (const float&, const float&, float))
@@ -93,7 +118,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float& Alpha)", &FMath::Lerp<FLinearColor, float>);
 #endif
 
-	FAngelscriptBinds::BindGlobalFunction("FVector CubicCRSplineInterpSafe(const FVector& P0, const FVector& P1, const FVector& P2, const FVector& P3, const float T0, const float T1, const float T2, const float T3, const float T)", FUNC_TRIVIAL(FMath::CubicCRSplineInterpSafe<FVector>));
+	// This is moved to the spline math library to keep all spline functions in the same place
+	//FAngelscriptBinds::BindGlobalFunction("FVector CubicCRSplineInterpSafe(const FVector& P0, const FVector& P1, const FVector& P2, const FVector& P3, const float T0, const float T1, const float T2, const float T3, const float T)", FUNC_TRIVIAL(FMath::CubicCRSplineInterpSafe<FVector>));
 
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpNormalRotationTo(const FVector& Current, const FVector& Target, float DeltaTime, float RotationSpeedDegrees)", FUNC_TRIVIAL(FMath::VInterpNormalRotationTo));
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpConstantTo(const FVector& Current, const FVector& Target, float DeltaTime, float InterpSpeed)", FUNC_TRIVIAL(FMath::VInterpConstantTo));
@@ -223,13 +249,41 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float GetMappedRangeValueUnclamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float Value)", FUNCPR_TRIVIAL(float, FMath::GetMappedRangeValueUnclamped, (const FVector2D&, const FVector2D&, const float)));
 
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise1D(float X)", FUNC_TRIVIAL(FMath::PerlinNoise1D));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Generates a 1D Perlin noise from the given value.  Returns a continuous random value between -1.0 and 1.0.\n"
+    "@param	Value	The input value that Perlin noise will be generated from.  This is usually a steadily incrementing time value.\n"
+    "@return	Perlin noise in the range of -1.0 to 1.0"
+    )
+	
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise2D(const FVector2D& Location)", FUNC_TRIVIAL(FMath::PerlinNoise2D));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Generates a 1D Perlin noise sample at the given location.  Returns a continuous random value between -1.0 and 1.0.\n"
+    "@param	Location	Where to sample\n"
+    "@return	Perlin noise in the range of -1.0 to 1.0\n"
+	)
+
 	FAngelscriptBinds::BindGlobalFunction("float PerlinNoise3D(const FVector& Location)", FUNC_TRIVIAL(FMath::PerlinNoise3D));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Generates a 3D Perlin noise sample at the given location.  Returns a continuous random value between -1.0 and 1.0.\n"
+    "@param	Location	Where to sample\n"
+    "@return	Perlin noise in the range of -1.0 to 1.0"
+	)
+
 
 	FAngelscriptBinds::BindGlobalFunction("float GridSnap(float Location, float Grid)", FUNCPR_TRIVIAL(float, FMath::GridSnap, (float, float)));
 	FAngelscriptBinds::BindGlobalFunction("double GridSnap(double Location, double Grid)", FUNCPR_TRIVIAL(double, FMath::GridSnap, (double, double)));
 
 	FAngelscriptBinds::BindGlobalFunction("bool SegmentIntersection2D(const FVector& SegmentStartA, const FVector& SegmentEndA, const FVector& SegmentStartB, const FVector& SegmentEndB, FVector& out_IntersectionPoint)", FUNC_TRIVIAL(FMath::SegmentIntersection2D));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Returns true if there is an intersection between the segment specified by SegmentStartA and SegmentEndA, and\n"
+    "the segment specified by SegmentStartB and SegmentEndB, in 2D space. If there is an intersection, the point is placed in out_IntersectionPoint\n"
+    "@param SegmentStartA - start point of first segment\n"
+    "@param SegmentEndA   - end point of first segment\n"
+    "@param SegmentStartB - start point of second segment\n"
+    "@param SegmentEndB   - end point of second segment\n"
+    "@param out_IntersectionPoint - out var for the intersection point (if any)\n"
+    "@return true if intersection occurred"
+    )
 
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float EaseIn(const float& A, const float& B, float Alpha, float Exp)", [](const float& A, const float& B, float Alpha, float Exp)

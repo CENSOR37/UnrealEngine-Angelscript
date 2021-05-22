@@ -175,6 +175,11 @@ FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscriptBinds::EOrder::La
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromYZ));
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZX(const FVector& ZAxis, const FVector& XAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZX));
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZY(const FVector& ZAxis, const FVector& YAxis)", FUNC_TRIVIAL(UKismetMathLibrary::MakeRotFromZY));
+
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromAxes(const FVector& Forward, const FVector& Right, const FVector& Up)", [](const FVector& Forward, const FVector& Right, const FVector& Up)
+		{
+		    return FMatrix(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector::ZeroVector).Rotator();
+		});
 	}
 
 	FRotator_.Method("FVector Vector() const", METHOD_TRIVIAL(FRotator, Vector));

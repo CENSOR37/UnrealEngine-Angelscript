@@ -3,6 +3,7 @@
 
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
+#include "../AngelscriptDocs.h"
 
 struct FTransformType : TAngelscriptBaseStructType<FTransform>
 {
@@ -114,7 +115,15 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("void RemoveScaling(float Tolerance=SMALL_NUMBER)", METHOD_TRIVIAL(FTransform, RemoveScaling));
 
 	FTransform_.Method("void SetToRelativeTransform(const FTransform& Other)", METHOD_TRIVIAL(FTransform, SetToRelativeTransform));
+	
 	FTransform_.Method("void Accumulate(const FTransform& SourceAtom)", METHODPR_TRIVIAL(void, FTransform, Accumulate, (const FTransform&)));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Accumulates another transform with this one\n"
+    "Rotation is accumulated multiplicatively (Rotation = SourceAtom.Rotation * Rotation)\n"
+    "Translation is accumulated additively (Translation += SourceAtom.Translation)\n"
+    "Scale3D is accumulated multiplicatively (Scale3D *= SourceAtom.Scale3D)\n"
+    "@param SourceAtom The other transform to accumulate into this one"
+     );
 
 	FTransform_.Method("float GetMaximumAxisScale() const", METHOD_TRIVIAL(FTransform, GetMaximumAxisScale));
 	FTransform_.Method("float GetMinimumAxisScale() const", METHOD_TRIVIAL(FTransform, GetMinimumAxisScale));
@@ -173,6 +182,10 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("void AddToTranslation(const FVector& Origin)", METHOD_TRIVIAL(FTransform, AddToTranslation));
 
 	FTransform_.Method("void ConcatenateRotation(const FQuat& DeltaRotation)", METHOD_TRIVIAL(FTransform, ConcatenateRotation));
+	SCRIPT_BIND_DOCUMENTATION(
+	"Concatenates another rotation to this transformation\n"
+    "@param DeltaRotation The rotation to concatenate in the following fashion: Rotation = Rotation * DeltaRotation"
+    );
 
 	FTransform_.Method("void SetRotation(const FQuat& NewRotation)", METHOD_TRIVIAL(FTransform, SetRotation));
 	FTransform_.Method("void SetRotation(const FRotator& NewRotation)", 

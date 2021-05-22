@@ -130,7 +130,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	AActor_.Method("void AttachToActor(AActor ParentActor, FName SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget)",
 	[](AActor* Actor, AActor* ParentActor, FName SocketName, EAttachmentRule AttachmentRule)
 	{
-		Actor->K2_AttachToActor(ParentActor, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
+	    Actor->K2_AttachToActor(ParentActor, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
 	});
 
 	AActor_.Method("void SetbRunConstructionScriptOnDrag(bool Value)",
