@@ -440,6 +440,11 @@ asCScriptNode *asCParser::ParseTypeMod(bool isParam)
 		node->AddChildLast(ParseToken(ttIdentifier));
 		if (isSyntaxError) return node;
 	}
+	else if (IdentifierIs(t, HANDLE_ONLY_TOKEN))
+	{
+		node->AddChildLast(ParseToken(ttIdentifier));
+		if (isSyntaxError) return node;
+	}
 
 	return node;
 }

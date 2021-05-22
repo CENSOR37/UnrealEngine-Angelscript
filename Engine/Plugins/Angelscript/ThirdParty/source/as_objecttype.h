@@ -160,6 +160,7 @@ public:
 	asCArray<asCFuncdefType*> childFuncDefs;
 
 	asSTypeBehaviour beh;
+	bool hasImplicitConstructors = false;
 
 	// Used for template types
 	asCArray<asCDataType> templateSubTypes;   // increases refCount for typeinfo held in datatype

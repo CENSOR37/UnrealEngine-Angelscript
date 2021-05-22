@@ -2389,10 +2389,9 @@ int asCScriptEngine::SetTemplateRestrictions(asCObjectType *templateType, asCScr
 		{
 			if (func->parameterTypes[n].GetTypeInfo() == templateType->templateSubTypes[subTypeIdx].GetTypeInfo())
 			{
-				/*if (func->parameterTypes[n].IsObjectHandle() || 
-					(!ep.allowUnsafeReferences && func->parameterTypes[n].IsReference() && func->inOutFlags[n] == asTM_INOUTREF))
+				if (func->parameterTypes[n].IsObjectHandle())
 					templateType->acceptValueSubType = false;
-				else*/ if (!func->parameterTypes[n].IsReference())
+				else if (!func->parameterTypes[n].IsReference())
 					templateType->acceptRefSubType = false;
 
 				// Can't support template subtypes by value, since each type is treated differently in the ABI
@@ -3361,6 +3360,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	ot->nameSpace        = templateType->nameSpace;
 	ot->alignment = templateType->alignment;
 	ot->templateBaseType = templateType;
+	ot->hasImplicitConstructors = templateType->hasImplicitConstructors;
 
 	// If the template is being requested from a module, then the module should hold a reference to the type
 	if( requestingModule )
@@ -3925,6 +3925,7 @@ bool asCScriptEngine::GenerateNewTemplateFunction(asCObjectType *templateType, a
 
 	func2->parameterNames = func->parameterNames;
 	func2->inOutFlags = func->inOutFlags;
+	func2->traits = func->traits;
 	func2->SetReadOnly(func->IsReadOnly());
 	func2->SetProperty(func->IsProperty());
 	func2->objectType = ot;

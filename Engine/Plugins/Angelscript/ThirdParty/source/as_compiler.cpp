@@ -634,7 +634,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	// When properties are marked as editable, you are allowed to write to them at certain locations in the script
 	static const asCString __InitDefaultsName("__InitDefaults");
 	static const asCString __ConstructionScript("ConstructionScript_Implementation");
-	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName || in_outFunc->name == __ConstructionScript;
+	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName || in_outFunc->name == __ConstructionScript || in_outFunc->name.StartsWith("__Init_");
 
 	//--------------------------------------------
 	// Compile the statement block
@@ -1934,7 +1934,10 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 
 			// Perform implicit ref cast if necessary, but don't allow the implicit conversion to create new objects
 			if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) && ctx->type.dataType.GetTypeInfo() != dt.GetTypeInfo() )
-				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true, false);
+			{
+				bool allowObjectConstruct = dt.IsReadOnly();
+				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true, allowObjectConstruct);
+			}
 
 			// Only objects that support object handles
 			// can be guaranteed to be safe. Local variables are
@@ -7585,10 +7588,20 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 
 	// If the desired type is an asOBJ_ASHANDLE then we'll assume it is allowed to implicitly
 	// construct the object through any of the available constructors
-	if( to.GetTypeInfo() && (to.GetTypeInfo()->flags & asOBJ_ASHANDLE) && to.GetTypeInfo() != ctx->type.dataType.GetTypeInfo() && allowObjectConstruct )
+	if( to.GetTypeInfo() && to.GetTypeInfo() != ctx->type.dataType.GetTypeInfo() && allowObjectConstruct
+		 && ((to.GetTypeInfo()->flags & asOBJ_ASHANDLE) || (to.IsObject() && to.GetTypeInfo()->flags & asOBJ_VALUE && CastToObjectType(to.GetTypeInfo())->hasImplicitConstructors))
+		)
 	{
 		asCArray<int> funcs;
 		funcs = CastToObjectType(to.GetTypeInfo())->beh.constructors;
+
+		// Only allow implicit constructors to be called here
+		for (int n = funcs.GetLength() - 1; n >= 0; --n)
+		{
+			asCScriptFunction *desc = builder->GetFunctionDescription(funcs[n]);
+			if (!desc->traits.GetTrait(asEFuncTrait::asTRAIT_IMPLICITCONSTRUCTOR))
+				funcs.RemoveIndex(n);
+		}
 
 		asCArray<asCExprContext *> args;
 		args.PushLast(ctx);
@@ -13577,7 +13590,7 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 		ti.type.dataType.MakeReference(false);
 
 	// Don't allow the implicit conversion to make a copy in case the argument is expecting a reference to the true value
-	if (desc->parameterTypes[paramNum].IsReference() && desc->inOutFlags[paramNum] == asTM_INOUTREF)
+	if (desc->parameterTypes[paramNum].IsReference() && desc->inOutFlags[paramNum] == asTM_INOUTREF && !desc->parameterTypes[paramNum].IsReadOnly())
 		allowObjectConstruct = false;
 
 	int cost = ImplicitConversion(&ti, desc->parameterTypes[paramNum], 0, asIC_IMPLICIT_CONV, false, allowObjectConstruct);
@@ -13585,6 +13598,7 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 	// If the function parameter is an inout-reference then it must not be possible to call the
 	// function with an incorrect argument type, even though the type can normally be converted.
 	if( desc->parameterTypes[paramNum].IsReference() &&
+		!desc->parameterTypes[paramNum].IsReadOnly() &&
 		desc->inOutFlags[paramNum] == asTM_INOUTREF &&
 		desc->parameterTypes[paramNum].GetTokenType() != ttQuestion )
 	{

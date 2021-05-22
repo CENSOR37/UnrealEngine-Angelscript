@@ -6322,6 +6322,8 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 		str.Assign(&file->code[n->tokenPos], n->tokenLength);
 		if (str == IF_HANDLE_TOKEN)
 			dt.SetIfHandleThenConst(true);
+		else if (str == HANDLE_ONLY_TOKEN)
+			dt.MakeHandle(true);
 		else
 		{
 			// TODO: Should give error if not currently parsing template registration
