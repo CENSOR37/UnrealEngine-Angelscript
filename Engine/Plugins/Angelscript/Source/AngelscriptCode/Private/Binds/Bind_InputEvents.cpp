@@ -30,8 +30,9 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FKey_.Method("bool IsGamepadKey() const", &FKey::IsGamepadKey);
 	FKey_.Method("bool IsTouch() const", &FKey::IsTouch);
 	FKey_.Method("bool IsMouseButton() const", &FKey::IsMouseButton);
-	FKey_.Method("bool IsFloatAxis() const", &FKey::IsFloatAxis);
-	FKey_.Method("bool IsVectorAxis() const", &FKey::IsVectorAxis);
+	FKey_.Method("bool IsAxis1D() const", &FKey::IsAxis1D);
+	FKey_.Method("bool IsAxis2D() const", &FKey::IsAxis2D);
+	FKey_.Method("bool IsAxis3D() const", &FKey::IsAxis3D);
 	FKey_.Method("FText GetDisplayName(bool bLongDisplayName = true) const", &FKey::GetDisplayName);
 	FKey_.Method("FName GetKeyName() const", &FKey::GetFName);
 
