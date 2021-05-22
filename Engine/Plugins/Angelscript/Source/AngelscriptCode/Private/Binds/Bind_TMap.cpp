@@ -354,6 +354,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 	}
 
 	virtual bool CanQueryPropertyType() const { return false; }
+	virtual bool CanBeTemplateSubType() const override { return false; }
 
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override
 	{
@@ -894,15 +895,15 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
 	{
-#if AS_ITERATOR_DEBUGGING
-		CheckMapIteratorDebug(Map);
-#endif
-
 		auto* Ops = GetMapOperations();
 
 		int32 Index = Ops->FindPairIndex(Map, Key);
 		if (Index == INDEX_NONE)
 		{
+#if AS_ITERATOR_DEBUGGING
+			CheckMapIteratorDebug(Map);
+#endif
+
 			TArray<uint8, TInlineAllocator<64>> TempValue;
 			TempValue.SetNumZeroed(Ops->ValueSize + 16);
 
@@ -1138,9 +1139,9 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 
 	// We don't allow containers of templated types,
 	// except for TSubclassOf<> which is just an object pointer.
-	if (KeyType.SubTypes.Num() != 0 && !KeyType.IsObjectPointer())
+	if (!KeyType.CanBeTemplateSubType())
 		return false;
-	if (ValueType.SubTypes.Num() != 0 && !ValueType.IsObjectPointer())
+	if (!ValueType.CanBeTemplateSubType())
 		return false;
 
 	Ops = new FMapOperations(KeyType, ValueType);

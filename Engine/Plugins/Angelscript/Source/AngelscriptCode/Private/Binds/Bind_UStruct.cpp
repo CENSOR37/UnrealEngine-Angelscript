@@ -32,6 +32,8 @@ struct FUStructType : FAngelscriptType
 		: Struct(InStruct), StructName(InStructName)
 	{
 	}
+	
+	virtual bool IsUnrealStruct() const override { return true; }
 
 	bool IsValidType(const FAngelscriptTypeUsage& Usage) const
 	{
@@ -811,6 +813,7 @@ static const FName NAME_Meta_PassAsMemory("PassAsMemory");
 
 static const FName NAME_STRUCT_BlueprintType("BlueprintType");
 static const FName NAME_STRUCT_NotBlueprintType("NotBlueprintType");
+static const FName NAME_STRUCT_NoAutoAngelscriptBind("NoAutoAngelscriptBind");
 bool ShouldBindEngineType(UScriptStruct* Struct)
 {
 	if (Struct == nullptr)
@@ -844,6 +847,10 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (Struct == TBaseStructure<FRandomStream>::Get())
 			return false;
 	}
+
+	// Allowing opting out of automatic bind
+	if (Struct->HasMetaData(NAME_STRUCT_NoAutoAngelscriptBind))
+		return false;
 
 	// BlueprintType always gets bound
 	if (Struct->GetBoolMetaData(NAME_STRUCT_BlueprintType))

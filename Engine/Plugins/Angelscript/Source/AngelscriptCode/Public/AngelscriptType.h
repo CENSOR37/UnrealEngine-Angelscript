@@ -143,6 +143,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Whether this property represents a trivial UObject pointer.
 	virtual bool IsObjectPointer() const { return false; }
 
+	// Whether this object type can be a template subtype
+	virtual bool CanBeTemplateSubType() const { return true; }
+	
+	// Whether this property represents a struct that is known to unreal
+	virtual bool IsUnrealStruct() const { return false; }
+
 	// Wether this property represents a fully primitive value
 	virtual bool IsPrimitive() const { return false; }
 
@@ -319,7 +325,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	{
 		return Type.IsValid();
 	}
-
+	
 	void Reset()
 	{
 		Type = nullptr;
@@ -471,6 +477,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Whether this property represents a trivial UObject pointer.
 	FORCEINLINE bool IsObjectPointer() const { return Type.IsValid() && Type->IsObjectPointer(); }
+
+	// Whether this object type can be a template subtype
+	FORCEINLINE bool CanBeTemplateSubType() const { return Type.IsValid() && Type->CanBeTemplateSubType(); }
 
 	// Wether this property represents a fully primitive value
 	FORCEINLINE bool IsPrimitive() const { return Type.IsValid() && Type->IsPrimitive(); }
