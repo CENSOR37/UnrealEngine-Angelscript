@@ -1029,16 +1029,16 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return false;
 	});
 
-	TArray_.Method("bool Remove(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
+	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckArrayIteratorDebug(Arr))
-			return false;
+			return 0;
 #endif
 
 		auto* Ops = GetOperations();
 		if (!Ops->Type.CanCompare())
-			return false;
+			return 0;
 
 		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 		{
@@ -1046,13 +1046,13 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			{
 				Ops->Type.DestructValue(Ops->Get(Arr, i));
 				Arr.Remove(i, 1, Ops->NumBytesPerElement);
-				return true;
+				return 1;
 			}
 		}
-		return false;
+		return 0;
 	});
 
-	TArray_.Method("int RemoveAll(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
+	TArray_.Method("int Remove(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckArrayIteratorDebug(Arr))
@@ -1076,16 +1076,16 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return NumRemoved;
 	});
 
-	TArray_.Method("bool RemoveSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
+	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckArrayIteratorDebug(Arr))
-			return false;
+			return 0;
 #endif
 
 		auto* Ops = GetOperations();
 		if (!Ops->Type.CanCompare())
-			return false;
+			return 0;
 
 		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 		{
@@ -1097,10 +1097,40 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 				if (SwapWith != i)
 					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
 				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement);
-				return true;
+				return 1;
 			}
 		}
-		return false;
+		return 0;
+	});
+	
+	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
+	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckArrayIteratorDebug(Arr))
+			return 0;
+#endif
+
+		auto* Ops = GetOperations();
+		if (!Ops->Type.CanCompare())
+			return 0;
+
+		int32 NumRemoved = 0;
+		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+		{
+			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+			{
+				Ops->Type.DestructValue(Ops->Get(Arr, i));
+
+				int32 SwapWith = Arr.Num() - 1;
+				if (SwapWith != i)
+					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
+				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement);
+
+				Num--;
+				i--;
+			}
+		}
+		return NumRemoved;
 	});
 
 	TArray_.Method("void RemoveAt(int32 Index)", [](FScriptArray& Arr, int32 Index)
