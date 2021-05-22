@@ -113,11 +113,11 @@ public:
 	bool TryGetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutBaseValue) const;
 
 	// Ability functions
-	UFUNCTION(BlueprintCallable, Category = "Abilities")
-	FGameplayAbilitySpecHandle GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
-	
-	UFUNCTION(BlueprintCallable, Category = "Abilities")
-	FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
+	UFUNCTION(BlueprintCallable, Category = "Abilities", meta = (DisplayName = "Give Ability", ScriptName = "GiveAbility"))
+	FGameplayAbilitySpecHandle BP_GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
+
+	UFUNCTION(BlueprintCallable, Category = "Abilities", meta = (DisplayName = "Give Ability And Activate Once", ScriptName = "GiveAbilityAndActivateOnce"))
+	FGameplayAbilitySpecHandle BP_GiveAbilityAndActivateOnce(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level = 1, int32 OptionalInputID = -1, UObject* OptionalSourceObject = nullptr);
 
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void BP_SetRemoveAbilityOnEnd(FGameplayAbilitySpecHandle AbilitySpecHandle);

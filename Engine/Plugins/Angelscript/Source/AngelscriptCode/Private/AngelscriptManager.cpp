@@ -37,6 +37,10 @@
 #include "Testing/DiscoverTests.h"
 #include "Testing/UnitTest.h"
 
+#if WITH_AS_COVERAGE
+#include "CodeCoverage/AngelscriptCodeCoverage.h"
+#endif
+
 DEFINE_LOG_CATEGORY(Angelscript);
 
 static FName NAME_ReplicatedUsing("ReplicatedUsing");
@@ -245,6 +249,13 @@ void FAngelscriptManager::Initialize_AnyThread()
 	}
 #endif
 
+#if WITH_AS_COVERAGE
+	if (FAngelscriptCodeCoverage::CoverageEnabled())
+	{
+		CodeCoverage = new FAngelscriptCodeCoverage;
+	}
+#endif
+
 #if AS_USE_BIND_DB
 	{
 		FAngelscriptScopeTimer Timer(TEXT("load bind database"));
@@ -366,6 +377,16 @@ void FAngelscriptManager::Initialize_AnyThread()
 #if AS_PRINT_STATS && AS_PRECOMPILED_STATS
 	if (bUsePrecompiledData)
 		FAngelscriptPrecompiledData::OutputTimingData();
+#endif
+
+#if WITH_EDITOR && WITH_AS_COVERAGE
+	FCoreDelegates::OnPostEngineInit.AddLambda([&]()
+	{
+		if (CodeCoverage != nullptr)
+		{
+			CodeCoverage->AddTestFrameworkHooks();
+		}
+	});
 #endif
 
 #if !UE_BUILD_SHIPPING
@@ -1837,6 +1858,13 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 
 	DiscoverUnitTests(*Module, Module->UnitTestFunctions);
 	DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+
+#if WITH_AS_COVERAGE
+	if (CodeCoverage != nullptr && !Module->bCompileError)
+	{
+		CodeCoverage->MapExecutableLines(*Module);
+	}
+#endif
 }
 
 void FAngelscriptManager::ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModuleIntf)
@@ -2654,6 +2682,19 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 		DebugServer->ProcessScriptLine(Context);
 #endif
 
+#if WITH_AS_COVERAGE
+	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
+	if (AngelscriptManager.CodeCoverage != nullptr)
+	{
+		int Column;
+		int Line = Context->GetLineNumber(0, &Column, nullptr);
+		asIScriptFunction* CurrentFunction = Context->GetFunction(0);
+		FString ModuleName = ANSI_TO_TCHAR(CurrentFunction->GetModuleName());
+		TSharedPtr<struct FAngelscriptModuleDesc> Module = AngelscriptManager.GetModule(ModuleName);
+		AngelscriptManager.CodeCoverage->HitLine(*Module, Line);
+	}
+#endif
+
 	GAngelscriptLineReentry = false;
 }
 
@@ -2873,4 +2914,3 @@ bool MakePathRelativeTo_IgnoreCase( FString& InPath, const TCHAR* InRelativeTo )
 	InPath = Result;
 	return true;
 }
-

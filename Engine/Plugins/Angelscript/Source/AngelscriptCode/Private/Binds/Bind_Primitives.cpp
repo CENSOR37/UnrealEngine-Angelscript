@@ -459,7 +459,7 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 
 	FToStringHelper::Register(TEXT("int64"), [](void* Ptr, FString& Str)
 	{
-		Str += FString::Printf(TEXT("%ll"), *(int64*)Ptr);
+		Str += FString::Printf(TEXT("%lld"), *(int64*)Ptr);
 	});
 
 	FToStringHelper::Register(TEXT("uint8"), [](void* Ptr, FString& Str)

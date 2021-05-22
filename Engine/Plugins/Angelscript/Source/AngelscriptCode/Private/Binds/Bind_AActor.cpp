@@ -24,6 +24,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 
 	AActor_.Method("ULevel GetLevel() const", METHOD_TRIVIAL(AActor, GetLevel));
 	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
+	AActor_.Method("bool IsHidden() const", METHOD_TRIVIAL(AActor, IsHidden));
 
 	AActor_.Method("void SetActorRelativeTransform(FTransform NewTransform)",
 	[](AActor* Actor, FTransform NewTransform)

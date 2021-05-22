@@ -119,4 +119,14 @@ public:
 			AbilitySystemComponent->GetOwnedGameplayTags(TagContainer);
 		}
 	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static bool AreAbilityTagsBlocked(const UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& Tags)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->AreAbilityTagsBlocked(Tags);
+		}
+		return false;
+	}
 };

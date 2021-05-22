@@ -4418,6 +4418,22 @@ bool asCContext::IsVarInScope(asUINT varIndex, asUINT stackLevel)
 	if( func->scriptData->variables.GetLength() <= varIndex ) return false;
 	if( func->scriptData->variables[varIndex]->declaredAtProgramPos > pos ) return false;
 
+	// Reference variables must have been declared on a previous line.
+	// We don't consider them alive if we're on the current line.
+	if (func->scriptData->variables[varIndex]->type.IsReference())
+	{
+		asUINT currentLine = GetLineNumber(stackLevel, nullptr ,nullptr);
+		asUINT referenceLine = func->GetLineNumber(func->scriptData->variables[varIndex]->declaredAtProgramPos, nullptr) & 0xFFFFF;
+		
+		int paramOffset = func->scriptData->variables[varIndex]->stackOffset;
+		bool bIsParameter = false;
+		if (paramOffset < 0 || func->parameterOffsets.IndexOf(-paramOffset) != -1)
+			bIsParameter = true;
+		
+		if (!bIsParameter && referenceLine >= currentLine)
+			return false;
+	}
+
 	asUINT declaredAt = func->scriptData->variables[varIndex]->declaredAtProgramPos;
 
 	// If the program position is after the variable declaration it is necessary

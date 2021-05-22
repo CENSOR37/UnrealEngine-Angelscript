@@ -122,4 +122,16 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	{
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("TArray<FString> GetAngelscriptCallstack()",
+	[]() -> TArray<FString>
+	{
+		return FAngelscriptManager::Get().GetAngelscriptCallstack();
+	});
+
+	FAngelscriptBinds::BindGlobalFunction("FString FormatAngelscriptCallstack()",
+	[]() -> FString
+	{
+		return FAngelscriptManager::Get().FormatAngelscriptCallstack();
+	});
 });

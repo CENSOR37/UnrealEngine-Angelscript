@@ -15,12 +15,11 @@
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING && PLATFORM_WINDOWS)
 #define AS_USE_BIND_DB (!WITH_EDITOR)
 #define AS_ITERATOR_DEBUGGING (WITH_EDITOR)
+#define WITH_AS_COVERAGE WITH_AS_DEBUGSERVER
 
 #ifndef AS_PROPERTY_ACCESSOR_MODE
 #define AS_PROPERTY_ACCESSOR_MODE 3
 #endif
-
-
 #ifndef AS_ENFORCE_SERVER_RPC_VALIDATION
 #define AS_ENFORCE_SERVER_RPC_VALIDATION 0
 #endif
@@ -40,6 +39,8 @@ class asIScriptFunction;
 class asIScriptObject;
 class asITypeInfo;
 class asCContext;
+
+struct FAngelscriptCodeCoverage;
 
 enum class ECompileType : uint8
 {
@@ -354,6 +355,10 @@ public:
 		*(UObject* volatile*)&CurrentWorldContext = NewWorldContext;
 		check(FAngelscriptManager::CanUseGameThreadData());
 	}
+
+#if WITH_AS_COVERAGE
+	FAngelscriptCodeCoverage* CodeCoverage = nullptr;
+#endif
 };
 
 struct FAngelscriptContextPool
