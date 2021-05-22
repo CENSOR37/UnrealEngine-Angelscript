@@ -762,6 +762,11 @@ asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool incl
 				{
 					continue;
 				}
+
+				if (n == 0 && IsMixin())
+				{
+					continue;
+				}
 			}
 
 			bool defaultDisplay = true;
@@ -831,6 +836,8 @@ asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool incl
 
 	if( IsReadOnly() )
 		str += " const";
+	if ( forDisplay && IsMixin() )
+		str += " mixin";
 
 	// Add the declaration of the list pattern
 	if( listPattern )
@@ -1698,6 +1705,12 @@ bool asCScriptFunction::IsShared() const
 bool asCScriptFunction::IsProperty() const
 {
 	return traits.GetTrait(asTRAIT_PROPERTY);
+}
+
+// internal
+bool asCScriptFunction::IsMixin() const
+{
+	return traits.GetTrait(asTRAIT_MIXIN);
 }
 
 // internal

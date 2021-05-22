@@ -2387,10 +2387,10 @@ asCScriptNode *asCParser::ParseScript(bool inBlock)
 				node->AddChildLast(ParseTypedef());		// Handle primitive typedefs
 			else if( t1.type == ttClass || t1.type == ttStruct )
 				node->AddChildLast(ParseClass());
-			else if( t1.type == ttMixin )
-				node->AddChildLast(ParseMixin());
 			else if( t1.type == ttInterface )
 				node->AddChildLast(ParseInterface());
+			else if( t1.type == ttMixin )
+				node->AddChildLast(ParseMixin());
 			else if( t1.type == ttFuncDef )
 				node->AddChildLast(ParseFuncDef());
 			else if( t1.type == ttConst || t1.type == ttScope || t1.type == ttAuto || IsDataType(t1) )
@@ -2874,7 +2874,7 @@ bool asCParser::IsFuncDecl(bool isMethod)
 				for( ; ; )
 				{
 					GetToken(&t1);
-					if( !IdentifierIs(t1, FINAL_TOKEN) && !IdentifierIs(t1, OVERRIDE_TOKEN) && !IdentifierIs(t1, PROPERTY_TOKEN))
+					if( !IdentifierIs(t1, FINAL_TOKEN) && !IdentifierIs(t1, OVERRIDE_TOKEN) && !IdentifierIs(t1, PROPERTY_TOKEN) && !IdentifierIs(t1, MIXIN_TOKEN))
 					{
 						RewindTo(&t1);
 						break;
@@ -3289,28 +3289,21 @@ asCScriptNode *asCParser::ParseInterface()
 	return node;
 }
 
-// BNF:1: MIXIN         ::= 'mixin' CLASS
+// BNF:1: MIXIN         ::= 'mixin' FUNCTION
 asCScriptNode *asCParser::ParseMixin()
 {
-	asCScriptNode *node = CreateNode(snMixin);
-	if( node == 0 ) return 0;
+	auto* tokenNode = ParseToken(ttMixin);
+	if (tokenNode == nullptr)
+		return nullptr;
 
-	sToken t;
-	GetToken(&t);
+	// A mixin token must be followed by a function declaration
+	auto* funcNode = ParseFunction();
+	if (funcNode == nullptr)
+		return tokenNode;
 
-	if( t.type != ttMixin )
-	{
-		Error(ExpectedToken("mixin"), &t);
-		Error(InsteadFound(t), &t);
-		return node;
-	}
-
-	node->SetToken(&t);
-
-	// A mixin token must be followed by a class declaration
-	node->AddChildLast(ParseClass());
-
-	return node;
+	tokenNode->next = funcNode->firstChild;
+	funcNode->firstChild = tokenNode;
+	return funcNode;
 }
 
 // BNF:1: CLASS         ::= {'shared' | 'abstract' | 'final' | 'external'} 'class' IDENTIFIER (';' | ([':' IDENTIFIER {',' IDENTIFIER}] '{' {VIRTPROP | FUNC | VAR | FUNCDEF} '}'))
@@ -4479,7 +4472,7 @@ void asCParser::ParseMethodAttributes(asCScriptNode* funcNode)
 		GetToken(&t1);
 		RewindTo(&t1);
 
-		if (IdentifierIs(t1, FINAL_TOKEN) || IdentifierIs(t1, OVERRIDE_TOKEN) || IdentifierIs(t1, PROPERTY_TOKEN))
+		if (IdentifierIs(t1, FINAL_TOKEN) || IdentifierIs(t1, OVERRIDE_TOKEN) || IdentifierIs(t1, PROPERTY_TOKEN) || IdentifierIs(t1, MIXIN_TOKEN))
 			funcNode->AddChildLast(ParseIdentifier());
 		else
 			break;

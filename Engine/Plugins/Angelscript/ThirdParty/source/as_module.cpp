@@ -1903,7 +1903,7 @@ asCGlobalProperty* asCModule::GetGlobalProperty(asSNameSpace* ns, const char* pr
 	return nullptr;
 }
 
-void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs)
+void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins)
 {
 	// Get the script declared global functions
 	{
@@ -1911,6 +1911,8 @@ void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray
 		for (asUINT n = 0, Count = idxs.GetLength(); n < Count; n++)
 		{
 			const asCScriptFunction *f = globalFunctions.Get(idxs[n]);
+			if (lookForMixins != f->IsMixin())
+				continue;
 			asASSERT(f->objectType == 0);
 			outFuncs.PushLast(f->id);
 		}
@@ -1924,6 +1926,8 @@ void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray
 		for( asUINT n = 0, IdxCount = idxs.GetLength(); n < IdxCount; n++ )
 		{
 			const asCScriptFunction *f = importModule->globalFunctions.Get(idxs[n]);
+			if (lookForMixins != f->IsMixin())
+				continue;
 			asASSERT( f->objectType == 0 );
 			outFuncs.PushLast(f->id);
 		}

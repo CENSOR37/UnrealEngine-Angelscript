@@ -10814,7 +10814,7 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 	int n = (int)descr->parameterTypes.GetLength() - 1;
 	for( ; n >= 0; n-- )
 	{
-		// Ignore the context if it's in the arguments list, it might be due to UCS calls
+		// Ignore the context if it's in the arguments list, it might be due to mixin calls
 		if (ctx == args[n])
 			continue;
 
@@ -11293,7 +11293,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	int localVar = -1;
 	bool initializeMembers = false;
 	asCExprContext funcExpr(engine);
-	bool isUnifiedMethodCall = false;
+	bool isMixinCall = false;
 
 	asCScriptNode *nm = node->lastChild->prev;
 	asCString name(&script->code[nm->tokenPos], nm->tokenLength);
@@ -11433,13 +11433,14 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		if( /*objectType == 0 &&*/ funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) )
 		{
 			// The scope is used to define the namespace
+			bool lookForMixins = (objectType != nullptr);
 			asSNameSpace *ns = DetermineNameSpace(scope);
 			if( ns )
 			{
 				// Search recursively in parent namespaces
 				while( ns && funcs.GetLength() == 0 && !funcExpr.type.dataType.IsFuncdef() )
 				{
-					builder->GetFunctionDescriptions(name.AddressOf(), funcs, ns);
+					builder->GetFunctionDescriptions(name.AddressOf(), funcs, ns, lookForMixins);
 					if( funcs.GetLength() == 0 )
 					{
 						int r = CompileVariableAccess(name, scope, &funcExpr, node, true, true);
@@ -11519,7 +11520,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			}
 
 			if (objectType != nullptr && funcs.GetLength() != 0)
-				isUnifiedMethodCall = true;
+				isMixinCall = true;
 		}
 	}
 
@@ -11581,7 +11582,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	bool isOK = true;
 	if( CompileArgumentList(node->lastChild, args, namedArgs) >= 0 )
 	{
-		if (isUnifiedMethodCall)
+		if (isMixinCall)
 		{
 			args.PushLast(nullptr);
 			for (int i = args.GetLength() - 1; i > 0; --i)
@@ -11599,7 +11600,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		}
 
 		MatchFunctions(funcs, args, node, name.AddressOf(), &namedArgs,
-			isUnifiedMethodCall ? nullptr : objectType, objIsConst, false, true, scope);
+			isMixinCall ? nullptr : objectType, objIsConst, false, true, scope);
 
 		if( funcs.GetLength() != 1 )
 		{
@@ -11652,7 +11653,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 					ReleaseTemporaryVariable(tmp, &ctx->bc);
 				}
 
-				MakeFunctionCall(ctx, funcs[0], isUnifiedMethodCall ? nullptr : objectType, args, node, false, 0, funcExpr.type.stackOffset);
+				MakeFunctionCall(ctx, funcs[0], isMixinCall ? nullptr : objectType, args, node, false, 0, funcExpr.type.stackOffset);
 			}
 			else
 				isOK = false;

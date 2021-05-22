@@ -248,7 +248,7 @@ public:
 	asIScriptFunction *GetFunctionByDecl(asSNameSpace* ns, asCScriptFunction& func) const;
 	asCGlobalProperty* GetGlobalProperty(asSNameSpace* ns, const char* prop);
 
-	void FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs);
+	void FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins);
 };
 
 END_AS_NAMESPACE

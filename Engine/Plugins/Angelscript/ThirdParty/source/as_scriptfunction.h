@@ -99,16 +99,18 @@ enum asEObjVarInfoOption
 
 enum asEFuncTrait
 {
-	asTRAIT_CONSTRUCTOR = 1,
-	asTRAIT_DESTRUCTOR  = 2,
-	asTRAIT_CONST       = 4,
-	asTRAIT_PRIVATE     = 8,
-	asTRAIT_PROTECTED   = 16,
-	asTRAIT_FINAL       = 32,
-	asTRAIT_OVERRIDE    = 64,
-	asTRAIT_SHARED      = 128,
-	asTRAIT_EXTERNAL    = 256,
-	asTRAIT_PROPERTY    = 512
+	asTRAIT_CONSTRUCTOR = 0x1,
+	asTRAIT_DESTRUCTOR  = 0x2,
+	asTRAIT_CONST       = 0x4,
+	asTRAIT_PRIVATE     = 0x8,
+	asTRAIT_PROTECTED   = 0x10,
+	asTRAIT_FINAL       = 0x20,
+	asTRAIT_OVERRIDE    = 0x40,
+	asTRAIT_SHARED      = 0x80,
+	asTRAIT_EXTERNAL    = 0x100,
+	asTRAIT_PROPERTY    = 0x200,
+	asTRAIT_IMPLICITCONSTRUCTOR = 0x400,
+	asTRAIT_MIXIN = 0x800,
 };
 
 enum class asECompileOutType
@@ -179,6 +181,7 @@ public:
 	bool                 IsOverride() const;
 	bool                 IsShared() const;
 	bool                 IsProperty() const;
+	bool                 IsMixin() const;
 	asUINT               GetParamCount() const;
 	int                  GetParam(asUINT index, int *typeId, asDWORD *flags = 0, const char **name = 0, const char **defaultArg = 0) const;
 	int                  GetReturnTypeId(asDWORD *flags = 0) const;
@@ -218,6 +221,7 @@ public:
 	void SetProtected(bool set) { traits.SetTrait(asTRAIT_PROTECTED, set); }
 	void SetPrivate(bool set) { traits.SetTrait(asTRAIT_PRIVATE, set); }
 	void SetProperty(bool set) { traits.SetTrait(asTRAIT_PROPERTY, set); }
+	void SetMixin(bool set) { traits.SetTrait(asTRAIT_MIXIN, set); }
 
 	asCScriptFunction(asCScriptEngine *engine, asCModule *mod, asEFuncType funcType);
 	~asCScriptFunction();

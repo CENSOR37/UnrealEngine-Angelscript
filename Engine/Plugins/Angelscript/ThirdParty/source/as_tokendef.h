@@ -243,7 +243,7 @@ sTokenWord const tokenWords[] =
 	asTokenDef("!="        , ttNotEqual),
 	//asTokenDef("!is"       , ttNotIs),
 	//asTokenDef("@"         , ttHandle),
-	asTokenDef("and"       , ttAnd),
+	//asTokenDef("and"       , ttAnd),
 	asTokenDef("auto"      , ttAuto),
 	asTokenDef("bool"      , ttBool),
 	asTokenDef("break"     , ttBreak),
@@ -276,11 +276,11 @@ sTokenWord const tokenWords[] =
 	asTokenDef("int64"     , ttInt64),
 	//asTokenDef("interface" , ttInterface),
 	//asTokenDef("is"        , ttIs),
-	//asTokenDef("mixin"     , ttMixin),
+	asTokenDef("mixin"     , ttMixin),
 	asTokenDef("namespace" , ttNamespace),
-	asTokenDef("not"       , ttNot),
+	//asTokenDef("not"       , ttNot),
 	asTokenDef("nullptr"   , ttNull),
-	asTokenDef("or"        , ttOr),
+	//asTokenDef("or"        , ttOr),
 	asTokenDef("out"       , ttOut),
 	asTokenDef("private"   , ttPrivate),
 	asTokenDef("protected" , ttProtected),
@@ -296,7 +296,7 @@ sTokenWord const tokenWords[] =
 	asTokenDef("uint64"    , ttUInt64),
 	asTokenDef("void"      , ttVoid),
 	asTokenDef("while"     , ttWhile),
-	asTokenDef("xor"       , ttXor),
+	//asTokenDef("xor"       , ttXor),
 };
 
 const unsigned int numTokenWords = sizeof(tokenWords)/sizeof(sTokenWord);
@@ -318,8 +318,10 @@ const char * const SET_TOKEN       = "set";
 const char * const ABSTRACT_TOKEN  = "abstract";
 const char * const FUNCTION_TOKEN  = "function";
 const char * const IF_HANDLE_TOKEN = "if_handle_then_const";
+const char * const HANDLE_ONLY_TOKEN = "handle_only";
 const char * const EXTERNAL_TOKEN  = "external";
 const char * const PROPERTY_TOKEN  = "property";
+const char * const MIXIN_TOKEN  = "mixin";
 
 END_AS_NAMESPACE
 

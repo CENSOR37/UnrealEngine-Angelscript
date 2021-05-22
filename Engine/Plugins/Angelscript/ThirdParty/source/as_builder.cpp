@@ -803,11 +803,6 @@ void asCBuilder::RegisterTypesFromScript(asCScriptNode *node, asCScriptCode *scr
 				node->DisconnectParent();
 				RegisterFuncDef(node, script, ns, 0);
 			}
-			else if( node->nodeType == snMixin )
-			{
-				node->DisconnectParent();
-				RegisterMixinClass(node, script, ns);
-			}
 		}
 
 		node = next;
@@ -4612,6 +4607,11 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 			break;
 		node = node->next;
 	}*/
+	if (node->tokenType == ttMixin)
+	{
+		funcTraits.SetTrait(asTRAIT_MIXIN, true);
+		node = node->next;
+	}
 
 	// Is the function a private or protected class method?
 	funcTraits.SetTrait(asTRAIT_PRIVATE, false);
@@ -5531,19 +5531,22 @@ asCScriptFunction *asCBuilder::GetFunctionDescription(int id)
 		return engine->importedFunctions[id & ~FUNC_IMPORTED]->importedFunctionSignature;
 }
 
-void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs, asSNameSpace *ns)
+void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs, asSNameSpace *ns, bool lookForMixins)
 {
 	asUINT n;
 
-	module->FindGlobalFunctions(name, ns, funcs);
+	module->FindGlobalFunctions(name, ns, funcs, lookForMixins);
 
 	// Add the imported functions
 	// TODO: optimize: Linear search: This is probably not that critial. Also bindInformation will probably be removed in near future
-	for( n = 0; n < module->bindInformations.GetLength(); n++ )
+	if (!lookForMixins)
 	{
-		if( module->bindInformations[n]->importedFunctionSignature->name == name &&
-			module->bindInformations[n]->importedFunctionSignature->nameSpace == ns )
-			funcs.PushLast(module->bindInformations[n]->importedFunctionSignature->id);
+		for (n = 0; n < module->bindInformations.GetLength(); n++)
+		{
+			if (module->bindInformations[n]->importedFunctionSignature->name == name &&
+				module->bindInformations[n]->importedFunctionSignature->nameSpace == ns)
+				funcs.PushLast(module->bindInformations[n]->importedFunctionSignature->id);
+		}
 	}
 
 	// Add the registered global functions
@@ -5551,6 +5554,8 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 	for( n = 0; n < idxs2.GetLength(); n++ )
 	{
 		asCScriptFunction *f = engine->registeredGlobalFuncs.Get(idxs2[n]);
+		if (lookForMixins != f->IsMixin())
+			continue;
 
 		// Verify if the module has access to the function
 		{
