@@ -12,6 +12,7 @@
 
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_PODType.h"
+#include "Helper_CppType.h"
 #include "Helper_ToString.h"
 #include "Helper_PropertyBind.h"
 
@@ -114,6 +115,8 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 	{
 		FObjectProperty* ObjectProp = CastField<FObjectProperty>(Property);
 		if (ObjectProp == nullptr)
+			return false;
+		if (ObjectProp->HasAnyPropertyFlags(CPF_UObjectWrapper))
 			return false;
 
 		if (Class != nullptr)
@@ -1169,7 +1172,7 @@ FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::
 	});
 });
 
-struct FSubclassOfType : FUObjectType
+struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 {
 	static asITypeInfo* BaseTypeInfo;
 
@@ -1271,6 +1274,13 @@ struct FSubclassOfType : FUObjectType
 		return Usage.SubTypes.Num() >= 1 && Usage.SubTypes[0].IsValid();
 	}
 
+	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* GeneratedClass, SIZE_T AtOffset) const override
+	{
+		GeneratedClass->EmitObjectReference(AtOffset, NAME_None, GCRT_Object);
+	}
+
+	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
 	{
 		TSubclassOf<UObject>* StructMemory = (TSubclassOf<UObject>*)Data.StackPtr;
@@ -1286,6 +1296,11 @@ struct FSubclassOfType : FUObjectType
 			Stack.StepCompiledIn<FClassProperty>(StructMemory);
 			Context->SetArgObject(ArgumentIndex, StructMemory);
 		}
+	}
+
+	bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
 	}
 
 	void GetReturnValue(const FAngelscriptTypeUsage& Usage, class asIScriptContext* Context, void* Destination) const override
@@ -1318,6 +1333,29 @@ struct FSubclassOfType : FUObjectType
 		}
 
 		OutCppForm.CppGenericType = TEXT("TSubclassOf<UObject>");
+		return true;
+	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		UObject* Object = Usage.ResolvePrimitive<TSubclassOf<UObject>>(Address).Get();
+		if (Usage.ScriptClass != nullptr)
+			Value.Type = Usage.ScriptClass->GetName();
+
+		Value.Usage = Usage;
+		Value.Address = Address;
+
+		if (Object == nullptr || Object->GetClass() == nullptr)
+		{
+			Value.Value = TEXT("nullptr");
+			Value.bHasMembers = false;
+		}
+		else
+		{
+			Value.Value = FString::Printf(TEXT("{ %s }"), *Object->GetName());
+			Value.bHasMembers = false;
+		}
+
 		return true;
 	}
 };
