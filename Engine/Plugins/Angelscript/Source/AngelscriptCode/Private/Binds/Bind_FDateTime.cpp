@@ -33,6 +33,7 @@ FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
 	FDateTime_.Method("bool IsMorning() const", METHOD_TRIVIAL(FDateTime, IsMorning));
 
 	FDateTime_.Method("int64 ToUnixTimestamp() const", METHOD_TRIVIAL(FDateTime, ToUnixTimestamp));
+	FDateTime_.Method("FString ToHttpDate() const", METHOD_TRIVIAL(FDateTime, ToHttpDate));
 	FDateTime_.Method("FString ToIso8601() const", METHOD_TRIVIAL(FDateTime, ToIso8601));
 
 	FToStringHelper::Register(TEXT("FDateTime"), [](void* Ptr, FString& Str)
@@ -73,7 +74,8 @@ FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
 		FAngelscriptBinds::BindGlobalFunction("FDateTime Today()", FUNC_TRIVIAL(FDateTime::Today));
 
 		FAngelscriptBinds::BindGlobalFunction("bool Parse(const FString& DateTimeString, FDateTime& OutDateTime)", FUNC_TRIVIAL(FDateTime::Parse));
-
+		FAngelscriptBinds::BindGlobalFunction("bool ParseHttpDate(const FString& HttpDate, FDateTime& OutDateTime)", FUNC_TRIVIAL(FDateTime::ParseHttpDate));
+		
 		FAngelscriptBinds::BindGlobalFunction("bool ParseIso8601(const FString& DateTimeString, FDateTime& OutDateTime)",
 		[](const FString& DateTimeString, FDateTime& OutDateTime) -> bool
 		{
