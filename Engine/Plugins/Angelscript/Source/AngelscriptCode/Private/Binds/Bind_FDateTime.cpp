@@ -7,18 +7,6 @@ FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FDateTime_ = FAngelscriptBinds::ExistingClass("FDateTime");
 
-	FDateTime_.Constructor("void f()", [](FDateTime* Address)
-	{
-		new(Address) FDateTime(0);
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FDateTime_, "FDateTime", "0");
-
-	FDateTime_.Constructor("void f(const FDateTime& Other)", [](FDateTime* Address, const FDateTime& Other)
-	{
-		new(Address) FDateTime(Other);
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FDateTime_, "FDateTime");
-
 	FDateTime_.Constructor("void f(int Year, int Month, int Day, int Hour = 0, int Minute = 0, int Second = 0, int Millisecond = 0)",
 	[](FDateTime* Address, int32 Year, int32 Month, int32 Day, int32 Hour, int32 Minute, int32 Second, int32 Millisecond)
 	{
