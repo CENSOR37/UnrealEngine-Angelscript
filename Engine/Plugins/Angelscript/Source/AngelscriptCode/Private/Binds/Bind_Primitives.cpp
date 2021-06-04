@@ -484,12 +484,12 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 
 	FToStringHelper::Register(TEXT("float"), [](void* Ptr, FString& Str)
 	{
-		Str += FString::Printf(TEXT("%f"), *(float*)Ptr);
+		Str += FString::SanitizeFloat(*(float*)Ptr);
 	});
 
 	FToStringHelper::Register(TEXT("double"), [](void* Ptr, FString& Str)
 	{
-		Str += FString::Printf(TEXT("%g"), *(double*)Ptr);
+		Str += FString::SanitizeFloat(*(double*)Ptr);
 	});
 
 	FToStringHelper::Register(TEXT("bool"), [](void* Ptr, FString& Str)

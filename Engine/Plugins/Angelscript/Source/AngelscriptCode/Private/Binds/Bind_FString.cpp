@@ -179,6 +179,9 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("int16& opIndex(uint Index)", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
 	FString_.Method("const int16& opIndex(uint Index) const", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
 
+	FString_.Method("FString& Append(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, Append, (FString&&)));
+	FString_.Method("FString& AppendChar(int16 Character)", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
+
 	// Manipulation as array
 	FString_.Method("void Empty(int Slack = 0)", METHOD_TRIVIAL(FString, Empty));
 	FString_.Method("bool IsEmpty() const", METHOD_TRIVIAL(FString, IsEmpty));
@@ -425,6 +428,493 @@ void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, 
 	FAngelscriptManager::Throw("Invalid type to append to string.");
 };
 
+
+// Formats a value along a python-style format specifier
+struct FFormatSpecifier
+{
+	enum class EAlign : uint8
+	{
+		None,
+		Left,
+		Right,
+		Middle,
+		AfterSign,
+	};
+
+	EAlign Align = EAlign::None;
+
+	enum class ESign : uint8
+	{
+		Both,
+		Negative,
+		LeadingSpace,
+	};
+
+	ESign Sign = ESign::Negative;
+
+	bool bPrefixBase = false;
+	bool bCommas = false;
+	FString MinimumWidth;
+	FString Precision;
+
+	TCHAR Fill = ' ';
+	TCHAR Type = ' ';
+
+	enum EState
+	{
+		OnStart,
+		OnSign,
+		OnAlternateForm,
+		OnMinimumWidth,
+		OnPrecision,
+		OnType
+	};
+
+	FFormatSpecifier(const FString& Specifier)
+	{
+		EState State = EState::OnStart;
+
+		for (int32 Pos = 0, Length = Specifier.Len(); Pos < Length; ++Pos)
+		{
+			int16 Char = Specifier[Pos];
+			switch (Char)
+			{
+				case '<':
+					Align = EAlign::Left;
+					State = EState::OnSign;
+					Type = ' ';
+					MinimumWidth.Reset();
+					if (Pos > 0)
+						Fill = Specifier[Pos - 1];
+				break;
+				case '>':
+					Align = EAlign::Right;
+					State = EState::OnSign;
+					Type = ' ';
+					MinimumWidth.Reset();
+					if (Pos > 0)
+						Fill = Specifier[Pos - 1];
+				break;
+				case '^':
+					Align = EAlign::Middle;
+					State = EState::OnSign;
+					MinimumWidth.Reset();
+					Type = ' ';
+					if (Pos > 0)
+						Fill = Specifier[Pos - 1];
+				break;
+				case '=':
+					Align = EAlign::AfterSign;
+					State = EState::OnSign;
+					MinimumWidth.Reset();
+					Type = ' ';
+					if (Pos > 0)
+						Fill = Specifier[Pos - 1];
+				break;
+				case '+':
+					if (State <= EState::OnSign)
+					{
+						Sign = ESign::Both;
+						State = EState::OnAlternateForm;
+					}
+				break;
+				case '-':
+					if (State <= EState::OnSign)
+					{
+						Sign = ESign::Negative;
+						State = EState::OnAlternateForm;
+					}
+				break;
+				case ' ':
+					if (State <= EState::OnSign)
+					{
+						Sign = ESign::LeadingSpace;
+						State = EState::OnAlternateForm;
+					}
+				break;
+				case '#':
+					if (State <= EState::OnAlternateForm)
+					{
+						bPrefixBase = true;
+						State = EState::OnMinimumWidth;
+					}
+				break;
+				case '0':
+				case '1':
+				case '2':
+				case '3':
+				case '4':
+				case '5':
+				case '6':
+				case '7':
+				case '8':
+				case '9':
+					if (State <= EState::OnMinimumWidth)
+					{
+						if (MinimumWidth.Len() == 0 && Char == '0')
+						{
+							Align = EAlign::AfterSign;
+							Fill = '0';
+						}
+
+						State = EState::OnMinimumWidth;
+						MinimumWidth.AppendChar(Char);
+					}
+					else if (State <= EState::OnPrecision)
+					{
+						State = EState::OnPrecision;
+						Precision.AppendChar(Char);
+					}
+				break;
+				case '.':
+					if (State <= EState::OnPrecision)
+					{
+						State = EState::OnPrecision;
+					}
+				break;
+				case ',':
+					bCommas = true;
+				break;
+				case 'd':
+				case 'x':
+				case 'X':
+				case 'b':
+				case 'c':
+				case 'o':
+				case 'n':
+				case 'e':
+				case 'E':
+				case 'f':
+				case 'F':
+				case 'g':
+				case 'G':
+				case '%':
+					Type = Char;
+				break;
+			}
+		}
+	}
+
+	void AlignString(FString& Str)
+	{
+		if (Align == EAlign::None)
+			return;
+		if (MinimumWidth.Len() == 0)
+			return;
+
+		int32 Length = 0;
+		LexFromString(Length, *MinimumWidth);
+
+		int Count = Length - Str.Len();
+		if (Count <= 0)
+			return;
+
+		FString NewStr;
+		NewStr.Reserve(Str.Len() + Count);
+
+		switch (Align)
+		{
+		case EAlign::Left:
+		{
+			NewStr.Append(Str);
+			for (int i = 0; i < Count; ++i)
+				NewStr.AppendChar(Fill);
+		}
+		break;
+		case EAlign::Right:
+		case EAlign::AfterSign:
+		{
+			for (int i = 0; i < Count; ++i)
+				NewStr.AppendChar(Fill);
+			NewStr.Append(Str);
+		}
+		break;
+		case EAlign::Middle:
+		{
+			int32 LeftCount = Count / 2;
+			int32 RightCount = Count - LeftCount;
+
+			for (int i = 0; i < LeftCount; ++i)
+				NewStr.AppendChar(Fill);
+			NewStr.Append(Str);
+			for (int i = 0; i < RightCount; ++i)
+				NewStr.AppendChar(Fill);
+		}
+		break;
+		}
+
+		Str = NewStr;
+	}
+
+	template<typename T>
+	void AppendSign(T Number, FString& OutStr)
+	{
+		switch(Sign)
+		{
+			case FFormatSpecifier::ESign::Both:
+				if (Number >= 0)
+					OutStr.AppendChar('+');
+				else
+					OutStr.AppendChar('-');
+			break;
+			case FFormatSpecifier::ESign::Negative:
+				if (Number < 0)
+					OutStr.AppendChar('-');
+			break;
+			case FFormatSpecifier::ESign::LeadingSpace:
+				if (Number >= 0)
+					OutStr.AppendChar(' ');
+				else
+					OutStr.AppendChar('-');
+			break;
+		}
+	}
+
+	void InsertCommas(FString& OutStr)
+	{
+		int32 Count = 0;
+		for (int32 Pos = OutStr.Len() - 1; Pos >= 0; --Pos)
+		{
+			if (OutStr[Pos] == '.')
+				Count = 0;
+			else
+				Count += 1;
+
+			if (Count == 3)
+			{
+				OutStr.InsertAt(Pos, ',');
+				Count = 0;
+			}
+		}
+	}
+};
+
+static FString ApplyFormat(void* ValuePtr, int TypeId, const FString& Specifier)
+{
+	FString OutStr;
+	FToStringHelper::Generic_AppendToString(OutStr, ValuePtr, TypeId);
+
+	FFormatSpecifier Spec(Specifier);
+	Spec.AlignString(OutStr);
+	
+	return OutStr;
+}
+
+static FString ApplyFormatBool(bool Value, const FString& Specifier)
+{
+	FString OutStr = Value ? TEXT("true") : TEXT("false");
+
+	FFormatSpecifier Spec(Specifier);
+	Spec.AlignString(OutStr);
+	
+	return OutStr;
+}
+
+template<typename T, bool IsUnsigned, typename UnsignedType>
+static FString ApplyFormatInteger(T Number, const FString& Specifier)
+{
+	FString OutStr;
+	OutStr.Reserve(16);
+
+	UnsignedType UnsignedValue = *(UnsignedType*)&Number;
+
+	T AbsValue = Number;
+	if (!IsUnsigned && Number < 0)
+		AbsValue = -1 * Number;
+
+	FFormatSpecifier Spec(Specifier);
+
+	// Format the actual number
+	bool bInsertCommas = Spec.bCommas;
+	switch (Spec.Type)
+	{
+	case 'b':
+	{
+		bool bFoundDigits = false;
+		for (int32 i = sizeof(T) * 8 - 1; i >= 0; --i)
+		{
+			if ((UnsignedValue & (((UnsignedType)1) << i)) != 0)
+			{
+				OutStr.AppendChar('1');
+				bFoundDigits = true;
+			}
+			else if (bFoundDigits)
+			{
+				OutStr.AppendChar('0');
+			}
+		}
+	}
+	break;
+	case 'c':
+		OutStr.AppendChar((int16)Number);
+	break;
+	case 'n':
+		bInsertCommas = true;
+		// Fallthrough to 'd'
+	default:
+	case 'd':
+		if (sizeof(T) == 8)
+		{
+			if (IsUnsigned)
+				OutStr += FString::Printf(TEXT("%lu"), UnsignedValue);
+			else
+				OutStr += FString::Printf(TEXT("%ld"), AbsValue);
+		}
+		else
+		{
+			if (IsUnsigned)
+				OutStr += FString::Printf(TEXT("%u"), UnsignedValue);
+			else
+				OutStr += FString::Printf(TEXT("%d"), AbsValue);
+		}
+	break;
+	case 'o':
+		OutStr += FString::Printf(TEXT("%o"), UnsignedValue);
+	break;
+	case 'x':
+		OutStr += FString::Printf(TEXT("%x"), UnsignedValue);
+	break;
+	case 'X':
+		OutStr += FString::Printf(TEXT("%X"), UnsignedValue);
+	break;
+	}
+
+	// Insert commas
+	if (bInsertCommas)
+		Spec.InsertCommas(OutStr);
+
+	// Align before sign
+	if (Spec.Align == FFormatSpecifier::EAlign::AfterSign)
+		Spec.AlignString(OutStr);
+
+	// Add sign
+	if (!IsUnsigned)
+		Spec.AppendSign(Number, OutStr);
+
+	// Show the base if needed
+	if (Spec.bPrefixBase)
+	{
+		switch (Spec.Type)
+		{
+			case 'b':
+				OutStr = TEXT("0b") + OutStr;
+			break;
+			case 'x':
+			case 'X':
+				OutStr = TEXT("0x") + OutStr;
+			break;
+			case 'o':
+				OutStr = TEXT("0o") + OutStr;
+			break;
+		}
+	}
+
+	// Align after sign
+	if (Spec.Align != FFormatSpecifier::EAlign::AfterSign)
+		Spec.AlignString(OutStr);
+
+	return OutStr;
+}
+
+template<typename T>
+static FString ApplyFormatFloat(T Number, const FString& Specifier)
+{
+	FString OutStr;
+	OutStr.Reserve(16);
+
+	T AbsValue = FMath::Abs(Number);
+	FFormatSpecifier Spec(Specifier);
+
+	// Format the actual number
+	bool bInsertCommas = Spec.bCommas;
+	switch (Spec.Type)
+	{
+	default:
+	case 'f':
+	case 'F':
+	{
+		if (Spec.Precision.Len() != 0)
+		{
+			int32 Precision = 0;
+			LexFromString(Precision, *Spec.Precision);
+			OutStr += FString::Printf(TEXT("%.*f"), Precision, AbsValue);
+		}
+		else
+		{
+			OutStr += FString::SanitizeFloat(AbsValue);
+		}
+	}
+	break;
+	case 'e':
+		OutStr += FString::Printf(TEXT("%e"), AbsValue);
+	break;
+	case 'E':
+		OutStr += FString::Printf(TEXT("%E"), AbsValue);
+	break;
+	case 'n':
+		bInsertCommas = true;
+		// Fallthrough to 'g'
+	case 'g':
+		if (Spec.Precision.Len() != 0)
+		{
+			int32 Precision = 0;
+			LexFromString(Precision, *Spec.Precision);
+			OutStr += FString::Printf(TEXT("%.*g"), Precision, AbsValue);
+		}
+		else
+		{
+			OutStr += FString::Printf(TEXT("%g"), AbsValue);
+		}
+	break;
+	case 'G':
+		if (Spec.Precision.Len() != 0)
+		{
+			int32 Precision = 0;
+			LexFromString(Precision, *Spec.Precision);
+			OutStr += FString::Printf(TEXT("%.*G"), Precision, AbsValue);
+		}
+		else
+		{
+			OutStr += FString::Printf(TEXT("%G"), AbsValue);
+		}
+	break;
+	case '%':
+		AbsValue *= 100;
+		if (Spec.Precision.Len() != 0)
+		{
+			int32 Precision = 0;
+			LexFromString(Precision, *Spec.Precision);
+			OutStr += FString::Printf(TEXT("%.*f%%"), Precision, AbsValue);
+		}
+		else
+		{
+			OutStr += FString::Printf(TEXT("%.0f%%"), AbsValue);
+		}
+	break;
+	}
+
+	// Insert commas
+	if (bInsertCommas)
+		Spec.InsertCommas(OutStr);
+
+	// Align before sign
+	if (Spec.Align == FFormatSpecifier::EAlign::AfterSign)
+		Spec.AlignString(OutStr);
+
+	// Uppercase?
+	if (Spec.Type == 'E' || Spec.Type == 'G' || Spec.Type == 'F')
+		OutStr.ToUpperInline();
+
+	// Add sign
+	Spec.AppendSign(Number, OutStr);
+
+	// Align after sign
+	if (Spec.Align != FFormatSpecifier::EAlign::AfterSign)
+		Spec.AlignString(OutStr);
+
+	return OutStr;
+}
+
 FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrder::Late+10, []
 {
 	auto FString_ = FAngelscriptBinds::ExistingClass("FString");
@@ -453,6 +943,16 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 
 		{
 			FString Decl = FString::Printf(TEXT("FString& opAddAssign(const %s Value)"), *QualifiedType);
+			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
+			{
+				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+				Func(Value, Str);
+				return Str;
+			}, (void*)ToString.ToString);
+		}
+
+		{
+			FString Decl = FString::Printf(TEXT("FString& Append(const %s Value)"), *QualifiedType);
 			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
 			{
 				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
@@ -495,6 +995,20 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_FormatString);
 		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_FormatString);
 		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_FormatString);
+
+		// Format specifiers
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int32 Value, const FString& Specifier)", &ApplyFormatInteger<int32, false, uint32>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint32 Value, const FString& Specifier)", &ApplyFormatInteger<uint32, true, uint32>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int64 Value, const FString& Specifier)", &ApplyFormatInteger<int64, false, uint64>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint64 Value, const FString& Specifier)", &ApplyFormatInteger<uint64, true, uint64>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int16 Value, const FString& Specifier)", &ApplyFormatInteger<int16, false, uint16>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint16 Value, const FString& Specifier)", &ApplyFormatInteger<uint16, true, uint16>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int8 Value, const FString& Specifier)", &ApplyFormatInteger<int8, false, uint8>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint8 Value, const FString& Specifier)", &ApplyFormatInteger<uint8, true, uint8>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(bool Value, const FString& Specifier)", &ApplyFormatBool);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float Value, const FString& Specifier)", &ApplyFormatFloat<float>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(double Value, const FString& Specifier)", &ApplyFormatFloat<double>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const ?& Value, const FString& Specifier)", &ApplyFormat);
 	}
 
 	FString_.Method("FString opAdd(const ?& Value) const",
@@ -505,7 +1019,14 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		return NewStr;
 	});
 
-	FString_.Method("FString& opAddAssign(const ?& Value) const",
+	FString_.Method("FString& opAddAssign(const ?& Value)",
+	[](FString& Str, void* ValuePtr, int TypeId) -> FString&
+	{
+		FToStringHelper::Generic_AppendToString(Str, ValuePtr, TypeId);
+		return Str;
+	});
+
+	FString_.Method("FString& Append(const ?& Value)",
 	[](FString& Str, void* ValuePtr, int TypeId) -> FString&
 	{
 		FToStringHelper::Generic_AppendToString(Str, ValuePtr, TypeId);

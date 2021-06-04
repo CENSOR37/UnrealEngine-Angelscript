@@ -1466,6 +1466,199 @@ FString FAngelscriptPreprocessor::GenerateStaticName(FFile& File, const FString&
 	return FString::Printf(TEXT("__STATIC_NAME(%d)"), Index);
 }
 
+FString FAngelscriptPreprocessor::GenerateFormatString(FFile& File, const FString& FormatStr)
+{
+	FString Result;
+	Result.Reserve(FormatStr.Len() + 128);
+	Result.Append(TEXT("(FString()"));
+
+	int32 StartPosition = 0;
+	int32 Parts = 0;
+	int32 Length = FormatStr.Len();
+	bool bInExpression = false;
+
+	for (int32 CurPosition = 0; CurPosition < Length; ++CurPosition)
+	{
+		int16 Char = FormatStr[CurPosition];
+		switch (Char)
+		{
+		case '{':
+		{
+			if (!bInExpression)
+			{
+				if (CurPosition > StartPosition)
+				{
+					Result.Append(TEXT(".Append(\""));
+					Result.Append(FormatStr.Mid(StartPosition, CurPosition - StartPosition));
+					Result.Append(TEXT("\")"));
+					Parts += 1;
+				}
+
+				if (CurPosition + 1 < Length && FormatStr[CurPosition + 1] == '{')
+				{
+					// Escaped brace
+					Result.Append(TEXT(".AppendChar('{')"));
+					CurPosition += 1;
+					StartPosition = CurPosition + 1;
+				}
+				else
+				{
+
+					StartPosition = CurPosition + 1;
+					bInExpression = true;
+				}
+			}
+		}
+		break;
+		case '}':
+			if (bInExpression)
+			{
+				if (CurPosition > StartPosition)
+				{
+					Result.Append(TEXT(".Append("));
+					FString Expression = FormatStr.Mid(StartPosition, CurPosition - StartPosition);
+					Result.Append(ParseFormatExpression(File, Expression));
+					Result.AppendChar(')');
+					Parts += 1;
+				}
+
+				StartPosition = CurPosition + 1;
+				bInExpression = false;
+			}
+			else
+			{
+				if (CurPosition + 1 < Length && FormatStr[CurPosition + 1] == '}')
+				{
+					if (CurPosition > StartPosition)
+					{
+						Result.Append(TEXT(".Append(\""));
+						Result.Append(FormatStr.Mid(StartPosition, CurPosition - StartPosition));
+						Result.Append(TEXT("\")"));
+						Parts += 1;
+					}
+
+					// Escaped brace
+					Result.Append(TEXT(".AppendChar('}')"));
+
+					CurPosition += 1;
+					StartPosition = CurPosition + 1;
+				}
+			}
+		break;
+		}
+	}
+
+	if (!bInExpression)
+	{
+		if (Length > StartPosition)
+		{
+			Result.Append(TEXT(".Append(\""));
+			Result.Append(FormatStr.Mid(StartPosition, Length - StartPosition));
+			Result.Append(TEXT("\")"));
+			Parts += 1;
+		}
+	}
+
+	Result.AppendChar(')');
+	return Result;
+}
+
+FString FAngelscriptPreprocessor::ParseFormatExpression(FFile& File, const FString& FormatExpr)
+{
+	int32 EqualsPos = -1;
+	bool bFoundFormat = false;
+
+	int32 Pos = FormatExpr.Len() - 1;
+	for (; Pos >= 0; --Pos)
+	{
+		int16 Char = FormatExpr[Pos];
+		if (Char == ' ' || Char == '\t')
+			continue;
+
+		if (Char == '=' && !bFoundFormat)
+		{
+			EqualsPos = Pos;
+			continue;
+		}
+
+		bFoundFormat = true;
+		if (Char == ':')
+		{
+			FString Specifier = FormatExpr.Mid(Pos+1);
+			if (Pos > 0 && FormatExpr[Pos - 1] == '=')
+			{
+				FString Expr = FormatExpr.Mid(0, Pos - 1);
+				Expr.TrimStartAndEndInline();
+				return FString::Printf(TEXT("\"%s = \"+FString::ApplyFormat((%s), \"%s\")"), *Expr, *Expr, *Specifier);
+			}
+			else
+			{
+				FString Expr = FormatExpr.Mid(0, Pos);
+				return FString::Printf(TEXT("FString::ApplyFormat((%s), \"%s\")"), *Expr, *Specifier);
+			}
+		}
+
+		bool bValidFormatSpec = false;
+		switch (Char)
+		{
+		case '0':
+		case '1':
+		case '2':
+		case '3':
+		case '4':
+		case '5':
+		case '6':
+		case '7':
+		case '8':
+		case '9':
+		case 'd':
+		case 'x':
+		case 'X':
+		case 'b':
+		case 'c':
+		case 'o':
+		case 'n':
+		case 'e':
+		case 'E':
+		case 'f':
+		case 'F':
+		case 'g':
+		case 'G':
+		case '%':
+		case ',':
+		case '.':
+		case '-':
+		case '+':
+		case '(':
+		case '#':
+			bValidFormatSpec = true;
+		break;
+		case '<':
+		case '>':
+		case '^':
+		case '=':
+			if (Pos > 0 && FormatExpr[Pos-1] != ':')
+				--Pos;
+			bValidFormatSpec = true;
+		break;
+		}
+
+		if (!bValidFormatSpec)
+			break;
+	}
+
+	if (EqualsPos != -1)
+	{
+		FString Expr = FormatExpr.Mid(0, EqualsPos);
+		Expr.TrimStartAndEndInline();
+		return FString::Printf(TEXT("\"%s = \"+(%s)"), *Expr, *Expr);
+	}
+	else
+	{
+		return FormatExpr;
+	}
+}
+
 static FName PP_NAME_HideCategories("HideCategories");
 static FName PP_NAME_ComponentWrapperClass("ComponentWrapperClass");
 static FName PP_NAME_NotPlaceable("NotPlaceable");
@@ -1992,6 +2185,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	int32 PrevCommentStart = -1;
 	int32 PrevCommentEnd = -1;
 	int32 NameLiteralStart = -1;
+	int32 FormatStringStart = -1;
 	int32 LineNumber = 1;
 	int32 LastEnumValue = -1;
 
@@ -2428,6 +2622,15 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				NamespaceStack.Add(ReadIdentifier(File, ChunkEnd+10));
 			}
 		break;
+		case 'f':
+			// F-Strings
+			if ((RawSize - ChunkEnd) >= 3
+				&& !bInComment
+				&& !bInString
+				&& File.RawCode[ChunkEnd+1] == '"')
+			{
+				FormatStringStart = ChunkEnd;
+			}
 		break;
 		case 'i':
 			// Does this start an import?
@@ -2573,6 +2776,13 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							GenerateStaticName(File, File.RawCode.Mid(NameLiteralStart+2, ChunkEnd - NameLiteralStart - 2))});
 						NameLiteralStart = -1;
 					}
+					else if (!bInString && FormatStringStart != -1 && FormatStringStart >= ChunkStart)
+					{
+						FString FormatStr = File.RawCode.Mid(FormatStringStart + 2, ChunkEnd - FormatStringStart - 2);
+						FString GeneratedCode = GenerateFormatString(File, FormatStr);
+						PendingReplaces.Add({FormatStringStart-ChunkStart, ChunkEnd-ChunkStart+1, GeneratedCode});
+						FormatStringStart = -1;
+					}
 				}
 			}
 		break;
@@ -2583,6 +2793,9 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				bInComment = false;
 				PrevCommentEnd = ChunkEnd;
 			}
+
+			NameLiteralStart = -1;
+			FormatStringStart = -1;
 			++LineNumber;
 		break;
 		}

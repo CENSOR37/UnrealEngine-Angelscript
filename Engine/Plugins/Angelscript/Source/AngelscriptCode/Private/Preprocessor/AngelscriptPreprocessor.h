@@ -201,6 +201,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void ProcessDelegates(FFile& File);
 
 	FString GenerateStaticName(FFile& File, const FString& Name);
+	FString GenerateFormatString(FFile& File, const FString& FormatStr);
+	FString ParseFormatExpression(FFile& File, const FString& FormatExpr);
 	FString MakeIdentifier(const FString& Str);
 
 	FString ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst, bool &OutProperty);
