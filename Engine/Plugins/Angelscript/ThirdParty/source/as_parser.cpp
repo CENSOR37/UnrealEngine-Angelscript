@@ -773,6 +773,14 @@ asCScriptNode *asCParser::ParseParameterList()
 
 			// Parse optional identifier
 			GetToken(&t1);
+
+			// We might have a close parenthesis right away, if it ended with a trailing comma
+			if (t1.type == ttCloseParanthesis)
+			{
+				node->UpdateSourcePos(t1.pos, t1.length);
+				return node;
+			}
+
 			if( t1.type == ttIdentifier )
 			{
 				RewindTo(&t1);
@@ -798,7 +806,6 @@ asCScriptNode *asCParser::ParseParameterList()
 			if( t1.type == ttCloseParanthesis )
 			{
 				node->UpdateSourcePos(t1.pos, t1.length);
-
 				return node;
 			}
 			else if( t1.type == ttListSeparator )
@@ -1803,6 +1810,14 @@ asCScriptNode *asCParser::ParseArgList(bool withParenthesis)
 			GetToken(&tl);
 			GetToken(&t2);
 			RewindTo(&tl);
+
+			// We might have a close parenthesis right away, if it ended with a trailing comma
+			if (tl.type == ttCloseParanthesis)
+			{
+				GetToken(&t1);
+				node->UpdateSourcePos(t1.pos, t1.length);
+				return node;
+			}
 
 			// Named arguments uses the syntax: arg : expr
 			// This avoids confusion when the argument has the same name as a local variable, i.e. var = expr
