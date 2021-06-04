@@ -27,7 +27,7 @@
 #define AS_ENSURE devEnsure
 #endif
 
-int32 AngelScriptOptimizeEditorCDOConstruction = 1;
+int32 AngelScriptOptimizeEditorCDOConstruction = 0;
 static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
 
 UObject* UASClass::OverrideConstructingObject = nullptr;
