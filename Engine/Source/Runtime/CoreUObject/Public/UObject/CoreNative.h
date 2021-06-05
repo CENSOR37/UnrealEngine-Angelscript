@@ -71,9 +71,9 @@ struct FGenericFuncPtr
 };
 
 #define ERASE_ARGUMENT_PACK(...) __VA_ARGS__
-#define ERASE_NO_FUNCTION() FGenericFuncPtr{}
-#define ERASE_METHOD_PTR(c,m,p,r) FMethodPtrHelper<sizeof(void (c::*)())>::Convert(static_cast<r(c::*)p>(&c::m))
-#define ERASE_FUNCTION_PTR(f,p,r) FGenericFuncPtr::Make(reinterpret_cast<FTypeErasedFuncPtr>(size_t(static_cast<r(*)p>(f))))
+#define ERASE_NO_FUNCTION() FGenericFuncPtr{}, ASAutoCaller::FunctionCaller{}
+#define ERASE_METHOD_PTR(c,m,p,r) FMethodPtrHelper<sizeof(void (c::*)())>::Convert(static_cast<r(c::*)p>(&c::m)), ASAutoCaller::MakeFunctionCaller(static_cast<r(c::*)p>(&c::m))
+#define ERASE_FUNCTION_PTR(f,p,r) FGenericFuncPtr::Make(reinterpret_cast<FTypeErasedFuncPtr>(size_t(static_cast<r(*)p>(f)))), ASAutoCaller::MakeFunctionCaller(static_cast<r(*)p>(f))
 
 // Declare a dummy class so that we can determine the size of a simple method pointer
 class FDummyClass {};
@@ -178,6 +178,197 @@ struct FMethodPtrHelper<DummyMethodPtrSize+4*sizeof(int)>
 };
 
 #endif
+
+namespace ASAutoCaller
+{
+	class FFakeObject;
+	using TFunctionPtr = void(*)();
+	using TMethodPtr = void(FFakeObject::*)();
+
+	struct FunctionCaller
+	{
+		using FunctionCallerPtr = void(*)(TFunctionPtr Method, void** Parameters, void* ReturnValue);
+		using MethodCallerPtr = void(*)(TMethodPtr Function, void** Parameters, void* ReturnValue);
+
+		union
+		{
+			MethodCallerPtr MethodPtr;
+			FunctionCallerPtr FuncPtr;
+		};
+		int type;
+
+		static FunctionCaller Make()
+		{
+			FunctionCaller Caller;
+			Caller.FuncPtr = nullptr;
+			Caller.type = 0;
+			return Caller;
+		}
+
+		static FunctionCaller Make(FunctionCallerPtr InFunctionCaller)
+		{
+			FunctionCaller Caller;
+			Caller.FuncPtr = InFunctionCaller;
+			Caller.type = 1;
+			return Caller;
+		}
+
+		static FunctionCaller Make(MethodCallerPtr InMethodCaller)
+		{
+			FunctionCaller Caller;
+			Caller.MethodPtr = InMethodCaller;
+			Caller.type = 2;
+			return Caller;
+		}
+
+		bool IsBound() const { return MethodPtr != nullptr; }
+	};
+
+	template <typename T> struct TReferenceToPtr { typedef T Type; };
+	template <typename T> struct TReferenceToPtr<T& > { typedef T* Type; };
+	template <typename T> struct TReferenceToPtr<T&&> { typedef T* Type; };
+
+	template<typename T>
+	FORCEINLINE typename TEnableIf<TIsReferenceType<T>::Value, typename TRemoveReference<T>::Type*>::Type GetAddressIfReference(const T& Value)
+	{
+		return (typename TRemoveReference<T>::Type*) & Value;
+	}
+
+	template<typename T>
+	FORCEINLINE typename TEnableIf<!TIsReferenceType<T>::Value, const T&>::Type GetAddressIfReference(const T& Value)
+	{
+		return Value;
+	}
+
+	template<typename T>
+	FORCEINLINE typename TEnableIf<TIsPointer<T>::Value, T>::Type PassArgument(void* Value)
+	{
+		return *(T*)Value;
+	}
+
+	template<typename T>
+	FORCEINLINE typename TEnableIf<!TIsPointer<T>::Value, typename TRemoveReference<T>::Type&>::Type PassArgument(void* Value)
+	{
+		return **(typename TRemoveReference<T>::Type**)Value;
+	}
+
+	template<typename ReturnType, typename... ParamTypes, int... TIndices>
+	FORCEINLINE void IndexedFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue, TIntegerSequence<int, TIndices...>)
+	{
+		union
+		{
+			TFunctionPtr Function;
+			ReturnType(*Casted)(ParamTypes...);
+		} CastedFunctionPtr;
+		CastedFunctionPtr.Casted = nullptr;
+		CastedFunctionPtr.Function = FunctionPtr;
+		new(ReturnValue) (typename TReferenceToPtr<ReturnType>::Type)(
+			GetAddressIfReference<ReturnType>(
+				(CastedFunctionPtr.Casted)(
+					(PassArgument<ParamTypes>(Arguments + TIndices))...
+					)
+				)
+			);
+	}
+
+	template<typename ReturnType, typename... ParamTypes>
+	typename TEnableIf<!TIsVoidType<ReturnType>::Value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
+	{
+		IndexedFunctionCaller<ReturnType, ParamTypes...>(FunctionPtr, Arguments, ReturnValue, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
+	}
+
+	template<typename... ParamTypes, int... TIndices>
+	FORCEINLINE void IndexedFunctionCallerVoid(TFunctionPtr FunctionPtr, void** Arguments, TIntegerSequence<int, TIndices...>)
+	{
+		union
+		{
+			TFunctionPtr Function;
+			void(*Casted)(ParamTypes...);
+		} CastedFunctionPtr;
+		CastedFunctionPtr.Casted = nullptr;
+		CastedFunctionPtr.Function = FunctionPtr;
+		(CastedFunctionPtr.Casted)(
+			(PassArgument<ParamTypes>(Arguments + TIndices))...
+		);
+	}
+
+	template<typename ReturnType, typename... ParamTypes>
+	typename TEnableIf<TIsVoidType<ReturnType>::Value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
+	{
+		IndexedFunctionCallerVoid<ParamTypes...>(FunctionPtr, Arguments, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
+	}
+
+	template<typename ReturnType, typename ObjectType, typename... ParamTypes, int... TIndices>
+	FORCEINLINE void IndexedMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue, TIntegerSequence<int, TIndices...>)
+	{
+		union
+		{
+			TMethodPtr Method;
+			ReturnType(ObjectType::*Casted)(ParamTypes...);
+		} CastedMethodPtr;
+		CastedMethodPtr.Casted = nullptr;
+		CastedMethodPtr.Method = MethodPtr;
+		new(ReturnValue) (typename TReferenceToPtr<ReturnType>::Type)(
+			GetAddressIfReference<ReturnType>(
+				(((ObjectType*)Arguments[0])->*CastedMethodPtr.Casted)
+					(
+					(PassArgument<ParamTypes>(Arguments + TIndices + 1))...
+					)
+				)
+			);
+	}
+
+	template<typename ReturnType, typename ObjectType, typename... ParamTypes>
+	typename TEnableIf<!TIsVoidType<ReturnType>::Value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
+	{
+		IndexedMethodCaller<ReturnType, ObjectType, ParamTypes...>(MethodPtr, Arguments, ReturnValue, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
+	}
+
+	template<typename ObjectType, typename... ParamTypes, int... TIndices>
+	FORCEINLINE void IndexedMethodCallerVoid(TMethodPtr MethodPtr, void** Arguments, TIntegerSequence<int, TIndices...>)
+	{
+		union
+		{
+			TMethodPtr Method;
+			void(ObjectType::*Casted)(ParamTypes...);
+		} CastedMethodPtr;
+		CastedMethodPtr.Casted = nullptr;
+		CastedMethodPtr.Method = MethodPtr;
+		(((ObjectType*)Arguments[0])->*CastedMethodPtr.Casted)(
+			(PassArgument<ParamTypes>(Arguments + TIndices + 1))...
+		);
+	}
+
+	template<typename ReturnType, typename ObjectType, typename... ParamTypes>
+	typename TEnableIf<TIsVoidType<ReturnType>::Value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
+	{
+		IndexedMethodCallerVoid<ObjectType, ParamTypes...>(MethodPtr, Arguments, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
+	}
+
+	template<typename ReturnType, typename... ParamTypes>
+	FunctionCaller MakeFunctionCaller(ReturnType(*FunctionPtr)(ParamTypes...))
+	{
+		return FunctionCaller::Make(&RedirectFunctionCaller<ReturnType, ParamTypes...>);
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	FunctionCaller MakeFunctionCaller(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...))
+	{
+		return FunctionCaller::Make(&RedirectMethodCaller<ReturnType, ObjectType, ParamTypes...>);
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	FunctionCaller MakeFunctionCaller(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const)
+	{
+		return FunctionCaller::Make(&RedirectMethodCaller<ReturnType, ObjectType, ParamTypes...>);
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	FunctionCaller MakeFunctionCaller(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const&)
+	{
+		return FunctionCaller::Make(&RedirectMethodCaller<ReturnType, ObjectType, ParamTypes...>);
+	}
+}
 // END HAZE FIX
 
 /** The type of a native function callable by script */
@@ -189,6 +380,7 @@ struct FNameNativePtrPair
 	const char* NameUTF8;
 	FNativeFuncPtr Pointer;
 	FGenericFuncPtr DirectGenericPtr;
+	ASAutoCaller::FunctionCaller Caller;
 };
 
 extern COREUOBJECT_API FNativeFuncPtr GCasts[];

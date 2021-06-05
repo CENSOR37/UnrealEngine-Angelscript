@@ -59,12 +59,13 @@ BEGIN_AS_NAMESPACE
 //      describes the structure for class method pointers on Itanium and arm64 ABI
 //      http://clang.llvm.org/doxygen/CodeGen_2ItaniumCXXABI_8cpp_source.html#l00937
 
-int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asSSystemFunctionInterface *internal)
+int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asFunctionCaller caller, asSSystemFunctionInterface *internal)
 {
 	memset(internal, 0, sizeof(asSSystemFunctionInterface));
 
 	internal->func      = ptr.ptr.f.func;
 	internal->method = ptr.ptr.m.mthd;
+	internal->caller = caller;
 	internal->auxiliary = 0;
 
 	// Was a compatible calling convention specified?
@@ -598,7 +599,7 @@ int CallSystemFunction(int id, asCContext *context)
 // Return value:
 //
 // The function should return the value that is returned in registers.
-asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
+//asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
 
 
 int CallSystemFunction(int id, asCContext *context)
@@ -607,10 +608,17 @@ int CallSystemFunction(int id, asCContext *context)
 	asCScriptFunction          *descr   = engine->scriptFunctions[id];
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
+	if (sysFunc->caller.IsBound())
+		return context->CallFunctionCaller(descr);
+
 	int callConv = sysFunc->callConv;
 	if( callConv == ICC_GENERIC_FUNC || callConv == ICC_GENERIC_METHOD )
 		return context->CallGeneric(descr);
 
+	context->SetInternalException("Native calling convention support is disabled. Make sure you're passing a correct Caller.");
+	return 0;
+
+#if 0
 	asQWORD  retQW             = 0;
 	asQWORD  retQW2            = 0;
 	asDWORD *args              = context->m_regs.stackPointer;
@@ -947,6 +955,7 @@ int CallSystemFunction(int id, asCContext *context)
 	}
 
 	return popSize;
+#endif
 }
 
 #endif // AS_MAX_PORTABILITY

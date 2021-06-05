@@ -464,7 +464,7 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 
 		FAngelscriptBinds::FNamespace Namespace(Signature.ClassName);
 		int32 FunctionId = FAngelscriptBinds::BindGlobalFunctionDirect(Signature.Declaration,
-			asFUNCTION(CallStaticWithSignature), asCALL_GENERIC, Sig);
+			asFUNCTION(CallStaticWithSignature), asCALL_GENERIC, ASAutoCaller::FunctionCaller::Make(), Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else if (Signature.bStaticInUnreal)
@@ -478,14 +478,14 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 		int32 FunctionId = FAngelscriptBinds::BindMethodDirect(
 			Signature.ClassName,
 			Signature.Declaration,
-			asFUNCTION(CallMixinWithSignature), asCALL_GENERIC, Sig);
+			asFUNCTION(CallMixinWithSignature), asCALL_GENERIC, ASAutoCaller::FunctionCaller::Make(), Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else
 	{
 		int32 FunctionId = FAngelscriptBinds::BindMethodDirect(InType->GetAngelscriptTypeName(),
 			Signature.Declaration,
-			asFUNCTION(CallEventWithSignature), asCALL_GENERIC, Sig);
+			asFUNCTION(CallEventWithSignature), asCALL_GENERIC, ASAutoCaller::FunctionCaller::Make(), Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 

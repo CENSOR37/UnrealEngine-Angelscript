@@ -49,7 +49,7 @@ class asCScriptFunction;
 class asCObjectType;
 struct asSSystemFunctionInterface;
 
-int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asSSystemFunctionInterface *internal);
+int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asFunctionCaller caller, asSSystemFunctionInterface *internal);
 
 int PrepareSystemFunctionGeneric(asCScriptFunction *func, asSSystemFunctionInterface *internal, asCScriptEngine *engine);
 
@@ -113,6 +113,7 @@ struct asSSystemFunctionInterface
 	int                  compositeOffset;
 	bool                 isCompositeIndirect;
 	void                *auxiliary; // can be used for functors, e.g. by asCALL_THISCALL_ASGLOBAL or asCALL_THISCALL_OBJFIRST
+	asFunctionCaller	 caller;
 
 	struct SClean
 	{
@@ -148,6 +149,7 @@ struct asSSystemFunctionInterface
 		isCompositeIndirect = in.isCompositeIndirect;
 		auxiliary           = in.auxiliary;
 		cleanArgs           = in.cleanArgs;
+		caller = in.caller;
 		return *this;
 	}
 };

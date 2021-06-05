@@ -648,6 +648,27 @@ asUINT asGetTypeTraits()
 
 // Interface declarations
 
+struct asFunctionCaller
+{
+	using FunctionCallerPtr = void(*)(asFUNCTION_t Method, void** Parameters, void* ReturnValue);
+	using MethodCallerPtr = void(*)(asMETHOD_t Function, void** Parameters, void* ReturnValue);
+
+	union
+	{
+		MethodCallerPtr MethodCaller;
+		FunctionCallerPtr FunctionCaller;
+	};
+	int type;
+
+	asFunctionCaller() : FunctionCaller(nullptr), type(0) {}
+	asFunctionCaller(nullptr_t) : FunctionCaller(nullptr), type(0) {}
+	asFunctionCaller(FunctionCallerPtr InFunctionCaller) : FunctionCaller(InFunctionCaller), type(1) {}
+	asFunctionCaller(MethodCallerPtr InMethodCaller) : MethodCaller(InMethodCaller), type(2) {}
+
+	bool IsBound() const { return MethodCaller != nullptr; }
+};
+
+
 class asIScriptEngine
 {
 public:
@@ -670,7 +691,7 @@ public:
 	virtual asIJITCompiler *GetJITCompiler() const = 0;
 
 	// Global functions
-	virtual int                RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary = 0) = 0;
+	virtual int                RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller = nullptr, void *auxiliary = 0) = 0;
 	virtual asUINT             GetGlobalFunctionCount() const = 0;
 	virtual asIScriptFunction *GetGlobalFunctionByIndex(asUINT index) const = 0;
 	virtual asIScriptFunction *GetGlobalFunctionByDecl(const char *declaration) const = 0;
@@ -685,8 +706,8 @@ public:
 	// Object types
 	virtual int            RegisterObjectType(const char *obj, int byteSize, asDWORD flags) = 0;
 	virtual int            RegisterObjectProperty(const char *obj, const char *declaration, int byteOffset, int compositeOffset = 0, bool isCompositeIndirect = false, const asUINT accessorType = 255) = 0;
-	virtual int            RegisterObjectMethod(const char *obj, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary = 0, int compositeOffset = 0, bool isCompositeIndirect = false, const asUINT accessorType = 255) = 0;
-	virtual int            RegisterObjectBehaviour(const char *obj, asEBehaviours behaviour, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary = 0, int compositeOffset = 0, bool isCompositeIndirect = false) = 0;
+	virtual int            RegisterObjectMethod(const char *obj, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller = nullptr, void *auxiliary = 0, int compositeOffset = 0, bool isCompositeIndirect = false, const asUINT accessorType = 255) = 0;
+	virtual int            RegisterObjectBehaviour(const char *obj, asEBehaviours behaviour, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller = nullptr, void *auxiliary = 0, int compositeOffset = 0, bool isCompositeIndirect = false) = 0;
 	virtual int            RegisterInterface(const char *name) = 0;
 	virtual int            RegisterInterfaceMethod(const char *intf, const char *declaration) = 0;
 	virtual asUINT         GetObjectTypeCount() const = 0;

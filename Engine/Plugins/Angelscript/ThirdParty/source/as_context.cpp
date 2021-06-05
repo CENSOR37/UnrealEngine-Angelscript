@@ -4896,8 +4896,8 @@ int asCContext::SetLineCallback(asSFuncPtr callback, void *obj, int callConv)
 		}
 	}
 
-	int r = DetectCallingConvention(isObj, callback, callConv, 0, &m_lineCallbackFunc);
-	
+	int r = DetectCallingConvention(isObj, callback, callConv, 0, nullptr, &m_lineCallbackFunc);
+
 	// Turn on the line callback after setting both the function pointer and object pointer
 	if( r >= 0 ) m_lineCallback = true;
 
@@ -4933,7 +4933,7 @@ int asCContext::SetExceptionCallback(asSFuncPtr callback, void *obj, int callCon
 			return asINVALID_ARG;
 		}
 	}
-	int r = DetectCallingConvention(isObj, callback, callConv, 0, &m_exceptionCallbackFunc);
+	int r = DetectCallingConvention(isObj, callback, callConv, 0, nullptr, &m_exceptionCallbackFunc);
 	if( r < 0 ) m_exceptionCallback = false;
 	return r;
 }
@@ -5091,6 +5091,123 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 
 	// Return how much should be popped from the stack
 	return popSize;
+}
+
+int asCContext::CallFunctionCaller(asCScriptFunction* descr)
+{
+	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
+	void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
+
+	asDWORD* StackArgs = m_regs.stackPointer;
+
+	void* FunctionArgs[32];
+	void* ReturnAddress;
+	unsigned int ArgIndex = 0;
+
+	// Verify the object pointer if it is a class method
+	void *currentObject = 0;
+	if( sysFunc->callConv >= ICC_THISCALL )
+	{
+		// The object pointer should be popped from the context stack
+		FunctionArgs[ArgIndex] = *(void**)&StackArgs[0];
+
+		// Skip object pointer
+		ArgIndex++;
+	}
+
+	if( descr->DoesReturnOnStack() )
+	{
+		// Skip the address where the return value will be stored
+		if (sysFunc->callConv >= ICC_THISCALL)
+			ReturnAddress = *(void**)(StackArgs + AS_PTR_SIZE);
+		else
+			ReturnAddress = *(void**)StackArgs;
+
+		// TODO: Do we need to destroy the object here in case of exception?
+	}
+	else if (descr->returnType.IsObjectHandle() && !descr->returnType.IsReference())
+	{
+		ReturnAddress = &m_regs.objectRegister;
+	}
+	else
+	{
+		ReturnAddress = &m_regs.valueRegister;
+	}
+
+	for (int i = 0, paramCount = descr->parameterOffsets.GetLength(); i < paramCount; ++i)
+	{
+		auto& paramType = descr->parameterTypes[i];
+		auto paramOffset = descr->parameterOffsets[i];
+
+		if (paramType.GetTokenType() == ttQuestion)
+		{
+			FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
+			++ArgIndex;
+			FunctionArgs[ArgIndex] = &StackArgs[paramOffset+2];
+		}
+		else if (paramType.IsObject() || paramType.IsReference())
+		{
+			FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
+		}
+		else
+		{
+			FunctionArgs[ArgIndex] = &StackArgs[paramOffset];
+		}
+
+		++ArgIndex;
+	}
+
+	auto* tld = m_regs.tld;
+	auto* prevActiveFunction = tld->activeFunction;
+	tld->activeFunction = descr;
+
+	if (sysFunc->caller.type == 1)
+		sysFunc->caller.FunctionCaller(sysFunc->func, &FunctionArgs[0], ReturnAddress);
+	else //if (sysFunc->caller.type == 2)
+		sysFunc->caller.MethodCaller(sysFunc->method, &FunctionArgs[0], ReturnAddress);
+
+	tld->activeFunction = prevActiveFunction;
+	m_regs.objectType = descr->returnType.GetTypeInfo();
+
+	// Clean up arguments
+	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
+	if( cleanCount )
+	{
+		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
+		for( asUINT n = 0; n < cleanCount; n++, clean++ )
+		{
+			void **addr = (void**)&StackArgs[clean->off];
+			if( clean->op == 0 )
+			{
+				if( *addr != 0 )
+				{
+					m_engine->CallObjectMethod(*addr, clean->ot->beh.release);
+					*addr = 0;
+				}
+			}
+			else  if (clean->op == 1)
+			{
+				asASSERT( *addr );
+
+				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+			}
+			else if (clean->op == 3)
+			{
+#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
+				asASSERT( *addr );
+
+				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+#endif
+			}
+			else
+			{
+				asASSERT(false);
+			}
+		}
+	}
+
+	// Return how much should be popped from the stack
+	return descr->totalSpaceBeforeFunction;
 }
 
 // interface

@@ -36,11 +36,13 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 #endif
 
 	UClass* OwningClass = CastChecked<UClass>(Function->GetOuter());
-	FGenericFuncPtr* DirectNativePointer = OwningClass->GenericFuncPtrMap.Find(Function->GetFName());
+	auto* FuncInMap = OwningClass->GenericFuncPtrMap.Find(Function->GetFName());
 
 	// Don't bind functions without a native pointer
-	if (DirectNativePointer == nullptr)
+	if (FuncInMap == nullptr)
 		return;
+
+	auto* DirectNativePointer = &FuncInMap->Key;
 	if (!DirectNativePointer->IsBound())
 		return;
 
@@ -67,13 +69,13 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 		// Some functions have a meta tag to put them in global scope
 		if (Signature.bGlobalScope)
 		{
-			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr);
+			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr, FuncInMap->Value);
 			Signature.ModifyScriptFunction(GlobalFunctionId);
 		}
 
 		// Static functions should be bound as a global function in a namespace
 		FAngelscriptBinds::FNamespace ns(Signature.ClassName);
-		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr);
+		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr, FuncInMap->Value);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else if (Signature.bStaticInUnreal)
@@ -82,7 +84,7 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
 			Signature.ClassName,
 			Signature.Declaration, ASFuncPtr,
-			asCALL_CDECL_OBJFIRST);
+			asCALL_CDECL_OBJFIRST, FuncInMap->Value);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else
@@ -90,7 +92,7 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 		// Member methods should be bound as THISCALL
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
 			InType->GetAngelscriptTypeName(),
-			Signature.Declaration, ASFuncPtr);
+			Signature.Declaration, ASFuncPtr, asCALL_THISCALL, FuncInMap->Value);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 

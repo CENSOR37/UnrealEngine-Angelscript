@@ -143,6 +143,7 @@ public:
 	void CallExceptionCallback();
 
 	int  CallGeneric(asCScriptFunction *func);
+	int  CallFunctionCaller(asCScriptFunction *func);
 #ifndef AS_NO_EXCEPTIONS
 	void HandleAppException();
 #endif

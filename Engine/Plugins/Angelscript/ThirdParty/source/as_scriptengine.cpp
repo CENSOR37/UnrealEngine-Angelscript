@@ -1174,7 +1174,7 @@ int asCScriptEngine::SetMessageCallback(const asSFuncPtr &callback, void *obj, a
 			return asINVALID_ARG;
 		}
 	}
-	int r = DetectCallingConvention(isObj, callback, callConv, 0, &msgCallbackFunc);
+	int r = DetectCallingConvention(isObj, callback, callConv, 0, nullptr, &msgCallbackFunc);
 	if( r < 0 ) msgCallback = false;
 	return r;
 }
@@ -1890,7 +1890,7 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 }
 
 // interface
-int asCScriptEngine::RegisterObjectBehaviour(const char *datatype, asEBehaviours behaviour, const char *decl, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary, int compositeOffset, bool isCompositeIndirect)
+int asCScriptEngine::RegisterObjectBehaviour(const char *datatype, asEBehaviours behaviour, const char *decl, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller, void *auxiliary, int compositeOffset, bool isCompositeIndirect)
 {
 	if( datatype == 0 ) return ConfigError(asINVALID_ARG, "RegisterObjectBehaviour", datatype, decl);
 
@@ -1916,11 +1916,11 @@ int asCScriptEngine::RegisterObjectBehaviour(const char *datatype, asEBehaviours
 	if( type.GetTypeInfo() && (type.GetTypeInfo()->flags & asOBJ_TEMPLATE) && generatedTemplateTypes.Exists(CastToObjectType(type.GetTypeInfo())) )
 		return ConfigError(asINVALID_TYPE, "RegisterObjectBehaviour", datatype, decl);
 
-	return RegisterBehaviourToObjectType(CastToObjectType(type.GetTypeInfo()), behaviour, decl, funcPointer, callConv, auxiliary, compositeOffset, isCompositeIndirect);
+	return RegisterBehaviourToObjectType(CastToObjectType(type.GetTypeInfo()), behaviour, decl, funcPointer, callConv, caller, auxiliary, compositeOffset, isCompositeIndirect);
 }
 
 // internal
-int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, asEBehaviours behaviour, const char *decl, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary, int compositeOffset, bool isCompositeIndirect)
+int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, asEBehaviours behaviour, const char *decl, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller, void *auxiliary, int compositeOffset, bool isCompositeIndirect)
 {
 #ifdef AS_MAX_PORTABILITY
 	if( callConv != asCALL_GENERIC )
@@ -1931,7 +1931,7 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 	bool isMethod = !(behaviour == asBEHAVE_FACTORY ||
 		              behaviour == asBEHAVE_LIST_FACTORY ||
 		              behaviour == asBEHAVE_TEMPLATE_CALLBACK);
-	int r = DetectCallingConvention(isMethod, funcPointer, callConv, auxiliary, &internal);
+	int r = DetectCallingConvention(isMethod, funcPointer, callConv, auxiliary, caller, &internal);
 	if( r < 0 )
 		return ConfigError(r, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 
@@ -2615,7 +2615,7 @@ int asCScriptEngine::GetGlobalPropertyIndexByDecl(const char *decl) const
 }
 
 // interface
-int asCScriptEngine::RegisterObjectMethod(const char *obj, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary, int compositeOffset, bool isCompositeIndirect, const asUINT accessorType)
+int asCScriptEngine::RegisterObjectMethod(const char *obj, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller, void *auxiliary, int compositeOffset, bool isCompositeIndirect, const asUINT accessorType)
 {
 	if( obj == 0 )
 		return ConfigError(asINVALID_ARG, "RegisterObjectMethod", obj, declaration);
@@ -2641,11 +2641,11 @@ int asCScriptEngine::RegisterObjectMethod(const char *obj, const char *declarati
 	if( dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_TEMPLATE) && generatedTemplateTypes.Exists(CastToObjectType(dt.GetTypeInfo())) )
 		return ConfigError(asINVALID_TYPE, "RegisterObjectMethod", obj, declaration);
 
-	return RegisterMethodToObjectType(CastToObjectType(dt.GetTypeInfo()), declaration, funcPointer, callConv, auxiliary, compositeOffset, isCompositeIndirect, accessorType);
+	return RegisterMethodToObjectType(CastToObjectType(dt.GetTypeInfo()), declaration, funcPointer, callConv, caller, auxiliary, compositeOffset, isCompositeIndirect, accessorType);
 }
 
 // internal
-int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary, int compositeOffset, bool isCompositeIndirect, const asUINT accessorType)
+int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller, void *auxiliary, int compositeOffset, bool isCompositeIndirect, const asUINT accessorType)
 {
 #ifdef AS_MAX_PORTABILITY
 	if( callConv != asCALL_GENERIC )
@@ -2653,7 +2653,7 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 #endif
 
 	asSSystemFunctionInterface internal;
-	int r = DetectCallingConvention(true, funcPointer, callConv, auxiliary, &internal);
+	int r = DetectCallingConvention(true, funcPointer, callConv, auxiliary, caller, &internal);
 	if( r < 0 )
 		return ConfigError(r, "RegisterObjectMethod", objectType->name.AddressOf(), declaration);
 
@@ -2791,73 +2791,8 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	return func->id;
 }
 
-asCScriptFunction* asCScriptEngine::RegisterSystemFunctionBind(const sSystemFunctionBind& bind, const asSFuncPtr& funcPointer, asDWORD callConv)
-{
-	asSSystemFunctionInterface* newInterface = asNEW(asSSystemFunctionInterface)();
-	int r = DetectCallingConvention(false, funcPointer, callConv, nullptr, newInterface);
-	if (r < 0)
-	{
-		ConfigError(r, "RegisterGlobalFunction", "", 0);
-		return nullptr;
-	}
-
-	isPrepared = false;
-
-	asCScriptFunction *func = asNEW(asCScriptFunction)(this, 0, asFUNC_SYSTEM);
-	func->sysFuncIntf = newInterface;
-
-	// Set function internal data correctly
-	func->name = bind.name;
-	func->returnType = bind.returnType;
-	func->traits = bind.traits;
-
-	func->parameterTypes.SetLength(bind.parameterCount);
-	func->parameterNames.SetLength(bind.parameterCount);
-	func->inOutFlags.SetLength(bind.parameterCount);
-	func->defaultArgs.SetLength(bind.parameterCount);
-
-	for (int i = 0; i < bind.parameterCount; ++i)
-	{
-		sSystemFunctionBindArg& arg = bind.parameters[i];
-		func->parameterTypes[i] = arg.type;
-		func->parameterNames[i] = arg.name;
-		func->inOutFlags[i] = arg.flags;
-
-		if (arg.defaultArg != nullptr)
-			func->defaultArgs[i] = asNEW(asCString)(arg.defaultArg);
-		else
-			func->defaultArgs[i] = nullptr;
-	}
-
-	// Add to correct global maps
-	func->id = GetNextScriptFunctionId();
-	func->CalculateParameterOffsets();
-	AddScriptFunction(func);
-
-	if (bind.objectType == nullptr)
-	{
-		// Set namespace of the global function
-		if (bind.nameSpace == nullptr)
-			func->nameSpace = defaultNamespace;
-		else
-			func->nameSpace = bind.nameSpace;
-
-		registeredGlobalFuncs.Put(func);
-	}
-	else
-	{
-		func->objectType = bind.objectType;
-		func->objectType->AddRefInternal();
-
-		func->objectType->methods.PushLast(func->id);
-		func->objectType->methodTable.Add(func);
-	}
-
-	return func;
-}
-
 // interface
-int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, void *auxiliary)
+int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFuncPtr &funcPointer, asDWORD callConv, asFunctionCaller caller, void *auxiliary)
 {
 #ifdef AS_MAX_PORTABILITY
 	if( callConv != asCALL_GENERIC )
@@ -2865,7 +2800,7 @@ int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFu
 #endif
 
 	asSSystemFunctionInterface internal;
-	int r = DetectCallingConvention(false, funcPointer, callConv, auxiliary, &internal);
+	int r = DetectCallingConvention(false, funcPointer, callConv, auxiliary, caller, &internal);
 	if( r < 0 )
 		return ConfigError(r, "RegisterGlobalFunction", declaration, 0);
 
