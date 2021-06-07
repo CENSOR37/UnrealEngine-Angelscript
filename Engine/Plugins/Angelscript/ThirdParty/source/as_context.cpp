@@ -5111,6 +5111,12 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 		// The object pointer should be popped from the context stack
 		FunctionArgs[ArgIndex] = *(void**)&StackArgs[0];
 
+		if( FunctionArgs[ArgIndex] == nullptr )
+		{
+			SetInternalException(TXT_NULL_POINTER_ACCESS);
+			return 0;
+		}
+
 		// Skip object pointer
 		ArgIndex++;
 	}
@@ -5173,10 +5179,16 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
 	if( cleanCount )
 	{
+		asDWORD* CleanStack = StackArgs;
+		if( sysFunc->callConv >= ICC_THISCALL )
+			CleanStack += AS_PTR_SIZE;
+		if( descr->DoesReturnOnStack() )
+			CleanStack += AS_PTR_SIZE;
+
 		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
 		for( asUINT n = 0; n < cleanCount; n++, clean++ )
 		{
-			void **addr = (void**)&StackArgs[clean->off];
+			void **addr = (void**)&CleanStack[clean->off];
 			if( clean->op == 0 )
 			{
 				if( *addr != 0 )
@@ -5193,11 +5205,9 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 			}
 			else if (clean->op == 3)
 			{
-#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
 				asASSERT( *addr );
 
 				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-#endif
 			}
 			else
 			{
