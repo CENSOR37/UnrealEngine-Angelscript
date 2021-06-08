@@ -73,6 +73,18 @@ namespace UnrealBuildTool.Rules
 			{
 				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript.a");
 			}
+			else if (Target.Platform == UnrealTargetPlatform.Android)
+			{
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript_android.a");
+			}
+			else if (Target.Platform == UnrealTargetPlatform.IOS)
+			{
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript_ios.a");
+			}
+			else if (Target.Platform == UnrealTargetPlatform.Mac)
+			{
+				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/libangelscript_macos.a");
+			}
 			else
 			{
 				PublicAdditionalLibraries.Add(PluginPath + "/ThirdParty/lib/angelscript64.lib");

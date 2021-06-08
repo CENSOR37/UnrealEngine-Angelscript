@@ -738,9 +738,13 @@
 			#define AS_SIZEOF_BOOL 1
 		#endif
 
-		#if (defined(_ARM_) || defined(__arm__))
+		#if (defined(_ARM_) || defined(__arm__)) || defined(__arm64__)
+            #ifdef __arm64__
+            #define AS_ARM64
+            #else
 			// iOS use ARM processor
 			#define AS_ARM
+            #endif
 			#undef AS_NO_THISCALL_FUNCTOR_METHOD
 			#define CDECL_RETURN_SIMPLE_IN_MEMORY
 			#define STDCALL_RETURN_SIMPLE_IN_MEMORY
@@ -795,7 +799,7 @@
 			#define AS_X64_GCC
 			#undef AS_NO_THISCALL_FUNCTOR_METHOD
 			#define HAS_128_BIT_PRIMITIVES
-			#define SPLIT_OBJS_BY_MEMBER_TYPES
+			//#define SPLIT_OBJS_BY_MEMBER_TYPES
 			#undef COMPLEX_MASK
 			#define COMPLEX_MASK (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_COPY_CONSTRUCTOR | asOBJ_APP_ARRAY)
 			#undef COMPLEX_RETURN_MASK
@@ -1038,7 +1042,7 @@
 		#define STDCALL
 
 	// Dreamcast
-	#elif __SH4_SINGLE_ONLY__
+	#elif defined(__SH4_SINGLE_ONLY__) && __SH4_SINGLE_ONLY__
 		// Support native calling conventions on Dreamcast
 		#define AS_DC
 		#define AS_SH4
@@ -1069,7 +1073,7 @@
 		#undef COMPLEX_RETURN_MASK
 		#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_COPY_CONSTRUCTOR | asOBJ_APP_ARRAY)
 
-		#if (defined(_ARM_) || defined(__arm__))
+		#if (defined(_ARM_) || defined(__arm__)) || defined(__aarch64__)
 			// Android ARM
 
 			// TODO: The stack unwind on exceptions currently fails due to the assembler code in as_callfunc_arm_gcc.S
@@ -1089,7 +1093,12 @@
 
 			#undef GNU_STYLE_VIRTUAL_METHOD
 
+			#if defined(__aarch64__)
+			#define AS_ARM64
+			#else
 			#define AS_ARM
+			#endif
+
 			#undef AS_NO_THISCALL_FUNCTOR_METHOD
 			#define AS_SOFTFP
 			#define AS_CALLEE_DESTROY_OBJ_BY_VAL
@@ -1238,7 +1247,7 @@
 
 // If there are no current support for native calling
 // conventions, then compile with AS_MAX_PORTABILITY
-#if (!defined(AS_X86) && !defined(AS_SH4) && !defined(AS_MIPS) && !defined(AS_PPC) && !defined(AS_PPC_64) && !defined(AS_XENON) && !defined(AS_X64_GCC) && !defined(AS_X64_MSVC) && !defined(AS_ARM) && !defined(AS_X64_MINGW))
+#if (!defined(AS_X86) && !defined(AS_SH4) && !defined(AS_MIPS) && !defined(AS_PPC) && !defined(AS_PPC_64) && !defined(AS_XENON) && !defined(AS_X64_GCC) && !defined(AS_X64_MSVC) && !defined(AS_ARM) && !defined(AS_X64_MINGW)) && !defined(AS_ARM64)
 	#ifndef AS_MAX_PORTABILITY
 		#define AS_MAX_PORTABILITY
 	#endif

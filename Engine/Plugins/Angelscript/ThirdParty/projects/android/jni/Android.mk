@@ -2,7 +2,7 @@
 # Change the next line to full path if there are any errors to link or find files
 SDK_BASE_PATH := $(call my-dir)/../../../..
 
-ANGELSCRIPT_INCLUDE := $(SDK_BASE_PATH)/angelscript/include/
+ANGELSCRIPT_INCLUDE := $(SDK_BASE_PATH)/ThirdParty/include/
 
 # -----------------------------------------------------
 # Build the AngelScript library
@@ -36,8 +36,8 @@ LOCAL_MODULE := libangelscript
 # endif
 
 LOCAL_CPP_FEATURES += rtti exceptions
-LOCAL_SRC_FILES := $(wildcard $(SDK_BASE_PATH)/angelscript/source/*.S)
-LOCAL_SRC_FILES += $(wildcard $(SDK_BASE_PATH)/angelscript/source/*.cpp)
+LOCAL_SRC_FILES := $(wildcard $(SDK_BASE_PATH)/ThirdParty/source/*.S)
+LOCAL_SRC_FILES += $(wildcard $(SDK_BASE_PATH)/ThirdParty/source/*.cpp)
 LOCAL_PATH := .
 LOCAL_ARM_MODE := arm
 include $(BUILD_STATIC_LIBRARY)

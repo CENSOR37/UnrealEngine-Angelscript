@@ -99,7 +99,7 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
-	FTransform_.Method("FTransform& opAssign(const FTransform& Other)", METHOD_TRIVIAL(FTransform, operator=));
+	FTransform_.Method("FTransform& opAssign(const FTransform& Other)", METHODPR_TRIVIAL(FTransform&, FTransform, operator=, (const FTransform&)));
 	FTransform_.Method("FTransform Inverse() const", METHOD_TRIVIAL(FTransform, Inverse));
 	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float Alpha)", METHOD_TRIVIAL(FTransform, Blend));
 	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float Alpha)", METHOD_TRIVIAL(FTransform, BlendWith));
