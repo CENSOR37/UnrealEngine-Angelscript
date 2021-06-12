@@ -1533,6 +1533,18 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 	TSubclassOf_.Method("void Set(UClass Class) const", SetTSubclassOf);
 	TSubclassOf_.Method("void opAssign(UClass Class) const", SetTSubclassOf);
 
+	TSubclassOf_.Method("bool opEquals(const TSubclassOf<T>& Other) const",
+	[](const TSubclassOf<UObject>& Self, const TSubclassOf<UObject>& Other) -> bool
+	{
+		return Self == Other;
+	});
+
+	TSubclassOf_.Method("bool opEquals(UClass Other) const",
+	[](const TSubclassOf<UObject>& Self, UClass* Other) -> bool
+	{
+		return Self == Other;
+	});
+
 	TSubclassOf_.Method("UClass Get() const", [](TSubclassOf<UObject>* Ptr)
 	{
 		return Ptr->Get();
