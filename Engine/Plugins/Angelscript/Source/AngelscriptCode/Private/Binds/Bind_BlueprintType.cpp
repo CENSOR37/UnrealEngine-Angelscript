@@ -1319,6 +1319,26 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 		}
 	}
 
+	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
+	{
+		if (InValue == TEXT("null") || InValue == TEXT("nullptr") || InValue == TEXT(""))
+		{
+			OutValue = TEXT("nullptr");
+			return true;
+		}
+		return false;
+	}
+
+	bool DefaultValue_AngelscriptToUnreal(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
+	{
+		if (InValue == TEXT("null") || InValue == TEXT("nullptr"))
+		{
+			OutValue = TEXT("");
+			return true;
+		}
+		return false;
+	}
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		UClass* MetaClass = GetMetaClass(Usage);
