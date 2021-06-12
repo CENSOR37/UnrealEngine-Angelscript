@@ -871,6 +871,29 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return Index != INDEX_NONE;
 	});
 
+	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V& OutValue)", [](FScriptMap& Map, void* Key, void* OutValue)
+	{
+#if AS_ITERATOR_DEBUGGING
+		if (!CheckMapIteratorDebug(Map))
+			return false;
+#endif
+
+		auto* Ops = GetMapOperations();
+
+		int32 Index = Ops->FindPairIndex(Map, Key);
+		if (Index == INDEX_NONE)
+			return false;
+
+		void* FoundValue = Ops->GetValue(Map, Index);
+		if (Ops->bValueNeedCopy)
+			Ops->ValueType.CopyValue(FoundValue, OutValue);
+		else
+			FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
+
+		Ops->RemoveAt(Map, Index);
+		return true;
+	});
+
 	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key)
 	{
 #if AS_ITERATOR_DEBUGGING
