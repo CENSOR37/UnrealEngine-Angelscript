@@ -9,8 +9,13 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UnrealType.h"
 
+static bool GDebugBreaksEnabled = true;
+
 static void ASDebugBreak()
 {
+	if (!GDebugBreaksEnabled)
+		return;
+
 	volatile TArray<FString> ScriptCallstack = FAngelscriptManager::GetAngelscriptCallstack();
 	if (FAngelscriptManager::TryBreakpointAngelscriptDebugging())
 		return;
@@ -19,6 +24,16 @@ static void ASDebugBreak()
 }
 
 static int32 GEndPlayMapCount = 0;
+
+void AngelscriptDisableDebugBreaks()
+{
+	GDebugBreaksEnabled = false;
+}
+
+void AngelscriptEnableDebugBreaks()
+{
+	GDebugBreaksEnabled = true;
+}
 
 static TMap<FString, int32>& GetPoppedEnsures()
 {

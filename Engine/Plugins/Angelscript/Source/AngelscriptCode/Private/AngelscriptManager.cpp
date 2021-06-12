@@ -1856,8 +1856,10 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		Module->bCompileError = true;
 	}
 
-	DiscoverUnitTests(*Module, Module->UnitTestFunctions);
-	DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+	if (FAngelscriptManager::Get().bIsInitialCompileFinished){
+		DiscoverUnitTests(*Module, Module->UnitTestFunctions);
+		DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+	}
 
 #if WITH_AS_COVERAGE
 	if (CodeCoverage != nullptr && !Module->bCompileError)
@@ -2691,7 +2693,10 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 		asIScriptFunction* CurrentFunction = Context->GetFunction(0);
 		FString ModuleName = ANSI_TO_TCHAR(CurrentFunction->GetModuleName());
 		TSharedPtr<struct FAngelscriptModuleDesc> Module = AngelscriptManager.GetModule(ModuleName);
-		AngelscriptManager.CodeCoverage->HitLine(*Module, Line);
+		if (Module != nullptr)
+		{
+			AngelscriptManager.CodeCoverage->HitLine(*Module, Line);
+		}
 	}
 #endif
 

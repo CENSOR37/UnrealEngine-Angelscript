@@ -1,8 +1,10 @@
 #include "UnitTest.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "Binds/Bind_Debugging.h"
 #include "Testing/AngelscriptTest.h"
 #include "Testing/AngelscriptTestSettings.h"
+#include "Testing/Network/FakeNetDriver.h"
 #include "Testing/UnitTestGameState.h"
 
 #include "Engine/Engine.h"
@@ -60,6 +62,27 @@ void BindAddExpectedError(FAngelscriptBinds& T)
 		});
 }
 
+void BindSetIsServer(FAngelscriptBinds& T)
+{
+	T.Method("void SetIsServer(bool bIsServer)",
+		[](FAngelscriptTest& Self, bool bIsServer) {
+			if (!WithEditor())
+			{
+				return;
+			}
+			UWorld* World = GEngine->GetWorldFromContextObject(FAngelscriptManager::CurrentWorldContext, EGetWorldErrorMode::ReturnNull);
+			if (!World)
+			{
+				Self.Fail("Tried to SetIsServer, but has no world");
+				return;
+			}
+
+			UFakeNetDriver* FakeNetDriver = NewObject<UFakeNetDriver>(World);
+			FakeNetDriver->bIsServer = bIsServer;
+			World->SetNetDriver(FakeNetDriver);
+		});
+}
+
 // This class picks up Angelscript errors that aren't coming through ReportError in FAngelscriptTest.
 // Otherwise a test would fail in the Unreal test framework but not on hot reload if a test used, say, Error().
 // We only need this for hot reload: if we run tests through Unreal it has its own similar output device.
@@ -95,6 +118,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 
 	BindAdvanceTime(T);
 	BindAddExpectedError(T);
+	BindSetIsServer(T);
 });
 
 // Call once per running test.
@@ -141,16 +165,33 @@ void ConfigureUnitTestWorld(UWorld* World)
 	World->SetGameMode(URL);
 }
 
+void ConfigureAngelscriptForTest()
+{
+	if (!GetDefault<UAngelscriptTestSettings>()->bEnableDebugBreaksInTests)
+	{
+		// Debug breaks on ensures are disabled since tests intentionally provoke ensures all the time.
+		AngelscriptDisableDebugBreaks();
+	}
+}
+
+void RestoreAngelscriptAfterTest()
+{
+	AngelscriptEnableDebugBreaks();
+}
+
 void RunOneUnitTest(FAngelscriptTest& T)
 {
 	MaybeGarbageCollect();
 
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"));
+	FName UniquePackageName = MakeUniqueObjectName(nullptr, UPackage::StaticClass(), FName(TEXT("/Angelscript_Test")));
+	UPackage* Package = NewObject<UPackage>(GetTransientPackage(), UniquePackageName, RF_Transient);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"), Package);
 
 	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
 	WorldContext.SetCurrentWorld(World);
 
 	ConfigureUnitTestWorld(World);
+	ConfigureAngelscriptForTest();
 
 	FURL URL;
 	World->InitializeActorsForPlay(URL);
@@ -161,10 +202,10 @@ void RunOneUnitTest(FAngelscriptTest& T)
 	FAngelscriptContext Context(World);
 	T.StartTest(Context);
 
+	RestoreAngelscriptAfterTest();
+
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
-
-	// Restore global frame counter
 	GFrameCounter = GFrameCounterBefore;
 }
 

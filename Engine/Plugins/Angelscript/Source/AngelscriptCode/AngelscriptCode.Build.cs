@@ -26,6 +26,7 @@ namespace UnrealBuildTool.Rules
 			{
 				"AIModule",
 				"NavigationSystem",
+				"NetCore",
 				"Landscape",
 				"Networking",
 				"Sockets",

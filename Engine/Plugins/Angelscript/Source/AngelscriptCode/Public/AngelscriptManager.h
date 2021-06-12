@@ -882,6 +882,16 @@ struct FAngelscriptDelegateDesc
 	int32 LineNumber = 1;
 };
 
+// Stores either a IntegrationTest_ or ComplexIntegrationTest_ test case. IntegrationTest_ functions always generate exactly
+// one test case whereas ComplexIntegrationTest_ functions may generate more: in that case you will have multiple
+// instances of this struct with different test case names and arguments, but pointing to the same function.
+// If bIsComplexTest is true it's a complex test, and in that case the ComplexTestParam should be passed to the function.
+struct FAngelscriptIntegrationTestDesc
+{
+	asIScriptFunction* Function;
+	bool bIsComplexTest;
+	FString ComplexTestParam;
+};
 
 /**
  * Description of a script module during preprocessing.
@@ -927,8 +937,8 @@ struct FAngelscriptModuleDesc
 	/* All unit tests in this module. Maps function name -> function. */
 	TMap<FString, asIScriptFunction*> UnitTestFunctions;
 
-	/* All integration tests in this module. Maps function name -> function. */
-	TMap<FString, asIScriptFunction*> IntegrationTestFunctions;
+	/* All integration tests in this module. Maps function name -> function description struct. */
+	TMap<FString, FAngelscriptIntegrationTestDesc> IntegrationTestFunctions;
 
 	// Find the class descriptor by name in this module
 	TSharedPtr<FAngelscriptClassDesc> GetClass(const FString& ClassName)
@@ -978,13 +988,13 @@ struct FAngelscriptModuleDesc
 		return *Function;
 	}
 
-	asIScriptFunction* GetIntegrationTestFunction(const FString& TestFunctionName) {
-		asIScriptFunction** Function =
-			IntegrationTestFunctions.Find(TestFunctionName);
-		if (Function == nullptr) {
+	FAngelscriptIntegrationTestDesc* GetIntegrationTestFunction(const FString& TestFunctionName)
+	{
+		FAngelscriptIntegrationTestDesc* FunctionDesc = IntegrationTestFunctions.Find(TestFunctionName);
+		if (FunctionDesc == nullptr) {
 			return nullptr;
 		}
-		return *Function;
+		return FunctionDesc;
 	}
 };
 

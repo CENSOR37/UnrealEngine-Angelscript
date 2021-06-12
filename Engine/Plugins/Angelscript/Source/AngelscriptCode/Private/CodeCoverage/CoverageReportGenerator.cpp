@@ -130,7 +130,7 @@ const TCHAR COVERAGE_SUMMARY_HTML_HEAD[] = TEXT(
 	"</style>\n"
 	"<script>\n"
 	"	const generatedAt = Date.parse('%s'); \n"    // <--- Current date
-	"   const reportAgeMillis = generatedAt - Date.now();\n"
+	"   const reportAgeMillis = Date.now() - generatedAt;\n"
 	"   const reportAgeDays = Math.floor(reportAgeMillis / (1000*60*60*24));\n"
 	"   if (reportAgeDays > 2) {\n"
 	"      const warning = 'This report is stale (' + reportAgeDays + ' days old)!';\n"
@@ -210,11 +210,18 @@ bool WriteCoverageSummaryHtml(FCoverageNode& Node, const FString& OutputDir)
 
 	// Put directories first.
 	Lines.StableSort([](const FString& A, const FString& B) {
-		if (A.Contains(TEXT("index.html")))
+		bool bAIsDir = A.Contains(TEXT("index.html"));
+		bool bBIsDir = B.Contains(TEXT("index.html"));
+
+		if (bAIsDir && bBIsDir)
+		{
+			return A < B;
+		}
+		if (bAIsDir)
 		{
 			return true;
 		}
-		if (B.Contains(TEXT("index.html")))
+		if (bBIsDir)
 		{
 			return false;
 		}

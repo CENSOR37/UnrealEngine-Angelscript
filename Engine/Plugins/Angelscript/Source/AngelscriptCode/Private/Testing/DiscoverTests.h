@@ -6,6 +6,7 @@
 class asIScriptFunction;
 struct FAngelscriptManager;
 struct FAngelscriptModuleDesc;
+struct FAngelscriptIntegrationTestDesc;
 
 /**
  * Collect all void Test_<name>(FUnitTest& T) methods from the module.
@@ -26,5 +27,4 @@ void DiscoverUnitTests(
  *   UnitTestFunctions: Map to write function name -> function pairs into.
  */
 void DiscoverIntegrationTests(
-    const FAngelscriptModuleDesc& Module,
-    TMap<FString, asIScriptFunction*>& IntegrationTestFunctions);
+	const FAngelscriptModuleDesc& Module, TMap<FString, FAngelscriptIntegrationTestDesc>& IntegrationTestFunctions);

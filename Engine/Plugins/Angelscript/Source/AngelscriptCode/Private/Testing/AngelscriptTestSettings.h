@@ -33,4 +33,10 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = CodeCoverage)
 	bool bEnableCodeCoverage;
+
+	/** Debug-break on ensures in tests. This is generally off in tests because ensures
+	 * are intentionally triggered by tests all the time, which is really annoying.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Debugging)
+	bool bEnableDebugBreaksInTests;
 };

@@ -425,6 +425,7 @@ void FAngelscriptTest::AddExpectedError(FString ExpectedPatternString, EAutomati
 			UE_LOG(Angelscript, Warning, TEXT("Adding expected error matching '%s' failed: cannot add duplicate entries"), *ExpectedPatternString)
 			return;
 		}
+		UE_LOG(Angelscript, Warning, TEXT("Note: The following errors are expected (unit testing error paths): \"%s\"."), *ExpectedPatternString);
 		ExpectedErrors.Add(FAutomationExpectedError(ExpectedPatternString, CompareType, Occurrences));
 	}
 }
