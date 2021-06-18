@@ -804,6 +804,15 @@ void FAngelscriptManager::InitialCompile()
 	bDidInitialCompileSucceed = bSuccess;
 	bIsInitialCompileFinished = true;
 
+	FCoreDelegates::OnPostEngineInit.AddLambda([&]()
+	{
+		for (auto& ActiveModule : GetActiveModules())
+		{
+			DiscoverUnitTests(*ActiveModule, ActiveModule->UnitTestFunctions);
+			DiscoverIntegrationTests(*ActiveModule, ActiveModule->IntegrationTestFunctions);
+		}
+	});
+
 #if WITH_EDITOR
 	if (FParse::Param(FCommandLine::Get(), TEXT("dump-as-doc")))
 	{
