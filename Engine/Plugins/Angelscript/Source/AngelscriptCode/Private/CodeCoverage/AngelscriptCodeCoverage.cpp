@@ -118,7 +118,7 @@ void FAngelscriptCodeCoverage::StopRecordingAndWriteReportForTest()
 void FAngelscriptCodeCoverage::AddTestFrameworkHooks()
 {
 	IAutomationControllerModule& AutomationModule =
-		FModuleManager::GetModuleChecked<IAutomationControllerModule>("AutomationController");
+		FModuleManager::LoadModuleChecked<IAutomationControllerModule>("AutomationController");
 	IAutomationControllerManagerRef AutomationController = AutomationModule.GetAutomationController();
 	AutomationController->OnTestsRefreshed().AddRaw(this, &FAngelscriptCodeCoverage::StartRecording);
 	AutomationController->OnTestsComplete().AddRaw(this, &FAngelscriptCodeCoverage::StopRecordingAndWriteReportForTest);
