@@ -23,6 +23,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	auto AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
 	AActor_.Method("ULevel GetLevel() const", METHOD_TRIVIAL(AActor, GetLevel));
+	AActor_.Method("bool IsActorInitialized() const", METHOD_TRIVIAL(AActor, IsActorInitialized));
 	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
 	AActor_.Method("bool IsHidden() const", METHOD_TRIVIAL(AActor, IsHidden));
 
