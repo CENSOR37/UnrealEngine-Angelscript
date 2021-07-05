@@ -176,6 +176,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 		FAngelscriptBinds::FNamespace ns("FLinearColor");
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor()", &FLinearColor::MakeRandomColor);
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float Temp)", &FLinearColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float Progress)", &FLinearColor::LerpUsingHSV);
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor White", &FLinearColor::White);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Gray", &FLinearColor::Gray);
