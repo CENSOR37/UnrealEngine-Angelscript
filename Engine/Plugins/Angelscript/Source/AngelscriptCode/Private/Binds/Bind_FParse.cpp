@@ -20,4 +20,9 @@ FAngelscriptBinds::FBind Bind_FParse(FAngelscriptBinds::EOrder::Late, []
 	{
 		return FParse::Value(*Stream, *Match, Value);
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("bool Bool(const FString& Stream, const FString& Match, bool& OnOff)", [](const FString& Stream, const FString& Match, bool& OnOff)
+	{
+		return FParse::Bool(*Stream, *Match, OnOff);
+	});
 });
