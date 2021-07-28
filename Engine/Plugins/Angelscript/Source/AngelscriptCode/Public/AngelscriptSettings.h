@@ -21,6 +21,15 @@ enum class EAngelscriptPropertyBlueprintSpecifier
 	BlueprintHidden,
 };
 
+UENUM()
+enum class EAngelscriptMathNamespace : uint8
+{
+	// Use the Math:: namespace for math functions in angelscript
+	Math UMETA(DisplayName = "Math::"),
+	// Use the FMath:: namespace for math functions in angelscript
+	FMath UMETA(DisplayName = "FMath::"),
+};
+
 UCLASS(Config=Engine, DefaultConfig)
 class ANGELSCRIPTCODE_API UAngelscriptSettings : public UObject
 {
@@ -38,7 +47,11 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bAllowScriptAssetReferences = true;
 
-	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier. */
+	/* Namespace to use for math library functions in angelscript */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	EAngelscriptMathNamespace MathNamespace = EAngelscriptMathNamespace::Math;
+
+	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier on classes. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier = EAngelscriptPropertyEditSpecifier::EditAnywhere;
 

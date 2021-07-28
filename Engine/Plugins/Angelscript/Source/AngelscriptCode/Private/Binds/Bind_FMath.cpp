@@ -1,11 +1,15 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 #include "Kismet/KismetMathLibrary.h"
 
 FAngelscriptBinds::FBind Bind_FMath([]
 {
-	FAngelscriptBinds::FNamespace ns("FMath");
+	FAngelscriptBinds::FNamespace ns(
+		(UAngelscriptSettings::Get().MathNamespace == EAngelscriptMathNamespace::Math)
+		? "Math": "FMath"
+	);
 
 	FAngelscriptBinds::BindGlobalFunction("int32 RandHelper(int32 Max)", FUNCPR_TRIVIAL(int32, FMath::RandHelper, (int32)));
 	FAngelscriptBinds::BindGlobalFunction("int32 RandRange(int32 Min, int32 Max)", FUNCPR_TRIVIAL(int32, FMath::RandRange, (int32, int32)));
@@ -67,15 +71,25 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("bool IsPowerOfTwo(int32 Value)", FUNC_TRIVIAL(FMath::IsPowerOfTwo<int32>));
 
-	FAngelscriptBinds::BindGlobalFunction("float SmoothStep(float A, float B, float X)", FUNC_TRIVIAL(FMath::SmoothStep));
+	FAngelscriptBinds::BindGlobalFunction("float SmoothStep(float A, float B, float X)", FUNCPR_TRIVIAL(float, FMath::SmoothStep, (float, float, float)));
 	SCRIPT_BIND_DOCUMENTATION(
-	 "Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
-	 "Clamped to 0 for X <= A and 1 for X >= B.\n"
-	 "@param A Minimum value of X\n"
-	 "@param B Maximum value of X\n"
-	 "@param X Parameter\n"
-	 "@return Smoothed value between 0 and 1\n"
-	)
+		"Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
+		"Clamped to 0 for X <= A and 1 for X >= B.\n"
+		"@param A Minimum value of X\n"
+		"@param B Maximum value of X\n"
+		"@param X Parameter\n"
+		"@return Smoothed value between 0 and 1\n"
+	);
+
+	FAngelscriptBinds::BindGlobalFunction("double SmoothStep(double A, double B, double X)", FUNCPR_TRIVIAL(double, FMath::SmoothStep, (double, double, double)));
+	SCRIPT_BIND_DOCUMENTATION(
+		"Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
+		"Clamped to 0 for X <= A and 1 for X >= B.\n"
+		"@param A Minimum value of X\n"
+		"@param B Maximum value of X\n"
+		"@param X Parameter\n"
+		"@return Smoothed value between 0 and 1\n"
+	);
 
 	FAngelscriptBinds::BindGlobalFunction("float Clamp(float X, float Min, float Max)", FUNC_TRIVIAL(FMath::Clamp<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Clamp<int32>));
@@ -122,8 +136,12 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float& Alpha)", &FMath::Lerp<FLinearColor, float>);
 #endif
 
-	// This is moved to the spline math library to keep all spline functions in the same place
-	//FAngelscriptBinds::BindGlobalFunction("FVector CubicCRSplineInterpSafe(const FVector& P0, const FVector& P1, const FVector& P2, const FVector& P3, const float T0, const float T1, const float T2, const float T3, const float T)", FUNC_TRIVIAL(FMath::CubicCRSplineInterpSafe<FVector>));
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float& Alpha)", &FMath::CubicInterp<FVector, float>, "FMath::CubicInterp<FVector, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterp(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float& Alpha)", &FMath::CubicInterp<FRotator, float>, "FMath::CubicInterp<FRotator, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float& Alpha)", &FMath::CubicInterp<float>, "FMath::CubicInterp<float>", true);
+
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterpDerivative(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float& Alpha)", &FMath::CubicInterpDerivative<FVector, float>, "FMath::CubicInterpDerivative<FVector, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterpDerivative(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float& Alpha)", &FMath::CubicInterpDerivative<FRotator, float>, "FMath::CubicInterpDerivative<FRotator, float>", true);
 
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpNormalRotationTo(const FVector& Current, const FVector& Target, float DeltaTime, float RotationSpeedDegrees)", FUNC_TRIVIAL(FMath::VInterpNormalRotationTo));
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpConstantTo(const FVector& Current, const FVector& Target, float DeltaTime, float InterpSpeed)", FUNC_TRIVIAL(FMath::VInterpConstantTo));
@@ -199,23 +217,23 @@ FAngelscriptBinds::FBind Bind_FMath([]
 		return FMath::Modf(InValue, &OutIntPart);
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("float Exp(float Value)", FUNC_TRIVIAL(FMath::Exp));
-	FAngelscriptBinds::BindGlobalFunction("float Exp2(float Value)", FUNC_TRIVIAL(FMath::Exp2));
-	FAngelscriptBinds::BindGlobalFunction("float Loge(float Value)", FUNC_TRIVIAL(FMath::Loge));
-	FAngelscriptBinds::BindGlobalFunction("float Log2(float Value)", FUNC_TRIVIAL(FMath::Log2));
-	FAngelscriptBinds::BindGlobalFunction("float LogX(float Base, float Value)", FUNC_TRIVIAL(FMath::LogX));
+	FAngelscriptBinds::BindGlobalFunction("float Exp(float Value)", FUNCPR_TRIVIAL(float, FMath::Exp, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Exp2(float Value)", FUNCPR_TRIVIAL(float, FMath::Exp2, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Loge(float Value)", FUNCPR_TRIVIAL(float, FMath::Loge, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Log2(float Value)", FUNCPR_TRIVIAL(float, FMath::Log2, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float LogX(float Base, float Value)", FUNCPR_TRIVIAL(float, FMath::LogX, (float, float)));
 
-	FAngelscriptBinds::BindGlobalFunction("float Fmod(float X, float Y)", FUNC_TRIVIAL(FMath::Fmod));
-	FAngelscriptBinds::BindGlobalFunction("float Sin(float Value)", FUNC_TRIVIAL(FMath::Sin));
-	FAngelscriptBinds::BindGlobalFunction("float Asin(float Value)", FUNC_TRIVIAL(FMath::Asin));
-	FAngelscriptBinds::BindGlobalFunction("float Sinh(float Value)", FUNC_TRIVIAL(FMath::Sinh));
-	FAngelscriptBinds::BindGlobalFunction("float Cos(float Value)", FUNC_TRIVIAL(FMath::Cos));
-	FAngelscriptBinds::BindGlobalFunction("float Acos(float Value)", FUNC_TRIVIAL(FMath::Acos));
-	FAngelscriptBinds::BindGlobalFunction("float Tan(float Value)", FUNC_TRIVIAL(FMath::Tan));
-	FAngelscriptBinds::BindGlobalFunction("float Atan(float Value)", FUNC_TRIVIAL(FMath::Atan));
-	FAngelscriptBinds::BindGlobalFunction("float Atan2(float Y, float X)", FUNC_TRIVIAL(FMath::Atan2));
-	FAngelscriptBinds::BindGlobalFunction("float Sqrt(float Value)", FUNC_TRIVIAL(FMath::Sqrt));
-	FAngelscriptBinds::BindGlobalFunction("float Pow(float A, float B)", FUNC_TRIVIAL(FMath::Pow));
+	FAngelscriptBinds::BindGlobalFunction("float Fmod(float X, float Y)", FUNCPR_TRIVIAL(float, FMath::Fmod, (float, float)));
+	FAngelscriptBinds::BindGlobalFunction("float Sin(float Value)", FUNCPR_TRIVIAL(float, FMath::Sin, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Asin(float Value)", FUNCPR_TRIVIAL(float, FMath::Asin, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Sinh(float Value)", FUNCPR_TRIVIAL(float, FMath::Sinh, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Cos(float Value)", FUNCPR_TRIVIAL(float, FMath::Cos, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Acos(float Value)", FUNCPR_TRIVIAL(float, FMath::Acos, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Tan(float Value)", FUNCPR_TRIVIAL(float, FMath::Tan, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Atan(float Value)", FUNCPR_TRIVIAL(float, FMath::Atan, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Atan2(float Y, float X)", FUNCPR_TRIVIAL(float, FMath::Atan2, (float, float)));
+	FAngelscriptBinds::BindGlobalFunction("float Sqrt(float Value)", FUNCPR_TRIVIAL(float, FMath::Sqrt, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float Pow(float A, float B)", FUNCPR_TRIVIAL(float, FMath::Pow, (float, float)));
 
 	FAngelscriptBinds::BindGlobalFunction("int32 Rand()", FUNC_TRIVIAL(FMath::Rand));
 	FAngelscriptBinds::BindGlobalFunction("float FRand()", FUNC_TRIVIAL(FMath::FRand));
