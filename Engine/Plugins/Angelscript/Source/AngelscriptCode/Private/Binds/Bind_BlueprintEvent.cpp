@@ -473,7 +473,6 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 
 		Sig->MixinType = FAngelscriptTypeUsage();
 		Sig->MixinType.Type = InType;
-		Sig->MixinType.bIsHandle = true;
 
 		int32 FunctionId = FAngelscriptBinds::BindMethodDirect(
 			Signature.ClassName,

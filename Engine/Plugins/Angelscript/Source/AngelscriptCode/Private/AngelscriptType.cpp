@@ -241,10 +241,6 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm | CPF_ImplementationNonConstRef))
 		Usage.bIsReference = true;
 
-	// Anything that is a UObject will be a handle to angelscript
-	if (Property->IsA<FObjectProperty>())
-		Usage.bIsHandle = true;
-
 	return Usage;
 }
 
@@ -396,7 +392,6 @@ bool FAngelscriptTypeUsage::operator==(const FAngelscriptTypeUsage& Other) const
 	return bIsReference == Other.bIsReference
 		&& Type == Other.Type
 		&& SubTypes == Other.SubTypes
-		&& bIsHandle == Other.bIsHandle
 		&& bIsConst == Other.bIsConst;
 }
 

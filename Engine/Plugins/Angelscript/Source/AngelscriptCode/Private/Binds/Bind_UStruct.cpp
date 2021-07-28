@@ -963,7 +963,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 				continue;
 			}
 
-			if (!Params.bCanWrite && !Usage.bIsHandle && !Params.bCanEdit)
+			if (!Params.bCanWrite && !Usage.IsObjectPointer() && !Params.bCanEdit)
 				Usage.bIsConst = true;
 
 #if WITH_EDITOR

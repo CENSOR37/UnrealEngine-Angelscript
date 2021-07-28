@@ -289,7 +289,6 @@ FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBind
 
 			FAngelscriptTypeUsage& SubType = Usage.SubTypes.Emplace_GetRef();
 			SubType.Type = SubClass;
-			SubType.bIsHandle = true;
 			if (!SubType.IsValid())
 				return false;
 			return true;
@@ -303,7 +302,6 @@ FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBind
 		Usage.Type = SoftObjectPtrType;
 		FAngelscriptTypeUsage& SubType = Usage.SubTypes.Emplace_GetRef();
 		SubType.Type = SubClass;
-		SubType.bIsHandle = true;
 		return true;
 	});
 });

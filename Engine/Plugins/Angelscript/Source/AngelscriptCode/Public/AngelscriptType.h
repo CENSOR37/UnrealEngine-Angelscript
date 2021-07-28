@@ -299,7 +299,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	TArray<FAngelscriptTypeUsage> SubTypes;
 	TSharedPtr<FAngelscriptType> Type;
 	bool bIsReference = false;
-	bool bIsHandle = false;
 	bool bIsConst = false;
 
 	union
@@ -330,7 +329,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	{
 		Type = nullptr;
 		bIsReference = false;
-		bIsHandle = false;
 		bIsConst = false;
 		ScriptClass = nullptr;
 		SubTypes.Empty();

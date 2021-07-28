@@ -948,9 +948,9 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
 			{
 				AccessorType = PropertyType;
-				if (!Usage.bIsHandle)
+				DBProp.bGeneratedHandle = Usage.IsObjectPointer();
+				if (!DBProp.bGeneratedHandle)
 					AccessorType = FString::Printf(TEXT("const %s&"), *AccessorType);
-				DBProp.bGeneratedHandle = Usage.bIsHandle;
 			}
 
 			// Bind a generated getter if the property should be readable but
