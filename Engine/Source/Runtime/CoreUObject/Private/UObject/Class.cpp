@@ -140,7 +140,11 @@ void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, const FNam
 	{
 		Class->AddNativeFunction(UTF8_TO_TCHAR(InArray->NameUTF8), InArray->Pointer);
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		Class->GenericFuncPtrMap.Add(UTF8_TO_TCHAR(InArray->NameUTF8), InArray->DirectGenericPtr);
+		Class->GenericFuncPtrMap.Add(UTF8_TO_TCHAR(InArray->NameUTF8),
+			TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>{
+				InArray->DirectGenericPtr,
+				InArray->Caller
+		});
 // END HAZE FIX
 	}
 }

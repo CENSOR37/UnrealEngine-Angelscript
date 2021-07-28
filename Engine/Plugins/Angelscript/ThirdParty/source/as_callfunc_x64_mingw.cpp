@@ -38,7 +38,8 @@
 
 #include "as_config.h"
 
-#ifndef AS_MAX_PORTABILITY
+//#ifndef AS_MAX_PORTABILITY
+#if 0
 #ifdef AS_X64_MINGW
 
 #include "as_callfunc.h"

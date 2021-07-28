@@ -134,193 +134,82 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 		return;
 	}
 
-	asQWORD  retQW             = 0;
-	asQWORD  retQW2            = 0;
-	asDWORD *args              = l_sp;
-	void    *retPointer        = 0;
-	int      popSize           = sysFunc->paramSize;
+	if (sysFunc->caller.IsBound())
+	{ 
+		asDWORD* StackArgs = l_sp;
 
-	// TODO: clean-up: CallSystemFunctionNative should have two arguments for object pointers
-	//                 objForThiscall is the object pointer that should be used for the thiscall
-	//                 objForArg is the object pointer that should be passed as argument when using OBJFIRST or OBJLAST
+		void* FunctionArgs[32];
+		void* ReturnAddress;
+		unsigned int ArgIndex = 0;
 
-	// Used to save two object pointers with THISCALL_OBJLAST or THISCALL_OBJFIRST
-	void *obj = 0;
-	void *secondObj = 0;
-
-#ifdef AS_NO_THISCALL_FUNCTOR_METHOD
-	if( callConv >= ICC_THISCALL )
-	{
-		if(sysFunc->auxiliary)
+		// Verify the object pointer if it is a class method
+		void *currentObject = 0;
+		if( sysFunc->callConv >= ICC_THISCALL )
 		{
-			// This class method is being called as if it is a global function
-			obj = sysFunc->auxiliary;
+			// The object pointer should be popped from the context stack
+			FunctionArgs[ArgIndex] = *(void**)&StackArgs[0];
+
+			// Skip object pointer
+			ArgIndex++;
+		}
+
+		if( descr->DoesReturnOnStack() )
+		{
+			// Skip the address where the return value will be stored
+			if (sysFunc->callConv >= ICC_THISCALL)
+				ReturnAddress = *(void**)(StackArgs + AS_PTR_SIZE);
+			else
+				ReturnAddress = *(void**)StackArgs;
+
+			// TODO: Do we need to destroy the object here in case of exception?
+		}
+		else if (descr->returnType.IsObjectHandle() && !descr->returnType.IsReference())
+		{
+			ReturnAddress = objectRegister;
 		}
 		else
 		{
-			// The object pointer should be popped from the context stack
-			popSize += AS_PTR_SIZE;
+			ReturnAddress = valueRegister;
+		}
 
-			// Check for null pointer
-			obj = (void*)*(asPWORD*)(args);
-			if( obj == 0 )
+		for (int i = 0, paramCount = descr->parameterOffsets.GetLength(); i < paramCount; ++i)
+		{
+			auto& paramType = descr->parameterTypes[i];
+			auto paramOffset = descr->parameterOffsets[i];
+
+			if (paramType.GetTokenType() == ttQuestion)
 			{
-				FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
-				return;
+				FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
+				++ArgIndex;
+				FunctionArgs[ArgIndex] = &StackArgs[paramOffset+2];
 			}
-
-			// Add the base offset for multiple inheritance
-#if (defined(__GNUC__) && (defined(AS_ARM) || defined(AS_MIPS))) || defined(AS_PSVITA)
-			// On GNUC + ARM the lsb of the offset is used to indicate a virtual function
-			// and the whole offset is thus shifted one bit left to keep the original
-			// offset resolution
-			// MIPS also work like ARM in this regard
-			obj = (void*)(asPWORD(obj) + (sysFunc->baseOffset>>1));
-#else
-			obj = (void*)(asPWORD(obj) + sysFunc->baseOffset);
-#endif
-
-			// Skip the object pointer
-			args += AS_PTR_SIZE;
-		}
-	}
-#else
-	if( callConv >= ICC_THISCALL )
-	{
-		bool continueCheck = true;  // True if need check objectPointer or context stack for object
-		int continueCheckIndex = 0; // Index into objectsPtrs to save the object if continueCheck
-
-		if( callConv >= ICC_THISCALL_OBJLAST )
-		{
-			check( sysFunc->auxiliary != 0 );
-			// This class method is being called as object method (sysFunc->auxiliary must be set).
-			obj = sysFunc->auxiliary;
-			continueCheckIndex = 1;
-		}
-		else if(sysFunc->auxiliary)
-		{
-			// This class method is being called as if it is a global function
-			obj = sysFunc->auxiliary;
-			continueCheck = false;
-		}
-
-		if( continueCheck )
-		{
-			void *tempPtr = 0;
-
-			// The object pointer should be popped from the context stack
-			popSize += AS_PTR_SIZE;
-
-			// Check for null pointer
-			tempPtr = (void*)*(asPWORD*)(args);
-			if( tempPtr == 0 )
+			else if (paramType.IsObject() || paramType.IsReference())
 			{
-				FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
-				return;
+				FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
 			}
-
-			// Add the base offset for multiple inheritance
-#if (defined(__GNUC__) && (defined(AS_ARM) || defined(AS_MIPS))) || defined(AS_PSVITA)
-			// On GNUC + ARM the lsb of the offset is used to indicate a virtual function
-			// and the whole offset is thus shifted one bit left to keep the original
-			// offset resolution
-			// MIPS also work like ARM in this regard
-			tempPtr = (void*)(asPWORD(tempPtr) + (sysFunc->baseOffset>>1));
-#else
-			tempPtr = (void*)(asPWORD(tempPtr) + sysFunc->baseOffset);
-#endif
-
-			// Skip the object pointer
-			args += AS_PTR_SIZE;
-
-			if( continueCheckIndex )
-				secondObj = tempPtr;
 			else
 			{
-				check( obj == 0 );
-				obj = tempPtr;
-			}
-		}
-	}
-#endif // AS_NO_THISCALL_FUNCTOR_METHOD
-
-	if( descr->DoesReturnOnStack() )
-	{
-		// Get the address of the location for the return value from the stack
-		retPointer = (void*)*(asPWORD*)(args);
-		popSize += AS_PTR_SIZE;
-		args += AS_PTR_SIZE;
-	}
-
-	// For composition we need to add the offset and/or dereference the pointer
-	if(obj)
-	{
-		obj = (void*) ((char*) obj + sysFunc->compositeOffset);
-		if(sysFunc->isCompositeIndirect) obj = *((void**)obj);
-	}
-
-	auto* tld = Execution.tld;
-	auto* prevActiveFunction = tld->activeFunction;
-	tld->activeFunction = descr;
-
-	extern asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
-	retQW = CallSystemFunctionNative(engine, descr, obj, args, sysFunc->hostReturnInMemory ? retPointer : 0, retQW2, secondObj);
-
-	tld->activeFunction = prevActiveFunction;
-
-	// Store the returned value in our stack
-	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
-	{
-		if( descr->returnType.IsObjectHandle() )
-		{
-			*objectRegister = (asPWORD)retQW;
-		}
-		else
-		{
-			check( retPointer );
-
-			if( !sysFunc->hostReturnInMemory )
-			{
-				// Copy the returned value to the pointer sent by the script engine
-				if( sysFunc->hostReturnSize == 1 )
-				{
-					*(asDWORD*)retPointer = (asDWORD)retQW;
-				}
-				else if( sysFunc->hostReturnSize == 2 )
-					*(asQWORD*)retPointer = retQW;
-				else if( sysFunc->hostReturnSize == 3 )
-				{
-					*(asQWORD*)retPointer         = retQW;
-					*(((asDWORD*)retPointer) + 2) = (asDWORD)retQW2;
-				}
-				else // if( sysFunc->hostReturnSize == 4 )
-				{
-					*(asQWORD*)retPointer         = retQW;
-					*(((asQWORD*)retPointer) + 1) = retQW2;
-				}
+				FunctionArgs[ArgIndex] = &StackArgs[paramOffset];
 			}
 
-			if( Execution.bExceptionThrown )
-			{
-				// If the function raised a script exception it really shouldn't have
-				// initialized the object. However, as it is a soft exception there is
-				// no way for the application to not return a value, so instead we simply
-				// destroy it here, to pretend it was never created.
-				if(CastToObjectType(descr->returnType.GetTypeInfo())->beh.destruct )
-					Execution.engine->CallObjectMethod(retPointer, CastToObjectType(descr->returnType.GetTypeInfo())->beh.destruct);
-			}
+			++ArgIndex;
 		}
+
+		auto* tld = Execution.tld;
+		auto* prevActiveFunction = tld->activeFunction;
+		tld->activeFunction = descr;
+
+		if (sysFunc->caller.type == 1)
+			sysFunc->caller.FunctionCaller(sysFunc->func, &FunctionArgs[0], ReturnAddress);
+		else //if (sysFunc->caller.type == 2)
+			sysFunc->caller.MethodCaller(sysFunc->method, &FunctionArgs[0], ReturnAddress);
+
+		tld->activeFunction = prevActiveFunction;
+
+		return;
 	}
-	else
-	{
-		// Store value in value register
-		if( sysFunc->hostReturnSize == 1 )
-		{
-			*(asDWORD*)valueRegister = (asDWORD)retQW;
-		}
-		else
-		{
-			*valueRegister = retQW;
-		}
-	}
+
+	checkf(false,
+		TEXT("Function %s had no way to call it. Needs to be either generic or have a Caller."),
+		ANSI_TO_TCHAR(Function->GetName()));
 }

@@ -59,12 +59,13 @@ BEGIN_AS_NAMESPACE
 //      describes the structure for class method pointers on Itanium and arm64 ABI
 //      http://clang.llvm.org/doxygen/CodeGen_2ItaniumCXXABI_8cpp_source.html#l00937
 
-int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asSSystemFunctionInterface *internal)
+int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asFunctionCaller caller, asSSystemFunctionInterface *internal)
 {
 	memset(internal, 0, sizeof(asSSystemFunctionInterface));
 
 	internal->func      = ptr.ptr.f.func;
 	internal->method = ptr.ptr.m.mthd;
+	internal->caller = caller;
 	internal->auxiliary = 0;
 
 	// Was a compatible calling convention specified?
@@ -357,37 +358,6 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				}
 #endif
 			}
-
-#ifdef SPLIT_OBJS_BY_MEMBER_TYPES
-			// It's not safe to return objects by value because different registers
-			// will be used depending on the memory layout of the object.
-			// Ref: http://www.x86-64.org/documentation/abi.pdf
-			// Ref: http://www.agner.org/optimize/calling_conventions.pdf
-			// If the application informs that the class should be treated as all integers, then we allow it
-			if( !internal->hostReturnInMemory &&
-			    !(func->returnType.GetTypeInfo()->flags & (asOBJ_APP_CLASS_ALLINTS | asOBJ_APP_CLASS_ALLFLOATS)) )
-			{
-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
-
-				asCString str;
-				str.Format(TXT_DONT_SUPPORT_RET_TYPE_s_BY_VAL, func->returnType.Format(func->nameSpace).AddressOf());
-				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
-				engine->ConfigError(asINVALID_CONFIGURATION, 0, 0, 0);
-			}
-#else
-			if( !(func->returnType.GetTypeInfo()->flags & (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_ARRAY | asOBJ_APP_CLASS_PASSMEM)) &&
-			    !(func->returnType.GetTypeInfo()->flags & (asOBJ_APP_CLASS_ALLINTS | asOBJ_APP_CLASS_ALLFLOATS)) &&
-				 func->returnType.GetSizeInMemoryDWords() <= 4 )
-			{
-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
-
-				asCString str;
-				str.Format(PassingConventionWarning,
-					func->returnType.Format(func->nameSpace).AddressOf(),
-					func->returnType.GetSizeInMemoryDWords());
-				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, str.AddressOf());
-			}
-#endif
 		}
 		else if( objType & asOBJ_APP_PRIMITIVE )
 		{
@@ -598,7 +568,7 @@ int CallSystemFunction(int id, asCContext *context)
 // Return value:
 //
 // The function should return the value that is returned in registers.
-asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
+//asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
 
 
 int CallSystemFunction(int id, asCContext *context)
@@ -607,10 +577,17 @@ int CallSystemFunction(int id, asCContext *context)
 	asCScriptFunction          *descr   = engine->scriptFunctions[id];
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
+	if (sysFunc->caller.IsBound())
+		return context->CallFunctionCaller(descr);
+
 	int callConv = sysFunc->callConv;
 	if( callConv == ICC_GENERIC_FUNC || callConv == ICC_GENERIC_METHOD )
 		return context->CallGeneric(descr);
 
+	context->SetInternalException("Native calling convention support is disabled. Make sure you're passing a correct Caller.");
+	return 0;
+
+#if 0
 	asQWORD  retQW             = 0;
 	asQWORD  retQW2            = 0;
 	asDWORD *args              = context->m_regs.stackPointer;
@@ -947,6 +924,7 @@ int CallSystemFunction(int id, asCContext *context)
 	}
 
 	return popSize;
+#endif
 }
 
 #endif // AS_MAX_PORTABILITY

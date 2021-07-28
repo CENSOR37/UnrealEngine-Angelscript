@@ -2642,7 +2642,7 @@ public:
 	UObject* ClassGeneratedBy;
 
 // AS FIX(LV): Runtime generated classes (angelscript)
-	TMap<FName, FGenericFuncPtr> GenericFuncPtrMap;
+	TMap<FName, TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>> GenericFuncPtrMap;
 	void* ScriptTypePtr = nullptr;
 	bool bIsScriptClass = false;
 // END AS FIX

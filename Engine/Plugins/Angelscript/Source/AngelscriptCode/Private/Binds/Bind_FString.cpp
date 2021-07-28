@@ -179,7 +179,7 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("int16& opIndex(uint Index)", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
 	FString_.Method("const int16& opIndex(uint Index) const", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
 
-	FString_.Method("FString& Append(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, Append, (FString&&)));
+	FString_.Method("FString& Append(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, Append, (const FString&)));
 	FString_.Method("FString& AppendChar(int16 Character)", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
 
 	// Manipulation as array
@@ -966,7 +966,8 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		{
 			ToString.TypeInfo = Type;
 			FAngelscriptBinds::BindMethodDirect(Type->GetName(), "FString ToString() const",
-				asFUNCTION(Type_ToString), asCALL_CDECL_OBJFIRST, (void*)ToString.ToString);
+				asFUNCTION(Type_ToString), asCALL_CDECL_OBJFIRST,
+				ASAutoCaller::MakeFunctionCaller(Type_ToString), (void*)ToString.ToString);
 		}
 
 		if (ToString.bImplicitConversion)
