@@ -49,6 +49,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 		int32 MacroStartPos = -1;
 		int32 MacroEndPos = -1;
 		int32 FileLineNumber = -1;
+		bool bEditorOnly = false;
 	};
 
 	struct FStreamReplace
@@ -158,6 +159,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	bool bHasError = false;
 
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier;
+	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifierForStructs;
 	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier;
 
 	FString RootDirectory;

@@ -5,7 +5,7 @@
 #include "AngelscriptSettings.generated.h"
 
 UENUM()
-enum class EAngelscriptPropertyEditSpecifier
+enum class EAngelscriptPropertyEditSpecifier : uint8
 {
 	EditAnywhere,
 	EditInstanceOnly,
@@ -14,7 +14,7 @@ enum class EAngelscriptPropertyEditSpecifier
 };
 
 UENUM()
-enum class EAngelscriptPropertyBlueprintSpecifier
+enum class EAngelscriptPropertyBlueprintSpecifier : uint8
 {
 	BlueprintReadWrite,
 	BlueprintReadOnly,
@@ -54,6 +54,10 @@ public:
 	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier on classes. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier = EAngelscriptPropertyEditSpecifier::EditAnywhere;
+
+	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier on structs. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifierForStructs = EAngelscriptPropertyEditSpecifier::EditAnywhere;
 
 	/* Default Blueprint access specifier for script UPROPERTY()s without explicit Blueprint specifier. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")

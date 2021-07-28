@@ -1792,7 +1792,8 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	PropDesc->bEditConst = false;
 
 	// Default Editable level for properties
-	switch (DefaultPropertyEditSpecifier)
+	auto EditSpecifier = ClassDesc->bIsStruct ? DefaultPropertyEditSpecifierForStructs : DefaultPropertyEditSpecifier;
+	switch (EditSpecifier)
 	{
 	case EAngelscriptPropertyEditSpecifier::EditAnywhere:
 		PropDesc->bEditableOnDefaults = true;
