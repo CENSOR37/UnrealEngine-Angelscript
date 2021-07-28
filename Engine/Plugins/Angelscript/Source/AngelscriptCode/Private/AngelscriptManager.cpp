@@ -621,7 +621,8 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 			const FString& SearchDirectory,
 			const TCHAR* Pattern,
 			TArray<FFilenamePair>& OutFilenames,
-			bool bSkipDevelopmentScripts)
+			bool bSkipDevelopmentScripts,
+			bool bSkipEditorScripts)
 		{
 			FString CurrentSearch = SearchDirectory / Pattern;
 
@@ -644,11 +645,15 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 			{
 				if (bSkipDevelopmentScripts)
 				{
-					if (FoundDirectory == TEXT("Editor"))
-						continue;
 					if (FoundDirectory == TEXT("Examples"))
 						continue;
 					if (FoundDirectory == TEXT("Dev"))
+						continue;
+				}
+				
+				if (bSkipEditorScripts)
+				{
+					if (FoundDirectory == TEXT("Editor"))
 						continue;
 				}
 
@@ -658,20 +663,23 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 					SearchDirectory / FoundDirectory,
 					Pattern,
 					OutFilenames,
-					bSkipDevelopmentScripts
+					bSkipDevelopmentScripts,
+					bSkipEditorScripts
 				);
 			}
 		}
 	};
 
 	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame());
+	const bool bSkipEditorScripts = bSkipDevelopmentScripts && !(WITH_EDITOR && IsRunningGame());
 	FFindScriptFiles::FindScriptFiles(
 		IFileManager::Get(),
 		TEXT(""),
 		GetScriptRootDirectory(),
 		TEXT("*.as"),
 		OutFilenames,
-		bSkipDevelopmentScripts);
+		bSkipDevelopmentScripts,
+		bSkipEditorScripts);
 }
 
 void FAngelscriptManager::InitialCompile()

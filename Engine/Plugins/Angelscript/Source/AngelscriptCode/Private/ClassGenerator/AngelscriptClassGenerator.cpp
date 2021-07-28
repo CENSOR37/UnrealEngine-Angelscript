@@ -66,6 +66,7 @@ static const FName NAME_EditFixedSize(TEXT("EditFixedSize"));
 static const FName NAME_DisplayName(TEXT("DisplayName"));
 static const FName NAME_Evt_ScriptName(TEXT("ScriptName"));
 static const FName NAME_AllowPrivateAccess(TEXT("AllowPrivateAccess"));
+static const FName NAME_Meta_EditorOnly(TEXT("EditorOnly"));
 
 static const FName NAME_Class_DefaultConfig(TEXT("DefaultConfig"));
 static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
@@ -2460,6 +2461,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if(PropDesc->Meta.Contains(NAME_EditFixedSize))
 				NewProperty->SetPropertyFlags(CPF_EditFixedSize);
 
+			if(PropDesc->Meta.Contains(NAME_Meta_EditorOnly))
+				NewProperty->SetPropertyFlags(CPF_EditorOnly);
+
 			// Add property to class children
 			NewProperty->Next = InStruct->ChildProperties;
 			InStruct->ChildProperties = NewProperty;
@@ -2834,6 +2838,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 #endif
 		if (FunctionDesc->bIsConstMethod)
 			NewFunction->FunctionFlags |= FUNC_Const;
+		if (FunctionDesc->Meta.Contains(NAME_Meta_EditorOnly))
+			NewFunction->FunctionFlags |= FUNC_EditorOnly;
 
 		if (ParentFunction)
 		{

@@ -992,14 +992,29 @@ static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitiali
 	for(int32 i = 0, Count = ScriptClass->DefaultComponents.Num(); i < Count; ++i)
 	{
 		auto& DefaultComponent = ScriptClass->DefaultComponents[i];
-		UActorComponent* Component = (UActorComponent*)Initializer.CreateDefaultSubobject(
-			Actor,
-			DefaultComponent.ComponentName,
-			DefaultComponent.ComponentClass,
-			DefaultComponent.ComponentClass,
-			true,
-			false
-		);
+
+		UActorComponent* Component;
+
+		if (WITH_EDITOR && DefaultComponent.bEditorOnly)
+		{
+			Component = (UActorComponent*)Initializer.CreateEditorOnlyDefaultSubobject(
+				Actor,
+				DefaultComponent.ComponentName,
+				DefaultComponent.ComponentClass,
+				false
+			);
+		}
+		else
+		{
+			Component = (UActorComponent*)Initializer.CreateDefaultSubobject(
+				Actor,
+				DefaultComponent.ComponentName,
+				DefaultComponent.ComponentClass,
+				DefaultComponent.ComponentClass,
+				true,
+				false
+			);
+		}
 
 		// Set the new component on the variable in the script class
 		UActorComponent** VariablePtr = (UActorComponent**)((SIZE_T)Actor + DefaultComponent.VariableOffset);

@@ -23,6 +23,7 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	: RootDirectory(ScriptRootDir)
 {
 	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && (!IsRunningCommandlet() || FAngelscriptManager::bTestErrors) && !IsRunningGame());
+	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA);
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
 
@@ -33,18 +34,23 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
 	}
 
 	DefaultPropertyEditSpecifier = AngelscriptSettings->DefaultPropertyEditSpecifier;
+	DefaultPropertyEditSpecifierForStructs = AngelscriptSettings->DefaultPropertyEditSpecifierForStructs;
 	DefaultPropertyBlueprintSpecifier = AngelscriptSettings->DefaultPropertyBlueprintSpecifier;
 
 #if WITH_EDITOR
 	if (FAngelscriptManager::bSimulateCooked)
 	{
 		PreprocessorFlags.Add(TEXT("EDITOR"), false);
+		PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), false);
 		PreprocessorFlags.Add(TEXT("RELEASE"), true);
 		PreprocessorFlags.Add(TEXT("TEST"), false);
 	}
 
 	if (FAngelscriptManager::bForcePreprocessEditorCode)
+	{
 		PreprocessorFlags.Add(TEXT("EDITOR"), true);
+		PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), true);
+	}
 #endif
 }
 
@@ -932,6 +938,7 @@ static FName PP_NAME_BlueprintAuthorityOnly("BlueprintAuthorityOnly");
 static FName PP_NAME_BlueprintProtected("BlueprintProtected");
 static FName PP_NAME_BlueprintSetter("BlueprintSetter");
 static FName PP_NAME_BlueprintGetter("BlueprintGetter");
+static FName PP_NAME_EditorOnly("EditorOnly");
 
 void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -964,6 +971,9 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 	FunctionDesc->bBlueprintCallable = true;
 	FunctionDesc->FunctionName = Macro.Name;
 	FunctionDesc->ScriptFunctionName = Macro.Name;
+
+	if (Macro.bEditorOnly)
+		FunctionDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
 
 #if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
@@ -1818,6 +1828,9 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	break;
 	}
 
+	if (Macro.bEditorOnly)
+		PropDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
+
 	bool bHadShowOnActor = false;
 
 #if WITH_EDITOR
@@ -2170,7 +2183,13 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	TArray<FStreamReplace> PendingReplaces;
 	TArray<FDefaultsCode> PendingDefaults;
 
-	TArray<bool> IfDefStack;
+	struct FActiveIfDef
+	{
+		bool bValue;
+		FString Condition;
+	};
+	TArray<FActiveIfDef> IfDefStack;
+	TArray<FActiveIfDef> ClassIfDefs;
 
 	FMacro ParsingMacro;
 	bool bIsParsingMacro = false;
@@ -2244,6 +2263,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		PendingDefaults.Empty();
 
 		ChunkStart = ChunkEnd;
+		if (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct)
+			ClassIfDefs.Reset();
 	};
 
 	auto FinishMacro = [&]()
@@ -2323,7 +2344,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 7);
 				const bool bValue = PreprocessorFlags.Find(Identifier) != nullptr;
 				KillRawLine(File, ChunkEnd);
-				IfDefStack.Push(bValue);
+				IfDefStack.Push({bValue, Identifier});
 			}
 			else if ((RawSize - ChunkEnd) >= 8
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0
@@ -2332,7 +2353,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 8);
 				const bool bValue = PreprocessorFlags.Find(Identifier) == nullptr;
 				KillRawLine(File, ChunkEnd);
-				IfDefStack.Push(bValue);
+				IfDefStack.Push({bValue, Identifier});
 			}
 			else if ((RawSize - ChunkEnd) >= 4
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
@@ -2342,7 +2363,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				bool bValue = ParsePreProc(File, LineNumber, PreProc);
 				KillRawLine(File, ChunkEnd);
 
-				IfDefStack.Push(bValue);
+				IfDefStack.Push({bValue, PreProc});
 
 			}
 			else if ((RawSize - ChunkEnd) >= 5
@@ -2358,7 +2379,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				}
 				else
 				{
-					IfDefStack.Last() = !IfDefStack.Last();
+					IfDefStack.Last().bValue = !IfDefStack.Last().bValue;
+					IfDefStack.Last().Condition = TEXT("!") + IfDefStack.Last().Condition;
 				}
 			}
 			else if ((RawSize - ChunkEnd) >= 6
@@ -2384,9 +2406,9 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		{
 			// Only keep code if all if/ifdef on the stack are true
 			bool Keep = true;
-			for (bool It : IfDefStack)
+			for (auto& It : IfDefStack)
 			{
-				Keep = Keep && It;
+				Keep = Keep && It.bValue;
 			}
 
 			// If we're currently ifdefed out, and we're not whitespace, turn into whitespace
@@ -2396,7 +2418,6 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				File.RawCode[ChunkEnd] = ' ';
 			}
 		}
-
 
 		// Handle other preprocessor features
 		switch (Char)
@@ -2419,6 +2440,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				}
 
 				// Class chunk has started
+				ClassIfDefs = IfDefStack;
 				ChunkType = EChunkType::Class;
 				ChunkLine = LineNumber;
 				ClassExitScope = ScopeCount;
@@ -2442,6 +2464,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				}
 
 				// Class chunk has started
+				ClassIfDefs = IfDefStack;
 				ChunkType = EChunkType::Struct;
 				ChunkLine = LineNumber;
 				ClassExitScope = ScopeCount;
@@ -2503,6 +2526,33 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					}
 					MacroExitScope = -1;
 					ParsingMacro.MacroStartPos = ChunkEnd;
+
+					if (IfDefStack.Num() != 0)
+					{
+						if (ParsingMacro.Type == EMacroType::Property || ParsingMacro.Type == EMacroType::Function)
+						{
+							// Check if we are allowed to specify these ifdefs
+							for (int i = ClassIfDefs.Num(), Count = IfDefStack.Num(); i < Count; ++i)
+							{
+								if (IfDefStack[i].Condition != TEXT("EDITOR") && IfDefStack[i].Condition != TEXT("EDITORONLY_DATA"))
+								{
+									// Invalid condition
+									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR."));
+									bHasError = true;
+								}
+							}
+
+							// Check if we are an editor-only property or function
+							for (const auto& Elem : IfDefStack)
+							{
+								if (Elem.Condition == TEXT("EDITOR") || Elem.Condition == TEXT("EDITORONLY_DATA"))
+								{
+									ParsingMacro.bEditorOnly = true;
+									break;
+								}
+							}
+						}
+					}
 				}
 			}
 		break;
