@@ -476,7 +476,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 		}
 
 		// We trust the application not to pass anything else but a asCScriptFunction
-		m_initialFunction = reinterpret_cast<asCScriptFunction *>(func);
+		m_initialFunction = static_cast<asCScriptFunction *>(func);
 		m_initialFunction->AddRef();
 		m_currentFunction = m_initialFunction;
 
@@ -1460,6 +1460,7 @@ void asCContext::CallScriptFunction(asCScriptFunction *func)
 					m_regs.valueRegister = outValue;
 			}
 
+			m_regs.stackPointer += func->totalSpaceBeforeFunction;
 			return;
 		}
 		else
@@ -5429,7 +5430,6 @@ void *asCContext::GetStackFrame(asUINT stackLevel)
 	if( stackLevel >= GetCallstackSize() )
 		return 0;
 
-	asCScriptFunction *func;
 	asDWORD *sf;
 	if( stackLevel == 0 )
 	{

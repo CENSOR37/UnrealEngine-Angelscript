@@ -46,7 +46,7 @@ BEGIN_AS_NAMESPACE
 class asCScriptEngine;
 class asCScriptFunction;
 
-class asCGeneric : public asIScriptGeneric
+class ANGELSCRIPTCODE_API asCGeneric : public asIScriptGeneric
 {
 public:
 //------------------------------

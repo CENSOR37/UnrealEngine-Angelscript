@@ -61,7 +61,7 @@ class asCContext;
 // TODO: import: Remove this when import is removed
 struct sBindInfo;
 
-class asCScriptEngine : public asIScriptEngine
+class ANGELSCRIPTCODE_API asCScriptEngine : public asIScriptEngine
 {
 //=============================================================
 // From asIScriptEngine

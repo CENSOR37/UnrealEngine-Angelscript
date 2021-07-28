@@ -3100,7 +3100,7 @@ int asCReader::SListAdjuster::AdjustOffset(int offset)
 	}
 	else if( patternNode->type == asLPT_TYPE )
 	{
-		const asCDataType &dt = reinterpret_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
+		const asCDataType &dt = static_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
 		if( dt.GetTokenType() == ttQuestion )
 		{
 			if( nextTypeId != -1 )
@@ -5336,7 +5336,7 @@ int asCWriter::SListAdjuster::AdjustOffset(int offset, asCObjectType *listPatter
 	}
 	else if( patternNode->type == asLPT_TYPE )
 	{
-		const asCDataType &dt = reinterpret_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
+		const asCDataType &dt = static_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
 		if( dt.GetTokenType() == ttQuestion )
 		{
 			// The bytecode need to inform the type that will

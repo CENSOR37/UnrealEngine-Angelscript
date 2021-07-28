@@ -3450,8 +3450,7 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 						&& (dt.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT))
 					{
 						auto* otherType = dt.GetTypeInfo();
-						sClassDeclaration* decl = nullptr;
-						for (int j = 0; j < classDeclarations.GetLength(); j++)
+						for (asUINT j = 0; j < classDeclarations.GetLength(); j++)
 						{
 							auto* otherDecl = classDeclarations[j];
 							if (otherDecl->typeInfo == otherType)
@@ -4777,7 +4776,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
 				{
 					bool isValidGetter = true;
-					for (int i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+					for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 					{
 						if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
 						{

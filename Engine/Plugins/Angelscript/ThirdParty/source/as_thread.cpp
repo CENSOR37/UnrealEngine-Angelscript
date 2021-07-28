@@ -146,7 +146,7 @@ int asCThreadManager::Prepare(asIThreadManager *externalThreadMgr)
 		// global thread support functions it is then best to share the thread
 		// manager to make sure all dlls use the same critical section.
 		if( externalThreadMgr )
-			threadManager = reinterpret_cast<asCThreadManager*>(externalThreadMgr);
+			threadManager = static_cast<asCThreadManager*>(externalThreadMgr);
 
 		threadManager->refCount++;
 	}

@@ -1549,8 +1549,6 @@ void asCModule::ClearImports()
 // internal
 asCTypeInfo *asCModule::GetType(const char *type, asSNameSpace *ns)
 {
-	asUINT n;
-
 	asCTypeInfo* FoundType = nullptr;
 	allLocalTypes.FindAllUntil(type, [&](asCTypeInfo* Type) -> bool
 	{
@@ -1840,9 +1838,9 @@ int asCModule::RemoveFunction(asIScriptFunction *func)
 	return asNO_FUNCTION;
 }
 
-void asCModule::AddPreClassData(const char* name, asPreClassData Data)
+void asCModule::AddPreClassData(const char* preClassName, asPreClassData Data)
 {
-	PreClassData.Insert(asCString(name), Data);
+	PreClassData.Insert(asCString(preClassName), Data);
 }
 
 #ifndef AS_NO_COMPILER
@@ -1903,11 +1901,11 @@ asCGlobalProperty* asCModule::GetGlobalProperty(asSNameSpace* ns, const char* pr
 	return nullptr;
 }
 
-void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins)
+void asCModule::FindGlobalFunctions(const char* funcName, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins)
 {
 	// Get the script declared global functions
 	{
-		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, name);
+		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, funcName);
 		for (asUINT n = 0, Count = idxs.GetLength(); n < Count; n++)
 		{
 			const asCScriptFunction *f = globalFunctions.Get(idxs[n]);
@@ -1922,7 +1920,7 @@ void asCModule::FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray
 	{
 		auto* importModule = importedModules[i];
 
-		const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, name);
+		const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, funcName);
 		for( asUINT n = 0, IdxCount = idxs.GetLength(); n < IdxCount; n++ )
 		{
 			const asCScriptFunction *f = importModule->globalFunctions.Get(idxs[n]);

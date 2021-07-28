@@ -52,7 +52,7 @@ BEGIN_AS_NAMESPACE
 class asCScriptFunction;
 class asCScriptEngine;
 
-class asCContext final : public asIScriptContext
+class ANGELSCRIPTCODE_API asCContext final : public asIScriptContext
 {
 public:
 	// Memory management

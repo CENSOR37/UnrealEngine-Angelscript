@@ -43,12 +43,6 @@
 #include "as_texts.h"
 #include "as_context.h"
 
-const char* PassingConventionWarning =
-	"Small struct %s of size %d DWORDS is passed or returned by value.\n"
-	"On gcc/clang-based platforms (linux, ps4), this will break unless the c++ parameter passing convention used for the struct is known.\n"
-	"To force known memory parameter passing, add a user-declared destructor to the struct to remove this warning.\n"
-	"If you are certain of the exact passing convention used (http://www.x86-64.org/documentation/abi.pdf), you can also add a Meta tag of PassAsMemory, PassAsInt or PassAsFloat to the USTRUCT.";
-
 BEGIN_AS_NAMESPACE
 
 // ref: Member Function Pointers and the Fastest Possible C++ Delegates
@@ -437,47 +431,6 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
 				engine->ConfigError(asINVALID_CONFIGURATION, 0, 0, 0);
 			}
-
-
-#ifdef SPLIT_OBJS_BY_MEMBER_TYPES
-			// It's not safe to pass objects by value because different registers
-			// will be used depending on the memory layout of the object
-			// Ref: http://www.x86-64.org/documentation/abi.pdf
-			// Ref: http://www.agner.org/optimize/calling_conventions.pdf
-			if(
-#ifdef COMPLEX_OBJS_PASSED_BY_REF
-			    !(func->parameterTypes[n].GetTypeInfo()->flags & COMPLEX_MASK) &&
-#endif
-#ifdef AS_LARGE_OBJS_PASSED_BY_REF
-			    func->parameterTypes[n].GetSizeInMemoryDWords() < AS_LARGE_OBJ_MIN_SIZE &&
-#endif
-			    !(func->parameterTypes[n].GetTypeInfo()->flags & (asOBJ_APP_PRIMITIVE | asOBJ_APP_FLOAT | asOBJ_APP_CLASS_ALLINTS | asOBJ_APP_CLASS_ALLFLOATS)) )
-			{
-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
-
-				asCString str;
-				str.Format(PassingConventionWarning,
-					func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
-					func->parameterTypes[n].GetSizeInMemoryDWords());
-
-				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
-				engine->ConfigError(asINVALID_CONFIGURATION, 0, 0, 0);
-			}
-#else
-			if(
-			    !(func->parameterTypes[n].GetTypeInfo()->flags & COMPLEX_MASK) &&
-			    func->parameterTypes[n].GetSizeInMemoryDWords() <= 4 &&
-			    !(func->parameterTypes[n].GetTypeInfo()->flags & (asOBJ_APP_PRIMITIVE | asOBJ_APP_FLOAT | asOBJ_APP_CLASS_ALLINTS | asOBJ_APP_CLASS_ALLFLOATS)) )
-			{
-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
-
-				asCString str;
-				str.Format(PassingConventionWarning,
-					func->parameterTypes[n].GetTypeInfo()->name.AddressOf(),
-					func->parameterTypes[n].GetSizeInMemoryDWords());
-				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, str.AddressOf());
-			}
-#endif
 		}
 		else
 		{

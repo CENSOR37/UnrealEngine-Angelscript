@@ -284,7 +284,7 @@ asCObjectType *CastToObjectType(asCTypeInfo *ti)
 
 	// TODO: type: Should List pattern have its own type class?
 	if ((ti->flags & (asOBJ_VALUE | asOBJ_REF | asOBJ_LIST_PATTERN)) && !(ti->flags & asOBJ_FUNCDEF))
-		return reinterpret_cast<asCObjectType*>(ti);
+		return static_cast<asCObjectType*>(ti);
 
 	return 0;
 }
@@ -296,7 +296,7 @@ asCEnumType *CastToEnumType(asCTypeInfo *ti)
 	if (ti == 0) return 0;
 
 	if (ti->flags & (asOBJ_ENUM))
-		return reinterpret_cast<asCEnumType*>(ti);
+		return static_cast<asCEnumType*>(ti);
 
 	return 0;
 }
@@ -308,7 +308,7 @@ asCTypedefType *CastToTypedefType(asCTypeInfo *ti)
 	if (ti == 0) return 0;
 
 	if (ti->flags & (asOBJ_TYPEDEF))
-		return reinterpret_cast<asCTypedefType*>(ti);
+		return static_cast<asCTypedefType*>(ti);
 
 	return 0;
 }
@@ -320,7 +320,7 @@ asCFuncdefType *CastToFuncdefType(asCTypeInfo *ti)
 	if (ti == 0) return 0;
 
 	if (ti->flags & (asOBJ_FUNCDEF))
-		return reinterpret_cast<asCFuncdefType*>(ti);
+		return static_cast<asCFuncdefType*>(ti);
 
 	return 0;
 }

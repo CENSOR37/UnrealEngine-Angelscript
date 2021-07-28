@@ -610,8 +610,8 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	}
 
 	asASSERT((size % propAlignment) == 0);
-	if (propAlignment > alignment)
-		alignment = propAlignment;
+	if (propAlignment > (asUINT)alignment)
+		alignment = (int)propAlignment;
 
 	prop->byteOffset = size;
 	size += propSize;

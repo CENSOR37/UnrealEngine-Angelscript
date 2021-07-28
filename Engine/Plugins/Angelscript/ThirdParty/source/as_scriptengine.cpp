@@ -575,7 +575,7 @@ asIScriptFunction *asCScriptEngine::CreateDelegate(asIScriptFunction *func, void
 		return 0;
 
 	// Create the delegate the same way it would be created by the scripts
-	return AS_NAMESPACE_QUALIFIER CreateDelegate(reinterpret_cast<asCScriptFunction*>(func), obj);
+	return AS_NAMESPACE_QUALIFIER CreateDelegate(static_cast<asCScriptFunction*>(func), obj);
 }
 
 asCScriptEngine::asCScriptEngine()
@@ -3769,7 +3769,7 @@ asCScriptFunction *asCScriptEngine::GenerateTemplateFactoryStub(asCObjectType *t
 			asSListPatternNode *newNode = n->Duplicate();
 			if( newNode->type == asLPT_TYPE )
 			{
-				asSListPatternDataTypeNode *typeNode = reinterpret_cast<asSListPatternDataTypeNode*>(newNode);
+				asSListPatternDataTypeNode *typeNode = static_cast<asSListPatternDataTypeNode*>(newNode);
 				typeNode->dataType = DetermineTypeForTemplate(typeNode->dataType, templateType, ot);
 			}
 
@@ -4601,7 +4601,7 @@ void asCScriptEngine::GCEnumCallback(void *reference)
 // interface
 void asCScriptEngine::ForwardGCEnumReferences(void *ref, asITypeInfo *type)
 {
-	asCTypeInfo *t = reinterpret_cast<asCTypeInfo*>(type);
+	asCTypeInfo *t = static_cast<asCTypeInfo*>(type);
 	if ((t->flags & asOBJ_VALUE) && (t->flags & asOBJ_GC))
 	{
 		CallObjectMethod(ref, this, CastToObjectType(t)->beh.gcEnumReferences);
@@ -4611,7 +4611,7 @@ void asCScriptEngine::ForwardGCEnumReferences(void *ref, asITypeInfo *type)
 // interface
 void asCScriptEngine::ForwardGCReleaseReferences(void *ref, asITypeInfo *type)
 {
-	asCTypeInfo *t = reinterpret_cast<asCTypeInfo*>(type);
+	asCTypeInfo *t = static_cast<asCTypeInfo*>(type);
 	if ((t->flags & asOBJ_VALUE) && (t->flags & asOBJ_GC))
 	{
 		CallObjectMethod(ref, this, CastToObjectType(t)->beh.gcReleaseAllReferences);
@@ -4811,8 +4811,8 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
 	// Check for funcdefs
 	if ((fromType->GetFlags() & asOBJ_FUNCDEF) && (toType->GetFlags() & asOBJ_FUNCDEF))
 	{
-		asCFuncdefType *fromFunc = CastToFuncdefType(reinterpret_cast<asCTypeInfo*>(fromType));
-		asCFuncdefType *toFunc = CastToFuncdefType(reinterpret_cast<asCTypeInfo*>(toType));
+		asCFuncdefType *fromFunc = CastToFuncdefType(static_cast<asCTypeInfo*>(fromType));
+		asCFuncdefType *toFunc = CastToFuncdefType(static_cast<asCTypeInfo*>(toType));
 
 		if (fromFunc && toFunc && fromFunc->funcdef->IsSignatureExceptNameEqual(toFunc->funcdef))
 		{
@@ -4826,7 +4826,7 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
 
 	// Look for ref cast behaviours
 	asCScriptFunction *universalCastFunc = 0;
-	asCObjectType *from = reinterpret_cast<asCObjectType*>(fromType);
+	asCObjectType *from = static_cast<asCObjectType*>(fromType);
 	for( asUINT n = 0; n < from->methods.GetLength(); n++ )
 	{
 		asCScriptFunction *func = scriptFunctions[from->methods[n]];
@@ -4911,7 +4911,7 @@ void *asCScriptEngine::CreateScriptObject(const asITypeInfo *type)
 {
 	if( type == 0 ) return 0;
 
-	asCObjectType *objType = const_cast<asCObjectType*>(reinterpret_cast<const asCObjectType *>(type));
+	asCObjectType *objType = const_cast<asCObjectType*>(static_cast<const asCObjectType *>(type));
 	void *ptr = 0;
 
 	// Check that there is a default factory for ref types
@@ -5079,11 +5079,11 @@ void *asCScriptEngine::CreateUninitializedScriptObject(const asITypeInfo *type)
 	if( type == 0 || !(type->GetFlags() & asOBJ_SCRIPT_OBJECT) )
 		return 0;
 
-	asCObjectType *objType = const_cast<asCObjectType*>(reinterpret_cast<const asCObjectType*>(type));
+	asCObjectType *objType = const_cast<asCObjectType*>(static_cast<const asCObjectType*>(type));
 
 	// Construct the object, but do not call the actual constructor that initializes the members
 	// The initialization will be done by the application afterwards, e.g. through serialization.
-	asCScriptObject *obj = reinterpret_cast<asCScriptObject*>(AllocScriptObject(objType));
+	asCScriptObject *obj = static_cast<asCScriptObject*>(AllocScriptObject(objType));
 
 	// Pre-initialize the memory so there are no invalid pointers
 	ScriptObject_ConstructUnitialized(objType, obj);
@@ -5098,7 +5098,7 @@ void *asCScriptEngine::CreateScriptObjectCopy(void *origObj, const asITypeInfo *
 
 	void *newObj = 0;
 
-	const asCObjectType *ot = reinterpret_cast<const asCObjectType*>(type);
+	const asCObjectType *ot = static_cast<const asCObjectType*>(type);
 	// TODO: runtime optimize: Should call copy factory for ref types too
 	if( ot->beh.copyconstruct )
 	{
@@ -5166,7 +5166,7 @@ int asCScriptEngine::AssignScriptObject(void *dstObj, void *srcObj, const asITyp
 	// TODO: Should a script exception be set in case a context is active?
 	if( type == 0 || dstObj == 0 || srcObj == 0 ) return asINVALID_ARG;
 
-	const asCObjectType *objType = reinterpret_cast<const asCObjectType*>(type);
+	const asCObjectType *objType = static_cast<const asCObjectType*>(type);
 
 	// If value assign for ref types has been disabled, then don't do anything if the type is a ref type
 	if( ep.disallowValueAssignForRefType && (objType->flags & asOBJ_REF) && !(objType->flags & asOBJ_SCOPED) )
@@ -6088,7 +6088,7 @@ void asCScriptEngine::DestroySubList(asBYTE *&buffer, asSListPatternNode *&node)
 			if( count <= 0 )
 				count = 1;
 
-			asCDataType dt = reinterpret_cast<asSListPatternDataTypeNode*>(node)->dataType;
+			asCDataType dt = static_cast<asSListPatternDataTypeNode*>(node)->dataType;
 			bool isVarType = dt.GetTokenType() == ttQuestion;
 
 			while( count-- )

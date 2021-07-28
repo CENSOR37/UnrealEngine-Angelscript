@@ -783,7 +783,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		else if (outFunc->objectType->shadowType != nullptr)
 			ParentOffset = outFunc->objectType->basePropertyOffset;
 
-		for( n = 0; n < outFunc->objectType->properties.GetLength(); n++ )
+		for( n = 0; n < (int)outFunc->objectType->properties.GetLength(); n++ )
 		{
 			asCObjectProperty *prop = outFunc->objectType->properties[n];
 			if (prop->byteOffset < ParentOffset)
@@ -1916,7 +1916,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			// Literal constants cannot be passed to inout ref arguments
 			if( !ctx->type.isVariable && 
 				ctx->type.isConstant &&
-				!ctx->type.dataType.IsEqualExceptRefAndConst(engine->stringType) )
+				!ctx->type.dataType.IsEqualExceptRefAndConst(engine->stringType)
+				&& ctx->type.dataType.IsEqualExceptRefAndConst(*paramType))
 			{
 				// Unless unsafe references are turned on and the reference is const
 				if( param.IsReadOnly() && engine->ep.allowUnsafeReferences )
@@ -2507,7 +2508,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 			if( actualArgumentCount != totalArgs )
 			{
 				bool noMatch = true;
-				if( totalArgs < actualArgumentCount )
+				if( (int)totalArgs < actualArgumentCount )
 				{
 					// For virtual functions, the default args are defined in the real function of the object
 					if( desc->funcType == asFUNC_VIRTUAL )
@@ -2609,11 +2610,11 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 					int indexInPassedArgs = j;
 					if (desc->hiddenArgumentIndex != -1)
 					{
-						if (j > desc->hiddenArgumentIndex)
+						if ((int)j > desc->hiddenArgumentIndex)
 						{
 							indexInPassedArgs -= 1;
 						}
-						else if (j == desc->hiddenArgumentIndex)
+						else if ((int)j == desc->hiddenArgumentIndex)
 						{
 							indexInPassedArgs = -1;
 						}
@@ -3005,7 +3006,7 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 					objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
 					{
 						bool isValidGetter = true;
-						for (int i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+						for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 						{
 							if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
 							{
@@ -3025,7 +3026,7 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 					objType->FindMethodUntil(setName.AddressOf(), [&](asCScriptFunction* setterFunc)
 					{
 						bool isValidSetter = true;
-						for (int i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+						for (asUINT i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 						{
 							if (i >= setterFunc->defaultArgs.GetLength() || setterFunc->defaultArgs[i] == nullptr)
 							{
@@ -4098,7 +4099,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 		// Determine the size of the element
 		asUINT size = 0;
 
-		asCDataType dt = reinterpret_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
+		asCDataType dt = static_cast<asSListPatternDataTypeNode*>(patternNode)->dataType;
 
 		if( valueNode->nodeType == snAssignment || valueNode->nodeType == snInitList )
 		{
@@ -4966,7 +4967,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	bc->Label((short)afterLabel);
 
-	for (int i = 0; i < DelayedTempVariableDeallocs.GetLength(); ++i)
+	for (asUINT i = 0; i < DelayedTempVariableDeallocs.GetLength(); ++i)
 		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
 	PreviousDelayedTempVariableDeallocs.SwapWith(DelayedTempVariableDeallocs);
 
@@ -6582,14 +6583,23 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 
 	// Determine the cost of this conversion
 	asUINT cost = asCC_NO_CONV;
-	if( (to.IsIntegerType() || to.IsUnsignedType()) && (ctx->type.dataType.IsFloatType() || ctx->type.dataType.IsDoubleType()) )
+	if (ctx->type.dataType.IsEnumType() && !to.IsEnumType())
+	{
+		if (to.GetSizeInMemoryBytes() == ctx->type.dataType.GetSizeInMemoryBytes() )
+			cost = asCC_ENUM_DIFF_SIZE_CONV;
+		else
+			cost = asCC_ENUM_SAME_SIZE_CONV;
+
+		if (to.IsIntegerType())
+			cost += asCC_SIGNED_CONV;
+		else if (to.IsFloatType() || to.IsDoubleType())
+			cost += asCC_INT_FLOAT_CONV;
+
+	}
+	else if( (to.IsIntegerType() || to.IsUnsignedType() && !to.IsEnumType()) && (ctx->type.dataType.IsFloatType() || ctx->type.dataType.IsDoubleType()) )
 		cost = asCC_INT_FLOAT_CONV;
-	else if ((to.IsFloatType() || to.IsDoubleType()) && (ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()))
+	else if ((to.IsFloatType() || to.IsDoubleType()) && (ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType() && !ctx->type.dataType.IsEnumType()))
 		cost = asCC_INT_FLOAT_CONV;
-	else if (ctx->type.dataType.IsEnumType() && to.IsIntegerType() && to.GetSizeInMemoryBytes() == ctx->type.dataType.GetSizeInMemoryBytes() )
-		cost = asCC_ENUM_SAME_SIZE_CONV;
-	else if (ctx->type.dataType.IsEnumType() && to.IsIntegerType() && to.GetSizeInMemoryBytes() != ctx->type.dataType.GetSizeInMemoryBytes())
-		cost = asCC_ENUM_DIFF_SIZE_CONV;
 	else if( to.IsUnsignedType() && ctx->type.dataType.IsIntegerType() )
 		cost = asCC_SIGNED_CONV;
 	else if( to.IsIntegerType() && ctx->type.dataType.IsUnsignedType() )
@@ -8084,7 +8094,9 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
 		asCScriptFunction *func = engine->scriptFunctions[objType->beh.constructors[n]];
 		if( func->parameterTypes.GetLength() == 1 &&
 			func->parameterTypes[0].IsPrimitive() &&
-			!(func->inOutFlags[0] & asTM_OUTREF) )
+			!(func->inOutFlags[0] & asTM_OUTREF)
+			&& func->traits.GetTrait(asEFuncTrait::asTRAIT_IMPLICITCONSTRUCTOR)
+		)
 		{
 			funcs.PushLast(func->id);
 		}
@@ -9141,11 +9153,13 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 				// Add the left expression
 				MergeExprBytecode(ctx, &le);
+				ProcessDeferredParams(ctx);
 				ctx->bc.InstrINT(asBC_JMP, afterLabel);
 
 				// Add the right expression
 				ctx->bc.Label((short)elseLabel);
 				MergeExprBytecode(ctx, &re);
+				ProcessDeferredParams(ctx);
 				ctx->bc.Label((short)afterLabel);
 
 				// Make sure both expressions have the same type
@@ -9162,6 +9176,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 				// Put the code for the condition expression on the output
 				MergeExprBytecode(ctx, &e);
+				ProcessDeferredParams(ctx);
 
 				// Load the result into the register, but ignore the value since both paths give the same response
 				ctx->type = e.type;
@@ -9309,6 +9324,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 					// Release the old temporary variable
 					ReleaseTemporaryVariable(le.type, &ctx->bc);
+					ProcessDeferredParams(ctx);
 
 					ctx->bc.InstrINT(asBC_JMP, afterLabel);
 
@@ -9331,6 +9347,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 					// Release the old temporary variable
 					ReleaseTemporaryVariable(re.type, &ctx->bc);
+					ProcessDeferredParams(ctx);
 
 					ctx->bc.Label((short)afterLabel);
 
@@ -11360,7 +11377,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				if (objectType == nullptr && outFunc->IsReadOnly())
 				{
 					bool bIsOnlyFunction = (funcs.GetLength() == 1);
-					for (auto n = 0; n < funcs.GetLength(); n++)
+					for (asUINT n = 0; n < funcs.GetLength(); n++)
 					{
 						auto desc = builder->GetFunctionDescription(funcs[n]);
 						if (!desc->IsReadOnly())
@@ -12181,7 +12198,7 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 			asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
 			ot->FindMethod(getName.AddressOf(), [&](asCScriptFunction* VirtualFunction)
 			{
-				int paramCount = VirtualFunction->parameterTypes.GetLength();
+				asUINT paramCount = VirtualFunction->parameterTypes.GetLength();
 				if (arg && paramCount == 0)
 					return;
 
@@ -12199,7 +12216,7 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				}
 
 				// Make sure all further arguments have default values
-				for (int i = arg ? 1 : 0; i < paramCount; ++i)
+				for (asUINT i = arg ? 1 : 0; i < paramCount; ++i)
 				{
 					if (i >= f->defaultArgs.GetLength())
 						return;
@@ -12223,8 +12240,8 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 
 			ot->FindMethod(setName.AddressOf(), [&](asCScriptFunction* VirtualFunction)
 			{
-				int paramCount = VirtualFunction->parameterTypes.GetLength();
-				if (paramCount < (arg ? 2 : 1))
+				asUINT paramCount = VirtualFunction->parameterTypes.GetLength();
+				if (paramCount < (arg ? 2u : 1u))
 					return;
 
 				auto* f = VirtualFunction;
@@ -12240,12 +12257,12 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 						return;
 				}
 
-				int valueParm = arg ? 1 : 0;
+				asUINT valueParm = arg ? 1 : 0;
 				if (f->defaultArgs.GetLength() > valueParm && f->defaultArgs[valueParm] != nullptr) 
 					return;
 
 				// Make sure all further arguments have default values
-				for (int i = arg ? 2 : 1; i < paramCount; ++i)
+				for (asUINT i = arg ? 2u : 1u; i < paramCount; ++i)
 				{
 					if (i >= f->defaultArgs.GetLength())
 						return;
@@ -12280,7 +12297,7 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		{
 			asCScriptFunction *f = builder->GetFunctionDescription(funcs[n]);
 
-			int paramCount = f->parameterTypes.GetLength();
+			asUINT paramCount = f->parameterTypes.GetLength();
 			if (arg && paramCount == 0)
 				continue;
 
@@ -12295,7 +12312,7 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 
 			// Make sure all further arguments have default values
 			bool bInvalid = false;
-			for (int i = arg ? 1 : 0; i < paramCount; ++i)
+			for (asUINT i = arg ? 1 : 0; i < paramCount; ++i)
 			{
 				if (i >= f->defaultArgs.GetLength())
 				{
@@ -12332,8 +12349,8 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		{
 			asCScriptFunction *f = builder->GetFunctionDescription(funcs[n]);
 
-			int paramCount = f->parameterTypes.GetLength();
-			if (paramCount < (arg ? 2 : 1))
+			asUINT paramCount = f->parameterTypes.GetLength();
+			if (paramCount < (arg ? 2u : 1u))
 				continue;
 
 			if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
@@ -12345,13 +12362,13 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 					continue;
 			}
 
-			int valueParm = arg ? 1 : 0;
+			asUINT valueParm = arg ? 1 : 0;
 			if (f->defaultArgs.GetLength() > valueParm && f->defaultArgs[valueParm] != nullptr) 
 				continue;
 
 			// Make sure all further arguments have default values
 			bool bInvalid = false;
-			for (int i = arg ? 2 : 1; i < paramCount; ++i)
+			for (asUINT i = arg ? 2 : 1; i < paramCount; ++i)
 			{
 				if (i >= f->defaultArgs.GetLength())
 				{

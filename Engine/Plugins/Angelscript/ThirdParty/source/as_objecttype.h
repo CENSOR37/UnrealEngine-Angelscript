@@ -98,7 +98,7 @@ struct asSTypeBehaviour
 class asCScriptEngine;
 struct asSNameSpace;
 
-class asCObjectType final : public asCTypeInfo
+class ANGELSCRIPTCODE_API asCObjectType final : public asCTypeInfo
 {
 public:
 	asITypeInfo       *GetBaseType() const;

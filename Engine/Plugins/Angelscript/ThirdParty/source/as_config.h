@@ -1302,6 +1302,10 @@
 #define BCARG_QW(b)  ((asQWORD*)&(b)[1])
 #define BCARG_PTR(b) ((asPWORD*)&(b)[1])
 
+#ifndef ANGELSCRIPTCODE_API
+#define ANGELSCRIPTCODE_API 
+#endif
+
 // This macro is used to avoid warnings about unused variables.
 // Usually where the variables are only used in debug mode.
 #define UNUSED_VAR(x) (void)(x)
@@ -1315,5 +1319,6 @@
 #ifdef AS_USE_NAMESPACE
 using namespace AngelScript;
 #endif
+
 
 #endif

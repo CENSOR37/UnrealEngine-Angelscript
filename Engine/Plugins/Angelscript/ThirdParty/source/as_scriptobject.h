@@ -46,7 +46,7 @@
 
 BEGIN_AS_NAMESPACE
 
-class asCScriptObject : public asIScriptObject
+class ANGELSCRIPTCODE_API asCScriptObject : public asIScriptObject
 {
 public:
 	asCScriptObject(class asCObjectType *objType, bool doInitialize = true);

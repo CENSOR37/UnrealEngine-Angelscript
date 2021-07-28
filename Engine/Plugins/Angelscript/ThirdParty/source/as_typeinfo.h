@@ -60,7 +60,7 @@ struct asSNameSpace;
 //             engine->functionBehaviours. This will allow the code that needs the behaviour to handle 
 //             both object types and funcdefs the same way
 
-class asCTypeInfo : public asITypeInfo
+class ANGELSCRIPTCODE_API asCTypeInfo : public asITypeInfo
 {
 public:
 	//=====================================

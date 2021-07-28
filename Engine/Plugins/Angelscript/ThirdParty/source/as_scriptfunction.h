@@ -144,7 +144,7 @@ struct asSSystemFunctionInterface;
 
 void RegisterScriptFunction(asCScriptEngine *engine);
 
-class asCScriptFunction final : public asIScriptFunction
+class ANGELSCRIPTCODE_API asCScriptFunction final : public asIScriptFunction
 {
 public:
 	// From asIScriptFunction
