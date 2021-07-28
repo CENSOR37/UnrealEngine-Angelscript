@@ -206,6 +206,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	void ScriptCompileError(const FString& AbsoluteFilename, const FDiagnostic& Diagnostic);
 	void ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> Module, int32 LineNumber, const FString& Message, bool bIsError = true);
+	void ScriptCompileError(UClass* InsideClass, const FString& FunctionName, const FString& Message, bool bIsError = true);
 
 	UStruct* GetUnrealStructFromAngelscriptTypeId(int TypeId);
 

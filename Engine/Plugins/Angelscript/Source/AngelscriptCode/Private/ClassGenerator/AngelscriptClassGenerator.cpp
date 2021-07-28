@@ -1700,15 +1700,22 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 	if (Type.ScriptClass == nullptr)
 		return Req;
 
-	auto* ScriptType = Type.ScriptClass;
-	FDataRef* Ref = DataRefByNewScriptType.Find(ScriptType);
+	EReloadRequirement TypeReq = PropagateReloadRequirements(Type.ScriptClass);
+	if (TypeReq > Req)
+		Req = TypeReq;
+	return Req;
+}
+
+FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::PropagateReloadRequirements(asITypeInfo* TypeInfo)
+{
+	FDataRef* Ref = DataRefByNewScriptType.Find(TypeInfo);
 	if (Ref != nullptr)
 	{
 		FModuleData& ModuleData = Modules[Ref->ModuleIndex];
 		if (Ref->bIsClass)
 		{
 			FClassData& ClassData = ModuleData.Classes[Ref->DataIndex];
-			check(ClassData.NewClass->ScriptType == ScriptType);
+			check(ClassData.NewClass->ScriptType == TypeInfo);
 
 			PropagateReloadRequirements(ModuleData, ClassData);
 			return ClassData.ReloadReq;
@@ -1716,14 +1723,14 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 		else if (Ref->bIsDelegate)
 		{
 			FDelegateData& DelegateData = ModuleData.Delegates[Ref->DataIndex];
-			check(DelegateData.NewDelegate->ScriptType == ScriptType);
+			check(DelegateData.NewDelegate->ScriptType == TypeInfo);
 
 			PropagateReloadRequirements(ModuleData, DelegateData);
 			return DelegateData.ReloadReq;
 		}
 	}
 
-	return Req;
+	return EReloadRequirement::SoftReload;
 }
 
 void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& ModuleData, FClassData& ClassData)
@@ -1741,6 +1748,16 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		auto Req = PropagateReloadRequirements(Type);
 		if (Req > ClassData.ReloadReq)
 			ClassData.ReloadReq = Req;
+	};
+
+	auto PropagateScript = [&](const asCDataType& DataType)
+	{
+		if (!DataType.IsObject())
+			return false;
+		auto Req = PropagateReloadRequirements(DataType.GetTypeInfo());
+		if (Req > ClassData.ReloadReq)
+			ClassData.ReloadReq = Req;
+		return Req >= EReloadRequirement::FullReloadRequired;
 	};
 
 	auto ClassDesc = ClassData.NewClass;
@@ -1770,17 +1787,45 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		}
 	}
 
-	for (auto Property : ClassDesc->Properties)
+	if (ClassData.NewClass->ScriptType != nullptr)
 	{
-		Propagate(Property->PropertyType);
-	}
-
-	for (auto Function : ClassDesc->Methods)
-	{
-		Propagate(Function->ReturnType);
-		for (auto Argument : Function->Arguments)
+		asCObjectType* ObjType = (asCObjectType*)ClassData.NewClass->ScriptType;
+		int PropCount = ObjType->localProperties.GetLength();
+		for (int PropIndex = 0; PropIndex < PropCount; ++PropIndex)
 		{
-			Propagate(Argument.Type);
+			asCObjectProperty* Prop = ObjType->localProperties[PropIndex];
+			if (PropagateScript(Prop->type))
+				return;
+		}
+
+		int MethodCount = ObjType->methods.GetLength();
+		for (int MethodIndex = 0; MethodIndex < MethodCount; ++MethodIndex)
+		{
+			asCScriptFunction* Func = (asCScriptFunction*)ObjType->engine->GetFunctionById(ObjType->methods[MethodIndex]);
+			PropagateScript(Func->returnType);
+
+			int ParamCount = Func->parameterTypes.GetLength();
+			for (int ParamIndex = 0; ParamIndex < ParamCount; ++ParamIndex)
+			{
+				if (PropagateScript(Func->parameterTypes[ParamIndex]))
+					return;
+			}
+		}
+	}
+	else
+	{
+		for (auto Property : ClassDesc->Properties)
+		{
+			Propagate(Property->PropertyType);
+		}
+
+		for (auto Function : ClassDesc->Methods)
+		{
+			Propagate(Function->ReturnType);
+			for (auto Argument : Function->Arguments)
+			{
+				Propagate(Argument.Type);
+			}
 		}
 	}
 }
@@ -2133,6 +2178,29 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		FAngelscriptScopeTimer PostTimer(TEXT("post soft reload"));
 		OnPostReload.Broadcast(bIsDoingFullReload);
 	}
+
+#if WITH_EDITOR
+	// Apply additional compile errors that the code classes want if applicable
+	auto& AdditionalCompileChecks = FAngelscriptManager::Get().AdditionalCompileChecks;
+	for (auto& ModuleData : Modules)
+	{
+		for (auto& ClassData : ModuleData.Classes)
+		{
+			if (ClassData.NewClass->bIsStruct)
+				continue;
+
+			UClass* CodeParent = ClassData.NewClass->CodeSuperClass;
+			while (CodeParent != nullptr)
+			{
+				auto* CheckBind = AdditionalCompileChecks.Find(CodeParent);
+				if (CheckBind != nullptr && (*CheckBind).IsValid())
+					(*CheckBind)->PostReloadAdditionalChecks(bIsDoingFullReload, ModuleData.NewModule, ClassData.NewClass);
+
+				CodeParent = CodeParent->GetSuperClass();
+			}
+		}
+	}
+#endif
 }
 
 void FAngelscriptClassGenerator::EnsureReloaded(FModuleData& Module, FClassData& Class)
@@ -2187,6 +2255,18 @@ void FAngelscriptClassGenerator::EnsureReloaded(int TypeId)
 	{
 		if (ClassDataPtr != nullptr)
 			EnsureReloaded(*ModuleDataPtr, *ClassDataPtr);
+	}
+}
+
+void FAngelscriptClassGenerator::EnsureClassFinalized(UASClass* Class)
+{
+	FModuleData* ModuleData = nullptr;
+	FClassData* ClassData = nullptr;
+	FDelegateData* DelegateData = nullptr;
+	if (GetDataFor((asITypeInfo*)Class->ScriptTypePtr, ModuleData, ClassData, DelegateData))
+	{
+		if (ClassData != nullptr && !ClassData->bFinalized)
+			FinalizeClass(*ModuleData, *ClassData);
 	}
 }
 
@@ -3343,6 +3423,11 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
 		RF_ArchetypeObject | RF_CreateNoDefaults);
 
+	// Destroying the CDONoDefaults and reinitializing it makes sure we unload any Config properties in here,
+	// which should be  treated the same as properties modified by 'default'.
+	DestructScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.NewClass->ScriptType);
+	ReinitializeScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.NewClass->ScriptType);
+
 	Instances.Add(CDONoDefaults);
 
 	// Soft reloads preserve defaults-code, so we shouldn't take the new defaults code yet
@@ -4124,7 +4209,10 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 	UClass* NewClass = ClassDesc->Class;
 	if (NewClass == nullptr)
 		return;
+	if (ClassData.bFinalized)
+		return;
 
+	ClassData.bFinalized = true;
 	NewClass->SetUpRuntimeReplicationData();
 
 	// Check if we have anything marked composable-wise

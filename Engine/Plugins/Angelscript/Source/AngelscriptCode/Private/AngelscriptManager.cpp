@@ -2230,6 +2230,50 @@ void FAngelscriptManager::ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> 
 		ScriptCompileError(Module->ModuleName, Diagnostic);
 }
 
+void FAngelscriptManager::ScriptCompileError(UClass* InsideClass, const FString& FunctionName, const FString& Message, bool bIsError)
+{
+	auto* ScriptTypePtr = (asITypeInfo*)InsideClass->ScriptTypePtr;
+	if (ScriptTypePtr == nullptr)
+	{
+		ensureMsgf(false, TEXT("Not a script class."));
+		return;
+	}
+
+	auto* ScriptModule = ScriptTypePtr->GetModule();
+	TSharedPtr<FAngelscriptModuleDesc> ModuleDesc;
+	for (auto Elem : ActiveModules)
+	{
+		if (Elem.Value->ScriptModule == ScriptModule)
+		{
+			ModuleDesc = Elem.Value;
+			break;
+		}
+	}
+	if (!ModuleDesc.IsValid())
+	{
+		ensureMsgf(false, TEXT("Could not find compiled module."));
+		return;
+	}
+
+	int32 LineNumber = 1;
+	auto ClassDesc = ModuleDesc->GetClass(ScriptTypePtr);
+	if (ClassDesc.IsValid())
+	{
+		LineNumber = ClassDesc->LineNumber;
+
+		if (FunctionName.Len() != 0)
+		{
+			auto MethodDesc = ClassDesc->GetMethod(FunctionName);
+			if (!MethodDesc.IsValid())
+				MethodDesc = ClassDesc->GetMethodByScriptName(FunctionName);
+			if (MethodDesc.IsValid())
+				LineNumber = MethodDesc->LineNumber;
+		}
+	}
+
+	ScriptCompileError(ModuleDesc, LineNumber, Message, bIsError);
+}
+
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 {
 	static FString PreviousSection;
