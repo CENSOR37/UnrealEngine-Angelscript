@@ -29,6 +29,13 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Method("bool GetIsRooted() const", METHOD_TRIVIAL(UObject, IsRooted));
 	UObject_.Method("bool IsTransient() const", [](UObject* Object) { return Object->HasAnyFlags(RF_Transient); });
 	UObject_.Method("bool Modify(bool bAlwaysMarkDirty = true)", METHOD(UObject, Modify));
+	UObject_.Method("void SetTransactional(bool bTransactional)", [](UObject* Object, bool bTransactional)
+	{
+		if (bTransactional)
+			Object->SetFlags(RF_Transactional);
+		else
+			Object->ClearFlags(RF_Transactional);
+	});
 
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
 	UObject_.Property("UObject Outer", &UObject::OuterPrivate);

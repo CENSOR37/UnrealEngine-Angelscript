@@ -203,7 +203,7 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("FString LeftChop(int Count) const", METHODPR_TRIVIAL(FString, FString, LeftChop, (int32) const &));
 	FString_.Method("FString Right(int Count) const", METHODPR_TRIVIAL(FString, FString, Right, (int32) const &));
 	FString_.Method("FString RightChop(int Count) const", METHODPR_TRIVIAL(FString, FString, RightChop, (int32) const &));
-	FString_.Method("FString Mid(int Start, int Count = -1) const", METHODPR_TRIVIAL(FString, FString, Mid, (int32, int32) const &));
+	FString_.Method("FString Mid(int Start, int Count = MAX_int32) const", METHODPR_TRIVIAL(FString, FString, Mid, (int32, int32) const &));
 
 	FString_.Method("bool Split(const FString& Needle, FString& OutLeft, FString& OutRight, "
 		"ESearchCase SearchCase = ESearchCase::IgnoreCase, ESearchDir SearchDir = ESearchDir::FromStart) const",
@@ -322,6 +322,11 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	[](FString& Str, bool bIsBool) -> FString
 	{
 		return FName::NameToDisplayString(Str, bIsBool);
+	});
+	
+	FString_.Method("uint GetHash() const", [](const FString& Str) -> uint32
+	{
+		return GetTypeHash(Str);
 	});
 
 	// Register string factory with engine
@@ -647,25 +652,55 @@ struct FFormatSpecifier
 	}
 
 	template<typename T>
-	void AppendSign(T Number, FString& OutStr)
+	void PrependSign(T Number, FString& OutStr)
 	{
 		switch(Sign)
 		{
 			case FFormatSpecifier::ESign::Both:
 				if (Number >= 0)
-					OutStr.AppendChar('+');
+				{
+					FString Result;
+					Result.Reserve(OutStr.Len()+1);
+					Result.AppendChar('+');
+					Result.Append(OutStr);
+					OutStr = MoveTemp(Result);
+				}
 				else
-					OutStr.AppendChar('-');
+				{
+					FString Result;
+					Result.Reserve(OutStr.Len()+1);
+					Result.AppendChar('-');
+					Result.Append(OutStr);
+					OutStr = MoveTemp(Result);
+				}
 			break;
 			case FFormatSpecifier::ESign::Negative:
 				if (Number < 0)
-					OutStr.AppendChar('-');
+				{
+					FString Result;
+					Result.Reserve(OutStr.Len()+1);
+					Result.AppendChar('-');
+					Result.Append(OutStr);
+					OutStr = MoveTemp(Result);
+				}
 			break;
 			case FFormatSpecifier::ESign::LeadingSpace:
 				if (Number >= 0)
-					OutStr.AppendChar(' ');
+				{
+					FString Result;
+					Result.Reserve(OutStr.Len()+1);
+					Result.AppendChar(' ');
+					Result.Append(OutStr);
+					OutStr = MoveTemp(Result);
+				}
 				else
-					OutStr.AppendChar('-');
+				{
+					FString Result;
+					Result.Reserve(OutStr.Len()+1);
+					Result.AppendChar('-');
+					Result.Append(OutStr);
+					OutStr = MoveTemp(Result);
+				}
 			break;
 		}
 	}
@@ -688,6 +723,14 @@ struct FFormatSpecifier
 		}
 	}
 };
+
+static FString ApplyFormatString(const FString& Str, const FString& Specifier)
+{
+	FString OutStr = Str;
+	FFormatSpecifier Spec(Specifier);
+	Spec.AlignString(OutStr);
+	return OutStr;
+}
 
 static FString ApplyFormat(void* ValuePtr, int TypeId, const FString& Specifier)
 {
@@ -789,7 +832,7 @@ static FString ApplyFormatInteger(T Number, const FString& Specifier)
 
 	// Add sign
 	if (!IsUnsigned)
-		Spec.AppendSign(Number, OutStr);
+		Spec.PrependSign(Number, OutStr);
 
 	// Show the base if needed
 	if (Spec.bPrefixBase)
@@ -906,7 +949,7 @@ static FString ApplyFormatFloat(T Number, const FString& Specifier)
 		OutStr.ToUpperInline();
 
 	// Add sign
-	Spec.AppendSign(Number, OutStr);
+	Spec.PrependSign(Number, OutStr);
 
 	// Align after sign
 	if (Spec.Align != FFormatSpecifier::EAlign::AfterSign)
@@ -1009,6 +1052,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(bool Value, const FString& Specifier)", &ApplyFormatBool);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float Value, const FString& Specifier)", &ApplyFormatFloat<float>);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(double Value, const FString& Specifier)", &ApplyFormatFloat<double>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const FString& Value, const FString& Specifier)", &ApplyFormatString);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const ?& Value, const FString& Specifier)", &ApplyFormat);
 	}
 

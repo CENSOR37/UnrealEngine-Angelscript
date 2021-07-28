@@ -193,4 +193,6 @@ FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscriptBinds::EOrder::La
 		new(Address) FVector2D(Other);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
+
+	FVector2D_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector2D, InitFromString));
 });

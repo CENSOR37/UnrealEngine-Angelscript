@@ -373,4 +373,6 @@ FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late
 		FString ZString = FString::Printf(TEXT("<Blue>Z=%3.3f </>"), Vector.Z);
 		return XString + YString + ZString;
 	});
+
+	FVector_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector, InitFromString));
 });

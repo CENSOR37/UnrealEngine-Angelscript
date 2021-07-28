@@ -1680,6 +1680,8 @@ static FName PP_NAME_Config("Config");
 static FName PP_NAME_DefaultConfig("DefaultConfig");
 static FName PP_NAME_Interp("Interp");
 static FName PP_NAME_NoClear("NoClear");
+static FName PP_NAME_ClassGroup("ClassGroup");
+static FName PP_NAME_ClassGroupNames("ClassGroupNames");
 
 void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1716,6 +1718,10 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		else if (Spec.Name == PP_NAME_Config)
 		{
 			ClassDesc->ConfigName = Spec.Value;
+		}
+		else if (Spec.Name == PP_NAME_ClassGroup)
+		{
+			ClassDesc->Meta.Add(PP_NAME_ClassGroupNames, Spec.Value);
 		}
 		else if (Spec.Name == PP_NAME_HideCategories
 			|| Spec.Name == PP_NAME_DefaultConfig

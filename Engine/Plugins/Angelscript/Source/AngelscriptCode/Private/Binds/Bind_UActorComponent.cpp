@@ -176,6 +176,18 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 		Component->bTickInEditor = bTickInEditor;
 	});
 
+	Binds.Method("void SetbIsEditorOnly(bool Value)", [](UActorComponent* Component, bool bEditorOnly)
+	{
+		Component->bIsEditorOnly = bEditorOnly;
+	});
+
+	Binds.Method("void SetIsVisualizationComponent(bool Value)", [](UActorComponent* Component, bool bVisualization)
+	{
+#if WITH_EDITOR
+		Component->SetIsVisualizationComponent(bVisualization);
+#endif
+	});
+
 	FAngelscriptBinds AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
 	AActor_.Method("UActorComponent CreateComponent(UClass ComponentClass, const FName& WithName = NAME_None)",

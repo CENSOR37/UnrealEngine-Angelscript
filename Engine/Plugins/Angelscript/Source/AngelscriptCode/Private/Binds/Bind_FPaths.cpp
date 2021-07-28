@@ -57,8 +57,8 @@ FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
 	FAngelscriptBinds::BindGlobalFunction("void NormalizeFilename(FString& InPath)", &FPaths::NormalizeFilename);
 	FAngelscriptBinds::BindGlobalFunction("void NormalizeDirectoryName(FString& InPath)", &FPaths::NormalizeDirectoryName);
 	FAngelscriptBinds::BindGlobalFunction("bool CollapseRelativeDirectories(FString& InPath)", &FPaths::CollapseRelativeDirectories);
-	FAngelscriptBinds::BindGlobalFunction("void RemoveDuplicateSlashes(FString& InPath)", &FPaths::RemoveDuplicateSlashes);
-	FAngelscriptBinds::BindGlobalFunction("void MakeStandardFilename(FString& InPath)", &FPaths::MakeStandardFilename);
+	FAngelscriptBinds::BindGlobalFunction("void RemoveDuplicateSlashes(FString& InPath)", FUNCPR(void, FPaths::RemoveDuplicateSlashes, (FString&)));
+	FAngelscriptBinds::BindGlobalFunction("void MakeStandardFilename(FString& InPath)", FPaths::MakeStandardFilename);
 	FAngelscriptBinds::BindGlobalFunction("void MakePlatformFilename(FString& InPath)", &FPaths::MakePlatformFilename);
 	FAngelscriptBinds::BindGlobalFunction("FString ConvertRelativePathToFull(const FString& InPath)",
 		[](const FString& InPath) -> FString { return FPaths::ConvertRelativePathToFull(InPath); });

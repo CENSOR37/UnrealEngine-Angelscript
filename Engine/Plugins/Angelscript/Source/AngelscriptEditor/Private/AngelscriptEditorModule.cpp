@@ -20,7 +20,6 @@
 #include "LevelEditor.h"
 
 #include "Editor.h"
-#include "Toolkits/AssetEditorManager.h"
 
 IMPLEMENT_MODULE(FAngelscriptEditorModule, AngelscriptEditor);
 

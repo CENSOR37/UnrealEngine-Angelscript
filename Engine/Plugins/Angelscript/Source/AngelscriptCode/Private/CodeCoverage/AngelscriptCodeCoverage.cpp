@@ -3,9 +3,12 @@
 #include "CoverageReportGenerator.h"
 #include "Misc/Paths.h"
 #include "Testing/AngelscriptTestSettings.h"
-#include "angelscript.h"
+
+#include "StartAngelscriptHeaders.h"
+#include "AngelscriptInclude.h"
 #include "as_objecttype.h"
 #include "as_scriptfunction.h"
+#include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
 #include "IAutomationControllerModule.h"

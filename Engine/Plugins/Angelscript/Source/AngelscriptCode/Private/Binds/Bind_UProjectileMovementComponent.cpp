@@ -9,6 +9,9 @@ FAngelscriptBinds::FBind Bind_UProjectileMovementComponent([]
 {
 	FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass("UProjectileMovementComponent");
 
+	if (Binds.GetTypeInfo() == nullptr)
+		return;
+
 	Binds.Method("const USceneComponent GetHomingTargetComponent() const",
 	[](const UProjectileMovementComponent* Component) -> const USceneComponent*
 	{

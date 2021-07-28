@@ -207,4 +207,6 @@ FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscriptBinds::EOrder::Late
 
 	FQuat_.Method("void ToSwingTwist(const FVector& InTwistAxis, FQuat& OutSwing, FQuat& OutTwist) const", METHOD_TRIVIAL(FQuat, ToSwingTwist));
 	FQuat_.Method("float GetTwistAngle(const FVector& InTwistAxis) const", METHOD_TRIVIAL(FQuat, GetTwistAngle));
+
+	FQuat_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FQuat, InitFromString));
 });

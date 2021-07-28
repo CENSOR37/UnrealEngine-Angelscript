@@ -235,4 +235,6 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 			return FTransform(FRotationMatrix::MakeFromZY(ZAxis, YAxis));
 		});
 	}
+
+	FTransform_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FTransform, InitFromString));
 });

@@ -238,4 +238,6 @@ FAngelscriptBinds::FBind Bind_FRotator_Conversion(FAngelscriptBinds::EOrder::Lat
 		FString RollString = FString::Printf(TEXT("<Red>R=%3.3f </>"), FixedRotation.Roll);
 		return YawString + PitchString + RollString;
 	});
+
+	FRotator_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FRotator, InitFromString));
 });

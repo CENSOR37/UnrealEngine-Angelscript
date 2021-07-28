@@ -165,6 +165,9 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	FLinearColor_.Method("float GetMin() const", METHOD_TRIVIAL(FLinearColor, GetMin));
 	FLinearColor_.Method("float GetMax() const", METHOD_TRIVIAL(FLinearColor, GetMax));
 	FLinearColor_.Method("float GetLuminance() const", METHOD_TRIVIAL(FLinearColor, GetLuminance));
+	
+	FLinearColor_.Method("FLinearColor LinearRGBToHSV() const", METHOD_TRIVIAL(FLinearColor, LinearRGBToHSV));
+	FLinearColor_.Method("FLinearColor HSVToLinearRGB() const", METHOD_TRIVIAL(FLinearColor, HSVToLinearRGB));
 
 	static const FLinearColor LucBlue = FLinearColor(0.f, 0.66f, 1.f);
 	static const FLinearColor DPink = FLinearColor(0.92f, 0.33f, 0.47f);
@@ -176,6 +179,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 		FAngelscriptBinds::FNamespace ns("FLinearColor");
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor()", &FLinearColor::MakeRandomColor);
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float Temp)", &FLinearColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V)", &FLinearColor::MakeFromHSV8);
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float Progress)", &FLinearColor::LerpUsingHSV);
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor White", &FLinearColor::White);

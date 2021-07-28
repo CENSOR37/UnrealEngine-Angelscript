@@ -137,6 +137,16 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	FName_.Method("FName& opAssign(const FName& Other)", METHODPR_TRIVIAL(FName&, FName, operator=, (const FName&)));
 	FName_.Method("bool opEquals(const FName& Other) const", FUNC_TRIVIAL(FStaticJITHelperFunctions::FName_Equals));
 
+	FName_.Method("bool IsNone() const", METHODPR_TRIVIAL(bool, FName, IsNone, () const));
+	FName_.Method("int32 GetNumber() const", METHODPR_TRIVIAL(int32, FName, GetNumber, () const));
+	FName_.Method("void SetNumber(int32 NewNumber)", METHODPR_TRIVIAL(void, FName, SetNumber, (const int32)));
+
+	FName_.Method("bool IsEqual(const FName& Other, bool bIgnoreCase = true, bool bCompareNumber = true) const",
+	[](const FName& Self, const FName& Other, bool bIgnoreCase, bool bCompareNumber)
+	{
+		return Self.IsEqual(Other, bIgnoreCase ? ENameCase::IgnoreCase : ENameCase::CaseSensitive, bCompareNumber);
+	});
+
 	FName_.Method("uint GetHash() const", [](const FName& Name) -> uint32
 	{
 		return GetTypeHash(Name);

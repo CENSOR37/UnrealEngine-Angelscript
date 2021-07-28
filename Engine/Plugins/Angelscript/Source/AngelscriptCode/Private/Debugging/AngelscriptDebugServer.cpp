@@ -10,6 +10,7 @@
 
 #include "IAssetRegistry.h"
 #include "AssetRegistryModule.h"
+#include "AngelscriptSettings.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
@@ -78,6 +79,9 @@ void FAngelscriptDebugServer::ProcessException(class asIScriptContext* Context)
 
 void FAngelscriptDebugServer::ProcessScriptLine(class asIScriptContext* Context)
 {
+	if (IsEngineExitRequested())
+		return;
+
 	// Every once in a while, process the socket, so we can attach to infinite loops
 	if (PokeSocketCounter++ > 100)
 	{
@@ -1034,6 +1038,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		TArray<asIScriptFunction*> Functions;
 		TArray<int32> Variables;
 		TArray<TPair<FString,FString>> Enums;
+		FString Keywords;
 		FString Doc;
 	};
 	TMap<FString, FNS> NSFunctions;
@@ -1147,6 +1152,8 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			NSDesc->SetBoolField(TEXT("isEnum"), true);
 		if (NS.Value.Doc.Len() != 0)
 			NSDesc->SetStringField(TEXT("doc"), NS.Value.Doc);
+		if (NS.Value.Keywords.Len() != 0)
+			NSDesc->SetStringField(TEXT("keywords"), NS.Value.Keywords);
 
 		NSDesc->SetObjectField(TEXT("properties"), Properties);
 		NSDesc->SetArrayField(TEXT("methods"), Methods);
