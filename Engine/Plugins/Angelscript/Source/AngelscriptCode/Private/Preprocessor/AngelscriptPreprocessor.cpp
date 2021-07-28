@@ -1743,6 +1743,7 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 
 static FName PP_NAME_AutoCollapseCategories("AutoCollapseCategories");
 static FName PP_NAME_DefaultComponent("DefaultComponent");
+static FName PP_NAME_OverrideComponent("OverrideComponent");
 static FName PP_NAME_ShowOnActor("ShowOnActor");
 static FName PP_NAME_RootComponent("RootComponent");
 static FName PP_NAME_Attach("Attach");
@@ -1992,6 +1993,16 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_NoClear)
 		{
 			PropDesc->bNoClear = true;
+		}
+		else if (Spec.Name == PP_NAME_OverrideComponent)
+		{
+			PropDesc->bEditConst = false;
+			PropDesc->bEditableOnDefaults = false;
+			PropDesc->bEditableOnInstance = false;
+			PropDesc->bBlueprintWritable = false;
+			PropDesc->bBlueprintReadable = false;
+			PropDesc->bInstancedReference = true;
+			PropDesc->Meta.Add(Spec.Name, Spec.Value);
 		}
 		else if (Spec.Name == PP_NAME_DefaultComponent)
 		{

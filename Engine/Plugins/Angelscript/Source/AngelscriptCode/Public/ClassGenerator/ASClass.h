@@ -30,11 +30,28 @@ public:
 		FName ComponentName;
 		SIZE_T VariableOffset;
 		bool bIsRoot;
+		bool bEditorOnly;
 		FName Attach;
 		FName AttachSocket;
 	};
-
 	TArray<FDefaultComponent> DefaultComponents;
+
+	struct FOverrideComponent
+	{
+		UClass* ComponentClass;
+		FName OverrideComponentName;
+		FName VariableName;
+		SIZE_T VariableOffset;
+	};
+	TArray<FOverrideComponent> OverrideComponents;
+
+	struct ANGELSCRIPTCODE_API FScopeSetDefaultConstructorOuter
+	{
+		UObject* PrevOuter;
+		FScopeSetDefaultConstructorOuter(UObject* NewOuter);
+		~FScopeSetDefaultConstructorOuter();
+	};
+
 	FDebugValuePrototype DebugValues;
 
 	UASClass(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
@@ -56,6 +73,7 @@ public:
 	FString GetSourceFilePath() const;
 	bool IsDeveloperOnly() const;
 
+	static UObject* GetDefaultConstructorOuter();
 	static void* AllocScriptObject(class asITypeInfo* ScriptType, size_t Size);
 	static void FinishConstructObject(class asIScriptObject* ScriptObject, class asITypeInfo* ScriptType);
 

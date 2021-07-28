@@ -741,6 +741,23 @@ UObject* UASClass::GetConstructingASObject()
 	return Object;
 }
 
+static thread_local UObject* GASDefaultConstructorOuter = nullptr;
+UASClass::FScopeSetDefaultConstructorOuter::FScopeSetDefaultConstructorOuter(UObject* NewOuter)
+{
+	PrevOuter = GASDefaultConstructorOuter;
+	GASDefaultConstructorOuter = NewOuter;
+}
+
+UASClass::FScopeSetDefaultConstructorOuter::~FScopeSetDefaultConstructorOuter()
+{
+	GASDefaultConstructorOuter = PrevOuter;
+}
+
+UObject* UASClass::GetDefaultConstructorOuter()
+{
+	return GASDefaultConstructorOuter != nullptr ? GASDefaultConstructorOuter : GetTransientPackage();
+}
+
 void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 {
 	if (ScriptType->GetFlags() & asOBJ_VALUE)
@@ -761,7 +778,7 @@ void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 	*/
 
 	auto* InClass = Class;
-	auto* InOuter = GetTransientPackage();
+	auto* InOuter = GetDefaultConstructorOuter();
 	auto InName = NAME_None;
 	auto InFlags = RF_SkipRuntimeConstruct;
 	auto InternalSetFlags = EInternalObjectFlags::None;
@@ -980,6 +997,15 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 	}
 }
 
+static FORCEINLINE_DEBUGGABLE void ApplyOverrideComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
+{
+	for(int32 i = 0, Count = ScriptClass->OverrideComponents.Num(); i < Count; ++i)
+	{
+		auto& Override = ScriptClass->OverrideComponents[i];
+		Initializer.SetDefaultSubobjectClass(Override.OverrideComponentName, Override.ComponentClass);
+	}
+}
+
 static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
 {
 	// Parent class should get a chance to create components first
@@ -1093,6 +1119,22 @@ static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitiali
 			DelayedAttach.Key->SetupAttachment(AttachTo, DefaultComponent.AttachSocket);
 		}
 	}
+
+	// Fill any override component variables with the right components
+	for(int32 i = 0, Count = ScriptClass->OverrideComponents.Num(); i < Count; ++i)
+	{
+		auto& Override = ScriptClass->OverrideComponents[i];
+		UActorComponent** VariablePtr = (UActorComponent**)((SIZE_T)Actor + Override.VariableOffset);
+
+		for (auto* CheckComponent : Actor->GetComponents())
+		{
+			if (CheckComponent->GetFName() == Override.OverrideComponentName)
+			{
+				*VariablePtr = CheckComponent;
+				break;
+			}
+		}
+	}
 }
 
 void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
@@ -1101,6 +1143,9 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	UASClass* Class = GetFirstASClass(Object);
 	asCObjectType* ScriptType = (asCObjectType*)Class->ScriptTypePtr;
 	AActor* Actor = (AActor*)Object;
+
+	// Apply override components
+	ApplyOverrideComponents(Initializer, Actor, Class);
 
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);

@@ -54,6 +54,7 @@ private:
 		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
 		TArray<int32> ReloadReqLines;
 		bool bHasEvalTick = false;
+		bool bFinalized = false;
 	};
 
 	struct FEnumData
@@ -136,6 +137,7 @@ private:
 
 	void PerformReload(bool bFullReload);
 	EReloadRequirement PropagateReloadRequirements(const FAngelscriptTypeUsage& Type);
+	EReloadRequirement PropagateReloadRequirements(class asITypeInfo* TypeInfo);
 	void PropagateReloadRequirements(FModuleData& Module, FClassData& Class);
 	void PropagateReloadRequirements(FModuleData& Module, FDelegateData& Delegate);
 
@@ -153,6 +155,7 @@ private:
 	void EnsureReloaded(FModuleData& Module, FClassData& Class);
 	void EnsureReloaded(UASClass* Class);
 	void EnsureReloaded(int TypeId);
+	void EnsureClassFinalized(UASClass* Class);
 
 	void Analyze(FModuleData& Module);
 	void Analyze(FModuleData& Module, FClassData& Class);

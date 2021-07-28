@@ -70,11 +70,12 @@ static const FName NAME_Meta_EditorOnly(TEXT("EditorOnly"));
 
 static const FName NAME_Class_DefaultConfig(TEXT("DefaultConfig"));
 static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
+static const FName NAME_Actor_OverrideComponent(TEXT("OverrideComponent"));
 static const FName NAME_Actor_RootComponent(TEXT("RootComponent"));
 static const FName NAME_Actor_Attach(TEXT("Attach"));
 static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
 static const FName NAME_AnyStructRef(TEXT("__ANY_STRUCT_REF"));
-static const FName NAME_ScriptAdditionalCompileChecks(TEXT("ScriptAdditionalCompileChecks"));
+static const FName NAME_Function_MixinArgument(TEXT("MixinArgument"));
 
 const static FName FUNCMETA_BlueprintThreadSafe("BlueprintThreadSafe");
 const static FName FUNCMETA_NotBlueprintThreadSafe("NotBlueprintThreadSafe");
@@ -2868,6 +2869,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 #if WITH_EDITOR
 		for (auto& Elem : FunctionDesc->Meta)
 			NewFunction->SetMetaData(Elem.Key, *Elem.Value);
+
+		// Record which argument was the mixin argument
+		if (ScriptFunction->traits.GetTrait(asTRAIT_MIXIN)
+			&& ScriptFunction->parameterNames.GetLength() >= 1)
+		{
+			NewFunction->SetMetaData(NAME_Function_MixinArgument, ANSI_TO_TCHAR(ScriptFunction->parameterNames[0].AddressOf()));
+		}
 #endif
 
 		FunctionDesc->Function = NewFunction;
@@ -4240,63 +4248,158 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 	// can record them and construct them on the fly.
 	for (auto Property : ClassDesc->Properties)
 	{
-		if (!Property->Meta.Contains(NAME_Actor_DefaultComponent))
-			continue;
-
-		UASClass::FDefaultComponent Comp;
-		Comp.ComponentClass = Property->PropertyType.GetClass();
-		Comp.ComponentName = *Property->PropertyName;
-		Comp.VariableOffset = Property->ScriptPropertyOffset;
-		Comp.bIsRoot = Property->Meta.Contains(NAME_Actor_RootComponent);
-
-		FString* FoundAttach = Property->Meta.Find(NAME_Actor_Attach);
-		if (FoundAttach != nullptr)
-			Comp.Attach = **FoundAttach;
-		else
-			Comp.Attach = NAME_None;
-
-		FString* FoundSocket = Property->Meta.Find(NAME_Actor_AttachSocket);
-		if (FoundSocket != nullptr)
-			Comp.AttachSocket = **FoundSocket;
-		else
-			Comp.AttachSocket = NAME_None;
-
-		if (Comp.ComponentClass == nullptr)
+		if (Property->Meta.Contains(NAME_Actor_DefaultComponent))
 		{
-			FAngelscriptManager::Get().ScriptCompileError(
-				ModuleData.NewModule, Property->LineNumber,
-				FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but is not a type of component."),
-				*ClassDesc->ClassName, *Property->PropertyName), false);
-			continue;
-		}
+			UASClass::FDefaultComponent Comp;
+			Comp.ComponentClass = Property->PropertyType.GetClass();
+			Comp.ComponentName = *Property->PropertyName;
+			Comp.VariableOffset = Property->ScriptPropertyOffset;
+			Comp.bIsRoot = Property->Meta.Contains(NAME_Actor_RootComponent);
+#if WITH_EDITOR
+			Comp.bEditorOnly = Property->Meta.Contains(NAME_Meta_EditorOnly);
+#else
+			Comp.bEditorOnly = false;
+			ensure(!Property->Meta.Contains(NAME_Meta_EditorOnly));
+#endif
 
-		if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+			FString* FoundAttach = Property->Meta.Find(NAME_Actor_Attach);
+			if (FoundAttach != nullptr)
+				Comp.Attach = **FoundAttach;
+			else
+				Comp.Attach = NAME_None;
+
+			FString* FoundSocket = Property->Meta.Find(NAME_Actor_AttachSocket);
+			if (FoundSocket != nullptr)
+				Comp.AttachSocket = **FoundSocket;
+			else
+				Comp.AttachSocket = NAME_None;
+
+			if (Comp.ComponentClass == nullptr || !Comp.ComponentClass->IsChildOf(UActorComponent::StaticClass()))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but is not a type of component."),
+					*ClassDesc->ClassName, *Property->PropertyName), false);
+				continue;
+			}
+
+			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but the component class is abstract and cannot be added."),
+					*ClassDesc->ClassName, *Property->PropertyName), false);
+				continue;
+			}
+
+			if (Comp.Attach != NAME_None && !Comp.ComponentClass->IsChildOf(USceneComponent::StaticClass()))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s has a component attach set, but is not a type of scene component."),
+					*ClassDesc->ClassName, *Property->PropertyName));
+			}
+
+			if (Comp.bIsRoot && !Comp.ComponentClass->IsChildOf(USceneComponent::StaticClass()))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s has RootComponent set, but is not a type of scene component."),
+					*ClassDesc->ClassName, *Property->PropertyName));
+			}
+
+			((UASClass*)ClassDesc->Class)->DefaultComponents.Add(Comp);
+			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
+		}
+		else if (Property->Meta.Contains(NAME_Actor_OverrideComponent))
 		{
-			FAngelscriptManager::Get().ScriptCompileError(
-				ModuleData.NewModule, Property->LineNumber,
-				FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but the component class is abstract and cannot be added."),
-				*ClassDesc->ClassName, *Property->PropertyName), false);
-			continue;
-		}
+			UASClass::FOverrideComponent Comp;
+			Comp.ComponentClass = Property->PropertyType.GetClass();
+			Comp.OverrideComponentName = *Property->Meta[NAME_Actor_OverrideComponent];
+			Comp.VariableName = *Property->PropertyName;
+			Comp.VariableOffset = Property->ScriptPropertyOffset;
 
-		if (Comp.Attach != NAME_None && !Comp.ComponentClass->IsChildOf(USceneComponent::StaticClass()))
-		{
-			FAngelscriptManager::Get().ScriptCompileError(
-				ModuleData.NewModule, Property->LineNumber,
-				FString::Printf(TEXT("Property %s::%s has a component attach set, but is not a type of scene component."),
-				*ClassDesc->ClassName, *Property->PropertyName));
-		}
+			if (Comp.ComponentClass == nullptr || !Comp.ComponentClass->IsChildOf(UActorComponent::StaticClass()))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s was marked as OverrideComponent, but is not a type of component."),
+					*ClassDesc->ClassName, *Property->PropertyName), false);
+				continue;
+			}
 
-		if (Comp.bIsRoot && !Comp.ComponentClass->IsChildOf(USceneComponent::StaticClass()))
-		{
-			FAngelscriptManager::Get().ScriptCompileError(
-				ModuleData.NewModule, Property->LineNumber,
-				FString::Printf(TEXT("Property %s::%s has RootComponent set, but is not a type of scene component."),
-				*ClassDesc->ClassName, *Property->PropertyName));
-		}
+			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s was marked as OverrideComponent, but the component class is abstract and cannot be used."),
+					*ClassDesc->ClassName, *Property->PropertyName), false);
+				continue;
+			}
 
-		((UASClass*)ClassDesc->Class)->DefaultComponents.Add(Comp);
-		ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
+#if WITH_EDITOR
+			UClass* ClassOfOverrideComponent = nullptr;
+			auto* ParentClass = ClassDesc->Class->GetSuperClass();
+			while (ParentClass != nullptr)
+			{
+				// Check if this component lives in a parent script class
+				auto* ParentASClass = Cast<UASClass>(ParentClass);
+				if (ParentASClass != nullptr)
+				{
+					EnsureClassFinalized(ParentASClass);
+
+					for (const auto& DefComp : ParentASClass->DefaultComponents)
+					{
+						if (DefComp.ComponentName == Comp.OverrideComponentName)
+						{
+							ClassOfOverrideComponent = DefComp.ComponentClass;
+							break;
+						}
+					}
+
+					if (ClassOfOverrideComponent != nullptr)
+						break;
+					continue;
+				}
+
+				// Check if this component lives in a parent C++ class
+				auto* CppCDO = Cast<AActor>(ParentClass->GetDefaultObject());
+				if (CppCDO != nullptr)
+				{
+					for (auto* ParentComponent : CppCDO->GetComponents())
+					{
+						if (ParentComponent != nullptr && ParentComponent->GetFName() == Comp.OverrideComponentName)
+						{
+							ClassOfOverrideComponent = ParentComponent->GetClass();
+							break;
+						}
+					}
+
+					break;
+				}
+			}
+
+			if (ClassOfOverrideComponent == nullptr)
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("OverrideComponent %s::%s could not find component %s in base class to override."),
+					*ClassDesc->ClassName, *Property->PropertyName, *Comp.OverrideComponentName.ToString()), true);
+				continue;
+			}
+			else if (!Comp.ComponentClass->IsChildOf(ClassOfOverrideComponent))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("OverrideComponent %s::%s type does not inherit from the base class's %s"),
+					*ClassDesc->ClassName, *Property->PropertyName, *ClassOfOverrideComponent->GetName()), true);
+				continue;
+			}
+#endif
+
+			((UASClass*)ClassDesc->Class)->OverrideComponents.Add(Comp);
+			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
+		}
 	}
 }
 
