@@ -6596,9 +6596,9 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			cost += asCC_INT_FLOAT_CONV;
 
 	}
-	else if( (to.IsIntegerType() || to.IsUnsignedType() && !to.IsEnumType()) && (ctx->type.dataType.IsFloatType() || ctx->type.dataType.IsDoubleType()) )
+	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && (ctx->type.dataType.IsFloatType() || ctx->type.dataType.IsDoubleType()) )
 		cost = asCC_INT_FLOAT_CONV;
-	else if ((to.IsFloatType() || to.IsDoubleType()) && (ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType() && !ctx->type.dataType.IsEnumType()))
+	else if ((to.IsFloatType() || to.IsDoubleType()) && ((ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()) && !ctx->type.dataType.IsEnumType()))
 		cost = asCC_INT_FLOAT_CONV;
 	else if( to.IsUnsignedType() && ctx->type.dataType.IsIntegerType() )
 		cost = asCC_SIGNED_CONV;
