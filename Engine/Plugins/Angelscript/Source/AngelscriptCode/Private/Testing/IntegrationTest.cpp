@@ -455,12 +455,14 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 		UE_LOG(Angelscript, Error, TEXT("Was asked to run module %s, but it does not exist"), *ModuleName);
 		return false;
 	}
-	*OutTestFuncDesc = *((*OutModule)->GetIntegrationTestFunction(TestFunctionName));
-	if (OutTestFuncDesc == nullptr)
+
+	FAngelscriptIntegrationTestDesc* ModuleTestFuncDesc = (*OutModule)->GetIntegrationTestFunction(TestFunctionName);
+	if (ModuleTestFuncDesc == nullptr)
 	{
 		UE_LOG(Angelscript, Error, TEXT("Was asked to run test %s, but it does not exist"), *ModuleAndTestName);
 		return false;
 	}
+	*OutTestFuncDesc = *ModuleTestFuncDesc;
 
 	// For the test IntegrationTest_Whatever, the expected map name is {IntegrationTestMapRoot}/Whatever_IntegrationTest.umap.
 	FString MapRoot = GetDefault<UAngelscriptTestSettings>()->IntegrationTestMapRoot;
