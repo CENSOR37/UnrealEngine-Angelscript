@@ -3432,9 +3432,9 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		RF_ArchetypeObject | RF_CreateNoDefaults);
 
 	// Destroying the CDONoDefaults and reinitializing it makes sure we unload any Config properties in here,
-	// which should be  treated the same as properties modified by 'default'.
-	DestructScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.NewClass->ScriptType);
-	ReinitializeScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.NewClass->ScriptType);
+	// which should be treated the same as properties modified by 'default'.
+	DestructScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
+	ReinitializeScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
 
 	Instances.Add(CDONoDefaults);
 
