@@ -212,6 +212,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertEq<float>(T, "float");
 	BindAssertEq<double>(T, "double");
 	BindAssertEq<bool>(T, "bool");
+	BindAssertEq<FName>(T, "FName");
 	BindAssertEq<FString>(T, "FString");
 	BindAssertEq<FVector>(T, "FVector");
 	BindAssertEq<FRotator>(T, "FRotator");
@@ -220,6 +221,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertNotEq<float>(T, "float");
 	BindAssertNotEq<double>(T, "double");
 	BindAssertNotEq<bool>(T, "bool");
+	BindAssertNotEq<FName>(T, "FName");
 	BindAssertNotEq<FString>(T, "FString");
 	BindAssertNotEq<FVector>(T, "FVector");
 	BindAssertNotEq<FRotator>(T, "FRotator");
