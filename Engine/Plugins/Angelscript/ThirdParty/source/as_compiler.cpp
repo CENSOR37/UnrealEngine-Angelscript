@@ -1917,7 +1917,10 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			if( !ctx->type.isVariable && 
 				ctx->type.isConstant &&
 				!ctx->type.dataType.IsEqualExceptRefAndConst(engine->stringType)
-				&& ctx->type.dataType.IsEqualExceptRefAndConst(*paramType))
+				&& (
+					ctx->type.dataType.IsEqualExceptRefAndConst(*paramType)
+					|| paramType->GetTokenType() == ttQuestion
+				))
 			{
 				// Unless unsafe references are turned on and the reference is const
 				if( param.IsReadOnly() && engine->ep.allowUnsafeReferences )
