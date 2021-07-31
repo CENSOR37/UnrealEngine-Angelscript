@@ -9,6 +9,13 @@ namespace UnrealBuildTool.Rules
 		{
 			PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+			PublicIncludePaths.AddRange(new string[]
+			{
+				ModuleDirectory + "/Public",
+				ModuleDirectory + "/Public/FunctionLibraries",
+				ModuleDirectory + "/Public/Mixin",
+			});
+
 			PublicDependencyModuleNames.AddRange(new string[]
 			{
 				"Core",

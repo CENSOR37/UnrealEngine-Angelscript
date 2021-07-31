@@ -272,7 +272,7 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 		return Str.TrimEnd();
 	});
 
-	FString_.Method("int32 Compare(const FString& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const", METHODPR_TRIVIAL(int32, FString, Compare, (const FString&, ESearchCase::Type) const));
+	FString_.Method("int32 Compare(const FString& Other, ESearchCase SearchCase = ESearchCase::CaseSensitive) const", METHODPR_TRIVIAL(int32, FString, Compare, (const FString&, ESearchCase::Type) const));
 
 	// Conversion
 	FString_.Method("bool ToBool() const", METHOD_TRIVIAL(FString, ToBool));
