@@ -85,13 +85,27 @@ UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeS
 void UAngelscriptAbilitySystemComponent::RegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName)
 {
 	FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
-	ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this, &UAngelscriptAbilitySystemComponent::OnAttributeChangedTrampoline);
+	FOnGameplayAttributeValueChange& AttributeChangeDelegate = ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute);
+
+	// Make sure we haven't already bound this object to listen to changes for the specified attribute
+	// Note that this assumes that the 'this' is only used to bind to the OnAttributeChangedTrampoline function
+	if (!AttributeChangeDelegate.IsBoundToObject(this))
+	{
+		AttributeChangeDelegate.AddUObject(this, &UAngelscriptAbilitySystemComponent::OnAttributeChangedTrampoline);
+	}
 }
 
 void UAngelscriptAbilitySystemComponent::GetAndRegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutCurrentValue)
 {
 	FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
-	ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this, &UAngelscriptAbilitySystemComponent::OnAttributeChangedTrampoline);
+	FOnGameplayAttributeValueChange& AttributeChangeDelegate = ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute);
+
+	// Make sure we haven't already bound this object to listen to changes for the specified attribute
+	// Note that this assumes that the 'this' is only used to bind to the OnAttributeChangedTrampoline function
+	if (!AttributeChangeDelegate.IsBoundToObject(this))
+	{
+		AttributeChangeDelegate.AddUObject(this, &UAngelscriptAbilitySystemComponent::OnAttributeChangedTrampoline);
+	}
 	OutCurrentValue = GetNumericAttribute(Attribute);
 }
 
