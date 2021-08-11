@@ -19,6 +19,7 @@
 #include "AngelscriptType.h"
 #include "AngelscriptDebugValue.h"
 #include "AngelscriptInclude.h"
+#include "AngelscriptSettings.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_config.h"
@@ -241,6 +242,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	}
 	UsedUnrealNames.Add(UnrealName);
 
+	auto AngelscriptSettings = UAngelscriptSettings::StaticClass()->GetDefaultObject<UAngelscriptSettings>();
+
 	// Some properties without a UPROPERTY() should be added as 
 	// hidden properties, for garbage collection purposes.
 	//  This will be the case for all properties in structs,
@@ -267,6 +270,12 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		PropDesc->bBlueprintWritable = false;
 		PropDesc->bEditableOnDefaults = false;
 		PropDesc->bEditableOnInstance = false;
+
+		if (AngelscriptSettings->bMarkNonUpropertyPropertiesAsTransient)
+		{
+			// Properties without a UPROPERTY macro are marked as Transient by default to avoid unintentional serialization
+			PropDesc->bTransient = true;
+		}
 
 		ClassData.NewClass->Properties.Add(PropDesc);
 	}

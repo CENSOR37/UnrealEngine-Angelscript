@@ -63,6 +63,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier = EAngelscriptPropertyBlueprintSpecifier::BlueprintReadWrite;
 
+	/* Some properties are implicitly treated as UPROPERTY:s to be seen correctly by the GC, if true this ensures such properties are marked as transient to avoid unintentional serialization */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bMarkNonUpropertyPropertiesAsTransient = false;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();
