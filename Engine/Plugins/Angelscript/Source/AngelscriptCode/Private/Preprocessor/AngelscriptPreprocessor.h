@@ -170,7 +170,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	TSharedPtr<FAngelscriptClassDesc> GetClassDescFor(const FString& ClassName);
 	TSharedPtr<FAngelscriptClassDesc> GetOrCreateStaticsClass(FFile& File);
 
-	void ResolveSuperClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
+	void ResolveSuperClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, bool bShowError = true);
 	TSet<TSharedPtr<FAngelscriptClassDesc>> ResolvingClasses;
 
 	void ParseIntoChunks(FFile& File);

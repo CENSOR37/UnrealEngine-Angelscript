@@ -2126,7 +2126,7 @@ FAngelscriptPreprocessor::FFile* FAngelscriptPreprocessor::GetFileForClass(TShar
 }
 
 
-void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
+void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, bool bShowError)
 {
 	if (ClassDesc->CodeSuperClass != nullptr)
 		return; // Already resolved earlier
@@ -2159,7 +2159,7 @@ void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDes
 			if (ResolvingClasses.Contains(SuperClassDesc))
 				SuperClassDesc.Reset();
 			else
-				ResolveSuperClass(SuperClassDesc);
+				ResolveSuperClass(SuperClassDesc, false);
 		}
 
 		// Our super's code super is our code super
@@ -2170,9 +2170,9 @@ void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDes
 		else
 		{
 			auto* File = GetFileForClass(ClassDesc);
-			if (File != nullptr)
+			if (File != nullptr && bShowError)
 			{
-				FileWideError(*File, FString::Printf(TEXT("Class %s has an unknown super type %s."),
+				LineError(*File, ClassDesc->LineNumber, FString::Printf(TEXT("Class %s has an unknown super type %s."),
 					*ClassDesc->ClassName, *ClassDesc->SuperClass));
 			}
 			bHasError = true;
@@ -2230,6 +2230,22 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	auto IsTopLevelScope = [&]() -> bool
 	{
 		return ScopeCount <= NamespaceStack.Num();
+	};
+
+	auto IsStartOfIdentifier = [&]() -> bool
+	{
+		if (ChunkEnd == 0)
+			return true;
+		auto PrevChar = File.RawCode[ChunkEnd-1];
+		if (PrevChar >= 'a' && PrevChar <= 'z')
+			return false;
+		if (PrevChar >= 'A' && PrevChar <= 'Z')
+			return false;
+		if (PrevChar >= '0' && PrevChar <= '1')
+			return false;
+		if (PrevChar == '_')
+			return false;
+		return true;
 	};
 
 	auto SubmitChunk = [&]()
@@ -2446,7 +2462,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("class "), 6) == 0
 				&& IsTopLevelScope()
 				&& !bInString
-				&& !bInComment)
+				&& !bInComment
+				&& IsStartOfIdentifier())
 			{
 				SubmitChunk();
 
@@ -2470,7 +2487,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("struct "), 7) == 0
 				&& IsTopLevelScope()
 				&& !bInComment
-				&& !bInString)
+				&& !bInString
+				&& IsStartOfIdentifier())
 			{
 				SubmitChunk();
 
@@ -2494,7 +2512,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					|| (ScopeCount == ClassExitScope + 1 && (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct)))
 				&& !bInComment
 				&& !bInString
-				&& !bIsParsingMacro)
+				&& !bIsParsingMacro
+				&& IsStartOfIdentifier())
 			{
 				if (FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UPROPERTY("), 10) == 0
 					&& (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct))
@@ -2579,7 +2598,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& ScopeCount == ClassExitScope + 1
 				&& !bInComment
 				&& !bInString
-				&& !bIsParsingMacro)
+				&& !bIsParsingMacro
+				&& IsStartOfIdentifier())
 			{
 				if ((RawSize - ChunkEnd) >= 8
 					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("default "), 8) == 0)
@@ -2594,7 +2614,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			if (IsTopLevelScope()
 				&& ChunkType == EChunkType::Global
 				&& !bInComment
-				&& !bInString)
+				&& !bInString
+				&& IsStartOfIdentifier())
 			{
 				bool bIsDelegate = false;
 				bool bIsMulticast = false;
@@ -2706,7 +2727,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("import "), 7) == 0
 				&& IsTopLevelScope()
 				&& !bInString
-				&& !bInComment)
+				&& !bInComment
+				&& IsStartOfIdentifier())
 			{
 				int32 ModuleStart = ChunkEnd + 7;
 				int32 ModuleEnd = ModuleStart;

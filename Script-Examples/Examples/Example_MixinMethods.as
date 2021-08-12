@@ -1,9 +1,9 @@
 
 /**
- * Global functions declared with the 'mixin' keyword can only called as methods.
+ * Global functions declared with the 'mixin' keyword can only be called as methods.
  * The first paramater will be the type of object the method can be used on.
  * 
- * The moudle must still be imported for the mixin method to be usable.
+ * The module must still be imported for the mixin method to be usable.
  *
  * This behaves similar to the ScriptMixin meta tag for C++ function libraries.
  */

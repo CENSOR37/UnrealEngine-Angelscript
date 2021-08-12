@@ -2182,9 +2182,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		{
 			if (!isStruct)
 			{
-				asDELETE(st, asCObjectType);
 				WriteError(TXT_CANNOT_INHERIT_FROM_STRUCT, file, n);
-				return asINVALID_TYPE;
 			}
 		}
 
