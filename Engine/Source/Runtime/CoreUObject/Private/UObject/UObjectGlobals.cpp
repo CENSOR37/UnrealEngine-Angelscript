@@ -2258,7 +2258,7 @@ FScopedAllowAbstractClassAllocation::~FScopedAllowAbstractClassAllocation()
 bool FScopedAllowAbstractClassAllocation::IsDisallowedAbstractClass(const UClass* InClass, EObjectFlags InFlags)
 {
 // HAZE FIX(LV): Allow abstract instation on non-defaulted objects
-	if ( InFlags & RF_CreateNoDefaults != 0 )
+	if ( (InFlags & RF_CreateNoDefaults) != 0 )
 		return false;
 // END HAZE FIX
 

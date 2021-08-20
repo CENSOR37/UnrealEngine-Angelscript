@@ -7858,6 +7858,10 @@ void FHeaderParser::CompileFunctionDeclaration(FClasses& AllClasses)
 
 		FuncInfo.FunctionFlags |= FUNC_Const;
 
+// AS FIX(LV): Add native const metadata to functions as well
+		MetaData.Add(NAME_NativeConst, FString());
+// END AS FIX
+
 		// @todo: the presence of const and one or more outputs does not guarantee that there are
 		// no side effects. On GCC and clang we could use __attribure__((pure)) or __attribute__((const))
 		// or we could just rely on the use marking things BlueprintPure. Either way, checking the C++

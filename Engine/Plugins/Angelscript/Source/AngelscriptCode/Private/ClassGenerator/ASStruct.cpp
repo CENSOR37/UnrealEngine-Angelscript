@@ -87,6 +87,11 @@ struct FASStructOps : UASStruct::ICppStructOps
 		}
 	}
 
+	void ConstructForTests(void* Dest) override
+	{
+		Construct(Dest);
+	}
+
 	bool HasDestructor() override
 	{
 		return true;

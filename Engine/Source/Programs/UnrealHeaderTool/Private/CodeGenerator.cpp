@@ -103,6 +103,10 @@ namespace
 	static const FName NAME_NoGetter("NoGetter");
 	static const FName NAME_GetByRef("GetByRef");
 
+	// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	static const FName NAME_Generate_NativeConst("NativeConst");
+	// END HAZE FIX
+
 	static const FString STRING_StructPackage(TEXT("StructPackage"));
 
 	static const int32 HEADER_GENERATED_DELEGATE_SIGNATURE_SUFFIX_LENGTH = FString(HEADER_GENERATED_DELEGATE_SIGNATURE_SUFFIX).Len(); 
@@ -2718,7 +2722,7 @@ FString GetOriginalCppDeclaration(FProperty* Property)
 	FString TypeText = Property->GetCPPType(&ExtendedTypeText, CPPF_ArgumentOrReturnValue | CPPF_NativeDefinition);
 
 	const bool bIsRef = Property->HasAnyPropertyFlags(CPF_ImplementationNonConstRef);
-	const bool bIsConst = Property->HasAnyPropertyFlags(CPF_ImplementationConstRef);
+	const bool bIsConst = Property->HasAnyPropertyFlags(CPF_ImplementationConstRef) || Property->HasMetaData(NAME_Generate_NativeConst);
 
 	if (bIsConst && bIsRef)
 		return FString::Printf(TEXT("const %s%s&"), *TypeText, *ExtendedTypeText);
@@ -2810,7 +2814,8 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Clas
 				}
 
 				ParamStr += TEXT(")");
-				if (Function->HasAllFunctionFlags(FUNC_Const))
+
+				if (Function->HasMetaData(NAME_Generate_NativeConst))
 					ParamStr += TEXT("const");
 
 				FFunctionData* CompilerInfo = FFunctionData::FindForFunction(Function);
