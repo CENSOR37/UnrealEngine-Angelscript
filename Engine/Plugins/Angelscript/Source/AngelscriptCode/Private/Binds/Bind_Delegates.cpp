@@ -7,6 +7,37 @@
 
 #include "Helper_CppType.h"
 
+inline static FString CreateCppNameForDelegate(UDelegateFunction* Function)
+{
+	FString Decl = TEXT("F");
+	Decl += Function->GetName();
+	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+
+	// Delegates declared inside classes get suffixed with the class they're in,
+	// so we don't run into conflicts binding them globally.
+	UClass* OuterClass = Cast<UClass>(Function->GetOuter());
+	if (OuterClass)
+	{
+		Decl = FString::Printf(TEXT("%s%s::%s"), OuterClass->GetPrefixCPP(), *OuterClass->GetName(), *Decl);
+	}
+
+	return Decl;
+}
+
+inline static FString CreateAngelscriptNameForDelegate(UDelegateFunction* Function)
+{
+	FString Decl = TEXT("F");
+	Decl += Function->GetName();
+	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
+
+	// Delegates declared inside classes get suffixed with the class they're in,
+	// so we don't run into conflicts binding them globally.
+	if (Function->GetOuter()->IsA<UClass>())
+		Decl += TEXT("__") + Function->GetOuter()->GetName();
+
+	return Decl;
+}
+
 struct FDelegateOps
 {
 	UDelegateFunction* SignatureFunction;
@@ -146,25 +177,11 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		if (Function == nullptr)
 			return false;
 
-		OutCppForm.CppType = Name;
+		OutCppForm.CppType = CreateCppNameForDelegate(Function);
 		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
 };
-
-inline static FString CreateAngelscriptNameForDelegate(UDelegateFunction* Function)
-{
-	FString Decl = TEXT("F");
-	Decl += Function->GetName();
-	Decl.RemoveFromEnd(TEXT("__DelegateSignature"));
-
-	// Delegates declared inside classes get suffixed with the class they're in,
-	// so we don't run into conflicts binding them globally.
-	if (Function->GetOuter()->IsA<UClass>())
-		Decl += TEXT("__") + Function->GetOuter()->GetName();
-
-	return Decl;
-}
 
 bool CheckAngelscriptPropertyCompatibility(const FProperty* A, const FProperty* B)
 {
@@ -540,7 +557,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		if (Function == nullptr)
 			return false;
 
-		OutCppForm.CppType = Name;
+		OutCppForm.CppType = CreateCppNameForDelegate(Function);
 		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
