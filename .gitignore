@@ -233,3 +233,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 
 # Angelscript script files
 !*.as
+
+# Ignore USD resources copied into Binaries directory at build time
+/Engine/Binaries/ThirdParty/USD/**

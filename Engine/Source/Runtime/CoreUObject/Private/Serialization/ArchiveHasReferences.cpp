@@ -263,7 +263,7 @@ TArray<UObject*> FArchiveHasReferences::GetAllReferencers(const TSet<UObject*>& 
 
 	if(bDoManualLookup)
 	{
-		for (FObjectIterator It; It; ++It)
+		for (FThreadSafeObjectIterator It; It; ++It)
 		{
 			UObject* PotentialReferencer = *It;
 			if (ObjectsToIgnore && ObjectsToIgnore->Contains(PotentialReferencer))

@@ -63,6 +63,7 @@ enum EGCReferenceType
 	GCRT_NoopClass,
 	GCRT_ArrayObjectFreezable,
 	GCRT_ArrayStructFreezable,
+	GCRT_Optional,
 	GCRT_WeakObject,
 	GCRT_ArrayWeakObject,
 	GCRT_LazyObject,
@@ -192,7 +193,6 @@ struct FTokenInfo
 /**
  * Reference token stream class. Used for creating and parsing stream of object references.
  */
-// HAZE FIX(LV): added COREUOBJECT_API
 struct COREUOBJECT_API FGCReferenceTokenStream
 {
 	/** Initialization value to ensure that we have the right skip index index */

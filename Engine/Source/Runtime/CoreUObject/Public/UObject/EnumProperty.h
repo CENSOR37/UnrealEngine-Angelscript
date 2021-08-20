@@ -78,6 +78,9 @@ public:
 		return UnderlyingProp;
 	}
 
+	// Returns the number of bits required by NetSerializeItem to encode this enum, based on the maximum value
+	uint64 GetMaxNetSerializeBits() const;
+
 // HAZE FIX(LV): runtime generated classes (angelscript)
 //private:
 // END HAZE FIX
