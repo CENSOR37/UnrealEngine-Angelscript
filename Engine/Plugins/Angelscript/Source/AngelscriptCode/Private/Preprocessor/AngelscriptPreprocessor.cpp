@@ -1682,6 +1682,8 @@ static FName PP_NAME_Interp("Interp");
 static FName PP_NAME_NoClear("NoClear");
 static FName PP_NAME_ClassGroup("ClassGroup");
 static FName PP_NAME_ClassGroupNames("ClassGroupNames");
+static FName PP_NAME_DefaultToInstanced("DefaultToInstanced");
+static FName PP_NAME_EditInlineNew("EditInlineNew");
 
 void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1710,6 +1712,14 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		else if (Spec.Name == PP_NAME_Abstract)
 		{
 			ClassDesc->bAbstract = true;
+		}
+		else if (Spec.Name == PP_NAME_DefaultToInstanced)
+		{
+			ClassDesc->bDefaultToInstanced = true;
+		}
+		else if (Spec.Name == PP_NAME_EditInlineNew)
+		{
+			ClassDesc->bEditInlineNew = true;
 		}
 		else if (Spec.Name == PP_NAME_Deprecated)
 		{
@@ -2060,7 +2070,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		}
 		else if (Spec.Name == PP_NAME_Instanced)
 		{
-			PropDesc->bInstancedReference = true;
+			PropDesc->bPersistentInstance = true;
 		}
 		else if (Spec.Name == PP_NAME_BlueprintSetter)
 		{

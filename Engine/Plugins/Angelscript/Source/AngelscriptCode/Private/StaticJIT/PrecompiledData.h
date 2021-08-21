@@ -201,6 +201,7 @@ struct FAngelscriptPrecompiledProperty
 	bool bEditableOnDefaults;
 	bool bEditableOnInstance;
 	bool bInstancedReference;
+	bool bPersistentInstance;
 	bool bAdvancedDisplay;
 	bool bTransient;
 	bool bReplicated;
@@ -228,6 +229,7 @@ struct FAngelscriptPrecompiledProperty
 			Ar << Data.bEditableOnDefaults;
 			Ar << Data.bEditableOnInstance;
 			Ar << Data.bInstancedReference;
+			Ar << Data.bPersistentInstance;
 			Ar << Data.bAdvancedDisplay;
 			Ar << Data.bTransient;
 			Ar << Data.bReplicated;
@@ -272,6 +274,8 @@ struct FAngelscriptPrecompiledClass
 	bool bSuperIsCodeClass;
 	bool bIsStaticsClass;
 	bool bAbstract;
+	bool bDefaultToInstanced;
+	bool bEditInlineNew;
 	bool bIsDeprecatedClass;
 	FStringInArchive ConfigName;
 	FStringInArchive StaticClassGlobalVariableName;
@@ -305,6 +309,8 @@ struct FAngelscriptPrecompiledClass
 			Ar << Data.CodeSuperClass;
 			Ar << Data.bSuperIsCodeClass;
 			Ar << Data.bAbstract;
+			Ar << Data.bDefaultToInstanced;
+			Ar << Data.bEditInlineNew;
 			Ar << Data.bIsDeprecatedClass;
 			Ar << Data.ConfigName;
 			Ar << Data.StaticClassGlobalVariableName;

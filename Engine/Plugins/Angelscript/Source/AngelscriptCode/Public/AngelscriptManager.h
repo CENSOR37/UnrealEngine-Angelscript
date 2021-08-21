@@ -513,6 +513,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property is considered a component reference. */
 	bool bInstancedReference = false;
 
+	/* Whether the property is considered a persistent reference, an object referenced by the property is duplicated like a component. */
+	bool bPersistentInstance = false;
+
 	/* Whether the property should be marked as advanced display. */
 	bool bAdvancedDisplay = false;
 
@@ -565,6 +568,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bAdvancedDisplay == bAdvancedDisplay
 			&& Other.bEditConst == bEditConst
 			&& Other.bInstancedReference == bInstancedReference
+			&& Other.bPersistentInstance == bPersistentInstance
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
 			&& Other.bInterp == bInterp
@@ -750,6 +754,12 @@ struct FAngelscriptClassDesc
 
 	/* Whether this class is abstract. */
 	bool bAbstract = false;
+
+	/* Indicates that references to this class default to instanced. Used to be subclasses of UComponent, but now can be any UObject */
+	bool bDefaultToInstanced = false;
+
+	/* Class can be constructed from EditInlineNew New button. */
+	bool bEditInlineNew = false;
 
 	/* Whether this class is deprecated. */
 	bool bIsDeprecatedClass = false;

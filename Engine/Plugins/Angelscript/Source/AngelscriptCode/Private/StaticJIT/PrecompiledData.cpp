@@ -657,6 +657,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 		bEditableOnDefaults = PropertyDesc->bEditableOnDefaults;
 		bEditableOnInstance = PropertyDesc->bEditableOnInstance;
 		bInstancedReference = PropertyDesc->bInstancedReference;
+		bPersistentInstance = PropertyDesc->bPersistentInstance;
 		bAdvancedDisplay = PropertyDesc->bAdvancedDisplay;
 		bTransient = PropertyDesc->bTransient;
 		bReplicated = PropertyDesc->bReplicated;
@@ -812,6 +813,8 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 			CodeSuperClass.Empty();
 
 		bAbstract = ClassDesc->bAbstract;
+		bDefaultToInstanced = ClassDesc->bDefaultToInstanced;
+		bEditInlineNew = ClassDesc->bEditInlineNew;
 		bIsDeprecatedClass = ClassDesc->bIsDeprecatedClass;
 		SuperClass = ClassDesc->SuperClass;
 		ConfigName = ClassDesc->ConfigName;
@@ -2730,6 +2733,8 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;
 			ClassDesc->StaticClassGlobalVariableName = Class.StaticClassGlobalVariableName.UnrealString();
 			ClassDesc->bPlaceable = Class.bPlaceable;
+			ClassDesc->bDefaultToInstanced = Class.bDefaultToInstanced;
+			ClassDesc->bEditInlineNew = Class.bEditInlineNew;
 			
 			if (Class.Namespace.Len() > 0)
 			{
@@ -2774,6 +2779,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 				PropertyDesc->bEditableOnDefaults = Property.bEditableOnDefaults;
 				PropertyDesc->bEditableOnInstance = Property.bEditableOnInstance;
 				PropertyDesc->bInstancedReference = Property.bInstancedReference;
+				PropertyDesc->bPersistentInstance = Property.bPersistentInstance;
 				PropertyDesc->bAdvancedDisplay = Property.bAdvancedDisplay;
 				PropertyDesc->bTransient = Property.bTransient;
 				PropertyDesc->bReplicated = Property.bReplicated;

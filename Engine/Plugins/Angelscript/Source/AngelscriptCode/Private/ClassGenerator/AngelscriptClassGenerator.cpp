@@ -2434,6 +2434,22 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 
 	UStruct* InStruct = ClassDesc->Class ? ClassDesc->Class : ClassDesc->Struct;
 
+	auto ApplyInstancedPropertyFlags = [](FProperty* Property, FProperty* InnerProperty) {
+		const FName NAME_EditInline(TEXT("EditInline"));
+
+		if (Property)
+		{
+			Property->SetPropertyFlags(CPF_ContainsInstancedReference);
+			Property->SetMetaData(NAME_EditInline, FString("true"));
+		}
+
+		if (InnerProperty)
+		{
+			InnerProperty->SetPropertyFlags(CPF_InstancedReference | CPF_ExportObject | CPF_PersistentInstance);
+			InnerProperty->SetMetaData(NAME_EditInline, FString("true"));
+		}
+	};
+
 	// Add any properties from angelscript as FProperty to the class
 	for (int32 i = ScriptType->GetPropertyCount() - 1; i >= 0; --i)
 	{
@@ -2528,6 +2544,26 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if (PropDesc->bInstancedReference)
 			{
 				NewProperty->SetPropertyFlags(CPF_InstancedReference | CPF_ExportObject | CPF_EditConst);
+			}
+
+			if (PropDesc->bPersistentInstance)
+			{
+				if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(NewProperty))
+					ApplyInstancedPropertyFlags(ArrayProp, ArrayProp->Inner);
+				else if (FMapProperty* MapProp = CastField<FMapProperty>(NewProperty))
+				{
+					ApplyInstancedPropertyFlags(MapProp, MapProp->ValueProp);
+					ApplyInstancedPropertyFlags(MapProp, MapProp->KeyProp);
+				}
+				else if (FSetProperty* SetProp = CastField<FSetProperty>(NewProperty))
+					ApplyInstancedPropertyFlags(SetProp, SetProp->ElementProp);
+				else
+					ApplyInstancedPropertyFlags(nullptr, NewProperty);
+
+				if (UClass* ObjClass = Cast<UClass>(InStruct))
+				{
+					ObjClass->ClassFlags |= CLASS_HasInstancedReference;
+				}
 			}
 
 			if (PropDesc->bAdvancedDisplay)
@@ -2835,7 +2871,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		NewClass->ClassFlags &= ~CLASS_NotPlaceable; 
 
 	if (ClassDesc->bAbstract)
-		NewClass->ClassFlags |= CLASS_Abstract; 
+		NewClass->ClassFlags |= CLASS_Abstract;
+
+	if (ClassDesc->bDefaultToInstanced)
+		NewClass->ClassFlags |= CLASS_DefaultToInstanced;
+
+	if (ClassDesc->bEditInlineNew)
+		NewClass->ClassFlags |= CLASS_EditInlineNew;
 
 	if (ClassDesc->bIsDeprecatedClass)
 		NewClass->ClassFlags |= CLASS_Deprecated;
