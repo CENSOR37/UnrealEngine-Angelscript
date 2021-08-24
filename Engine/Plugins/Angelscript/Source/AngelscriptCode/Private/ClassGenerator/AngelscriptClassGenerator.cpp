@@ -2440,13 +2440,17 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 		if (Property)
 		{
 			Property->SetPropertyFlags(CPF_ContainsInstancedReference);
+#if WITH_EDITOR
 			Property->SetMetaData(NAME_EditInline, FString("true"));
+#endif
 		}
 
 		if (InnerProperty)
 		{
 			InnerProperty->SetPropertyFlags(CPF_InstancedReference | CPF_ExportObject | CPF_PersistentInstance);
+#if WITH_EDITOR
 			InnerProperty->SetMetaData(NAME_EditInline, FString("true"));
+#endif
 		}
 	};
 
