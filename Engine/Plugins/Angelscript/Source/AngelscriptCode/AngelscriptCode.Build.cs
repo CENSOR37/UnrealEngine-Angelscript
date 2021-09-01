@@ -13,6 +13,7 @@ namespace UnrealBuildTool.Rules
 			/* Link to libraries used in core angelscript code */
 			PublicDependencyModuleNames.AddRange(new string[]
 			{
+				"ApplicationCore",
 				"Core",
 				"CoreUObject",
 				"Engine",

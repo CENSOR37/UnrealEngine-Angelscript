@@ -19,7 +19,6 @@ namespace UnrealBuildTool.Rules
 				"BlueprintGraph",
 				"Kismet",
 				"DirectoryWatcher",
-				"ApplicationCore",
 				"Slate",
 				"SlateCore",
 			});
