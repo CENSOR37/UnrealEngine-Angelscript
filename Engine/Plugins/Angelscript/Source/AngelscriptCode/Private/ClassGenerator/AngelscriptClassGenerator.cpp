@@ -2434,6 +2434,35 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 
 	UStruct* InStruct = ClassDesc->Class ? ClassDesc->Class : ClassDesc->Struct;
 
+	auto MarkUStructContainsReference = [InStruct]() {
+		if (UClass* ObjClass = Cast<UClass>(InStruct))
+		{
+			ObjClass->ClassFlags |= CLASS_HasInstancedReference;
+		}
+		else if (UScriptStruct* Struct = Cast<UScriptStruct>(InStruct))
+		{
+			Struct->StructFlags = EStructFlags(Struct->StructFlags | STRUCT_HasInstancedReference);
+		}
+	};
+
+	auto BubbleUpInstanceReferenceFlags = [MarkUStructContainsReference](FProperty* Property, FProperty* InnerProperty) {
+		// If a struct is marked as STRUCT_HasInstancedReference then the struct property must be marked with
+		// CPF_ContainsInstancedReference and our owning UStruct (Class or Struct) must be marked appropriately as well
+		if (FStructProperty* StructProperty = CastField<FStructProperty>(InnerProperty))
+		{
+			if (StructProperty->Struct->StructFlags & STRUCT_HasInstancedReference)
+			{
+				// If the struct was contained within a container, that container must be marked as containing references as well
+				if (Property)
+				{
+					Property->SetPropertyFlags(CPF_ContainsInstancedReference);
+				}
+				StructProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+				MarkUStructContainsReference();
+			}
+		}
+	};
+
 	auto ApplyInstancedPropertyFlags = [](FProperty* Property, FProperty* InnerProperty) {
 		const FName NAME_EditInline(TEXT("EditInline"));
 
@@ -2566,14 +2595,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				else
 					ApplyInstancedPropertyFlags(nullptr, NewProperty);
 
-				if (UClass* ObjClass = Cast<UClass>(InStruct))
-				{
-					ObjClass->ClassFlags |= CLASS_HasInstancedReference;
-				}
-				else if (UScriptStruct* Struct = Cast<UScriptStruct>(InStruct))
-				{
-					Struct->StructFlags = EStructFlags(Struct->StructFlags | STRUCT_HasInstancedReference);
-				}
+				MarkUStructContainsReference();
 			}
 
 			if (PropDesc->bAdvancedDisplay)
@@ -2600,14 +2622,18 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if(PropDesc->Meta.Contains(NAME_Meta_EditorOnly))
 				NewProperty->SetPropertyFlags(CPF_EditorOnly);
 
-			// If a struct is marked as STRUCT_HasInstancedReference then the struct property must be marked with CPF_ContainsInstancedReference
-			if (FStructProperty* StructProperty = CastField<FStructProperty>(NewProperty))
+			// If any containers contain instanced references, make sure to bubble up their instance reference flags
+			if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(NewProperty))
+				BubbleUpInstanceReferenceFlags(ArrayProp, ArrayProp->Inner);
+			else if (FMapProperty* MapProp = CastField<FMapProperty>(NewProperty))
 			{
-				if (StructProperty->Struct->StructFlags & STRUCT_HasInstancedReference)
-				{
-					StructProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
-				}
+				BubbleUpInstanceReferenceFlags(MapProp, MapProp->ValueProp);
+				BubbleUpInstanceReferenceFlags(MapProp, MapProp->KeyProp);
 			}
+			else if (FSetProperty* SetProp = CastField<FSetProperty>(NewProperty))
+				BubbleUpInstanceReferenceFlags(SetProp, SetProp->ElementProp);
+			else
+				BubbleUpInstanceReferenceFlags(nullptr, NewProperty);
 
 			// Add property to class children
 			NewProperty->Next = InStruct->ChildProperties;
