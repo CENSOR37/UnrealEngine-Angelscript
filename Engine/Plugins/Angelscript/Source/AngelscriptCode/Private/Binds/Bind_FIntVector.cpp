@@ -4,7 +4,7 @@
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
-struct FIntVectorType : TAngelscriptCppType<FIntVector>
+struct FIntVectorType : TAngelscriptBaseStructType<FIntVector>
 {
 	FString GetAngelscriptTypeName() const override
 	{
