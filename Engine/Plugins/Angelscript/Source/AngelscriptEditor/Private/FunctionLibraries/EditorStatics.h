@@ -25,4 +25,14 @@ public:
 		}
 		return 0.f;
 	}
+
+	UFUNCTION(ScriptCallable)
+	static bool IsPlaying()
+	{
+		if (GEditor)
+		{
+			return (GEditor->PlayWorld || GIsPlayInEditorWorld);
+		}
+		return false;
+	}
 };

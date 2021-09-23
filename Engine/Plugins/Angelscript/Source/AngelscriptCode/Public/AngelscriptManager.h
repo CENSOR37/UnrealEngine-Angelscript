@@ -253,6 +253,7 @@ private:
 
 	double NextHotReloadCheck = -1.0;
 
+	void DiscoverTests();
 	bool PerformHotReload(ECompileType CompileType, const TArray<FString>& FileList);
 	void CheckForFileChanges();
 

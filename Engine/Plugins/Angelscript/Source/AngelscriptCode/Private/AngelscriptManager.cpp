@@ -11,6 +11,7 @@
 #include "Misc/MessageDialog.h"
 #include "Async/Async.h"
 #include "Engine/Engine.h"
+#include "Engine/AssetManager.h"
 #include "UObject/Package.h"
 #include "Kismet/KismetSystemLibrary.h"
 
@@ -809,17 +810,29 @@ void FAngelscriptManager::InitialCompile()
 		bUseHotReloadCheckerThread = bPreviousUseHotReloadCheckerThread;
 	}
 
-	bDidInitialCompileSucceed = bSuccess;
-	bIsInitialCompileFinished = true;
-
+	// In order to provide proper support for tests that need the AssetManager
+	// and UPrimaryDataAsset already created, we need to delay the test discovery
+	// until the initial scan is finished.
 	FCoreDelegates::OnPostEngineInit.AddLambda([&]()
 	{
-		for (auto& ActiveModule : GetActiveModules())
+		UAssetManager* AssetManager = UAssetManager::GetIfValid();
+		if (AssetManager != nullptr)
 		{
-			DiscoverUnitTests(*ActiveModule, ActiveModule->UnitTestFunctions);
-			DiscoverIntegrationTests(*ActiveModule, ActiveModule->IntegrationTestFunctions);
+			AssetManager->CallOrRegister_OnCompletedInitialScan(
+				FSimpleMulticastDelegate::FDelegate::CreateLambda([&]() {
+					DiscoverTests();
+				})
+			);
+		}
+		else
+		{
+			UE_LOG(Angelscript, Warning, TEXT("Asset Manager was not ready in PostEngineInit. Tests are discovered without completing an initial asset scan."));
+			DiscoverTests();
 		}
 	});
+
+	bDidInitialCompileSucceed = bSuccess;
+	bIsInitialCompileFinished = true;
 
 #if WITH_EDITOR
 	if (FParse::Param(FCommandLine::Get(), TEXT("dump-as-doc")))
@@ -828,6 +841,15 @@ void FAngelscriptManager::InitialCompile()
 		FPlatformMisc::RequestExit(false);
 	}
 #endif
+}
+
+void FAngelscriptManager::DiscoverTests()
+{
+	for (auto& ActiveModule : GetActiveModules())
+	{
+		DiscoverUnitTests(*ActiveModule, ActiveModule->UnitTestFunctions);
+		DiscoverIntegrationTests(*ActiveModule, ActiveModule->IntegrationTestFunctions);
+	}
 }
 
 bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArray<FString>& InReloadFiles)

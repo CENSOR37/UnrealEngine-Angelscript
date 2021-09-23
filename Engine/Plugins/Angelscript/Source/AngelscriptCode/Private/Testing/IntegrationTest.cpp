@@ -6,6 +6,8 @@
 
 #if WITH_EDITOR
 #include "Editor/EditorPerformanceSettings.h"
+#include "FileHelpers.h"
+#include "IAutomationControllerModule.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "UnrealEdMisc.h"
 #endif // WITH_EDITOR
@@ -19,6 +21,7 @@
 #include "Misc/Parse.h"
 #include "Templates/Models.h"
 #include "Testing/AngelscriptTest.h"
+#include "Testing/IntegrationTestTerminator.h"
 #include "Testing/LatentAutomationCommand.h"
 #include "Tests/AutomationCommon.h"
 #include "Internationalization/Regex.h"
@@ -221,9 +224,9 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 	OutOriginalState.bAutoRecompileBlueprints = PlayInSettings->AutoRecompileBlueprints;
 	PlayInSettings->AutoRecompileBlueprints = false;
 
-	// Integration tests must run in net-offline mode or the FExitGameCommand will fail and the
-	// test gamemode will malfunction.
-	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+	// Integration tests run in netmode "client" because it's more realistic.
+	// Replication and client/server diferences for actors are exercised in this way.
+	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Client);
 
 	if (FParse::Param(FCommandLine::Get(), TEXT("NullRHI")))
 	{
@@ -291,6 +294,36 @@ bool FEnsureWorldLoaded::Update()
 	}
 
 	return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FWaitReadyState, ATestTerminator*, Terminator);
+
+bool FWaitReadyState::Update()
+{
+	return Terminator->Ready();
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FExitTest, ATestTerminator*, Terminator);
+
+bool FExitTest::Update()
+{
+	UWorld* World = GetTestWorld();
+	if (World == nullptr)
+	{
+		// World already destroyed
+		return true;
+	}
+
+	// Destroy the terminator to force a test exit
+	if (Terminator->Ready())
+	{
+		Terminator->Destroy();
+		Terminator->ConditionalBeginDestroy();
+
+		return true;
+	}
+
+	return false;
 }
 
 DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCleanupTest, FTestInMemory*, TestInMemory, FEditorState*, OriginalState);
@@ -470,9 +503,64 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 	return true;
 }
 
+#if WITH_EDITOR
+struct IntegrationTestEditorGlobalState
+{
+	FString EditorMap;
+	FDelegateHandle PopEditorMapHandle;
+};
+
+IntegrationTestEditorGlobalState& GetIntegrationTestGlobalState()
+{
+	static IntegrationTestEditorGlobalState* Impl = new IntegrationTestEditorGlobalState();
+	return *Impl;
+}
+
+static IAutomationControllerManagerRef GetAutomationController()
+{
+	IAutomationControllerModule& AutomationModule = FModuleManager::LoadModuleChecked<IAutomationControllerModule>("AutomationController");
+	return AutomationModule.GetAutomationController();
+}
+
+static void PopEditorMap()
+{
+	IntegrationTestEditorGlobalState& State = GetIntegrationTestGlobalState();
+
+	IAutomationControllerManagerRef AutomationController = GetAutomationController();
+	AutomationController->OnTestsComplete().Remove(State.PopEditorMapHandle);
+
+	FEditorFileUtils::LoadMap(State.EditorMap, false, true);
+
+	State.EditorMap = TEXT("");
+}
+
+static void PushEditorMap()
+{
+	IntegrationTestEditorGlobalState& State = GetIntegrationTestGlobalState();
+
+	if (GEditor)
+	{
+		UWorld* ExistingWorld = GEditor->GetEditorWorldContext().World();
+		State.EditorMap = ExistingWorld->GetPathName();
+
+		IAutomationControllerManagerRef AutomationController = GetAutomationController();
+		State.PopEditorMapHandle = AutomationController->OnTestsComplete().AddStatic(PopEditorMap);
+	}
+}
+#endif // WITH_EDITOR
+
 // Runs one test listed by GetTests.
 bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 {
+#if WITH_EDITOR
+	// Store information to restore Editor map after tests
+	IntegrationTestEditorGlobalState& State = GetIntegrationTestGlobalState();
+	if (State.EditorMap.IsEmpty())
+	{
+		PushEditorMap();
+	}
+#endif // WITH_EDITOR
+
 	FAngelscriptIntegrationTestDesc TestFunctionDesc;
 	TSharedPtr<struct FAngelscriptModuleDesc> Module;
 	FString MapObjectPath;
@@ -512,6 +600,11 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 		return false;
 	}
 
+	// Spawn the actor that will terminate the test. This actor will replicate on all the world instances
+	// and will terminate the test, on each world, when it is destroyed.
+	ATestTerminator * Terminator = World->SpawnActor<ATestTerminator>(ATestTerminator::StaticClass());
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitReadyState(Terminator));
+
 	double TestStartTime = FPlatformTime::Seconds();
 	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 
@@ -527,7 +620,7 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 	Test->StartTest(AngelscriptContext);
 
 	// Enqueue latent actions to end the test after all test actions are finished.
-	ADD_LATENT_AUTOMATION_COMMAND(FExitGameCommand());
+	ADD_LATENT_AUTOMATION_COMMAND(FExitTest(Terminator));
 	ADD_LATENT_AUTOMATION_COMMAND(FCleanupTest(TestInMemory, OriginalState));
 	return true;
 }
