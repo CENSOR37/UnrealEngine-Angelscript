@@ -66,12 +66,17 @@ FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::EOrder::Early, []
 
 	FIntVector_.Method("FIntVector opAdd(const FIntVector& Other) const", METHODPR_TRIVIAL(FIntVector, FIntVector, operator+, (const FIntVector&) const));
 	FIntVector_.Method("FIntVector opSub(const FIntVector& Other) const", METHODPR_TRIVIAL(FIntVector, FIntVector, operator-, (const FIntVector&) const));
+	// Implementing using a lambda since FIntVector doesn't have operator-() at all (don't want to modify the engine to add it at this point)
+	FIntVector_.Method("FIntVector opNeg() const", [](FIntVector* Vec) {return FIntVector(-Vec->X, -Vec->Y, -Vec->Z);});
 
 	FIntVector_.Method("FIntVector opMul(int32 Scale) const", METHODPR_TRIVIAL(FIntVector, FIntVector, operator*, (int32) const));
 	FIntVector_.Method("FIntVector opDiv(int32 Divisor) const", METHODPR_TRIVIAL(FIntVector, FIntVector, operator/, (int32) const));
 
 	FIntVector_.Method("FIntVector& opMulAssign(int32 Scale) const", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator*=, (int32)));
 	FIntVector_.Method("FIntVector& opDivAssign(int32 Scale) const", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator/=, (int32)));
+
+	FIntVector_.Method("FIntVector opAddAssign(const FIntVector& Other)", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator+=, (const FIntVector&)));
+	FIntVector_.Method("FIntVector opSubAssign(const FIntVector& Other)", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator-=, (const FIntVector&)));
 
 	FIntVector_.Method("const int32& opIndex(int32 Index)", METHODPR_TRIVIAL(int32&, FIntVector, operator[], (const int32)));
 
