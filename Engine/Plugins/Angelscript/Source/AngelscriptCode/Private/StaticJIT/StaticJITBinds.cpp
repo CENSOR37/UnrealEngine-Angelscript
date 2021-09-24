@@ -223,9 +223,7 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		{
 			FAngelscriptType::FCppForm CppForm;
 			Usage.GetCppForm(CppForm);
-			if (!CppForm.CppType.Len() != 0)
-				return false;
-			return true;
+			return !CppForm.CppType.IsEmpty();
 		}
 		else
 		{

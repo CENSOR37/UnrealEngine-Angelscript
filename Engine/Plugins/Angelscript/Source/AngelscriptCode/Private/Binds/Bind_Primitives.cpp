@@ -14,6 +14,11 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 		return true;
 	}
 
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("");
+	}
+
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return true; }
 
 	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FAngelscriptType::FPropertyParams& Params) const override

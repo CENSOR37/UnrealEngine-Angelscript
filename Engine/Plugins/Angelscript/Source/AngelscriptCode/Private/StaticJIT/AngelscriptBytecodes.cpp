@@ -15,8 +15,8 @@ static FAngelscriptBytecode UnimplementedBytecode;
 
 TMap<asEBCInstr, FAngelscriptBytecode*>& FAngelscriptBytecode::GetBytecodeMap()
 {
-	static TMap<asEBCInstr, FAngelscriptBytecode*> Map;
-	return Map;
+	static TMap<asEBCInstr, FAngelscriptBytecode*> InstructionToBytecodeMap;
+	return InstructionToBytecodeMap;
 }
 
 FAngelscriptBytecode& FAngelscriptBytecode::GetBytecode(asEBCInstr Instr)
@@ -2142,7 +2142,7 @@ FNativeFunctionCall GenerateCustomCall_EventFunctionExecute(FNativeFunctionConte
 	return FNativeFunctionCall();
 }
 
-IMPL_BYTECODE(asBC_JitEntry)
+IMPL_BYTECODE_BEGIN(asBC_JitEntry)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2150,8 +2150,9 @@ IMPL_BYTECODE(asBC_JitEntry)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_JitEntry)
 
-IMPL_BYTECODE(asBC_PopPtr)
+IMPL_BYTECODE_BEGIN(asBC_PopPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2164,8 +2165,9 @@ IMPL_BYTECODE(asBC_PopPtr)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PopPtr)
 
-IMPL_BYTECODE(asBC_PshGPtr)
+IMPL_BYTECODE_BEGIN(asBC_PshGPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2180,8 +2182,9 @@ IMPL_BYTECODE(asBC_PshGPtr)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshGPtr)
 
-IMPL_BYTECODE(asBC_PshC4)
+IMPL_BYTECODE_BEGIN(asBC_PshC4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2195,8 +2198,9 @@ IMPL_BYTECODE(asBC_PshC4)
 		return +1;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshC4)
 
-IMPL_BYTECODE(asBC_PshV4)
+IMPL_BYTECODE_BEGIN(asBC_PshV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2217,8 +2221,9 @@ IMPL_BYTECODE(asBC_PshV4)
 		return +1;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshV4)
 
-IMPL_BYTECODE(asBC_PSF)
+IMPL_BYTECODE_BEGIN(asBC_PSF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2233,8 +2238,9 @@ IMPL_BYTECODE(asBC_PSF)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PSF)
 
-IMPL_BYTECODE(asBC_SwapPtr)
+IMPL_BYTECODE_BEGIN(asBC_SwapPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2263,8 +2269,9 @@ IMPL_BYTECODE(asBC_SwapPtr)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SwapPtr)
 
-IMPL_BYTECODE(asBC_NOT)
+IMPL_BYTECODE_BEGIN(asBC_NOT)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2272,8 +2279,9 @@ IMPL_BYTECODE(asBC_NOT)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_NOT)
 
-IMPL_BYTECODE(asBC_PshG4)
+IMPL_BYTECODE_BEGIN(asBC_PshG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2288,8 +2296,9 @@ IMPL_BYTECODE(asBC_PshG4)
 		return +1;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshG4)
 
-IMPL_BYTECODE(asBC_LdGRdR4)
+IMPL_BYTECODE_BEGIN(asBC_LdGRdR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2309,8 +2318,9 @@ IMPL_BYTECODE(asBC_LdGRdR4)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LdGRdR4)
 
-IMPL_BYTECODE(asBC_CALL)
+IMPL_BYTECODE_BEGIN(asBC_CALL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2330,8 +2340,9 @@ IMPL_BYTECODE(asBC_CALL)
 		return -ScriptFunction->totalSpaceBeforeFunction;
 	};
 };
+IMPL_BYTECODE_END(asBC_CALL)
 
-IMPL_BYTECODE(asBC_RET)
+IMPL_BYTECODE_BEGIN(asBC_RET)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2349,8 +2360,9 @@ IMPL_BYTECODE(asBC_RET)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_RET)
 
-IMPL_BYTECODE(asBC_JMP)
+IMPL_BYTECODE_BEGIN(asBC_JMP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2370,8 +2382,9 @@ IMPL_BYTECODE(asBC_JMP)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_JMP)
 
-IMPL_BYTECODE(asBC_JZ)
+IMPL_BYTECODE_BEGIN(asBC_JZ)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2392,8 +2405,9 @@ IMPL_BYTECODE(asBC_JZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JZ)
 
-IMPL_BYTECODE(asBC_JNZ)
+IMPL_BYTECODE_BEGIN(asBC_JNZ)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2414,8 +2428,9 @@ IMPL_BYTECODE(asBC_JNZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JNZ)
 
-IMPL_BYTECODE(asBC_JS)
+IMPL_BYTECODE_BEGIN(asBC_JS)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2436,8 +2451,9 @@ IMPL_BYTECODE(asBC_JS)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JS)
 
-IMPL_BYTECODE(asBC_JNS)
+IMPL_BYTECODE_BEGIN(asBC_JNS)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2458,8 +2474,9 @@ IMPL_BYTECODE(asBC_JNS)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JNS)
 
-IMPL_BYTECODE(asBC_JP)
+IMPL_BYTECODE_BEGIN(asBC_JP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2480,8 +2497,9 @@ IMPL_BYTECODE(asBC_JP)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JP)
 
-IMPL_BYTECODE(asBC_JNP)
+IMPL_BYTECODE_BEGIN(asBC_JNP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -2502,8 +2520,9 @@ IMPL_BYTECODE(asBC_JNP)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JNP)
 
-IMPL_BYTECODE(asBC_TZ)
+IMPL_BYTECODE_BEGIN(asBC_TZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2519,8 +2538,9 @@ IMPL_BYTECODE(asBC_TZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TZ)
 
-IMPL_BYTECODE(asBC_TNZ)
+IMPL_BYTECODE_BEGIN(asBC_TNZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2536,8 +2556,9 @@ IMPL_BYTECODE(asBC_TNZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TNZ)
 
-IMPL_BYTECODE(asBC_TS)
+IMPL_BYTECODE_BEGIN(asBC_TS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2553,8 +2574,9 @@ IMPL_BYTECODE(asBC_TS)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TS)
 
-IMPL_BYTECODE(asBC_TNS)
+IMPL_BYTECODE_BEGIN(asBC_TNS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2570,8 +2592,9 @@ IMPL_BYTECODE(asBC_TNS)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TNS)
 
-IMPL_BYTECODE(asBC_TP)
+IMPL_BYTECODE_BEGIN(asBC_TP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2587,8 +2610,9 @@ IMPL_BYTECODE(asBC_TP)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TP)
 
-IMPL_BYTECODE(asBC_TNP)
+IMPL_BYTECODE_BEGIN(asBC_TNP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2604,8 +2628,9 @@ IMPL_BYTECODE(asBC_TNP)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_TNP)
 
-IMPL_BYTECODE(asBC_NEGi)
+IMPL_BYTECODE_BEGIN(asBC_NEGi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2613,8 +2638,9 @@ IMPL_BYTECODE(asBC_NEGi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_NEGi)
 
-IMPL_BYTECODE(asBC_NEGf)
+IMPL_BYTECODE_BEGIN(asBC_NEGf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2622,8 +2648,9 @@ IMPL_BYTECODE(asBC_NEGf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_NEGf)
 
-IMPL_BYTECODE(asBC_NEGd)
+IMPL_BYTECODE_BEGIN(asBC_NEGd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2631,8 +2658,9 @@ IMPL_BYTECODE(asBC_NEGd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_NEGd)
 
-IMPL_BYTECODE(asBC_INCi16)
+IMPL_BYTECODE_BEGIN(asBC_INCi16)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2645,8 +2673,9 @@ IMPL_BYTECODE(asBC_INCi16)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCi16)
 
-IMPL_BYTECODE(asBC_INCi8)
+IMPL_BYTECODE_BEGIN(asBC_INCi8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2659,8 +2688,9 @@ IMPL_BYTECODE(asBC_INCi8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCi8)
 
-IMPL_BYTECODE(asBC_DECi16)
+IMPL_BYTECODE_BEGIN(asBC_DECi16)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2673,8 +2703,9 @@ IMPL_BYTECODE(asBC_DECi16)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECi16)
 
-IMPL_BYTECODE(asBC_DECi8)
+IMPL_BYTECODE_BEGIN(asBC_DECi8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2687,8 +2718,9 @@ IMPL_BYTECODE(asBC_DECi8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECi8)
 
-IMPL_BYTECODE(asBC_INCi)
+IMPL_BYTECODE_BEGIN(asBC_INCi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2701,8 +2733,9 @@ IMPL_BYTECODE(asBC_INCi)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCi)
 
-IMPL_BYTECODE(asBC_DECi)
+IMPL_BYTECODE_BEGIN(asBC_DECi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2715,8 +2748,9 @@ IMPL_BYTECODE(asBC_DECi)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECi)
 
-IMPL_BYTECODE(asBC_INCf)
+IMPL_BYTECODE_BEGIN(asBC_INCf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2729,8 +2763,9 @@ IMPL_BYTECODE(asBC_INCf)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCf)
 
-IMPL_BYTECODE(asBC_DECf)
+IMPL_BYTECODE_BEGIN(asBC_DECf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2743,8 +2778,9 @@ IMPL_BYTECODE(asBC_DECf)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECf)
 
-IMPL_BYTECODE(asBC_INCd)
+IMPL_BYTECODE_BEGIN(asBC_INCd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2757,8 +2793,9 @@ IMPL_BYTECODE(asBC_INCd)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCd)
 
-IMPL_BYTECODE(asBC_DECd)
+IMPL_BYTECODE_BEGIN(asBC_DECd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2771,8 +2808,9 @@ IMPL_BYTECODE(asBC_DECd)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECd)
 
-IMPL_BYTECODE(asBC_IncVi)
+IMPL_BYTECODE_BEGIN(asBC_IncVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2780,8 +2818,9 @@ IMPL_BYTECODE(asBC_IncVi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_IncVi)
 
-IMPL_BYTECODE(asBC_DecVi)
+IMPL_BYTECODE_BEGIN(asBC_DecVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2789,8 +2828,9 @@ IMPL_BYTECODE(asBC_DecVi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DecVi)
 
-IMPL_BYTECODE(asBC_BNOT)
+IMPL_BYTECODE_BEGIN(asBC_BNOT)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2798,8 +2838,9 @@ IMPL_BYTECODE(asBC_BNOT)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BNOT)
 
-IMPL_BYTECODE(asBC_BAND)
+IMPL_BYTECODE_BEGIN(asBC_BAND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2811,8 +2852,9 @@ IMPL_BYTECODE(asBC_BAND)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BAND)
 
-IMPL_BYTECODE(asBC_BOR)
+IMPL_BYTECODE_BEGIN(asBC_BOR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2824,8 +2866,9 @@ IMPL_BYTECODE(asBC_BOR)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BOR)
 
-IMPL_BYTECODE(asBC_BXOR)
+IMPL_BYTECODE_BEGIN(asBC_BXOR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2837,8 +2880,9 @@ IMPL_BYTECODE(asBC_BXOR)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BXOR)
 
-IMPL_BYTECODE(asBC_BSLL)
+IMPL_BYTECODE_BEGIN(asBC_BSLL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2850,8 +2894,9 @@ IMPL_BYTECODE(asBC_BSLL)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSLL)
 
-IMPL_BYTECODE(asBC_BSRL)
+IMPL_BYTECODE_BEGIN(asBC_BSRL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2863,8 +2908,9 @@ IMPL_BYTECODE(asBC_BSRL)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSRL)
 
-IMPL_BYTECODE(asBC_BSRA)
+IMPL_BYTECODE_BEGIN(asBC_BSRA)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2876,8 +2922,9 @@ IMPL_BYTECODE(asBC_BSRA)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSRA)
 
-IMPL_BYTECODE(asBC_CopyScript)
+IMPL_BYTECODE_BEGIN(asBC_CopyScript)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2913,8 +2960,9 @@ IMPL_BYTECODE(asBC_CopyScript)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_CopyScript)
 
-IMPL_BYTECODE(asBC_COPY)
+IMPL_BYTECODE_BEGIN(asBC_COPY)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2947,8 +2995,9 @@ IMPL_BYTECODE(asBC_COPY)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_COPY)
 
-IMPL_BYTECODE(asBC_PshC8)
+IMPL_BYTECODE_BEGIN(asBC_PshC8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2962,8 +3011,9 @@ IMPL_BYTECODE(asBC_PshC8)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshC8)
 
-IMPL_BYTECODE(asBC_PshVPtr)
+IMPL_BYTECODE_BEGIN(asBC_PshVPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -2986,8 +3036,9 @@ IMPL_BYTECODE(asBC_PshVPtr)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshVPtr)
 
-IMPL_BYTECODE(asBC_RDSPtr)
+IMPL_BYTECODE_BEGIN(asBC_RDSPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3009,8 +3060,9 @@ IMPL_BYTECODE(asBC_RDSPtr)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_RDSPtr)
 
-IMPL_BYTECODE(asBC_CMPd)
+IMPL_BYTECODE_BEGIN(asBC_CMPd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3029,8 +3081,9 @@ IMPL_BYTECODE(asBC_CMPd)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPd)
 
-IMPL_BYTECODE(asBC_CMPu)
+IMPL_BYTECODE_BEGIN(asBC_CMPu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3049,8 +3102,9 @@ IMPL_BYTECODE(asBC_CMPu)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPu)
 
-IMPL_BYTECODE(asBC_CMPf)
+IMPL_BYTECODE_BEGIN(asBC_CMPf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3069,8 +3123,9 @@ IMPL_BYTECODE(asBC_CMPf)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPf)
 
-IMPL_BYTECODE(asBC_CMPi)
+IMPL_BYTECODE_BEGIN(asBC_CMPi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3089,8 +3144,9 @@ IMPL_BYTECODE(asBC_CMPi)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPi)
 
-IMPL_BYTECODE(asBC_CMPIi)
+IMPL_BYTECODE_BEGIN(asBC_CMPIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3110,8 +3166,9 @@ IMPL_BYTECODE(asBC_CMPIi)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPIi)
 
-IMPL_BYTECODE(asBC_CMPIf)
+IMPL_BYTECODE_BEGIN(asBC_CMPIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3131,8 +3188,9 @@ IMPL_BYTECODE(asBC_CMPIf)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPIf)
 
-IMPL_BYTECODE(asBC_CMPIu)
+IMPL_BYTECODE_BEGIN(asBC_CMPIu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3151,8 +3209,9 @@ IMPL_BYTECODE(asBC_CMPIu)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPIu)
 
-IMPL_BYTECODE(asBC_JMPP)
+IMPL_BYTECODE_BEGIN(asBC_JMPP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -3199,8 +3258,9 @@ IMPL_BYTECODE(asBC_JMPP)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_JMPP)
 
-IMPL_BYTECODE(asBC_PopRPtr)
+IMPL_BYTECODE_BEGIN(asBC_PopRPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3219,8 +3279,9 @@ IMPL_BYTECODE(asBC_PopRPtr)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PopRPtr)
 
-IMPL_BYTECODE(asBC_PshRPtr)
+IMPL_BYTECODE_BEGIN(asBC_PshRPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3238,8 +3299,9 @@ IMPL_BYTECODE(asBC_PshRPtr)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshRPtr)
 
-IMPL_BYTECODE(asBC_STR)
+IMPL_BYTECODE_BEGIN(asBC_STR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3248,8 +3310,9 @@ IMPL_BYTECODE(asBC_STR)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_STR)
 
-IMPL_BYTECODE(asBC_CALLSYS)
+IMPL_BYTECODE_BEGIN(asBC_CALLSYS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3274,8 +3337,9 @@ IMPL_BYTECODE(asBC_CALLSYS)
 		return -ScriptFunction->totalSpaceBeforeFunction;
 	};
 };
+IMPL_BYTECODE_END(asBC_CALLSYS)
 
-IMPL_BYTECODE(asBC_Thiscall1)
+IMPL_BYTECODE_BEGIN(asBC_Thiscall1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3300,8 +3364,9 @@ IMPL_BYTECODE(asBC_Thiscall1)
 		return -ScriptFunction->totalSpaceBeforeFunction;
 	};
 };
+IMPL_BYTECODE_END(asBC_Thiscall1)
 
-IMPL_BYTECODE(asBC_CALLBND)
+IMPL_BYTECODE_BEGIN(asBC_CALLBND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3323,16 +3388,18 @@ IMPL_BYTECODE(asBC_CALLBND)
 			return 0;
 	};
 };
+IMPL_BYTECODE_END(asBC_CALLBND)
 
-IMPL_BYTECODE(asBC_SUSPEND)
+IMPL_BYTECODE_BEGIN(asBC_SUSPEND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUSPEND)
 
-IMPL_BYTECODE(asBC_FinConstruct)
+IMPL_BYTECODE_BEGIN(asBC_FinConstruct)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3353,8 +3420,9 @@ IMPL_BYTECODE(asBC_FinConstruct)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_FinConstruct)
 
-IMPL_BYTECODE(asBC_ALLOC)
+IMPL_BYTECODE_BEGIN(asBC_ALLOC)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3427,8 +3495,9 @@ IMPL_BYTECODE(asBC_ALLOC)
 			return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_ALLOC)
 
-IMPL_BYTECODE(asBC_FREE)
+IMPL_BYTECODE_BEGIN(asBC_FREE)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3462,8 +3531,9 @@ IMPL_BYTECODE(asBC_FREE)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_FREE)
 
-IMPL_BYTECODE(asBC_DestructScript)
+IMPL_BYTECODE_BEGIN(asBC_DestructScript)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3471,8 +3541,9 @@ IMPL_BYTECODE(asBC_DestructScript)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DestructScript)
 
-IMPL_BYTECODE(asBC_LOADOBJ)
+IMPL_BYTECODE_BEGIN(asBC_LOADOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3486,8 +3557,9 @@ IMPL_BYTECODE(asBC_LOADOBJ)
 		return BU_l_objectRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LOADOBJ)
 
-IMPL_BYTECODE(asBC_STOREOBJ)
+IMPL_BYTECODE_BEGIN(asBC_STOREOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3501,8 +3573,9 @@ IMPL_BYTECODE(asBC_STOREOBJ)
 		return BU_l_objectRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_STOREOBJ)
 
-IMPL_BYTECODE(asBC_GETOBJ)
+IMPL_BYTECODE_BEGIN(asBC_GETOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3534,8 +3607,9 @@ IMPL_BYTECODE(asBC_GETOBJ)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_GETOBJ)
 
-IMPL_BYTECODE(asBC_REFCPY)
+IMPL_BYTECODE_BEGIN(asBC_REFCPY)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3556,8 +3630,9 @@ IMPL_BYTECODE(asBC_REFCPY)
 		return -2;
 	};
 };
+IMPL_BYTECODE_END(asBC_REFCPY)
 
-IMPL_BYTECODE(asBC_CHKREF)
+IMPL_BYTECODE_BEGIN(asBC_CHKREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3577,8 +3652,9 @@ IMPL_BYTECODE(asBC_CHKREF)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_CHKREF)
 
-IMPL_BYTECODE(asBC_GETOBJREF)
+IMPL_BYTECODE_BEGIN(asBC_GETOBJREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3605,8 +3681,9 @@ IMPL_BYTECODE(asBC_GETOBJREF)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_GETOBJREF)
 
-IMPL_BYTECODE(asBC_GETREF)
+IMPL_BYTECODE_BEGIN(asBC_GETREF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3631,8 +3708,9 @@ IMPL_BYTECODE(asBC_GETREF)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_GETREF)
 
-IMPL_BYTECODE(asBC_PshNull)
+IMPL_BYTECODE_BEGIN(asBC_PshNull)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3645,8 +3723,9 @@ IMPL_BYTECODE(asBC_PshNull)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshNull)
 
-IMPL_BYTECODE(asBC_ClrVPtr)
+IMPL_BYTECODE_BEGIN(asBC_ClrVPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3654,8 +3733,9 @@ IMPL_BYTECODE(asBC_ClrVPtr)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ClrVPtr)
 
-IMPL_BYTECODE(asBC_OBJTYPE)
+IMPL_BYTECODE_BEGIN(asBC_OBJTYPE)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3672,8 +3752,9 @@ IMPL_BYTECODE(asBC_OBJTYPE)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_OBJTYPE)
 
-IMPL_BYTECODE(asBC_TYPEID)
+IMPL_BYTECODE_BEGIN(asBC_TYPEID)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3693,8 +3774,9 @@ IMPL_BYTECODE(asBC_TYPEID)
 		return +1;
 	};
 };
+IMPL_BYTECODE_END(asBC_TYPEID)
 
-IMPL_BYTECODE(asBC_SetV4)
+IMPL_BYTECODE_BEGIN(asBC_SetV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3702,8 +3784,9 @@ IMPL_BYTECODE(asBC_SetV4)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetV4)
 
-IMPL_BYTECODE(asBC_SetV8)
+IMPL_BYTECODE_BEGIN(asBC_SetV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3711,8 +3794,9 @@ IMPL_BYTECODE(asBC_SetV8)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetV8)
 
-IMPL_BYTECODE(asBC_ADDSi)
+IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
 	{
@@ -3764,8 +3848,9 @@ IMPL_BYTECODE(asBC_ADDSi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDSi)
 
-IMPL_BYTECODE(asBC_CpyVtoV4)
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3773,8 +3858,9 @@ IMPL_BYTECODE(asBC_CpyVtoV4)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_CpyVtoV4)
 
-IMPL_BYTECODE(asBC_CpyVtoV8)
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3782,8 +3868,9 @@ IMPL_BYTECODE(asBC_CpyVtoV8)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_CpyVtoV8)
 
-IMPL_BYTECODE(asBC_CpyVtoR4)
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3796,8 +3883,9 @@ IMPL_BYTECODE(asBC_CpyVtoR4)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CpyVtoR4)
 
-IMPL_BYTECODE(asBC_CpyVtoR8)
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoR8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3810,8 +3898,9 @@ IMPL_BYTECODE(asBC_CpyVtoR8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CpyVtoR8)
 
-IMPL_BYTECODE(asBC_CpyVtoG4)
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3820,8 +3909,9 @@ IMPL_BYTECODE(asBC_CpyVtoG4)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_CpyVtoG4)
 
-IMPL_BYTECODE(asBC_CpyRtoV4)
+IMPL_BYTECODE_BEGIN(asBC_CpyRtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3834,8 +3924,9 @@ IMPL_BYTECODE(asBC_CpyRtoV4)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CpyRtoV4)
 
-IMPL_BYTECODE(asBC_CpyRtoV8)
+IMPL_BYTECODE_BEGIN(asBC_CpyRtoV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3848,8 +3939,9 @@ IMPL_BYTECODE(asBC_CpyRtoV8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CpyRtoV8)
 
-IMPL_BYTECODE(asBC_CpyGtoV4)
+IMPL_BYTECODE_BEGIN(asBC_CpyGtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3858,8 +3950,9 @@ IMPL_BYTECODE(asBC_CpyGtoV4)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_CpyGtoV4)
 
-IMPL_BYTECODE(asBC_WRTV1)
+IMPL_BYTECODE_BEGIN(asBC_WRTV1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3872,8 +3965,9 @@ IMPL_BYTECODE(asBC_WRTV1)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_WRTV1)
 
-IMPL_BYTECODE(asBC_WRTV2)
+IMPL_BYTECODE_BEGIN(asBC_WRTV2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3886,8 +3980,9 @@ IMPL_BYTECODE(asBC_WRTV2)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_WRTV2)
 
-IMPL_BYTECODE(asBC_WRTV4)
+IMPL_BYTECODE_BEGIN(asBC_WRTV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3900,8 +3995,9 @@ IMPL_BYTECODE(asBC_WRTV4)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_WRTV4)
 
-IMPL_BYTECODE(asBC_WRTV8)
+IMPL_BYTECODE_BEGIN(asBC_WRTV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3914,8 +4010,9 @@ IMPL_BYTECODE(asBC_WRTV8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_WRTV8)
 
-IMPL_BYTECODE(asBC_RDR1)
+IMPL_BYTECODE_BEGIN(asBC_RDR1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3931,8 +4028,9 @@ IMPL_BYTECODE(asBC_RDR1)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_RDR1)
 
-IMPL_BYTECODE(asBC_RDR2)
+IMPL_BYTECODE_BEGIN(asBC_RDR2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3948,8 +4046,9 @@ IMPL_BYTECODE(asBC_RDR2)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_RDR2)
 
-IMPL_BYTECODE(asBC_RDR4)
+IMPL_BYTECODE_BEGIN(asBC_RDR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3962,8 +4061,9 @@ IMPL_BYTECODE(asBC_RDR4)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_RDR4)
 
-IMPL_BYTECODE(asBC_RDR8)
+IMPL_BYTECODE_BEGIN(asBC_RDR8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3976,8 +4076,9 @@ IMPL_BYTECODE(asBC_RDR8)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_RDR8)
 
-IMPL_BYTECODE(asBC_LDG)
+IMPL_BYTECODE_BEGIN(asBC_LDG)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -3991,8 +4092,9 @@ IMPL_BYTECODE(asBC_LDG)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LDG)
 
-IMPL_BYTECODE(asBC_LDV)
+IMPL_BYTECODE_BEGIN(asBC_LDV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4005,8 +4107,9 @@ IMPL_BYTECODE(asBC_LDV)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LDV)
 
-IMPL_BYTECODE(asBC_PGA)
+IMPL_BYTECODE_BEGIN(asBC_PGA)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4023,8 +4126,9 @@ IMPL_BYTECODE(asBC_PGA)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PGA)
 
-IMPL_BYTECODE(asBC_CmpPtr)
+IMPL_BYTECODE_BEGIN(asBC_CmpPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4039,8 +4143,9 @@ IMPL_BYTECODE(asBC_CmpPtr)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CmpPtr)
 
-IMPL_BYTECODE(asBC_VAR)
+IMPL_BYTECODE_BEGIN(asBC_VAR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4056,8 +4161,9 @@ IMPL_BYTECODE(asBC_VAR)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_VAR)
 
-IMPL_BYTECODE(asBC_iTOf)
+IMPL_BYTECODE_BEGIN(asBC_iTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4065,8 +4171,9 @@ IMPL_BYTECODE(asBC_iTOf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_iTOf)
 
-IMPL_BYTECODE(asBC_fTOi)
+IMPL_BYTECODE_BEGIN(asBC_fTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4074,8 +4181,9 @@ IMPL_BYTECODE(asBC_fTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_fTOi)
 
-IMPL_BYTECODE(asBC_uTOf)
+IMPL_BYTECODE_BEGIN(asBC_uTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4083,8 +4191,9 @@ IMPL_BYTECODE(asBC_uTOf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_uTOf)
 
-IMPL_BYTECODE(asBC_fTOu)
+IMPL_BYTECODE_BEGIN(asBC_fTOu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4092,8 +4201,9 @@ IMPL_BYTECODE(asBC_fTOu)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_fTOu)
 
-IMPL_BYTECODE(asBC_sbTOi)
+IMPL_BYTECODE_BEGIN(asBC_sbTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4101,8 +4211,9 @@ IMPL_BYTECODE(asBC_sbTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_sbTOi)
 
-IMPL_BYTECODE(asBC_swTOi)
+IMPL_BYTECODE_BEGIN(asBC_swTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4110,8 +4221,9 @@ IMPL_BYTECODE(asBC_swTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_swTOi)
 
-IMPL_BYTECODE(asBC_ubTOi)
+IMPL_BYTECODE_BEGIN(asBC_ubTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4119,8 +4231,9 @@ IMPL_BYTECODE(asBC_ubTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ubTOi)
 
-IMPL_BYTECODE(asBC_uwTOi)
+IMPL_BYTECODE_BEGIN(asBC_uwTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4128,8 +4241,9 @@ IMPL_BYTECODE(asBC_uwTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_uwTOi)
 
-IMPL_BYTECODE(asBC_dTOi)
+IMPL_BYTECODE_BEGIN(asBC_dTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4137,8 +4251,9 @@ IMPL_BYTECODE(asBC_dTOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_dTOi)
 
-IMPL_BYTECODE(asBC_dTOu)
+IMPL_BYTECODE_BEGIN(asBC_dTOu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4146,8 +4261,9 @@ IMPL_BYTECODE(asBC_dTOu)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_dTOu)
 
-IMPL_BYTECODE(asBC_dTOf)
+IMPL_BYTECODE_BEGIN(asBC_dTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4155,8 +4271,9 @@ IMPL_BYTECODE(asBC_dTOf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_dTOf)
 
-IMPL_BYTECODE(asBC_iTOd)
+IMPL_BYTECODE_BEGIN(asBC_iTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4164,8 +4281,9 @@ IMPL_BYTECODE(asBC_iTOd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_iTOd)
 
-IMPL_BYTECODE(asBC_uTOd)
+IMPL_BYTECODE_BEGIN(asBC_uTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4173,8 +4291,9 @@ IMPL_BYTECODE(asBC_uTOd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_uTOd)
 
-IMPL_BYTECODE(asBC_fTOd)
+IMPL_BYTECODE_BEGIN(asBC_fTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4182,8 +4301,9 @@ IMPL_BYTECODE(asBC_fTOd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_fTOd)
 
-IMPL_BYTECODE(asBC_ADDi)
+IMPL_BYTECODE_BEGIN(asBC_ADDi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4191,8 +4311,9 @@ IMPL_BYTECODE(asBC_ADDi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDi)
 
-IMPL_BYTECODE(asBC_SUBi)
+IMPL_BYTECODE_BEGIN(asBC_SUBi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4200,8 +4321,9 @@ IMPL_BYTECODE(asBC_SUBi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBi)
 
-IMPL_BYTECODE(asBC_MULi)
+IMPL_BYTECODE_BEGIN(asBC_MULi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4209,8 +4331,9 @@ IMPL_BYTECODE(asBC_MULi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULi)
 
-IMPL_BYTECODE(asBC_DIVi)
+IMPL_BYTECODE_BEGIN(asBC_DIVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4236,8 +4359,9 @@ IMPL_BYTECODE(asBC_DIVi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVi)
 
-IMPL_BYTECODE(asBC_MODi)
+IMPL_BYTECODE_BEGIN(asBC_MODi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4263,8 +4387,9 @@ IMPL_BYTECODE(asBC_MODi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODi)
 
-IMPL_BYTECODE(asBC_ADDf)
+IMPL_BYTECODE_BEGIN(asBC_ADDf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4272,8 +4397,9 @@ IMPL_BYTECODE(asBC_ADDf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDf)
 
-IMPL_BYTECODE(asBC_SUBf)
+IMPL_BYTECODE_BEGIN(asBC_SUBf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4281,8 +4407,9 @@ IMPL_BYTECODE(asBC_SUBf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBf)
 
-IMPL_BYTECODE(asBC_MULf)
+IMPL_BYTECODE_BEGIN(asBC_MULf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4290,8 +4417,9 @@ IMPL_BYTECODE(asBC_MULf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULf)
 
-IMPL_BYTECODE(asBC_DIVf)
+IMPL_BYTECODE_BEGIN(asBC_DIVf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4300,8 +4428,9 @@ IMPL_BYTECODE(asBC_DIVf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVf)
 
-IMPL_BYTECODE(asBC_MODf)
+IMPL_BYTECODE_BEGIN(asBC_MODf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4310,8 +4439,9 @@ IMPL_BYTECODE(asBC_MODf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODf)
 
-IMPL_BYTECODE(asBC_ADDd)
+IMPL_BYTECODE_BEGIN(asBC_ADDd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4319,8 +4449,9 @@ IMPL_BYTECODE(asBC_ADDd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDd)
 
-IMPL_BYTECODE(asBC_SUBd)
+IMPL_BYTECODE_BEGIN(asBC_SUBd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4328,8 +4459,9 @@ IMPL_BYTECODE(asBC_SUBd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBd)
 
-IMPL_BYTECODE(asBC_MULd)
+IMPL_BYTECODE_BEGIN(asBC_MULd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4337,8 +4469,9 @@ IMPL_BYTECODE(asBC_MULd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULd)
 
-IMPL_BYTECODE(asBC_DIVd)
+IMPL_BYTECODE_BEGIN(asBC_DIVd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4347,8 +4480,9 @@ IMPL_BYTECODE(asBC_DIVd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVd)
 
-IMPL_BYTECODE(asBC_MODd)
+IMPL_BYTECODE_BEGIN(asBC_MODd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4357,8 +4491,9 @@ IMPL_BYTECODE(asBC_MODd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODd)
 
-IMPL_BYTECODE(asBC_ADDIi)
+IMPL_BYTECODE_BEGIN(asBC_ADDIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4369,8 +4504,9 @@ IMPL_BYTECODE(asBC_ADDIi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDIi)
 
-IMPL_BYTECODE(asBC_SUBIi)
+IMPL_BYTECODE_BEGIN(asBC_SUBIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4381,8 +4517,9 @@ IMPL_BYTECODE(asBC_SUBIi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBIi)
 
-IMPL_BYTECODE(asBC_MULIi)
+IMPL_BYTECODE_BEGIN(asBC_MULIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4393,8 +4530,9 @@ IMPL_BYTECODE(asBC_MULIi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULIi)
 
-IMPL_BYTECODE(asBC_ADDIf)
+IMPL_BYTECODE_BEGIN(asBC_ADDIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4405,8 +4543,9 @@ IMPL_BYTECODE(asBC_ADDIf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDIf)
 
-IMPL_BYTECODE(asBC_SUBIf)
+IMPL_BYTECODE_BEGIN(asBC_SUBIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4417,8 +4556,9 @@ IMPL_BYTECODE(asBC_SUBIf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBIf)
 
-IMPL_BYTECODE(asBC_MULIf)
+IMPL_BYTECODE_BEGIN(asBC_MULIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4429,8 +4569,9 @@ IMPL_BYTECODE(asBC_MULIf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULIf)
 
-IMPL_BYTECODE(asBC_SetG4)
+IMPL_BYTECODE_BEGIN(asBC_SetG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4440,8 +4581,9 @@ IMPL_BYTECODE(asBC_SetG4)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetG4)
 
-IMPL_BYTECODE(asBC_ChkRefS)
+IMPL_BYTECODE_BEGIN(asBC_ChkRefS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4458,8 +4600,9 @@ IMPL_BYTECODE(asBC_ChkRefS)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ChkRefS)
 
-IMPL_BYTECODE(asBC_ChkNullV)
+IMPL_BYTECODE_BEGIN(asBC_ChkNullV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4476,8 +4619,9 @@ IMPL_BYTECODE(asBC_ChkNullV)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ChkNullV)
 
-IMPL_BYTECODE(asBC_CALLINTF)
+IMPL_BYTECODE_BEGIN(asBC_CALLINTF)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4496,8 +4640,9 @@ IMPL_BYTECODE(asBC_CALLINTF)
 		return -ScriptFunction->totalSpaceBeforeFunction;
 	};
 };
+IMPL_BYTECODE_END(asBC_CALLINTF)
 
-IMPL_BYTECODE(asBC_iTOb)
+IMPL_BYTECODE_BEGIN(asBC_iTOb)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4505,8 +4650,9 @@ IMPL_BYTECODE(asBC_iTOb)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_iTOb)
 
-IMPL_BYTECODE(asBC_iTOw)
+IMPL_BYTECODE_BEGIN(asBC_iTOw)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4514,8 +4660,9 @@ IMPL_BYTECODE(asBC_iTOw)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_iTOw)
 
-IMPL_BYTECODE(asBC_SetV1)
+IMPL_BYTECODE_BEGIN(asBC_SetV1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4524,8 +4671,9 @@ IMPL_BYTECODE(asBC_SetV1)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetV1)
 
-IMPL_BYTECODE(asBC_SetV2)
+IMPL_BYTECODE_BEGIN(asBC_SetV2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4534,8 +4682,9 @@ IMPL_BYTECODE(asBC_SetV2)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetV2)
 
-IMPL_BYTECODE(asBC_Cast)
+IMPL_BYTECODE_BEGIN(asBC_Cast)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4548,8 +4697,9 @@ IMPL_BYTECODE(asBC_Cast)
 		return BU_l_objectRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_Cast)
 
-IMPL_BYTECODE(asBC_i64TOi)
+IMPL_BYTECODE_BEGIN(asBC_i64TOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4557,8 +4707,9 @@ IMPL_BYTECODE(asBC_i64TOi)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_i64TOi)
 
-IMPL_BYTECODE(asBC_uTOi64)
+IMPL_BYTECODE_BEGIN(asBC_uTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4566,8 +4717,9 @@ IMPL_BYTECODE(asBC_uTOi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_uTOi64)
 
-IMPL_BYTECODE(asBC_iTOi64)
+IMPL_BYTECODE_BEGIN(asBC_iTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4575,8 +4727,9 @@ IMPL_BYTECODE(asBC_iTOi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_iTOi64)
 
-IMPL_BYTECODE(asBC_fTOi64)
+IMPL_BYTECODE_BEGIN(asBC_fTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4584,8 +4737,9 @@ IMPL_BYTECODE(asBC_fTOi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_fTOi64)
 
-IMPL_BYTECODE(asBC_dTOi64)
+IMPL_BYTECODE_BEGIN(asBC_dTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4593,8 +4747,9 @@ IMPL_BYTECODE(asBC_dTOi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_dTOi64)
 
-IMPL_BYTECODE(asBC_fTOu64)
+IMPL_BYTECODE_BEGIN(asBC_fTOu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4602,8 +4757,9 @@ IMPL_BYTECODE(asBC_fTOu64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_fTOu64)
 
-IMPL_BYTECODE(asBC_dTOu64)
+IMPL_BYTECODE_BEGIN(asBC_dTOu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4611,8 +4767,9 @@ IMPL_BYTECODE(asBC_dTOu64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_dTOu64)
 
-IMPL_BYTECODE(asBC_i64TOf)
+IMPL_BYTECODE_BEGIN(asBC_i64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4620,8 +4777,9 @@ IMPL_BYTECODE(asBC_i64TOf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_i64TOf)
 
-IMPL_BYTECODE(asBC_u64TOf)
+IMPL_BYTECODE_BEGIN(asBC_u64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4629,8 +4787,9 @@ IMPL_BYTECODE(asBC_u64TOf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_u64TOf)
 
-IMPL_BYTECODE(asBC_i64TOd)
+IMPL_BYTECODE_BEGIN(asBC_i64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4638,8 +4797,9 @@ IMPL_BYTECODE(asBC_i64TOd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_i64TOd)
 
-IMPL_BYTECODE(asBC_u64TOd)
+IMPL_BYTECODE_BEGIN(asBC_u64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4647,8 +4807,9 @@ IMPL_BYTECODE(asBC_u64TOd)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_u64TOd)
 
-IMPL_BYTECODE(asBC_NEGi64)
+IMPL_BYTECODE_BEGIN(asBC_NEGi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4656,8 +4817,9 @@ IMPL_BYTECODE(asBC_NEGi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_NEGi64)
 
-IMPL_BYTECODE(asBC_INCi64)
+IMPL_BYTECODE_BEGIN(asBC_INCi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4670,8 +4832,9 @@ IMPL_BYTECODE(asBC_INCi64)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_INCi64)
 
-IMPL_BYTECODE(asBC_DECi64)
+IMPL_BYTECODE_BEGIN(asBC_DECi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4684,8 +4847,9 @@ IMPL_BYTECODE(asBC_DECi64)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_DECi64)
 
-IMPL_BYTECODE(asBC_BNOT64)
+IMPL_BYTECODE_BEGIN(asBC_BNOT64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4693,8 +4857,9 @@ IMPL_BYTECODE(asBC_BNOT64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BNOT64)
 
-IMPL_BYTECODE(asBC_ADDi64)
+IMPL_BYTECODE_BEGIN(asBC_ADDi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4702,8 +4867,9 @@ IMPL_BYTECODE(asBC_ADDi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ADDi64)
 
-IMPL_BYTECODE(asBC_SUBi64)
+IMPL_BYTECODE_BEGIN(asBC_SUBi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4711,8 +4877,9 @@ IMPL_BYTECODE(asBC_SUBi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SUBi64)
 
-IMPL_BYTECODE(asBC_MULi64)
+IMPL_BYTECODE_BEGIN(asBC_MULi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4720,8 +4887,9 @@ IMPL_BYTECODE(asBC_MULi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MULi64)
 
-IMPL_BYTECODE(asBC_DIVi64)
+IMPL_BYTECODE_BEGIN(asBC_DIVi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4735,7 +4903,7 @@ IMPL_BYTECODE(asBC_DIVi64)
 		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)");
+		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63))");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
@@ -4747,8 +4915,9 @@ IMPL_BYTECODE(asBC_DIVi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVi64)
 
-IMPL_BYTECODE(asBC_MODi64)
+IMPL_BYTECODE_BEGIN(asBC_MODi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4774,8 +4943,9 @@ IMPL_BYTECODE(asBC_MODi64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODi64)
 
-IMPL_BYTECODE(asBC_BAND64)
+IMPL_BYTECODE_BEGIN(asBC_BAND64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4787,8 +4957,9 @@ IMPL_BYTECODE(asBC_BAND64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BAND64)
 
-IMPL_BYTECODE(asBC_BOR64)
+IMPL_BYTECODE_BEGIN(asBC_BOR64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4800,8 +4971,9 @@ IMPL_BYTECODE(asBC_BOR64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BOR64)
 
-IMPL_BYTECODE(asBC_BXOR64)
+IMPL_BYTECODE_BEGIN(asBC_BXOR64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4813,8 +4985,9 @@ IMPL_BYTECODE(asBC_BXOR64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BXOR64)
 
-IMPL_BYTECODE(asBC_BSLL64)
+IMPL_BYTECODE_BEGIN(asBC_BSLL64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4826,8 +4999,9 @@ IMPL_BYTECODE(asBC_BSLL64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSLL64)
 
-IMPL_BYTECODE(asBC_BSRL64)
+IMPL_BYTECODE_BEGIN(asBC_BSRL64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4839,8 +5013,9 @@ IMPL_BYTECODE(asBC_BSRL64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSRL64)
 
-IMPL_BYTECODE(asBC_BSRA64)
+IMPL_BYTECODE_BEGIN(asBC_BSRA64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4852,8 +5027,9 @@ IMPL_BYTECODE(asBC_BSRA64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_BSRA64)
 
-IMPL_BYTECODE(asBC_CMPi64)
+IMPL_BYTECODE_BEGIN(asBC_CMPi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4872,8 +5048,9 @@ IMPL_BYTECODE(asBC_CMPi64)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPi64)
 
-IMPL_BYTECODE(asBC_CMPu64)
+IMPL_BYTECODE_BEGIN(asBC_CMPu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4892,8 +5069,9 @@ IMPL_BYTECODE(asBC_CMPu64)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_CMPu64)
 
-IMPL_BYTECODE(asBC_ChkNullS)
+IMPL_BYTECODE_BEGIN(asBC_ChkNullS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4914,8 +5092,9 @@ IMPL_BYTECODE(asBC_ChkNullS)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_ChkNullS)
 
-IMPL_BYTECODE(asBC_ClrHi)
+IMPL_BYTECODE_BEGIN(asBC_ClrHi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4928,8 +5107,9 @@ IMPL_BYTECODE(asBC_ClrHi)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_ClrHi)
 
-IMPL_BYTECODE(asBC_CallPtr)
+IMPL_BYTECODE_BEGIN(asBC_CallPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4939,8 +5119,9 @@ IMPL_BYTECODE(asBC_CallPtr)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_CallPtr)
 
-IMPL_BYTECODE(asBC_FuncPtr)
+IMPL_BYTECODE_BEGIN(asBC_FuncPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -4953,8 +5134,9 @@ IMPL_BYTECODE(asBC_FuncPtr)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_FuncPtr)
 
-IMPL_BYTECODE(asBC_LoadThisR)
+IMPL_BYTECODE_BEGIN(asBC_LoadThisR)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
 	{
@@ -4986,8 +5168,9 @@ IMPL_BYTECODE(asBC_LoadThisR)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LoadThisR)
 
-IMPL_BYTECODE(asBC_PshV8)
+IMPL_BYTECODE_BEGIN(asBC_PshV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5000,8 +5183,9 @@ IMPL_BYTECODE(asBC_PshV8)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshV8)
 
-IMPL_BYTECODE(asBC_DIVu)
+IMPL_BYTECODE_BEGIN(asBC_DIVu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5020,8 +5204,9 @@ IMPL_BYTECODE(asBC_DIVu)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVu)
 
-IMPL_BYTECODE(asBC_MODu)
+IMPL_BYTECODE_BEGIN(asBC_MODu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5040,8 +5225,9 @@ IMPL_BYTECODE(asBC_MODu)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODu)
 
-IMPL_BYTECODE(asBC_DIVu64)
+IMPL_BYTECODE_BEGIN(asBC_DIVu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5060,8 +5246,9 @@ IMPL_BYTECODE(asBC_DIVu64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_DIVu64)
 
-IMPL_BYTECODE(asBC_MODu64)
+IMPL_BYTECODE_BEGIN(asBC_MODu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5080,8 +5267,9 @@ IMPL_BYTECODE(asBC_MODu64)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_MODu64)
 
-IMPL_BYTECODE(asBC_LoadRObjR)
+IMPL_BYTECODE_BEGIN(asBC_LoadRObjR)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
 	{
@@ -5114,8 +5302,9 @@ IMPL_BYTECODE(asBC_LoadRObjR)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LoadRObjR)
 
-IMPL_BYTECODE(asBC_LoadVObjR)
+IMPL_BYTECODE_BEGIN(asBC_LoadVObjR)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
 	{
@@ -5141,8 +5330,9 @@ IMPL_BYTECODE(asBC_LoadVObjR)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_LoadVObjR)
 
-IMPL_BYTECODE(asBC_RefCpyV)
+IMPL_BYTECODE_BEGIN(asBC_RefCpyV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5154,8 +5344,9 @@ IMPL_BYTECODE(asBC_RefCpyV)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_RefCpyV)
 
-IMPL_BYTECODE(asBC_JLowZ)
+IMPL_BYTECODE_BEGIN(asBC_JLowZ)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -5176,8 +5367,9 @@ IMPL_BYTECODE(asBC_JLowZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JLowZ)
 
-IMPL_BYTECODE(asBC_JLowNZ)
+IMPL_BYTECODE_BEGIN(asBC_JLowNZ)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
@@ -5198,8 +5390,9 @@ IMPL_BYTECODE(asBC_JLowNZ)
 		return BU_l_valueRegister;
 	};
 };
+IMPL_BYTECODE_END(asBC_JLowNZ)
 
-IMPL_BYTECODE(asBC_AllocMem)
+IMPL_BYTECODE_BEGIN(asBC_AllocMem)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5212,8 +5405,9 @@ IMPL_BYTECODE(asBC_AllocMem)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_AllocMem)
 
-IMPL_BYTECODE(asBC_SetListSize)
+IMPL_BYTECODE_BEGIN(asBC_SetListSize)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5226,15 +5420,16 @@ IMPL_BYTECODE(asBC_SetListSize)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetListSize)
 
-IMPL_BYTECODE(asBC_PshListElmnt)
+IMPL_BYTECODE_BEGIN(asBC_PshListElmnt)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("{");
 		Context.Line("  asBYTE* var = *(asBYTE**){0};", Context.VArg(0));
 		Context.Line("  asUINT off = (asUINT){0};", Context.BCConstant_DWord(0));
-		Context.PushPtr(false, "asPWORD(var+off)");
+		Context.PushPtr("asPWORD(var+off)");
 		Context.Line("}");
 		return true;
 	}
@@ -5244,8 +5439,9 @@ IMPL_BYTECODE(asBC_PshListElmnt)
 		return +2;
 	};
 };
+IMPL_BYTECODE_END(asBC_PshListElmnt)
 
-IMPL_BYTECODE(asBC_SetListType)
+IMPL_BYTECODE_BEGIN(asBC_SetListType)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5258,8 +5454,9 @@ IMPL_BYTECODE(asBC_SetListType)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_SetListType)
 
-IMPL_BYTECODE(asBC_POWi)
+IMPL_BYTECODE_BEGIN(asBC_POWi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5268,8 +5465,9 @@ IMPL_BYTECODE(asBC_POWi)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWi)
 
-IMPL_BYTECODE(asBC_POWu)
+IMPL_BYTECODE_BEGIN(asBC_POWu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5278,8 +5476,9 @@ IMPL_BYTECODE(asBC_POWu)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWu)
 
-IMPL_BYTECODE(asBC_POWf)
+IMPL_BYTECODE_BEGIN(asBC_POWf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5291,8 +5490,9 @@ IMPL_BYTECODE(asBC_POWf)
 		return true;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWf)
 
-IMPL_BYTECODE(asBC_POWd)
+IMPL_BYTECODE_BEGIN(asBC_POWd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5301,8 +5501,9 @@ IMPL_BYTECODE(asBC_POWd)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWd)
 
-IMPL_BYTECODE(asBC_POWdi)
+IMPL_BYTECODE_BEGIN(asBC_POWdi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5311,8 +5512,9 @@ IMPL_BYTECODE(asBC_POWdi)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWdi)
 
-IMPL_BYTECODE(asBC_POWi64)
+IMPL_BYTECODE_BEGIN(asBC_POWi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5321,8 +5523,9 @@ IMPL_BYTECODE(asBC_POWi64)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWi64)
 
-IMPL_BYTECODE(asBC_POWu64)
+IMPL_BYTECODE_BEGIN(asBC_POWu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
@@ -5331,6 +5534,7 @@ IMPL_BYTECODE(asBC_POWu64)
 		return false;
 	}
 };
+IMPL_BYTECODE_END(asBC_POWu64)
 
 FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 {

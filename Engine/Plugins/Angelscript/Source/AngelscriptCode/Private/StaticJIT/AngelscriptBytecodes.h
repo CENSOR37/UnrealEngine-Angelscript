@@ -62,7 +62,8 @@ struct FAngelscriptBytecodeImpl : FAngelscriptBytecode
 template<typename T, asEBCInstr Instr>
 bool FAngelscriptBytecodeImpl<T, Instr>::bRegistered = FAngelscriptBytecodeImpl<T, Instr>::Register();
 
-#define IMPL_BYTECODE(Instr) struct FAngelscriptBytecode_ ## Instr : public FAngelscriptBytecodeImpl<FAngelscriptBytecode_ ## Instr, Instr>
+#define IMPL_BYTECODE_BEGIN(Instr) struct FAngelscriptBytecode_ ## Instr : public FAngelscriptBytecodeImpl<FAngelscriptBytecode_ ## Instr, Instr>
+#define IMPL_BYTECODE_END(Instr) template<> bool FAngelscriptBytecodeImpl<FAngelscriptBytecode_ ## Instr, Instr>::bRegistered = FAngelscriptBytecode_ ## Instr::Register();
 
 struct FResolvedNativeType
 {
