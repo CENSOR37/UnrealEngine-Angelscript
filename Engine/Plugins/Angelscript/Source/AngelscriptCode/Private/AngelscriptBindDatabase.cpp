@@ -63,6 +63,13 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 				Headers.Add(FAngelscriptClassHeader{Enum->GetPathName(), HeaderPath});
 		}
 
+		for (UDelegateFunction* DelegateFunction : BoundDelegateFunctions)
+		{
+			FString HeaderPath;
+			if (FSourceCodeNavigation::FindClassHeaderPath(DelegateFunction, HeaderPath) && IFileManager::Get().FileSize(*HeaderPath) != INDEX_NONE)
+				Headers.Add(FAngelscriptClassHeader{ DelegateFunction->GetPathName(), HeaderPath });
+		}
+
 		Writer << Headers;
 
 		FFileHelper::SaveArrayToFile(HeaderData, *(Path + TEXT(".Headers")));

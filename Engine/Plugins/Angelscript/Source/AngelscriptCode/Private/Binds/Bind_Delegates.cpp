@@ -178,6 +178,11 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 			return false;
 
 		OutCppForm.CppType = CreateCppNameForDelegate(Function);
+		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Function);
+		if (HeaderPath.Len() != 0 && !HeaderPath.Contains(TEXT("NoExportTypes.h")))
+		{
+			OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
+		}
 		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
@@ -558,6 +563,11 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 			return false;
 
 		OutCppForm.CppType = CreateCppNameForDelegate(Function);
+		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Function);
+		if (HeaderPath.Len() != 0 && !HeaderPath.Contains(TEXT("NoExportTypes.h")))
+		{
+			OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
+		}
 		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
@@ -999,6 +1009,7 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate bindings"));
+	auto& BindDB = FAngelscriptBindDatabase::Get();
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
@@ -1010,6 +1021,8 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 			DeclareMulticastDelegateOperations(Function);
 		else
 			DeclareDelegateOperations(Function);
+
+		BindDB.BoundDelegateFunctions.Add(Function);
 	}
 
 	// A way to look up the delegate signature from an arbitrary script delegate type,
