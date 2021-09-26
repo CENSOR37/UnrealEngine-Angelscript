@@ -13,7 +13,6 @@ namespace UnrealBuildTool.Rules
 			{
 				ModuleDirectory + "/Public",
 				ModuleDirectory + "/Public/FunctionLibraries",
-				ModuleDirectory + "/Public/Mixin",
 			});
 
 			PublicDependencyModuleNames.AddRange(new string[]
@@ -27,8 +26,7 @@ namespace UnrealBuildTool.Rules
 
 				"GameplayAbilities",
 				"GameplayTags",
-				"GameplayTasks",
-				"GameplayTags"
+				"GameplayTasks"
 			});
 		}
 	}

@@ -21,6 +21,7 @@ namespace UnrealBuildTool.Rules
 				"DeveloperSettings",
 				"Json",
 				"JsonUtilities",
+				"GameplayTags",
 			});
 
 			/* Link to libraries used in bindings */
