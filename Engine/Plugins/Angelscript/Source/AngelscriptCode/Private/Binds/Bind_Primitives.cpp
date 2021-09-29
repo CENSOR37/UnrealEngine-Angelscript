@@ -428,11 +428,11 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 
 	FAngelscriptBinds::BindGlobalVariable("const float MIN_flt", &AS_MIN_flt);
 	FAngelscriptBinds::BindGlobalVariable("const float MAX_flt", &AS_MAX_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float MIN_dbl", &AS_MIN_dbl);
-	FAngelscriptBinds::BindGlobalVariable("const float MAX_dbl", &AS_MAX_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const double MIN_dbl", &AS_MIN_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const double MAX_dbl", &AS_MAX_dbl);
 
 	FAngelscriptBinds::BindGlobalVariable("const float NAN_flt", &AS_NAN_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float NAN_dbl", &AS_NAN_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const double NAN_dbl", &AS_NAN_dbl);
 
 	FAngelscriptBinds::BindGlobalVariable("const float EULERS_NUMBER", &AS_EULERS_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float PI", &AS_PI);
