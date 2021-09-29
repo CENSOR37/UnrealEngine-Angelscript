@@ -412,10 +412,6 @@ void asCScriptFunction::DeallocateScriptFunctionData()
 // internal
 asCScriptFunction::~asCScriptFunction()
 {
-	// Dummy functions that are allocated on the stack are not reference counted
-	asASSERT( funcType == asFUNC_DUMMY    ||
-		      (externalRefCount.get() == 0 && internalRefCount.get() == 0) );
-
 	// Remove the script function from the engine's scriptFunctions array here
 	// Don't remove it before, because there may still be functions referring to it
 	// by index until now. If it was removed in DestroyInternal, those would not
