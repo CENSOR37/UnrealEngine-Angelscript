@@ -1,4 +1,5 @@
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 #include "ClassGenerator/ASClass.h"
 
@@ -457,6 +458,7 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 		new(Address) FScriptOptional(Ops.IsPrimitive());
 		Ops.Set(*Address, Other);
 	});
+	SCRIPT_BIND_DOCUMENTATION("Initialize the optional with a valid value.\n")
 
 	TOptional_.Destructor("void f()", [](FScriptOptional& Optional)
 	{
@@ -521,6 +523,7 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 		auto& Ops = FOptionalOperations::GetOperations();
 		return Optional.IsSet(Ops.IsPrimitive());
 	});
+	SCRIPT_BIND_DOCUMENTATION("Returns if the optional has a valid value. This must be true in order for Get() or GetValue() to be called.\n")
 
 	TOptional_.Method("void Set(const T&in if_handle_then_const Value) const", [](FScriptOptional& Optional, void* Value)
 	{
@@ -528,16 +531,31 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 		Ops.Set(Optional, Value);
 	});
 
-	TOptional_.Method("T& Get()", [](FScriptOptional& Optional) -> void*
+	TOptional_.Method("const T& GetValue() const", [](FScriptOptional& Optional) -> void*
 	{
 		auto& Ops = FOptionalOperations::GetOperations();
 		return Ops.Get(Optional);
 	});
+	SCRIPT_BIND_DOCUMENTATION("Gets a const reference to the optional's set value. IsSet() must return true for this function to be called.\n")
+
+	TOptional_.Method("T& GetValue()", [](FScriptOptional& Optional) -> void*
+	{
+		auto& Ops = FOptionalOperations::GetOperations();
+		return Ops.Get(Optional);
+	});
+	SCRIPT_BIND_DOCUMENTATION("Gets a non-const reference to the optional's set value. IsSet() must return true for this function to be called.\n")
+
+	TOptional_.Method("const T& Get(const T& DefaultValue) const", [](FScriptOptional& Optional, void* DefaultValue) -> void*
+	{
+		auto& Ops = FOptionalOperations::GetOperations();
+		return Optional.IsSet(Ops.IsPrimitive()) ? Ops.Get(Optional) : DefaultValue;
+	});
+	SCRIPT_BIND_DOCUMENTATION("If set returns the optional's set value, otherwise returns DefaultValue")
 
 	TOptional_.Method("void Reset()", [](FScriptOptional& Optional)
 	{
 		auto& Ops = FOptionalOperations::GetOperations();
 		Ops.Reset(Optional);
 	});
-
+	SCRIPT_BIND_DOCUMENTATION("Destruct the value inside the optional and unset it.\n")
 });
