@@ -4642,24 +4642,6 @@ void FAngelscriptClassGenerator::InitDefaultObject(FModuleData& ModuleData, FCla
 	if (NewClass == nullptr)
 		return;
 
-	// Set correct tick settings on the CDOs TickFunction
-	FTickFunction* TickFunction = nullptr;
-	if (NewClass->IsChildOf(AActor::StaticClass()))
-	{
-		TickFunction = &NewClass->GetDefaultObject<AActor>()->PrimaryActorTick;
-	}
-	else if (NewClass->IsChildOf(UActorComponent::StaticClass()))
-	{
-		TickFunction = &NewClass->GetDefaultObject<UActorComponent>()->PrimaryComponentTick;
-	}
-
-	if (TickFunction)
-	{
-		// ASClass tick settings have already been set in InitClassTickSettings
-		TickFunction->bCanEverTick = NewClass->bCanEverTick;
-		TickFunction->bStartWithTickEnabled = NewClass->bStartWithTickEnabled;
-	}
-
 	NewClass->GetDefaultObject(true);
 }
 
