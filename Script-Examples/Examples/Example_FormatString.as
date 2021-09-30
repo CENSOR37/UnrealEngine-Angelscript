@@ -30,5 +30,10 @@ class AExampleFormatString : AActor
 		Print(f"{DeltaSeconds =:.0f}");
 		// This prints:
 		//   DeltaSeconds = 0
+
+		// Enums by default print a full debug string
+		Print(f"{ESlateVisibility::Collapsed}"); // "ESlateVisibility::Collapsed (1)"
+		// But the 'n' specifier prints only the name of the value:
+		Print(f"{ESlateVisibility::Collapsed :n}"); // "Collapsed"
 	}
 }

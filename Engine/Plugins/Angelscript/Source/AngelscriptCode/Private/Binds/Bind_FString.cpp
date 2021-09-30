@@ -778,10 +778,45 @@ static FString ApplyFormatString(const FString& Str, const FString& Specifier)
 
 static FString ApplyFormat(void* ValuePtr, int TypeId, const FString& Specifier)
 {
-	FString OutStr;
-	FToStringHelper::Generic_AppendToString(OutStr, ValuePtr, TypeId);
-
 	FFormatSpecifier Spec(Specifier);
+	FString OutStr;
+
+	asITypeInfo* TypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
+	{
+		if (Spec.Type == 'n')
+		{
+			// Only print the value of the enum in :n mode
+			asUINT EnumCount = TypeInfo->GetEnumValueCount();
+			for(asUINT i = 0; i < EnumCount; ++i)
+			{
+				int EnumValue;
+				const char* ValueName = TypeInfo->GetEnumValueByIndex(i, &EnumValue);
+				if (EnumValue == *(uint8*)ValuePtr && ValueName != nullptr)
+				{
+					OutStr = ANSI_TO_TCHAR(ValueName);
+					break;
+				}
+			}
+
+			if (OutStr.IsEmpty())
+			{
+				OutStr = FString::Printf(
+					TEXT("%d"),
+					*(uint8*)ValuePtr
+				);
+			}
+		}
+		else
+		{
+			FToStringHelper::Generic_AppendToString(OutStr, ValuePtr, TypeId);
+		}
+	}
+	else
+	{
+		FToStringHelper::Generic_AppendToString(OutStr, ValuePtr, TypeId);
+	}
+
 	Spec.AlignString(OutStr);
 	
 	return OutStr;
