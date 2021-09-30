@@ -12,6 +12,9 @@ public:
 	UPROPERTY(ScriptReadWrite)
 	UWorld* World;
 
+	UPROPERTY(EditDefaultsOnly, Category = "Tickable Object")
+	bool bTickWhilePaused = false;
+
 	virtual UWorld* GetWorld() const override;
 
 	UFUNCTION(ScriptCallable)
@@ -29,9 +32,9 @@ public:
 	UFUNCTION(BlueprintImplementableEvent)
 	void BP_Tick(float DeltaTime);
 
-	bool IsTickableWhenPaused() const override { return true; }
+	bool IsTickableWhenPaused() const override { return bTickWhilePaused; }
 	UWorld* GetTickableGameObjectWorld() const { return GetWorld(); }
-	bool IsTickable() const override { return !HasAnyFlags(RF_ClassDefaultObject); }
+	bool IsTickable() const override { return !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject); }
 
 	void Tick(float DeltaTime) override;
 	TStatId GetStatId() const override;
