@@ -1790,6 +1790,7 @@ static FName PP_NAME_Instanced("Instanced");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
+static FName PP_NAME_BindWidget("BindWidget");
 
 void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -1920,6 +1921,14 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			PropDesc->bEditConst = true;
 			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = false;
+		}
+		else if (Spec.Name == PP_NAME_BindWidget)
+		{
+			PropDesc->Meta.Add(PP_NAME_BindWidget, TEXT(""));
+			PropDesc->bEditableOnDefaults = false;
+			PropDesc->bEditableOnInstance = false;
+			PropDesc->bBlueprintWritable = false;
+			PropDesc->bBlueprintReadable = true;
 		}
 #if !WITH_ANGELSCRIPT_HAZE
 		else if (Spec.Name == PP_NAME_Replicated)
