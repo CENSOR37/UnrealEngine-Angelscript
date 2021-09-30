@@ -8,7 +8,7 @@
 #include "Helper_CppType.h"
 
 template<typename NativeType>
-struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
+struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 {
 	UStruct* GetUnrealStruct(const FAngelscriptTypeUsage& Usage) const override
 	{
@@ -148,6 +148,23 @@ struct TAngelscriptBaseStructType : TAngelscriptCppType<NativeType>
 
 			if (PropUsage.GetDebuggerValue(Property->ContainerPtrToValuePtr<void>(&NativeValue), Value, Property))
 				return true;
+		}
+
+		auto* ScriptType = FAngelscriptManager::Get().Engine->GetTypeInfoByName(
+			TCHAR_TO_ANSI(*GetAngelscriptTypeName(Usage))
+		);
+		if (ScriptType != nullptr)
+		{
+			FString FunctionName = TEXT("Get") + Member;
+			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
+			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
+			{
+				if (GetDebuggerValueFromFunction(ScriptFunction, &NativeValue, Value))
+				{
+					Value.Name = Member;
+					return true;
+				}
+			}
 		}
 
 		return false;
