@@ -267,8 +267,20 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 
 
 	FVector_.Method("float CosineAngle2D(FVector B) const", METHOD_TRIVIAL(FVector, CosineAngle2D));
+
 	FVector_.Method("FVector ProjectOnTo(const FVector& A) const", METHOD_TRIVIAL(FVector, ProjectOnTo));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "Gets a copy of this vector projected onto the input vector.\n\n"
+	 "@param A	Vector to project onto, does not assume it is normalized.\n"
+	 "@return Projected vector."
+	)
+
 	FVector_.Method("FVector ProjectOnToNormal(const FVector& Normal) const", METHOD_TRIVIAL(FVector, ProjectOnToNormal));
+	SCRIPT_BIND_DOCUMENTATION(
+	 "Gets a copy of this vector projected onto the input vector, which is assumed to be unit length.\n\n"
+	 "@param A	Normal vector to project onto (assumed to be unit length).\n"
+	 "@return Projected vector."
+	)
 
 	FVector_.Method("void FindBestAxisVectors(FVector& Axis1, FVector& Axis2) const", METHOD_TRIVIAL(FVector, FindBestAxisVectors));
 	FVector_.Method("void UnwindEuler() const", METHOD_TRIVIAL(FVector, UnwindEuler));
@@ -304,12 +316,14 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	{
 		return FMath::Acos(FVector::DotProduct(A, B) / FMath::Sqrt(A.SizeSquared() * B.SizeSquared()));
 	});
+	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two vectors. Vectors are not assumed to be normalized.")
 
 	FVector_.Method("float AngularDistanceForNormals(const FVector& Other) const",
 	[](const FVector& A, const FVector& B)
 	{
 		return FMath::Acos(FVector::DotProduct(A, B));
 	});
+	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two normal vectors. Both vectors are assumed to be unit length, or a wrong value will be returned.")
 
 	{
 		FAngelscriptBinds::FNamespace ns("FVector");
@@ -375,4 +389,12 @@ FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late
 	});
 
 	FVector_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector, InitFromString));
+
+
+	FVector_.Method("FVector MoveTowards(const FVector& Current, const FVector& Target, float StepSize) const",
+	[](const FVector& Current, const FVector& Target, float StepSize)
+	{
+		return FMath::VInterpConstantTo(Current, Target, StepSize, 1.0f);
+	});
+
 });

@@ -47,10 +47,17 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 		return HitResult->PhysMaterial.Get();
 	});
 
+#if ENGINE_MAJOR_VERSION >= 5
+	FHitResult_.Method("void SetActor(AActor InActor)", [](FHitResult* HitResult, AActor* InActor)
+	{
+		HitResult->HitObjectHandle = FActorInstanceHandle(InActor);
+	});
+#else
 	FHitResult_.Method("void SetActor(AActor InActor)", [](FHitResult* HitResult, AActor* InActor)
 	{
 		HitResult->Actor = InActor;
 	});
+#endif
 
 	FHitResult_.Method("void Reset()", [](FHitResult* HitResult)
 	{

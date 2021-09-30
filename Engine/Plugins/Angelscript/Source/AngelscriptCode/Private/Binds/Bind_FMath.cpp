@@ -441,4 +441,10 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	{
 		return UKismetMathLibrary::IsPointInBoxWithTransform(Point, BoxWorldTransform, BoxExtent);
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("void FindNearestPointsOnLineSegments(FVector Segment1Start, FVector Segment1End, FVector Segment2Start, FVector Segment2End, FVector& Segment1Point, FVector& Segment2Point)",
+	[](FVector Segment1Start, FVector Segment1End, FVector Segment2Start, FVector Segment2End, FVector& Segment1Point, FVector& Segment2Point)
+	{
+		return UKismetMathLibrary::FindNearestPointsOnLineSegments(Segment1Start, Segment1End, Segment2Start, Segment2End, Segment1Point, Segment2Point);
+	});
 });

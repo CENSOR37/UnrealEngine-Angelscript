@@ -792,6 +792,20 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 	});
 
+	TArray_.Method("T& Last(int32 IndexFromEnd = 0)", [](FScriptArray& Arr, int32 IndexFromEnd) -> void*
+	{
+		if (!Arr.IsValidIndex(Arr.Num() - IndexFromEnd - 1))
+		{
+			FAngelscriptManager::Throw("Array index out of bounds.");
+			return nullptr;
+		}
+		else 
+		{
+			auto* Ops = GetOperations();
+			return Ops->Get(Arr, Arr.Num() - IndexFromEnd - 1);
+		}
+	});
+
 	TArray_.Method("void Insert(const T&in if_handle_then_const Value, int32 Index = 0)", [](FScriptArray& Arr, void* Value, int32 Index)
 	{
 #if AS_ITERATOR_DEBUGGING

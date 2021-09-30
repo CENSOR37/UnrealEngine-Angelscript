@@ -141,6 +141,8 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 	FName_.Method("int32 GetNumber() const", METHODPR_TRIVIAL(int32, FName, GetNumber, () const));
 	FName_.Method("void SetNumber(int32 NewNumber)", METHODPR_TRIVIAL(void, FName, SetNumber, (const int32)));
 
+	FName_.Method("FString GetPlainNameString() const", METHODPR_TRIVIAL(FString, FName, GetPlainNameString, () const));
+
 	FName_.Method("bool IsEqual(const FName& Other, bool bIgnoreCase = true, bool bCompareNumber = true) const",
 	[](const FName& Self, const FName& Other, bool bIgnoreCase, bool bCompareNumber)
 	{

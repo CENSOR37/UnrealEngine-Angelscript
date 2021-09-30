@@ -6,6 +6,11 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
+
+
 /**
  * Binds default methods that all USceneComponents have
  */
@@ -220,5 +225,69 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 		[](USceneComponent* Component)
 	{
 		return Component->Bounds.Origin;
+	});
+
+	USceneComponent_.Method("void GetChildrenComponentsByClass(UClass ComponentClass, bool bIncludeAllDescendants, ?& OutChildren)",
+	[](USceneComponent* ParentComp, UClass* ComponentClass, bool bIncludeAllDescendants, TArray<USceneComponent*>& OutComponents, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetChildrenComponentsByClass must take a TArray of scene components as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetChildrenComponentsByClass must take a TArray of scene components as its out argument.");
+			return;
+		}
+
+		auto* SubTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (SubTypeInfo == nullptr
+			|| (SubTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (SubTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetChildrenComponentsByClass must take a TArray of scene components as its out argument.");
+			return;
+		}
+
+		UClass* SubClass = (UClass*)SubTypeInfo->plainUserData;
+		if (!SubClass->IsChildOf<USceneComponent>())
+		{
+			FAngelscriptManager::Throw("GetChildrenComponentsByClass must take a TArray of scene components as its out argument.");
+			return;
+		}
+
+		if (ParentComp == nullptr)
+		{
+			FAngelscriptManager::Throw("Scene component was null.");
+			return;
+		}
+
+		if (ComponentClass == nullptr)
+		{
+			FAngelscriptManager::Throw("Component class was null.");
+			return;
+		}
+
+		if (!ComponentClass->IsChildOf(SubClass))
+		{
+			FAngelscriptManager::Throw("Class specified to GetChildrenComponentsByClass is not a child of array element class.");
+			return;
+		}
+
+		TArray<USceneComponent*> Children;
+		ParentComp->GetChildrenComponents(bIncludeAllDescendants, Children);
+		for (USceneComponent* Comp : Children)
+		{
+			if (Comp == nullptr)
+				continue;
+			if (Comp->IsA(ComponentClass))
+				OutComponents.Add(Comp);
+		}
 	});
 });
