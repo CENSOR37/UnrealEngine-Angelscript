@@ -489,7 +489,7 @@ asCScriptNode *asCParser::ParseType(bool allowConst, bool allowVariableType, boo
 	// Parse [] and @
 	GetToken(&t);
 	RewindTo(&t);
-	while( t.type == ttOpenBracket || t.type == ttHandleSuffix)
+	while( t.type == ttOpenBracket || t.type == ttHandleSuffix || t.type == ttUnresolvedObject)
 	{
 		if( t.type == ttOpenBracket )
 		{
@@ -506,7 +506,7 @@ asCScriptNode *asCParser::ParseType(bool allowConst, bool allowVariableType, boo
 		}
 		else
 		{
-			node->AddChildLast(ParseToken(ttHandleSuffix));
+			node->AddChildLast(ParseToken(t.type));
 			if( isSyntaxError ) return node;
 		}
 
@@ -2684,6 +2684,181 @@ asCScriptNode *asCParser::ParseEnumeration()
 	return node;
 }
 
+bool asCParser::IsAccessDecl()
+{
+	sToken t;
+	GetToken(&t);
+
+	if (t.type != ttAccess)
+	{
+		RewindTo(&t);
+		return false;
+	}
+
+	sToken t1;
+
+	GetToken(&t1);
+	if (t1.type != ttIdentifier)
+	{
+		RewindTo(&t);
+		return false;
+	}
+
+	GetToken(&t1);
+	if (t1.type != ttAssignment)
+	{
+		RewindTo(&t);
+		return false;
+	}
+
+	RewindTo(&t);
+	return true;
+}
+
+asCScriptNode* asCParser::ParseAccessDecl()
+{
+	asCScriptNode *node = CreateNode(snAccessDeclaration);
+	if( node == 0 ) return 0;
+
+	sToken t1;
+	GetToken(&t1);
+
+	if (t1.type != ttAccess)
+	{
+		RewindTo(&t1);
+		return false;
+	}
+
+	auto* identifierNode = ParseIdentifier();
+	if (isSyntaxError) return node;
+
+	ParseToken(ttAssignment);
+	if (isSyntaxError) return node;
+
+	node->AddChildLast(identifierNode);
+
+	// Access must start from either private or protected
+	GetToken(&t1);
+	if (t1.type == ttPrivate)
+	{
+		RewindTo(&t1);
+		node->AddChildLast(ParseToken(ttPrivate));
+	}
+	else if (t1.type == ttProtected)
+	{
+		RewindTo(&t1);
+		node->AddChildLast(ParseToken(ttProtected));
+	}
+	else
+	{
+		const char *tokens[] = {"private", "protected"};
+		Error(ExpectedOneOf(tokens, 2), &t1);
+		Error(InsteadFound(t1), &t1);
+		return node;
+	}
+
+	while (true)
+	{
+		GetToken(&t1);
+		if (t1.type == ttListSeparator)
+		{
+			// Add another term in the acess declaration list
+			GetToken(&t1);
+
+			asCScriptNode* accessNode = nullptr;
+			if (t1.type == ttStar)
+			{
+				RewindTo(&t1);
+
+				accessNode = ParseToken(ttStar);
+				node->AddChildLast(accessNode);
+			}
+			else
+			{
+				RewindTo(&t1);
+				auto* idNode = ParseIdentifier();
+				if (isSyntaxError) return node;
+
+				accessNode = CreateNode(snUndefined);
+				accessNode->AddChildLast(idNode);
+				node->AddChildLast(accessNode);
+			}
+
+			// Optionally we can specify readonly or editdefaults on the class
+			GetToken(&t1);
+			if (t1.type == ttOpenParanthesis)
+			{
+				while (true)
+				{
+					GetToken(&t1);
+					if (t1.type == ttCloseParanthesis)
+					{
+						break;
+					}
+					else if (IdentifierIs(t1, READONLY_TOKEN))
+					{
+						RewindTo(&t1);
+						accessNode->AddChildLast(ParseIdentifier());
+					}
+					else if (IdentifierIs(t1, EDITDEFAULTS_TOKEN))
+					{
+						RewindTo(&t1);
+						accessNode->AddChildLast(ParseIdentifier());
+					}
+					else if (IdentifierIs(t1, INHERITED_TOKEN))
+					{
+						RewindTo(&t1);
+						accessNode->AddChildLast(ParseIdentifier());
+					}
+					else
+					{
+						const char *tokens[] = {READONLY_TOKEN, EDITDEFAULTS_TOKEN, INHERITED_TOKEN, ")"};
+						Error(ExpectedOneOf(tokens, 4), &t1);
+						Error(InsteadFound(t1), &t1);
+						return node;
+					}
+
+					GetToken(&t1);
+					if (t1.type == ttCloseParanthesis)
+					{
+						break;
+					}
+					else if (t1.type == ttListSeparator)
+					{
+						continue;
+					}
+					else
+					{
+						const char *tokens[] = {",", ")"};
+						Error(ExpectedOneOf(tokens, 2), &t1);
+						Error(InsteadFound(t1), &t1);
+						return node;
+					}
+				}
+			}
+			else
+			{
+				RewindTo(&t1);
+				continue;
+			}
+		}
+		else if (t1.type == ttEndStatement)
+		{
+			// Access declaration ended
+			break;
+		}
+		else
+		{
+			const char *tokens[] = {",", ";"};
+			Error(ExpectedOneOf(tokens, 2), &t1);
+			Error(InsteadFound(t1), &t1);
+			return node;
+		}
+	}
+
+	return node;
+}
+
 bool asCParser::IsVarDecl()
 {
 	// Set start point so that we can rewind
@@ -2694,7 +2869,28 @@ bool asCParser::IsVarDecl()
 	// A class property decl can be preceded by 'private' or 'protected'
 	sToken t1;
 	GetToken(&t1);
-	if( t1.type != ttPrivate && t1.type != ttProtected )
+
+	if (t1.type == ttAccess)
+	{
+		// Access specifiers followed by a colon are variable decls,
+		// followed by an identifier they are access decls
+		sToken taccess;
+
+		GetToken(&taccess);
+		if (taccess.type != ttColon)
+		{
+			RewindTo(&t1);
+			return false;
+		}
+
+		GetToken(&taccess);
+		if (taccess.type != ttIdentifier)
+		{
+			RewindTo(&t1);
+			return false;
+		}
+	}
+	else if( t1.type != ttPrivate && t1.type != ttProtected )
 		RewindTo(&t1);
 
 	// A variable decl starts with the type
@@ -2820,7 +3016,28 @@ bool asCParser::IsFuncDecl(bool isMethod)
 		// A class method decl can be preceded by 'private' or 'protected'
 		sToken t1, t2;
 		GetToken(&t1);
-		if( t1.type != ttPrivate && t1.type != ttProtected )
+
+		if (t1.type == ttAccess)
+		{
+			// Access specifiers followed by a colon can be function decls,
+			// followed by an identifier they are access decls
+			sToken taccess;
+
+			GetToken(&taccess);
+			if (taccess.type != ttColon)
+			{
+				RewindTo(&t1);
+				return false;
+			}
+
+			GetToken(&taccess);
+			if (taccess.type != ttIdentifier)
+			{
+				RewindTo(&t1);
+				return false;
+			}
+		}
+		else if( t1.type != ttPrivate && t1.type != ttProtected )
 			RewindTo(&t1);
 
 		// A class constructor starts with identifier followed by parenthesis
@@ -2996,18 +3213,44 @@ asCScriptNode *asCParser::ParseFunction(bool isMethod)
 	}*/
 
 	// A class method can start with 'private' or 'protected'
-	if (isMethod && t1.type == ttPrivate)
+	if (isMethod)
 	{
-		RewindTo(&t1);
-		node->AddChildLast(ParseToken(ttPrivate));
-		GetToken(&t1);
+		if (t1.type == ttPrivate)
+		{
+			RewindTo(&t1);
+			node->AddChildLast(ParseToken(ttPrivate));
+			GetToken(&t1);
+		}
+		else if (t1.type == ttProtected)
+		{
+			RewindTo(&t1);
+			node->AddChildLast(ParseToken(ttProtected));
+			GetToken(&t1);
+		}
+		else if (t1.type == ttAccess)
+		{
+			RewindTo(&t1);
+			auto* accessNode = ParseToken(ttAccess);
+
+			sToken topen;
+			GetToken(&topen);
+			if( topen.type != ttColon )
+			{
+				Error(ExpectedToken(":"), &topen);
+				Error(InsteadFound(topen), &topen);
+				return node;
+			}
+
+			auto* identifier = ParseIdentifier();
+			if (isSyntaxError) return node;
+
+			accessNode->AddChildLast(identifier);
+			node->AddChildLast(accessNode);
+
+			GetToken(&t1);
+		}
 	}
-	else if (isMethod && t1.type == ttProtected)
-	{
-		RewindTo(&t1);
-		node->AddChildLast(ParseToken(ttProtected));
-		GetToken(&t1);
-	}
+
 	if( isSyntaxError ) return node;
 
 	// If it is a global function, or a method, except constructor and destructor, then the return type is parsed
@@ -3418,6 +3661,8 @@ asCScriptNode *asCParser::ParseClass()
 			node->AddChildLast(ParseVirtualPropertyDecl(true, false));
 		else if( IsVarDecl() )
 			node->AddChildLast(ParseDeclaration(true));
+		else if( IsAccessDecl() )
+			node->AddChildLast(ParseAccessDecl());
 		else if( t.type == ttEndStatement )
 			// Skip empty declarations
 			GetToken(&t);
@@ -3827,10 +4072,36 @@ asCScriptNode *asCParser::ParseDeclaration(bool isClassProp, bool isGlobalVar)
 	RewindTo(&t);
 
 	// A class property can be preceeded by private
-	if( t.type == ttPrivate && isClassProp )
-		node->AddChildLast(ParseToken(ttPrivate));
-	else if( t.type == ttProtected && isClassProp )
-		node->AddChildLast(ParseToken(ttProtected));
+	if (isClassProp)
+	{
+		if( t.type == ttPrivate )
+		{
+			node->AddChildLast(ParseToken(ttPrivate));
+		}
+		else if( t.type == ttProtected )
+		{
+			node->AddChildLast(ParseToken(ttProtected));
+		}
+		else if (t.type == ttAccess)
+		{
+			auto* accessNode = ParseToken(ttAccess);
+
+			sToken topen;
+			GetToken(&topen);
+			if( topen.type != ttColon )
+			{
+				Error(ExpectedToken(":"), &topen);
+				Error(InsteadFound(topen), &topen);
+				return node;
+			}
+
+			auto* identifier = ParseIdentifier();
+			if (isSyntaxError) return node;
+
+			accessNode->AddChildLast(identifier);
+			node->AddChildLast(accessNode);
+		}
+	}
 
 	// Parse data type
 	node->AddChildLast(ParseType(true, false, !isClassProp));

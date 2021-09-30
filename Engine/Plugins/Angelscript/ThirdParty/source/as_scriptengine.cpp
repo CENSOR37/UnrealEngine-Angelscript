@@ -456,6 +456,10 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 			ep.genericCallMode = (asUINT)value;
 		break;
 
+	case asEP_AUTOMATIC_IMPORTS:
+		ep.automaticImports = value ? true : false;
+		break;
+
 	default:
 		return asINVALID_ARG;
 	}
@@ -616,6 +620,7 @@ asCScriptEngine::asCScriptEngine()
 		ep.privatePropAsProtected        = false;
 		ep.allowUnicodeIdentifiers       = false;
 		ep.heredocTrimMode               = 1;         // 0 = never trim, 1 = don't trim on single line, 2 = trim initial and final empty line
+		ep.automaticImports       = false;
 		ep.maxNestedCalls                = 100;
 		ep.genericCallMode               = 1;         // 0 = old (pre 2.33.0) behavior where generic ignored auto handles, 1 = treat handles like in native call
 	}
@@ -4292,7 +4297,8 @@ void *asCScriptEngine::CallObjectMethodRetPtr(void *obj, int param1, asCScriptFu
 #endif
 	if( i->callConv == ICC_GENERIC_METHOD )
 	{
-		asCGeneric gen(const_cast<asCScriptEngine*>(this), func, obj, reinterpret_cast<asDWORD*>(&param1));
+		asDWORD paramStack[] = {0, 0, param1, 0};
+		asCGeneric gen(const_cast<asCScriptEngine*>(this), func, obj, (asDWORD*)&paramStack[0]);
 		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
 		f(&gen);
 		return *(void **)gen.GetReturnPointer();
@@ -4387,7 +4393,8 @@ void asCScriptEngine::CallObjectMethod(void *obj, void *param, asSSystemFunction
 	}
 	else if( i->callConv == ICC_GENERIC_METHOD )
 	{
-		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&param);
+		asPWORD paramStack[] = {0, (asPWORD)param};
+		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&paramStack[0]);
 		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
 		f(&gen);
 	}
@@ -4447,7 +4454,8 @@ void asCScriptEngine::CallObjectMethod(void *obj, void *param, asSSystemFunction
 	}
 	else if( i->callConv == ICC_GENERIC_METHOD )
 	{
-		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&param);
+		asPWORD paramStack[] = {0, (asPWORD)param};
+		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&paramStack[0]);
 		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
 		f(&gen);
 	}

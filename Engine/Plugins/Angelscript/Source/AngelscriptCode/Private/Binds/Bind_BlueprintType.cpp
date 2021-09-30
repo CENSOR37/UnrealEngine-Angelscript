@@ -119,6 +119,12 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		if (ObjectProp->HasAnyPropertyFlags(CPF_UObjectWrapper))
 			return false;
 
+#if ENGINE_MAJOR_VERSION >= 5
+		FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
+		if (ObjectPtrProp != nullptr)
+			return false;
+#endif
+
 		if (Class != nullptr)
 		{
 			return ObjectProp->PropertyClass == Class;
@@ -248,6 +254,12 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		Value.Usage = Usage;
 		Value.Address = Address;
 
+		FillObjectDebuggerValue(Object, Value);
+		return true;
+	}
+
+	static void FillObjectDebuggerValue(UObject* Object, FDebuggerValue& Value)
+	{
 		if (Object == nullptr || Object->GetClass() == nullptr)
 		{
 			Value.Value = TEXT("nullptr");
@@ -273,8 +285,6 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			auto* ScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
 			Value.bHasMembers = ObjClass->PropertyLink != nullptr || (ScriptType != nullptr && ScriptType->GetPropertyCount() != 0);
 		}
-
-		return true;
 	}
 
 	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
@@ -284,8 +294,12 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		if (Object == nullptr)
 			return false;
 
-		TSet<FString> FoundProperties;
+		FillObjectDebuggerScope(Object, Scope);
+		return true;
+	}
 
+	static void FillObjectDebuggerScope(UObject* Object, FDebuggerScope& Scope)
+	{
 		FDebuggerValue NameValue;
 		NameValue.Name = TEXT("Name");
 		NameValue.Type = TEXT("FName");
@@ -300,6 +314,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			if (ASType.IsValid())
 				ObjScriptType = ASType->GetAngelscriptTypeInfo(FAngelscriptTypeUsage::DefaultUsage);
 		}
+		TSet<FString> FoundProperties;
 
 		auto* ScriptType = ObjScriptType;
 		while (ScriptType != nullptr)
@@ -390,8 +405,6 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 				Scope.Values.Add(MoveTemp(DbgValue));
 			}
 		}
-
-		return true;
 	}
 
 	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
@@ -401,6 +414,11 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		if (Object == nullptr)
 			return false;
 
+		return FillObjectDebuggerMember(Object, Member, Value);
+	}
+
+	static bool FillObjectDebuggerMember(UObject* Object, const FString& Member, FDebuggerValue& Value)
+	{
 		if (Member == TEXT("Name"))
 		{
 			Value.Name = TEXT("Name");
@@ -701,11 +719,23 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 
 					if (DBProp.bGeneratedHandle)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> void*
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
 						{
 							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
+							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
 						}, (void*)Property);
+					}
+					else if (DBProp.bGeneratedUnresolvedObject)
+					{
+#if ENGINE_MAJOR_VERSION >= 5
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
+						}, (void*)Property);
+#else
+						check(false);
+#endif
 					}
 					else
 					{
@@ -721,7 +751,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 				{
 					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *PropertyType);
 
-					if (DBProp.bGeneratedHandle)
+					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
 						Binds.Method(Decl, [](UObject* Object, void* NewValue)
 						{
@@ -917,8 +947,6 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			FAngelscriptDocs::AddUnrealDocumentationForProperty(Binds.GetTypeInfo()->GetTypeId(), Property->GetOffset_ForUFunction(), Tooltip);
 #endif
 
-		FString PropertyType = Usage.GetAngelscriptDeclaration();
-
 		bool bHasGetter = Binds.HasGetter(PropertyName);
 		bool bHasSetter = Binds.HasSetter(PropertyName);
 
@@ -947,10 +975,20 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			FString AccessorType;
 			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
 			{
-				AccessorType = PropertyType;
-				DBProp.bGeneratedHandle = Usage.IsObjectPointer();
-				if (!DBProp.bGeneratedHandle)
-					AccessorType = FString::Printf(TEXT("const %s&"), *AccessorType);
+				if (Usage.IsObjectPointer())
+				{
+					AccessorType = Usage.GetAngelscriptDeclaration();
+					DBProp.bGeneratedHandle = true;
+				}
+				else if (Usage.IsUnresolvedObjectPointer())
+				{
+					AccessorType = Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::PreResolvedObject);
+					DBProp.bGeneratedUnresolvedObject = true;
+				}
+				else
+				{
+					AccessorType = FString::Printf(TEXT("const %s&"), *Usage.GetAngelscriptDeclaration());
+				}
 			}
 
 			// Bind a generated getter if the property should be readable but
@@ -961,11 +999,23 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 				if (DBProp.bGeneratedHandle)
 				{
-					Binds.Method(Decl, [](UObject* Object) -> void*
+					Binds.Method(Decl, [](UObject* Object) -> UObject*
 					{
 						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						return *(void**)Prop->ContainerPtrToValuePtr<void>(Object);
+						return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
 					}, (void*)Property);
+				}
+				else if (DBProp.bGeneratedUnresolvedObject)
+				{
+#if ENGINE_MAJOR_VERSION >= 5
+					Binds.Method(Decl, [](UObject* Object) -> UObject*
+					{
+						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+						return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
+					}, (void*)Property);
+#else
+					check(false);
+#endif
 				}
 				else
 				{
@@ -982,9 +1032,9 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			if (DBProp.bGeneratedSetter)
 			{
 				FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
-				if (DBProp.bGeneratedHandle)
+				if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 				{
-					Binds.Method(Decl, [](UObject* Object, void* NewValue)
+					Binds.Method(Decl, [](UObject* Object, UObject* NewValue)
 					{
 						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
@@ -1009,6 +1059,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		}
 		else
 		{
+			FString PropertyType = Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::MemberVariable);
 			FString Declaration = FString::Printf(TEXT("%s %s"), *PropertyType, *PropertyName);
 			Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
 
@@ -1570,9 +1621,320 @@ FAngelscriptBinds::FBind Bind_UClass((int32)FAngelscriptBinds::EOrder::Late, []
 	});
 });
 
+#if ENGINE_MAJOR_VERSION >= 5
+struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
+{
+	static asITypeInfo* BaseTypeInfo;
+
+	virtual FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TObjectPtr");
+	}
+
+	virtual FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return TEXT("TObjectPtr");
+	}
+
+	virtual bool IsUnresolvedObjectPointer() const override
+	{
+		return true;
+	}
+
+	virtual FString GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage, EAngelscriptDeclarationMode Mode) const override
+	{
+		if (Usage.SubTypes[0].IsValid())
+		{
+			if (Mode == EAngelscriptDeclarationMode::MemberVariable)
+			{
+				// If we're binding this as a member variable, we use a special classifier
+				// to tell the angelscript compiler that this needs to be resolved as a TObjectPtr
+				return Usage.SubTypes[0].GetAngelscriptDeclaration(Mode) + TEXT(" unresolved_object");
+			}
+			else if (Mode == EAngelscriptDeclarationMode::PreResolvedObject)
+			{
+				return Usage.SubTypes[0].GetAngelscriptDeclaration(Mode);
+			}
+		}
+
+		// Expose the default TObjectPtr<UObject> declaration otherwise
+		return FAngelscriptType::GetAngelscriptDeclaration(Usage, Mode);
+	}
+
+	UClass* GetObjectClass(const FAngelscriptTypeUsage& Usage) const
+	{
+		if (Usage.SubTypes.Num() == 0)
+			return nullptr;
+		return Usage.SubTypes[0].GetClass();
+	}
+
+	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
+	{
+		if (Usage.SubTypes.Num() == 0)
+			return false;
+
+		if (!Usage.SubTypes[0].IsValid())
+			return false;
+
+		// At analyze-time we don't have an actual UClass yet for script classes, so assume it will be created in time
+		if (Usage.SubTypes[0].Type->IsObjectPointer() && Usage.SubTypes[0].Type.Get() != this && Usage.SubTypes[0].ScriptClass != nullptr)
+			return true;
+
+		UClass* SubClass = Usage.SubTypes[0].GetClass();
+		if (SubClass == nullptr)
+			return false;
+
+		return true;
+	}
+
+	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	{
+		if (Usage.SubTypes.Num() == 0)
+			return nullptr;
+
+		UClass* ObjectClass = Usage.SubTypes[0].GetClass();
+		check(ObjectClass);
+
+		auto* Property = new FObjectPtrProperty(Params.Outer, Params.PropertyName, RF_Public);
+		Property->PropertyClass = ObjectClass;
+
+		return Property;
+	}
+
+	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	{
+		FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
+		if (ObjectPtrProp == nullptr)
+			return false;
+		if ((ObjectPtrProp->PropertyFlags & CPF_UObjectWrapper) == 0)
+			return false;
+
+		UClass* AssociatedClass = GetObjectClass(Usage);
+		if (AssociatedClass != nullptr)
+		{
+			return ObjectPtrProp->PropertyClass == AssociatedClass;
+		}
+		else
+		{
+			if (Usage.SubTypes.Num() == 0)
+				return false;
+			if (Usage.SubTypes[0].ScriptClass == nullptr)
+				return false;
+
+			// Workaround: We don't know our actual type yet, so
+			// we compare the script types by name.
+			FString CheckName = ANSI_TO_TCHAR(Usage.SubTypes[0].ScriptClass->GetName());
+			CheckName.RemoveFromStart(TEXT("U"));
+			CheckName.RemoveFromStart(TEXT("A"));
+
+			FString PropClassName = ObjectPtrProp->PropertyClass->GetName();
+			return PropClassName == CheckName;
+		}
+	}
+
+	bool CanQueryPropertyType() const override
+	{
+		return false;
+	}
+
+	virtual UClass* GetClass(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return nullptr;
+	}
+
+	bool DescribesCompleteType(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() >= 1 && Usage.SubTypes[0].IsValid();
+	}
+
+	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* GeneratedClass, SIZE_T AtOffset) const override
+	{
+		GeneratedClass->EmitObjectReference(AtOffset, NAME_None, GCRT_Object);
+	}
+
+	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
+	{
+		TObjectPtr<UObject>* StructMemory = (TObjectPtr<UObject>*)Data.StackPtr;
+		new (StructMemory) TObjectPtr<UObject>();
+
+		if (Usage.bIsReference)
+		{
+			TObjectPtr<UObject>& RefValue = Stack.StepCompiledInRef<FObjectPtrProperty, TObjectPtr<UObject>>(StructMemory);
+			Context->SetArgAddress(ArgumentIndex, &RefValue);
+		}
+		else
+		{
+			Stack.StepCompiledIn<FClassProperty>(StructMemory);
+			Context->SetArgObject(ArgumentIndex, StructMemory);
+		}
+	}
+
+	bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
+	}
+
+	void GetReturnValue(const FAngelscriptTypeUsage& Usage, class asIScriptContext* Context, void* Destination) const override
+	{
+		if (Usage.bIsReference)
+		{
+			*(void**)Destination = Context->GetReturnAddress();
+		}
+		else
+		{
+			void* ReturnedObject = Context->GetReturnObject();
+			if (ReturnedObject == nullptr)
+				return;
+
+			*(TObjectPtr<UObject>*)Destination = *(TObjectPtr<UObject>*)(ReturnedObject);
+		}
+	}
+
+	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
+	{
+		if (InValue == TEXT("null") || InValue == TEXT("nullptr") || InValue == TEXT(""))
+		{
+			OutValue = TEXT("nullptr");
+			return true;
+		}
+		return false;
+	}
+
+	bool DefaultValue_AngelscriptToUnreal(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
+	{
+		if (InValue == TEXT("null") || InValue == TEXT("nullptr"))
+		{
+			OutValue = TEXT("");
+			return true;
+		}
+		return false;
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		UClass* ObjectClass = GetObjectClass(Usage);
+		if (ObjectClass != nullptr)
+		{
+			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(ObjectClass);
+			if (ClassHeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TObjectPtr<%s%s>"), ObjectClass->GetPrefixCPP(), *ObjectClass->GetName());
+				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			}
+		}
+
+		OutCppForm.CppGenericType = TEXT("TObjectPtr<UObject>");
+		return true;
+	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		UObject* Object = Usage.ResolvePrimitive<TObjectPtr<UObject>>(Address).Get();
+		if (Usage.ScriptClass != nullptr)
+			Value.Type = Usage.ScriptClass->GetName();
+		Value.Usage = Usage;
+		Value.Address = Address;
+
+		FUObjectType::FillObjectDebuggerValue(Object, Value);
+		return true;
+	}
+
+	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
+	{
+		UObject* Object = Usage.ResolvePrimitive<TObjectPtr<UObject>>(Address).Get();
+		if (Object == nullptr)
+			return false;
+
+		FUObjectType::FillObjectDebuggerScope(Object, Scope);
+		return true;
+	}
+
+	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
+	{
+		UObject* Object = Usage.ResolvePrimitive<TObjectPtr<UObject>>(Address).Get();
+		if (Object == nullptr)
+			return false;
+
+		return FUObjectType::FillObjectDebuggerMember(Object, Member, Value);
+	}
+};
+
+asITypeInfo* FObjectPtrType::BaseTypeInfo = nullptr;
+
+/*
+ * Bind TObjectPtr<> template
+ */
+FAngelscriptBinds::FBind Bind_TObjectPtr_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+{
+	FBindFlags Flags;
+	Flags.bTemplate = true;
+	Flags.TemplateType = "<T>";
+	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
+
+	auto TObjectPtr_ = FAngelscriptBinds::ValueClass<TObjectPtr<UObject>>("TObjectPtr<class T>", Flags);
+	TObjectPtr_.Constructor("void f()", [](TObjectPtr<UObject>* Ptr)
+	{
+		new (Ptr) TObjectPtr<UObject>(nullptr);
+	});
+
+	TObjectPtr_.Constructor("void f(const TObjectPtr<T>& Other)", [](TObjectPtr<UObject>* Ptr, const TObjectPtr<UObject>* Other)
+	{
+		new (Ptr) TObjectPtr<UObject>(*Other);
+	});
+
+	TObjectPtr_.Method("TObjectPtr<T>& opAssign(const TObjectPtr<T>& Other)", [](TObjectPtr<UObject>* Ptr, const TObjectPtr<UObject>* Other) -> TObjectPtr<UObject>&
+	{
+		*Ptr = *Other;
+		return *Ptr;
+	});
+});
+
+FAngelscriptBinds::FBind Bind_TObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
+{
+	auto TObjectPtr_ = FAngelscriptBinds::ExistingClass("TObjectPtr<T>");
+	FObjectPtrType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TObjectPtr");
+
+	TObjectPtr_.ImplicitConstructor("void f(T handle_only Object)", [](TObjectPtr<UObject>* Ptr, UObject* Object)
+	{
+		new (Ptr) TObjectPtr<UObject>(Object);
+	});
+
+	TObjectPtr_.Method("T handle_only opImplConv() const", [](const TObjectPtr<UObject>* Ptr)
+	{
+		return Ptr->Get();
+	});
+
+	TObjectPtr_.Method("bool opEquals(const TObjectPtr<T>& Other) const",
+	[](const TObjectPtr<UObject>& Self, const TObjectPtr<UObject>& Other) -> bool
+	{
+		return Self == Other;
+	});
+
+	TObjectPtr_.Method("bool opEquals(const T handle_only Other) const",
+	[](const TObjectPtr<UObject>& Self, UObject* Other) -> bool
+	{
+		return Self == Other;
+	});
+
+	TObjectPtr_.Method("TObjectPtr<T>& opAssign(T handle_only Other)",
+	[](TObjectPtr<UObject>* Self, UObject* Other)
+	{
+		*Self = Other;
+		return Self;
+	});
+
+	TObjectPtr_.Method("T handle_only Get() const", [](TObjectPtr<UObject>* Ptr)
+	{
+		return Ptr->Get();
+	});
+});
+#endif
+
 static void BindUClassLookup()
 {
-	// Rgeister the type used by TSubclassOf
+	// Register the type used by TSubclassOf
 	auto SubclassOfType = MakeShared<FSubclassOfType>();
 	FAngelscriptType::Register(SubclassOfType);
 
@@ -1580,21 +1942,61 @@ static void BindUClassLookup()
 	auto ScriptObjectType = MakeShared<FUObjectType>(nullptr, TEXT("UObject"));
 	FAngelscriptType::SetScriptObject(ScriptObjectType);
 
+#if ENGINE_MAJOR_VERSION >= 5
+	// Register the type used by TObjectPtr
+	auto ObjectPtrType = MakeShared<FObjectPtrType>();
+	FAngelscriptType::Register(ObjectPtrType);
+#endif
+
 	// Register a type finder into the type system that
 	// can look up an ObjectProperty's inner angelscript type.
-	FAngelscriptType::RegisterTypeFinder([SubclassOfType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	FAngelscriptType::RegisterTypeFinder([=](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
 		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
 		if (ObjectProperty == nullptr)
 			return false;
 
+#if ENGINE_MAJOR_VERSION >= 5
+		// Implement ObjectPtr properties using a struct for now
+		FObjectPtrProperty* ObjectPtrProperty = CastField<FObjectPtrProperty>(Property);
+		if (ObjectPtrProperty != nullptr)
+		{
+			auto InnerType = FAngelscriptType::GetByClass(ObjectPtrProperty->PropertyClass);
+			if (!InnerType.IsValid())
+				return false;
+
+			Usage.Type = ObjectPtrType;
+			Usage.SubTypes.SetNum(1);
+			Usage.SubTypes[0].Type = InnerType;
+			return true;
+		}
+
+		// Implement ObjectPtr properties using a struct for now
+		FClassPtrProperty* ClassPtrProperty = CastField<FClassPtrProperty>(Property);
+		if (ClassPtrProperty != nullptr)
+		{
+			auto InnerType = FAngelscriptType::GetByClass(ClassPtrProperty->PropertyClass);
+			if (!InnerType.IsValid())
+				return false;
+
+			Usage.Type = ObjectPtrType;
+			Usage.SubTypes.SetNum(1);
+			Usage.SubTypes[0].Type = InnerType;
+			return true;
+		}
+#endif
+
 		// Class properties are sometimes TSubclassOf<>
 		FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
 		if (ClassProperty != nullptr && (ClassProperty->PropertyFlags & CPF_UObjectWrapper) != 0)
 		{
+			auto InnerType = FAngelscriptType::GetByClass(ClassProperty->MetaClass);
+			if (!InnerType.IsValid())
+				return false;
+
 			Usage.Type = SubclassOfType;
 			Usage.SubTypes.SetNum(1);
-			Usage.SubTypes[0].Type = FAngelscriptType::GetByClass(ClassProperty->MetaClass);
+			Usage.SubTypes[0].Type = InnerType;
 			return true;
 		}
 

@@ -46,7 +46,7 @@ BEGIN_AS_NAMESPACE
 class asCScriptEngine;
 class asCScriptFunction;
 
-class ANGELSCRIPTCODE_API asCGeneric : public asIScriptGeneric
+class ANGELSCRIPTCODE_API asCGeneric final : public asIScriptGeneric
 {
 public:
 //------------------------------
@@ -54,11 +54,11 @@ public:
 //------------------------------
 	// Miscellaneous
 	asIScriptEngine   *GetEngine() const;
-	asIScriptFunction *GetFunction() const;
+	asIScriptFunction *GetFunction() const { return (asIScriptFunction*)sysFunction; }
 	void              *GetAuxiliary() const;
 
 	// Object
-	void   *GetObject();
+	void   *GetObject() { return currentObject; }
 	int     GetObjectTypeId() const;
 
 	// Arguments

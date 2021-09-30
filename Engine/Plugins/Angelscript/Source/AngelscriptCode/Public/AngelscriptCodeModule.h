@@ -12,6 +12,7 @@ DECLARE_DELEGATE_TwoParams(FAngelscriptDebugObjectSuffix, UObject*, FString&);
 DECLARE_DELEGATE_OneParam(FAngelscriptComponentCreated, class UActorComponent*);
 DECLARE_DELEGATE_ThreeParams(FAngelscriptClassAnalyzeDelegate, FString&, TSharedPtr<struct FAngelscriptClassDesc>, bool&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPostCompileClassCollection, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPreGenerateClasses, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
 DECLARE_MULTICAST_DELEGATE(FAngelscriptCompilationDelegate);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptLiteralAssetCreated, UObject*);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptDebugListAssets, TArray<FString>);
@@ -31,6 +32,7 @@ public:
 	static FAngelscriptCompilationDelegate& GetPreCompile();
 	static FAngelscriptCompilationDelegate& GetPostCompile();
 	static FAngelscriptClassAnalyzeDelegate& GetClassAnalyze();
+	static FAngelscriptPreGenerateClasses& GetPreGenerateClasses();
 	static FAngelscriptPostCompileClassCollection& GetPostCompileClassCollection();
 	static FAngelscriptLiteralAssetCreated& GetOnLiteralAssetCreated();
 	static FAngelscriptLiteralAssetCreated& GetPostLiteralAssetSetup();

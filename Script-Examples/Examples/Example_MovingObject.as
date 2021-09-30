@@ -14,7 +14,6 @@ class AExampleMovingObject : AActor
 	   the default root for this class. */
 	UPROPERTY(DefaultComponent, RootComponent)
 	UStaticMeshComponent Mesh;
-	default Mesh.StaticMesh = Asset("/Engine/BasicShapes/Cone.Cone");
 
 	/* The 'default' keyword is used to set properties on subobjects or
 	   parent classes. This is equivalent to setting them in the constructor in C++. */
@@ -77,6 +76,7 @@ class AExampleMovingObject : AActor
 		//NewLocation = OriginalPosition;
 
 		// Arguments can be passed by name, allowing them to be out of order
-		SetActorLocation(NewLocation, bTeleport = true, bSweep = false, SweepHitResult = FHitResult());
+		FHitResult SweepResult;
+		SetActorLocation(NewLocation, bTeleport = true, bSweep = false, SweepHitResult = SweepResult);
 	}
 };

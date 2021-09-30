@@ -138,6 +138,9 @@ protected:
 	bool IsLambda();
 	bool IsFunctionCall();
 
+	bool IsAccessDecl();
+	asCScriptNode *ParseAccessDecl();
+
 	// Expressions
 	asCScriptNode *ParseAssignment();
 	asCScriptNode *ParseAssignOperator();

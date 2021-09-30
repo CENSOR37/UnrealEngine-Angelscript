@@ -161,6 +161,8 @@ private:
 	void Analyze(FModuleData& Module, FClassData& Class);
 	void Analyze(FModuleData& Module, FDelegateData& Class);
 
+	void SetupModule(FModuleData& Module);
+
 	void InitEnums(FModuleData& Module);
 	void AnalyzeEnums(FModuleData& Module);
 

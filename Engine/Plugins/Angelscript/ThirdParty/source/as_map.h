@@ -40,6 +40,7 @@
 #define AS_MAP_H
 
 #include <unordered_map>
+#include <unordered_set>
 
 template <class KEY, class VAL> struct asSMapNode;
 
@@ -476,6 +477,26 @@ public:
 			}
 		}
 	}
+
+	template<typename Functor>
+	inline bool IterateAllUntil(Functor callback) const
+	{
+		for (auto Elem : InnerMap)
+		{
+			if (Elem.second.Single != nullptr)
+			{
+				if (callback(Elem.second.Single))
+					return true;
+			}
+			else for (asUINT i = 0, Num = Elem.second.List.GetLength(); i < Num; ++i)
+			{
+				if (callback(Elem.second.List[i]))
+					return true;
+			}
+		}
+
+		return false;
+	}
 };
 
 template <class OBJ>
@@ -542,6 +563,60 @@ public:
 					return true;
 			}
 		}
+		return false;
+	}
+};
+
+template <class OBJ>
+class asCSet
+{
+private:
+
+	std::unordered_set<OBJ> InnerSet;
+
+public:
+
+	inline void EraseAll()
+	{
+		InnerSet.clear();
+	}
+
+	inline void Add(OBJ value)
+	{
+		InnerSet.insert(value);
+	}
+
+	inline void Reserve(int Size)
+	{
+		InnerSet.reserve(Size);
+	}
+
+	inline void Remove(OBJ value)
+	{
+		InnerSet.erase(value);
+	}
+
+	inline bool Contains(OBJ value) const
+	{
+		return InnerSet.find(value) != InnerSet.end();
+	}
+
+	template<typename Functor>
+	inline void IterateAll(Functor callback) const
+	{
+		for (auto Elem : InnerSet)
+			callback(Elem);
+	}
+
+	template<typename Functor>
+	inline bool IterateAllUntil(Functor callback) const
+	{
+		for (auto Elem : InnerSet)
+		{
+			if (callback(Elem))
+				return true;
+		}
+
 		return false;
 	}
 };

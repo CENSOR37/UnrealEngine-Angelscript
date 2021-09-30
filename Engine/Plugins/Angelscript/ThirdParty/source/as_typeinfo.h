@@ -131,7 +131,7 @@ public:
 
 	// User data
 	void *SetUserData(void *data, asPWORD type);
-	void *GetUserData(asPWORD type) const;
+	void *GetUserData() const { return (void*)plainUserData; }
 
 	//===========================================
 	// Internal

@@ -84,7 +84,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	 * Modules should already be pre-processed.
 	 * Modules array should already be sorted in dependency order. */
 	ECompileResult CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
-	void CompileModule(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ImportedModules);
+	void CompileModule_Types_Stage1(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ImportedModules);
+	void CompileModule_Functions_Stage2(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
+	void CompileModule_Code_Stage3(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
+	void CompileModule_Globals_Stage4(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
 
 	/* Perform a hot reload of the specified type if necessary. */
 	void CheckForHotReload(ECompileType CompileType);
@@ -315,6 +318,7 @@ public:
 
 	TMap<FString, FDiagnostics> Diagnostics;
 	bool bDiagnosticsDirty = false;
+	bool bIgnoreCompileErrorDiagnostics = false;
 
 	FString FormatDiagnostics();
 	void ResetDiagnostics();
@@ -333,6 +337,7 @@ public:
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
 	static bool bScriptDevelopmentMode;
+	static bool bUseAutomaticImportMethod;
 
 	// Argument type specializations that were bound by Bind_BlueprintEvent.cpp,
 	// the preprocessor uses this list to look up what push argument function to call
@@ -1011,7 +1016,7 @@ struct FAngelscriptModuleDesc
 };
 
 /* Helper scope struct to print out performance information. */
-struct FAngelscriptScopeTimer
+struct ANGELSCRIPTCODE_API FAngelscriptScopeTimer
 {
 #if AS_PRINT_STATS
 	double StartTime;

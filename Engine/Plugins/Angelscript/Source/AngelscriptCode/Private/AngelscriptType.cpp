@@ -165,7 +165,7 @@ TSharedPtr<FAngelscriptType> FAngelscriptType::GetByProperty(FProperty* Property
 	return nullptr;
 }
 
-FString FAngelscriptType::GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage) const
+FString FAngelscriptType::GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage, EAngelscriptDeclarationMode Mode) const
 {
 	FString Decl = GetAngelscriptTypeName(Usage);
 	if (Usage.SubTypes.Num() != 0)
@@ -182,7 +182,7 @@ FString FAngelscriptType::GetAngelscriptDeclaration(const FAngelscriptTypeUsage&
 	return Decl;
 }
 
-FString FAngelscriptTypeUsage::GetAngelscriptDeclaration() const
+FString FAngelscriptTypeUsage::GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode Mode) const
 {
 	if (!Type.IsValid())
 		return TEXT("void");
@@ -190,7 +190,7 @@ FString FAngelscriptTypeUsage::GetAngelscriptDeclaration() const
 	FString Decl;
 	if (bIsConst)
 		Decl += TEXT("const ");
-	Decl += Type->GetAngelscriptDeclaration(*this);
+	Decl += Type->GetAngelscriptDeclaration(*this, Mode);
 	if (bIsReference)
 		Decl += TEXT("&");
 	return Decl;

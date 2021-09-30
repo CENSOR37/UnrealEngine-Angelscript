@@ -90,7 +90,8 @@ enum eScriptNode
 	snMixin,
 	snListPattern,
 	snNamedArgument,
-	snScope
+	snScope,
+	snAccessDeclaration,
 };
 
 struct sToken

@@ -49,6 +49,7 @@ extern asALLOCFUNC_t userAlloc;
 extern asFREEFUNC_t  userFree;
 extern asALLOCSCRIPTOBJECTFUNC_t  userAllocScriptObject;
 extern asFINISHCONSTRUCTOBJECTFUNC_t  userFinishConstructObject;
+extern asRESOLVEOBJECTPTRFUNC_t  userResolveObjectPtr;
 
 #ifdef WIP_16BYTE_ALIGN
 

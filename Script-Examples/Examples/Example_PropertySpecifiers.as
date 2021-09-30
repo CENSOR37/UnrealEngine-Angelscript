@@ -1,4 +1,3 @@
-import Examples.Example_Enum;
 class AExamplePropertySpecifierActor : AActor
 {
     /* When declaring properties, Property Specifiers can be added to the declaration to control how 

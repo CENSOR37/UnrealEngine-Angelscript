@@ -33,6 +33,7 @@
 #include "as_scriptengine.h"
 #include "as_scriptfunction.h"
 #include "as_module.h"
+#include "as_builder.h"
 #include "EndAngelscriptHeaders.h"
 
 #include "Testing/DiscoverTests.h"
@@ -61,6 +62,7 @@ bool FAngelscriptManager::bTestErrors = false;
 bool FAngelscriptManager::bIsHotReloading = false;
 bool FAngelscriptManager::bForcePreprocessEditorCode = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
+bool FAngelscriptManager::bUseAutomaticImportMethod = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 class asCThreadLocalData* FAngelscriptManager::GameThreadTLD = nullptr;
@@ -77,6 +79,13 @@ void AngelscriptFree(void* Address);
 
 asIScriptContext* AngelscriptRequestContext(asIScriptEngine* Engine, void* Data);
 void AngelscriptReturnContext(asIScriptEngine* Engine, asIScriptContext* Context, void* Data);
+
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION >= 5
+void AngelscriptResolveObjectPtr(void** PointerToObjectPtr)
+{
+	((FObjectPtr*)PointerToObjectPtr)->Get();
+}
+#endif
 
 bool FAngelscriptManager::IsInitialized()
 {
@@ -162,6 +171,13 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	asSetAllocScriptObjectFunction(&UASClass::AllocScriptObject, &UASClass::FinishConstructObject);
 	asIScriptObject::OffsetToClass = offsetof(UObject, ClassPrivate);
 	asIScriptObject::OffsetToScriptType = offsetof(UClass, ScriptTypePtr);
+	FAngelscriptManager::bUseAutomaticImportMethod = GetDefault<UAngelscriptSettings>()->bAutomaticImports;
+
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION >= 5
+	// In editor, we need to be able to resolve object pointers to make
+	// unreal's access tracking and lazy resolving work.
+	asSetResolveObjectPtrFunction(&AngelscriptResolveObjectPtr);
+#endif
 
 	/**
 	 * Set up angelscript engine, used to bind c++ functions
@@ -207,6 +223,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 	Engine->SetEngineProperty(asEP_ALWAYS_IMPL_DEFAULT_CONSTRUCT, 1);
 
 	Engine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, AS_PROPERTY_ACCESSOR_MODE);
+
+	if (FAngelscriptManager::bUseAutomaticImportMethod)
+		Engine->SetEngineProperty(asEP_AUTOMATIC_IMPORTS, 1);
 
 #if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
 	Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
@@ -691,6 +710,8 @@ void FAngelscriptManager::InitialCompile()
 	TArray<TSharedRef<FAngelscriptModuleDesc>> ModulesToCompile;
 	TArray<FFilenamePair> Filenames;
 
+	ResetDiagnostics();
+
 	if (PrecompiledData != nullptr && bUsePrecompiledData && !bScriptDevelopmentMode)
 	{
 		FAngelscriptScopeTimer Timer(TEXT("instantiating precompiled descriptors"));
@@ -740,7 +761,9 @@ void FAngelscriptManager::InitialCompile()
 	if (!bSuccess && (IsRunningCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("as-exit-on-error"))))
 	{
 		UE_LOG(Angelscript, Error, TEXT("Cannot run when angelscript has failed to compile. Requesting exit."));
-		FPlatformMisc::RequestExit(false);
+
+		GIsCriticalError = true;
+		FPlatformMisc::RequestExit(true);
 	}
 	else if (!bSuccess)
 	{
@@ -804,7 +827,10 @@ void FAngelscriptManager::InitialCompile()
 		FSlateApplication::Get().GetOnModalLoopTickEvent().Remove(TickHandle);
 
 		if (!bSuccess)
-			FPlatformMisc::RequestExit(false);
+		{
+			FPlatformMisc::RequestExit(true);
+			return;
+		}
 
 		// Reset the hot reload detection mmethod we were using
 		bUseHotReloadCheckerThread = bPreviousUseHotReloadCheckerThread;
@@ -893,79 +919,139 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 		FilesToHotReload.Reserve(ActiveModules.Num() * 2);
 
 		// Build a lookup table from relative file path -> module
-		
 		TMap<FString, FAngelscriptModuleDesc*> RelativeFileToModule;
 		RelativeFileToModule.Reserve(ActiveModules.Num() * 2);
+
+		TMap<asCModule*, FAngelscriptModuleDesc*> ScriptModuleToModule;
+		ScriptModuleToModule.Reserve(ActiveModules.Num() * 2);
 
 		for (auto& Module : ActiveModules)
 		{
 			auto ModulePtr = &(Module.Value.Get());
 			for (const auto& Section : ModulePtr->Code)
-			{
 				RelativeFileToModule.Add(Section.RelativeFilename, ModulePtr);
-			}
+
+			if (ModulePtr->ScriptModule != nullptr)
+				ScriptModuleToModule.Add((asCModule*)ModulePtr->ScriptModule, ModulePtr);
 		}
 
-
-		// Book-keeping over the modules which have been visited when
-		// traversing the module dependencies.
-		TSet<FAngelscriptModuleDesc*> VisitedModules;
-		VisitedModules.Reserve(ActiveModules.Num());
-
-		// A job stack of modules which should be visited
-		TArray<FAngelscriptModuleDesc*> ModuleJobs;
-		ModuleJobs.Reserve(ActiveModules.Num());
-
-		// Push the modules for all changed files on the module job stack
-		for (auto& File : FileList)
+		if (FAngelscriptManager::bUseAutomaticImportMethod)
 		{
-			FilesToHotReload.Add(File);
-			if (auto ModulePtr = RelativeFileToModule.Find(File))
-			{
-				ModuleJobs.AddUnique(*ModulePtr);
-				VisitedModules.Add(*ModulePtr);
-			}
-		}
+			// We will need to progressively mark all modules that depend on one of the files that should be reloaded
+			TSet<asCModule*> MarkedModules;
+			MarkedModules.Reserve(ActiveModules.Num());
 
-
-		// Build a reverse dependency map for module->dependent modules (non-recursive)
-		
-		TMap<FAngelscriptModuleDesc*, TArray<FAngelscriptModuleDesc*>> ReverseDeps;
-		if (ModuleJobs.Num() > 0)
-		{
-			ReverseDeps.Reserve(ActiveModules.Num());
-			for (auto& Module : ActiveModules)
+			// Push the modules for all changed files on the module job stack
+			for (auto& File : FileList)
 			{
-				auto ModulePtr = &(Module.Value.Get());
-				for (const FString& ImportedModule : Module.Value->ImportedModules)
+				if (auto* ModulePtr = RelativeFileToModule.Find(File))
 				{
-					auto ImportedModulePtr = &(ActiveModules.Find(ImportedModule)->Get());
-					ReverseDeps.FindOrAdd(ImportedModulePtr).Add(ModulePtr);
+					if ((*ModulePtr)->ScriptModule != nullptr)
+						MarkedModules.Add((asCModule*)((*ModulePtr)->ScriptModule));
+				}
+				else
+				{
+					FilesToHotReload.Add(File);
+				}
+			}
+
+			// Keep marking modules until we settle down
+			bool bDidMarkModules = true;
+			while (bDidMarkModules)
+			{
+				bDidMarkModules = false;
+
+				for (auto& Module : ActiveModules)
+				{
+					auto* ScriptModule = (asCModule*)Module.Value->ScriptModule;
+					if (ScriptModule == nullptr)
+						continue;
+					if (MarkedModules.Contains(ScriptModule))
+						continue;
+
+					bool bIsDependent = ScriptModule->moduleDependencies.IterateAllUntil([&](asCModule* Dependency)
+					{
+						return MarkedModules.Contains(Dependency);
+					});
+
+					if (bIsDependent)
+					{
+						MarkedModules.Add(ScriptModule);
+						bDidMarkModules = true;
+					}
+				}
+			}
+
+			// Queue up reloads for all marked modules
+			for (asCModule* ReloadModule : MarkedModules)
+			{
+				if (auto* ModulePtr = ScriptModuleToModule.Find(ReloadModule))
+				{
+					for (const auto& Section : (*ModulePtr)->Code)
+						FilesToHotReload.Add(Section.RelativeFilename);
 				}
 			}
 		}
-
-
-		// Add all files associated with the visited modules and recurse through
-		// the dependent modules.
-
-		while (ModuleJobs.Num() > 0)
+		else
 		{
-			auto ModulePtr = ModuleJobs.Pop(false);
+			// Book-keeping over the modules which have been visited when
+			// traversing the module dependencies.
+			TSet<FAngelscriptModuleDesc*> VisitedModules;
+			VisitedModules.Reserve(ActiveModules.Num());
 
-			for (const auto& Section : ModulePtr->Code)
+			// A job stack of modules which should be visited
+			TArray<FAngelscriptModuleDesc*> ModuleJobs;
+			ModuleJobs.Reserve(ActiveModules.Num());
+
+			// Push the modules for all changed files on the module job stack
+			for (auto& File : FileList)
 			{
-				FilesToHotReload.Add(Section.RelativeFilename);
+				FilesToHotReload.Add(File);
+				if (auto ModulePtr = RelativeFileToModule.Find(File))
+				{
+					ModuleJobs.AddUnique(*ModulePtr);
+					VisitedModules.Add(*ModulePtr);
+				}
 			}
 
-			if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
+
+			// Build a reverse dependency map for module->dependent modules (non-recursive)
+			TMap<FAngelscriptModuleDesc*, TArray<FAngelscriptModuleDesc*>> ReverseDeps;
+			if (ModuleJobs.Num() > 0)
 			{
-				for (auto ModuleDepPtr : *DependentModulesPtr)
+				ReverseDeps.Reserve(ActiveModules.Num());
+				for (auto& Module : ActiveModules)
 				{
-					if (!VisitedModules.Contains(ModuleDepPtr))
+					auto ModulePtr = &(Module.Value.Get());
+					for (const FString& ImportedModule : Module.Value->ImportedModules)
 					{
-						VisitedModules.Add(ModuleDepPtr);
-						ModuleJobs.Push(ModuleDepPtr);
+						auto ImportedModulePtr = &(ActiveModules.Find(ImportedModule)->Get());
+						ReverseDeps.FindOrAdd(ImportedModulePtr).Add(ModulePtr);
+					}
+				}
+			}
+
+
+			// Add all files associated with the visited modules and recurse through
+			// the dependent modules.
+			while (ModuleJobs.Num() > 0)
+			{
+				auto ModulePtr = ModuleJobs.Pop(false);
+
+				for (const auto& Section : ModulePtr->Code)
+				{
+					FilesToHotReload.Add(Section.RelativeFilename);
+				}
+
+				if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
+				{
+					for (auto ModuleDepPtr : *DependentModulesPtr)
+					{
+						if (!VisitedModules.Contains(ModuleDepPtr))
+						{
+							VisitedModules.Add(ModuleDepPtr);
+							ModuleJobs.Push(ModuleDepPtr);
+						}
 					}
 				}
 			}
@@ -1498,7 +1584,6 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> CompilingModulesByName;
 
 	// Set up captures for diagnostic messages
-	ResetDiagnostics();
 	for (auto Module : Modules)
 	{
 		for (auto Section : Module->Code)
@@ -1511,77 +1596,200 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		CompilingModulesByName.Add(Module->ModuleName, Module);
 	}
 
-	// Always compile every module in the list
+	// Any old modules that we will replace should remove their types from global availability during compilation
+	if (CompileType != ECompileType::Initial)
 	{
-		FAngelscriptScopeTimer Timer(TEXT("script compilation"));
-		int32 ProgressUpdateCounter = 0;
-		int32 ProgressUpdatesDone = 0;
 		for (auto Module : Modules)
 		{
-			// Update progress indicator
-			if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+			auto* OldModule = ActiveModules.Find(Module->ModuleName);
+			if (OldModule != nullptr)
 			{
-				SlowTask.EnterProgressFrame(0.1f);
-				ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
-				ProgressUpdatesDone += 1;
+				auto* OldScriptModule = (asCModule*)(*OldModule)->ScriptModule;
+				if (OldScriptModule != nullptr)
+					OldScriptModule->RemoveTypesAndGlobalsFromEngineAvailability();
 			}
+		}
+	}
 
-			// Find all modules, either old or currently compiling, that we should import.
-			bool bImportErrors = false;
+	auto* ScriptEngine = (asCScriptEngine*)Engine;
 
-			TArray<TSharedRef<FAngelscriptModuleDesc>> ImportedModules;
-			for (FString& ImportName : Module->ImportedModules)
+	asUINT TemplateStartIndex = ScriptEngine->templateInstanceTypes.GetLength();
+	ScriptEngine->deferValidationOfTemplateTypes = true;
+	ScriptEngine->RequestBuild();
+	ScriptEngine->PrepareEngine();
+
+	// Always compile every module in the list
+	{
+		FAngelscriptScopeTimer Timer(TEXT("script compilation total"));
+		int32 ProgressUpdateCounter = 0;
+		int32 ProgressUpdatesDone = 0;
+
+		{
+			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage1"));
+			for (auto Module : Modules)
 			{
-				TSharedPtr<FAngelscriptModuleDesc> FoundModule;
-				auto* CompilingModule = CompilingModulesByName.Find(ImportName);
-				if (CompilingModule != nullptr)
-					FoundModule = *CompilingModule;
-				if (!FoundModule.IsValid())
+				// Update progress indicator
+				if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
 				{
-					auto* ExistingModule = ActiveModules.Find(ImportName);
-					if (ExistingModule != nullptr)
-						FoundModule = *ExistingModule;
+					SlowTask.EnterProgressFrame(0.025f);
+					ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+					ProgressUpdatesDone += 1;
 				}
 
-				if (FoundModule.IsValid() && !FoundModule->bCompileError)
+				// Find all modules, either old or currently compiling, that we should import.
+				bool bImportErrors = false;
+
+				TArray<TSharedRef<FAngelscriptModuleDesc>> ImportedModules;
+				if (!FAngelscriptManager::bUseAutomaticImportMethod)
 				{
-					ImportedModules.Add(FoundModule.ToSharedRef());
+					for (FString& ImportName : Module->ImportedModules)
+					{
+						TSharedPtr<FAngelscriptModuleDesc> FoundModule;
+						auto* CompilingModule = CompilingModulesByName.Find(ImportName);
+						if (CompilingModule != nullptr)
+							FoundModule = *CompilingModule;
+						if (!FoundModule.IsValid())
+						{
+							auto* ExistingModule = ActiveModules.Find(ImportName);
+							if (ExistingModule != nullptr)
+								FoundModule = *ExistingModule;
+						}
+
+						if (FoundModule.IsValid())
+						{
+							ImportedModules.Add(FoundModule.ToSharedRef());
+						}
+						else
+						{
+							ScriptCompileError(Module, 1, FString::Printf(
+								TEXT("Could not compile module %s: could not find module %s to import."),
+								*Module->ModuleName, *ImportName));
+							bImportErrors = true;
+						}
+					}
+				}
+
+				if (bImportErrors)
+				{
+					// Don't even try to compile if we couldn't import everything
+					Module->bCompileError = true;
+					bHadCompileErrors = true;
 				}
 				else
 				{
-					if (FoundModule.IsValid() && FoundModule->bCompileError)
-					{
-						/*
-						UE_LOG(Angelscript, Error,
-							TEXT("Could not compile module %s: imported module %s had compile errors."),
-							*Module->ModuleName, *ImportName);
-						*/
-					}
-					else
-					{
-						ScriptCompileError(Module, 1, FString::Printf(
-							TEXT("Could not compile module %s: could not find module %s to import."),
-							*Module->ModuleName, *ImportName));
-					}
-					bImportErrors = true;
+					// Actually compile the angelscript module
+					CompileModule_Types_Stage1(CompileType, Module, ImportedModules);
+
+					// Cancel out on a compile error if we're
+					// doing a hot-reload compile.
+					if (Module->bCompileError)
+						bHadCompileErrors = true;
 				}
 			}
+		}
 
-			if (bImportErrors)
+		// If parsing failed on one of our modules during a hotreload,
+		// we want to ignore any non-parsing-related errors afterward.
+		// This is so we don't spam errors in dependencies.
+		if (bHadCompileErrors && CompileType != ECompileType::Initial)
+			bIgnoreCompileErrorDiagnostics = true;
+
+		{
+			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage2"));
+
+			for (auto Module : Modules)
 			{
-				// Don't even try to compile if we couldn't import everything
-				Module->bCompileError = true;
-				bHadCompileErrors = true;
-			}
-			else
-			{
-				// Actually compile the angelscript module
-				CompileModule(CompileType, Module, ImportedModules);
+				// Update progress indicator
+				if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+				{
+					SlowTask.EnterProgressFrame(0.025f);
+					ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+					ProgressUpdatesDone += 1;
+				}
+
+				// Perform stage 2 of compilation
+				CompileModule_Functions_Stage2(CompileType, Module);
 
 				// Cancel out on a compile error if we're
 				// doing a hot-reload compile.
 				if (Module->bCompileError)
 					bHadCompileErrors = true;
+			}
+		}
+
+		{
+			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage3"));
+
+			for (auto Module : Modules)
+			{
+				// Update progress indicator
+				if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+				{
+					SlowTask.EnterProgressFrame(0.025f);
+					ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+					ProgressUpdatesDone += 1;
+				}
+
+				// Perform stage 3 of compilation
+				CompileModule_Code_Stage3(CompileType, Module);
+
+				// Cancel out on a compile error if we're
+				// doing a hot-reload compile.
+				if (Module->bCompileError)
+					bHadCompileErrors = true;
+			}
+		}
+
+		{
+			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage4"));
+
+			// Validate all template instances we've created
+			asCBuilder builder(ScriptEngine, nullptr);
+			builder.Reset();
+			builder.EvaluateTemplateInstances(TemplateStartIndex, false);
+			ScriptEngine->deferValidationOfTemplateTypes = false;
+
+			if (builder.numErrors > 0)
+				bHadCompileErrors = true;
+
+			if (bHadCompileErrors)
+			{
+				// Clear out all the modules after a compile error
+				for (auto Module : Modules)
+				{
+					// Update progress indicator
+					if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+					{
+						SlowTask.EnterProgressFrame(0.025f);
+						ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+						ProgressUpdatesDone += 1;
+					}
+
+					asCModule* ScriptModule = (asCModule*)Module->ScriptModule;
+					if (ScriptModule != nullptr)
+						ScriptModule->InternalReset();
+				}
+			}
+			else
+			{
+				for (auto Module : Modules)
+				{
+					// Update progress indicator
+					if (--ProgressUpdateCounter <= 0 && ProgressUpdatesDone < 10)
+					{
+						SlowTask.EnterProgressFrame(0.025f);
+						ProgressUpdateCounter = FMath::Max(Modules.Num() / 10, 10);
+						ProgressUpdatesDone += 1;
+					}
+
+					// Perform stage 4 of compilation
+					CompileModule_Globals_Stage4(CompileType, Module);
+
+					// Cancel out on a compile error if we're
+					// doing a hot-reload compile.
+					if (Module->bCompileError)
+						bHadCompileErrors = true;
+				}
 			}
 		}
 
@@ -1597,6 +1805,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			}
 		}
 	}
+
+	ScriptEngine->BuildCompleted();
+	bIgnoreCompileErrorDiagnostics = false;
 
 	// Check if any function imports would error out later
 	if (!CheckFunctionImportsForNewModules(Modules))
@@ -1616,6 +1827,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		UE_LOG(Angelscript, Error, TEXT("Hot reload failed due to script compile errors. Keeping all old script code."));
 		bShouldSwapInModules = false;
 	}
+
+	// Run the delegate that the game might hook to provide more errors/warnings
+	FAngelscriptCodeModule::GetPreGenerateClasses().Broadcast(Modules);
 
 	TArray<TSharedRef<FAngelscriptModuleDesc>> DiscardedModules;
 
@@ -1795,7 +2009,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	return ECompileResult::FullyHandled;
 }
 
-void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ImportedModules)
+void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ImportedModules)
 {
 	// Modules always compile with a temporary name, the code
 	// then later decides whether to use them and rename them.
@@ -1807,7 +2021,7 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 	}
 
 	// Generate the angelscript module
-	auto* ScriptModule = Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
+	auto* ScriptModule = (asCModule*)Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
 
 	Module->CombinedDependencyHash = Module->CodeHash;
 
@@ -1872,30 +2086,80 @@ void FAngelscriptManager::CompileModule(ECompileType CompileType, TSharedRef<str
 		ScriptModule->AddPreClassData(TCHAR_TO_ANSI(*ClassDesc->ClassName), Data);
 	}
 
+	// Delegates need to be tagged with a userdata tag so they can be detected correctly during compilation
+	for (auto DelegateDesc : Module->Delegates)
+	{
+		asPreClassData Data;
+		if (DelegateDesc->bIsMulticast)
+			Data.InitialUserData = FAngelscriptType::TAG_UserData_Multicast_Delegate;
+		else
+			Data.InitialUserData = FAngelscriptType::TAG_UserData_Delegate;
+
+		ScriptModule->AddPreClassData(TCHAR_TO_ANSI(*DelegateDesc->DelegateName), Data);
+	}
+
 	// Add all code we need
 	for (auto& Section : Module->Code)
 	{
-		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_UTF8(*Section.Code));
+		ScriptModule->AddScriptSection(TCHAR_TO_ANSI(*Section.AbsoluteFilename), TCHAR_TO_UTF8(*Section.Code), 0, 0);
 	}
 	
 	// Set the code hash as userdata so we can find it later
 #if AS_CAN_GENERATE_JIT
-	ScriptModule->SetUserData((void*)(size_t)Module->CombinedDependencyHash);
+	ScriptModule->SetUserData((void*)(size_t)Module->CombinedDependencyHash, 0);
 #endif
 
-	// Compile the angelscript code
-	auto Result = ScriptModule->Build();
-	if (Result == asSUCCESS)
-	{
-		Module->bCompileError = false;
-		Module->ScriptModule = ScriptModule;
-	}
-	else
-	{
+	// Add types from the module into the engine
+	auto Result = ScriptModule->builder->BuildGenerateTypes();
+	if (Result != asSUCCESS)
 		Module->bCompileError = true;
-	}
+	Module->ScriptModule = ScriptModule;
+}
 
-	if (FAngelscriptManager::Get().bIsInitialCompileFinished){
+void FAngelscriptManager::CompileModule_Functions_Stage2(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module)
+{
+	auto* ScriptModule = (asCModule*)Module->ScriptModule;
+	if (Module->bCompileError)
+		return;
+	if (Module->bLoadedPrecompiledCode)
+		return;
+	if (ScriptModule == nullptr)
+		return;
+
+	auto Result = ScriptModule->builder->BuildGenerateFunctions();
+	if (Result != asSUCCESS)
+		Module->bCompileError = true;
+}
+
+void FAngelscriptManager::CompileModule_Code_Stage3(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module)
+{
+	auto* ScriptModule = (asCModule*)Module->ScriptModule;
+	if (ScriptModule == nullptr)
+		return;
+	if (Module->bLoadedPrecompiledCode)
+		return;
+
+	auto Result = ScriptModule->builder->BuildCompileCode();
+	if (Result != asSUCCESS)
+		Module->bCompileError = true;
+
+	asDELETE(ScriptModule->builder, asCBuilder);
+	ScriptModule->builder = nullptr;
+
+	ScriptModule->JITCompile();
+}
+
+void FAngelscriptManager::CompileModule_Globals_Stage4(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module)
+{
+	auto* ScriptModule = (asCModule*)Module->ScriptModule;
+	if (ScriptModule == nullptr)
+		return;
+
+	check(!Module->bCompileError);
+	ScriptModule->ResetGlobalVars(0);
+
+	if (FAngelscriptManager::Get().bIsInitialCompileFinished)
+	{
 		DiscoverUnitTests(*Module, Module->UnitTestFunctions);
 		DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
 	}
@@ -2301,6 +2565,10 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 	static FString PreviousSection;
 	static int32 PreviousType;
 
+	auto& Manager = FAngelscriptManager::Get();
+	if (Manager.bIgnoreCompileErrorDiagnostics)
+		return;
+
 	bool bPrintSection = false;
 	if (Message->section)
 	{
@@ -2348,7 +2616,6 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 	}
 
 	// Check if this message should be captured as a diagnostic
-	auto& Manager = FAngelscriptManager::Get();
 	auto* FileDiagnostics = Manager.Diagnostics.Find(Section);
 	if (FileDiagnostics != nullptr)
 	{
@@ -2897,25 +3164,20 @@ UStruct* FAngelscriptManager::GetUnrealStructFromAngelscriptTypeId(int TypeId)
 
 DECLARE_MEMORY_STAT(TEXT("Angelscript Memory"), STAT_AngelscriptMemory, STATGROUP_Memory);
 
-//TMap<size_t, TArray<void*>> GMadeAllocations;
-
 void* AngelscriptMalloc(size_t Size, size_t Alignment)
 {
 	INC_MEMORY_STAT_BY(STAT_AngelscriptMemory, Size);
 	void* Ptr = FMemory::Malloc(Size, Alignment);
-
-	//size_t AllocSize = FMemory::GetAllocSize(Ptr);
-	//GMadeAllocations.FindOrAdd(AllocSize).Add(Ptr);
 
 	return Ptr;
 }
 
 void AngelscriptFree(void* Address)
 {
-	DEC_MEMORY_STAT_BY(STAT_AngelscriptMemory, FMemory::GetAllocSize(Address));
-
-	//size_t AllocSize = FMemory::GetAllocSize(Address);
-	//GMadeAllocations[AllocSize].RemoveSingleSwap(Address);
+#if STATS
+	size_t MemorySize = FMemory::GetAllocSize(Address);
+	DEC_MEMORY_STAT_BY(STAT_AngelscriptMemory, MemorySize);
+#endif
 
 	FMemory::Free(Address);
 }

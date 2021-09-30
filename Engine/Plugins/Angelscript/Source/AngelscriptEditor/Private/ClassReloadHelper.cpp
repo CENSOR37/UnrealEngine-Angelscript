@@ -12,11 +12,20 @@
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 
+UAngelscriptReferenceReplacementHelper* ReplaceHelper = nullptr;
+
 void FClassReloadHelper::FReloadState::PerformReinstance()
 {
 	// We never go into the reinstance path in an initial compile, there's no point
 	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
 		return;
+
+	// Init our replace helper that ReparentHierarchies will try to replace stuff in later
+	if (ReplaceHelper == nullptr)
+	{
+		ReplaceHelper = NewObject<UAngelscriptReferenceReplacementHelper>(GetTransientPackage());
+		ReplaceHelper->AddToRoot();
+	}
 
 	TArray<UBlueprint*> DependencyBPs;
 	TArray<UK2Node*> AllNodes;
@@ -253,3 +262,48 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 	if (PropertyModule)
 		PropertyModule->NotifyCustomizationModuleChanged();
 }
+
+void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	if (InThis->HasAnyFlags(RF_ClassDefaultObject))
+		return;
+
+	UAssetEditorSubsystem* SubSystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+
+	TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
+	Collector.AddReferencedObjects(OpenAssets);
+}
+
+void UAngelscriptReferenceReplacementHelper::Serialize(FStructuredArchive::FRecord Record)
+{
+	UObject::Serialize(Record);
+	if (HasAnyFlags(RF_ClassDefaultObject))
+		return;
+
+	FArchive& UnderlyingArchive = Record.GetUnderlyingArchive();
+
+	if (UnderlyingArchive.IsObjectReferenceCollector())
+	{
+		// Workaround to replace references to open assets in the asset editor subsystem.
+		// If we don't do this, we will have stale object pointers, because it doesn't GC them.
+		UAssetEditorSubsystem* SubSystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+
+		TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
+		for (UObject* OriginalAsset : OpenAssets)
+		{
+			UObject* ReplacedAsset = OriginalAsset;
+			UnderlyingArchive << ReplacedAsset;
+
+			if (ReplacedAsset != OriginalAsset)
+			{
+				auto Editors = SubSystem->FindEditorsForAsset(OriginalAsset);
+				for (auto* EditorInstance : Editors)
+				{
+					SubSystem->NotifyAssetClosed(OriginalAsset, EditorInstance);
+					SubSystem->NotifyAssetOpened(ReplacedAsset, EditorInstance);
+				}
+			}
+		}
+	}
+}
+

@@ -64,6 +64,7 @@ public:
 	bool        isPrivate;
 	bool        isProtected;
 	asUINT		exposedType;
+	asSAccessSpecifier* accessSpecifier = nullptr;
 
 	inline const char* GetName() const
 	{

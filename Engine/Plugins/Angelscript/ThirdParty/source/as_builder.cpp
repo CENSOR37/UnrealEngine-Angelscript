@@ -195,6 +195,7 @@ asCBuilder::~asCBuilder()
 
 void asCBuilder::Reset()
 {
+	scriptsParsed = false;
 	numErrors = 0;
 	numWarnings = 0;
 	engine->preMessage.isSet = false;
@@ -269,29 +270,46 @@ void asCBuilder::EvaluateTemplateInstances(asUINT startIdx, bool keepSilent)
 	}
 }
 
-int asCBuilder::Build()
+int asCBuilder::BuildGenerateTypes()
 {
 	Reset();
 
-	// The template callbacks must only be called after the subtypes have a known structure,
-	// otherwise the callback may think it is not possible to create the template instance,
-	// even though it is.
-	// TODO: This flag shouldn't be set globally in the engine, as it would mean that another
-	//       thread requesting a template instance in parallel to the compilation wouldn't
-	//       evaluate the template instance.
-	engine->deferValidationOfTemplateTypes = true;
-	asUINT numTempl = (asUINT)engine->templateInstanceTypes.GetLength();
+	// Parse all the files as if they were one
+	asUINT n = 0;
+	for( n = 0; n < scripts.GetLength(); n++ )
+	{
+		asCParser *parser = asNEW(asCParser)(this);
+		if( parser != 0 )
+		{
+			parsers.PushLast(parser);
 
+			// Parse the script file
+			parser->ParseScript(scripts[n]);
+		}
+	}
+
+	// Find all type declarations
+	if (numErrors == 0)
+	{
+		for (n = 0; n < scripts.GetLength(); n++)
+		{
+			asCScriptNode *node = parsers[n]->GetScriptNode();
+			RegisterTypesFromScript(node, scripts[n], engine->nameSpaces[0]);
+		}
+	}
+
+	if( numErrors > 0 )
+		return asERROR;
+	return asSUCCESS;
+}
+
+int asCBuilder::BuildGenerateFunctions()
+{
 	ParseScripts();
 
 	// Compile the types first
 	CompileInterfaces();
-	CompileClasses(numTempl);
-
-	// Evaluate the template instances one last time, this time with error messages, as we know
-	// all classes have been fully built and it is known which ones will need garbage collection.
-	EvaluateTemplateInstances(numTempl, false);
-	engine->deferValidationOfTemplateTypes = false;
+	CompileClasses(0);
 
 	// Then the global variables. Here the variables declared with auto
 	// will be resolved, so they can be accessed properly in the functions
@@ -299,8 +317,23 @@ int asCBuilder::Build()
 
 	CreateDefaultDestructors();
 
+	if( numErrors > 0 )
+		return asERROR;
+
+	return asSUCCESS;
+}
+
+int asCBuilder::BuildCompileCode()
+{
 	// Finally the global functions and class methods
 	CompileFunctions();
+
+	// Clean up parsers
+	for(asUINT n = 0; n < parsers.GetLength(); n++ )
+	{
+		asDELETE(parsers[n],asCParser);
+	}
+	parsers.SetLength(0);
 
 	// TODO: Attempt to reorder the initialization of global variables so that
 	//       they do not access other uninitialized global variables out-of-order
@@ -617,32 +650,16 @@ int asCBuilder::CompileFunction(const char *sectionName, const char *code, int l
 
 void asCBuilder::ParseScripts()
 {
+	if (scriptsParsed)
+		return;
+
 	TimeIt("asCBuilder::ParseScripts");
 
-	asCArray<asCParser*> parsers((int)scripts.GetLength());
-
-	// Parse all the files as if they were one
-	asUINT n = 0;
-	for( n = 0; n < scripts.GetLength(); n++ )
-	{
-		asCParser *parser = asNEW(asCParser)(this);
-		if( parser != 0 )
-		{
-			parsers.PushLast(parser);
-
-			// Parse the script file
-			parser->ParseScript(scripts[n]);
-		}
-	}
-
+	scriptsParsed = true;
 	if (numErrors == 0)
 	{
 		// Find all type declarations
-		for (n = 0; n < scripts.GetLength(); n++)
-		{
-			asCScriptNode *node = parsers[n]->GetScriptNode();
-			RegisterTypesFromScript(node, scripts[n], engine->nameSpaces[0]);
-		}
+		asUINT n = 0;
 
 		// Before moving forward the builder must establish the relationship between types
 		// so that a derived type can see the child types of the parent type.
@@ -704,6 +721,11 @@ void asCBuilder::ParseScripts()
 					node->DisconnectParent();
 					RegisterVirtualProperty(node, decl->script, CastToObjectType(decl->typeInfo), false, false, 0, decl->isExistingShared);
 				}
+				else if( node->nodeType == snAccessDeclaration )
+				{
+					node->DisconnectParent();
+					RegisterAccessSpecifier(node, decl->script, CastToObjectType(decl->typeInfo));
+				}
 
 				node = next;
 			}
@@ -748,11 +770,6 @@ void asCBuilder::ParseScripts()
 			asCScriptNode *node = parsers[n]->GetScriptNode();
 			RegisterNonTypesFromScript(node, scripts[n], engine->nameSpaces[0]);
 		}
-	}
-
-	for( n = 0; n < parsers.GetLength(); n++ )
-	{
-		asDELETE(parsers[n],asCParser);
 	}
 }
 
@@ -1196,11 +1213,32 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	// Check previously compiled global variables
 	if( module )
 	{
-		globProp = module->GetGlobalProperty(ns, prop);
-		if( globProp )
+		if (engine->ep.automaticImports && ns && ns != module->defaultNamespace)
 		{
-			if( outProp ) *outProp = globProp;
-			return true;
+			engine->allScriptGlobalVariables.FindAllUntil(prop, [&](asCGlobalProperty* checkProp)
+			{
+				if (checkProp->nameSpace == ns)
+				{
+					globProp = checkProp;
+					return true;
+				}
+				return false;
+			});
+
+			if( globProp )
+			{
+				if( outProp ) *outProp = globProp;
+				return true;
+			}
+		}
+		else
+		{
+			globProp = module->GetGlobalProperty(ns, prop);
+			if( globProp )
+			{
+				if( outProp ) *outProp = globProp;
+				return true;
+			}
 		}
 	}
 
@@ -1533,7 +1571,18 @@ int asCBuilder::CheckNameConflict(const char *name, asCScriptNode *node, asCScri
 {
 	// Check against registered object types
 	// TODO: Must check against registered funcdefs too
-	if( engine->GetRegisteredType(name, ns) != 0 )
+	asCTypeInfo *ti = nullptr;
+	engine->allRegisteredTypesByName.FindAllUntil(name, [&](asCTypeInfo* checkType)
+	{
+		if (checkType->nameSpace == ns)
+		{
+			ti = checkType;
+			return true;
+		}
+		return false;
+	});
+
+	if( ti != nullptr )
 	{
 		if( code )
 		{
@@ -1893,7 +1942,6 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 
 		globVariables.Put(gvar);
 
-
 		gvar->declaredAtNode = n;
 		n = n->next;
 		gvar->declaredAtNode->DisconnectParent();
@@ -2177,6 +2225,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 			st->size = (int)preNode->value.PropertyOffset;
 			st->basePropertyOffset = (int)preNode->value.PropertyOffset;
 			st->shadowType = preNode->value.ShadowType;
+			st->plainUserData = (asPWORD)preNode->value.InitialUserData;
 		}
 		else
 		{
@@ -2189,6 +2238,7 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		st->name = name;
 		st->nameSpace = ns;
 		st->module = module;
+		st->compilingDeclaration = decl;
 		module->classTypes.PushLast(st);
 		module->allLocalTypes.Add(st);
 		if (isShared)
@@ -2223,6 +2273,8 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		engine->scriptFunctions[st->beh.construct]->AddRefInternal();
 		// TODO: weak: Should not do this if the class has been declared with noweak
 		//engine->scriptFunctions[st->beh.getWeakRefFlag]->AddRefInternal();
+
+		engine->allScriptDeclaredTypes.Add(st);
 
 		// Skip to the content of the class
 		while (n && n->nodeType == snIdentifier)
@@ -2515,6 +2567,10 @@ void asCBuilder::CompileGlobalVariables()
 				// Set the namespace that should be used for this function
 				initFunc->nameSpace = gvar->ns;
 
+				// Make sure the class we're generating a global variable off is compiled
+				if (auto* TypeInfo = gvar->datatype.GetTypeInfo())
+					EnsureClassCompiled(TypeInfo);
+
 				asCCompiler comp(engine);
 				int r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, initFunc);
 				if( r >= 0 )
@@ -2544,7 +2600,12 @@ void asCBuilder::CompileGlobalVariables()
 
 				// Determine order of variable initializations
 				if( gvar->property && !gvar->isEnumValue )
+				{
 					initOrder.Put(gvar->property);
+
+					if (gvar->property->nameSpace != module->defaultNamespace)
+						engine->allScriptGlobalVariables.Add(gvar->property);
+				}
 
 				// Does the function contain more than just a SUSPEND followed by a RET instruction?
 				if( initFunc && initFunc->scriptData->byteCode.GetLength() > 2 )
@@ -2669,6 +2730,7 @@ void asCBuilder::CompileGlobalVariables()
 			}
 			if( gvar->property )
 			{
+				engine->allScriptGlobalVariables.Remove(gvar->property);
 				asDELETE(gvar->property, asCGlobalProperty);
 				gvar->property = 0;
 			}
@@ -3123,406 +3185,8 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 	asUINT n;
 	asCArray<sClassDeclaration*> toValidate((int)classDeclarations.GetLength());
 
-
-	// Order class declarations so that base classes are compiled before derived classes.
-	// This will allow the derived classes to copy properties and methods in the next step.
-	for( n = 0; n < classDeclarations.GetLength(); n++ )
-	{
-		sClassDeclaration *decl = classDeclarations[n];
-		asCObjectType *derived = CastToObjectType(decl->typeInfo);
-		asCObjectType *base = derived->derivedFrom;
-
-		if( base == 0 ) continue;
-
-		// If the base class is found after the derived class, then move the derived class to the end of the list
-		for( asUINT m = n+1; m < classDeclarations.GetLength(); m++ )
-		{
-			sClassDeclaration *declBase = classDeclarations[m];
-			if( base == declBase->typeInfo )
-			{
-				classDeclarations.RemoveIndex(n);
-				classDeclarations.PushLast(decl);
-
-				// Decrease index so that we don't skip an entry
-				n--;
-				break;
-			}
-		}
-	}
-
-	// Go through each of the classes and register the object type descriptions
-	std::function<void(sClassDeclaration*)> ResolveObjectType = [&toValidate, this, &ResolveObjectType](sClassDeclaration* decl)
-	{
-		if (decl->hasResolved)
-			return;
-
-		//sClassDeclaration *decl = classDeclarations[n];
-		decl->isResolving = true;
-		asCObjectType *ot = CastToObjectType(decl->typeInfo);
-		bool isStruct = ot->GetFlags() & asOBJ_VALUE;
-		if( decl->isExistingShared )
-		{
-			// Set the declaration as validated already, so that other
-			// types that contain this will accept this type
-			decl->validState = 1;
-
-			// We'll still validate the declaration to make sure nothing new is
-			// added to the shared class that wasn't there in the previous
-			// compilation. We do not care if something that is there in the previous
-			// declaration is not included in the new declaration though.
-
-			asASSERT( ot->interfaces.GetLength() == ot->interfaceVFTOffsets.GetLength() );
-		}
-
-		// Methods included from mixin classes should take precedence over inherited methods
-		IncludeMethodsFromMixins(decl);
-
-		// Add all properties and methods from the base class
-		if( !decl->isExistingShared )
-		{
-			if (ot->derivedFrom != nullptr)
-				ot->size = ot->derivedFrom->size;
-			else
-				ot->size = ot->basePropertyOffset;
-
-			for (asCObjectType* baseType : { ot->derivedFrom })
-			{
-				bool isShadowType = baseType == ot->shadowType;
-				if (baseType == nullptr)
-					continue;
-
-				// The derived class inherits all interfaces from the base class
-				for( unsigned int m = 0; m < baseType->interfaces.GetLength(); m++ )
-				{
-					if( !ot->Implements(baseType->interfaces[m]) )
-						ot->interfaces.PushLast(baseType->interfaces[m]);
-				}
-
-				// TODO: Need to check for name conflict with new class methods
-
-				// Copy properties from base class to derived class
-				if (!isShadowType || ot->derivedFrom == nullptr)
-				{
-					int origSize = ot->size;
-					for (asUINT p = 0; p < baseType->properties.GetLength(); p++)
-					{
-						ot->properties.PushLast(baseType->properties[p]);
-						ot->propertyTable.Add(baseType->properties[p]);
-					}
-				}
-
-				// Copy methods from base class to derived class
-				for( asUINT m = 0; m < baseType->methods.GetLength(); m++ )
-				{
-					// If the derived class implements the same method, then don't add the base class' method
-					asCScriptFunction *baseFunc = GetFunctionDescription(baseType->methods[m]);
-					if (baseType != ot->shadowType && baseFunc->GetObjectType() == ot->shadowType)
-						continue;
-					if (baseType != ot->shadowType && baseFunc->funcType == asFUNC_SYSTEM)
-						continue;
-
-					asCScriptFunction *derivedFunc = 0;
-					bool found = false;
-					for( asUINT d = 0; d < ot->methods.GetLength(); d++ )
-					{
-						derivedFunc = GetFunctionDescription(ot->methods[d]);
-						if( baseFunc->name == "opConv" || baseFunc->name == "opImplConv" ||
-							baseFunc->name == "opCast" || baseFunc->name == "opImplCast" )
-						{
-							// For the opConv and opCast methods, the return type can differ if they are different methods
-							if( derivedFunc->name == baseFunc->name &&
-								derivedFunc->IsSignatureExceptNameEqual(baseFunc) )
-							{
-								if( baseFunc->IsFinal() )
-								{
-									asCString msg;
-									msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
-									WriteError(msg, decl->script, decl->node);
-								}
-
-								// Move the function from the methods array to the virtualFunctionTable
-								if (!isShadowType)
-								{
-									ot->methodTable.Remove(derivedFunc);
-									ot->methods.RemoveIndex(d);
-
-									if (baseFunc->vfTableIdx != -1)
-									{
-										ot->virtualFunctionTable.PushLast(derivedFunc);
-										asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
-									}
-								}
-								found = true;
-								break;
-							}
-						}
-						else
-						{
-							if( derivedFunc->name == baseFunc->name &&
-								derivedFunc->IsSignatureExceptNameAndReturnTypeEqual(baseFunc) )
-							{
-								if( baseFunc->returnType != derivedFunc->returnType )
-								{
-									asCString msg;
-									msg.Format(TXT_DERIVED_METHOD_MUST_HAVE_SAME_RETTYPE_s, baseFunc->GetDeclaration(true, false, false, true));
-									WriteError(msg, decl->script, decl->node);
-								}
-
-								if( baseFunc->IsFinal() )
-								{
-									asCString msg;
-									msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
-									WriteError(msg, decl->script, decl->node);
-								}
-
-								// Move the function from the methods array to the virtualFunctionTable
-								if (!isShadowType && baseFunc->vfTableIdx != -1)
-								{
-									ot->methodTable.Remove(derivedFunc);
-									ot->methods.RemoveIndex(d);
-
-									if (baseFunc->vfTableIdx != -1)
-									{
-										ot->virtualFunctionTable.PushLast(derivedFunc);
-										asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
-									}
-								}
-								found = true;
-								break;
-							}
-						}
-					}
-
-					if( !found )
-					{
-						// Push the base class function on the virtual function table
-						if (!isShadowType && !isStruct && baseFunc->vfTableIdx != -1)
-						{
-							int vfIdx = baseFunc->vfTableIdx;
-							ot->virtualFunctionTable.PushLast(baseType->virtualFunctionTable[vfIdx]);
-							baseType->virtualFunctionTable[vfIdx]->AddRefInternal();
-							asASSERT(vfIdx == ot->virtualFunctionTable.GetLength() - 1);
-
-							CheckForConflictsDueToDefaultArgs(decl->script, decl->node, baseType->virtualFunctionTable[vfIdx], ot);
-						}
-					}
-
-					ot->methods.PushLast(baseType->methods[m]);
-					ot->methodTable.Add(baseFunc);
-					engine->scriptFunctions[baseType->methods[m]]->AddRefInternal();
-				}
-			}
-		}
-
-		if( !decl->isExistingShared )
-		{
-			// Move this class' methods into the virtual function table
-			asCArray<int> systemMethods;
-			for( asUINT m = 0; m < ot->methods.GetLength(); m++ )
-			{
-				asCScriptFunction *func = GetFunctionDescription(ot->methods[m]);
-				if (func->funcType == asFUNC_SYSTEM)
-				{
-					ot->methods.RemoveIndex(m);
-					systemMethods.PushLast(func->GetId());
-				}
-				else if( func->funcType != asFUNC_VIRTUAL && !isStruct )
-				{
-					// Move the reference from the method list to the virtual function list
-					ot->methodTable.Remove(func);
-					ot->methods.RemoveIndex(m);
-					ot->virtualFunctionTable.PushLast(func);
-
-					// Substitute the function description in the method list for a virtual method
-					// Make sure the methods are in the same order as the virtual function table
-					int FuncId = CreateVirtualFunction(func, (int)ot->virtualFunctionTable.GetLength() - 1);
-					ot->methods.PushLast(FuncId);
-					ot->methodTable.Add(GetFunctionDescription(FuncId));
-					m--;
-				}
-			}
-
-			// Move all system methods to the end, so they don't interfere with the vftables
-			for (asUINT m = 0; m < systemMethods.GetLength(); m++)
-			{
-				ot->methods.PushLast(systemMethods[m]);
-			}
-
-			// Make virtual function table chunks for each implemented interface
-			for( asUINT m = 0; m < ot->interfaces.GetLength(); m++ )
-			{
-				asCObjectType *intf = ot->interfaces[m];
-
-				// Add all the interface's functions to the virtual function table
-				asUINT offset = asUINT(ot->virtualFunctionTable.GetLength());
-				ot->interfaceVFTOffsets.PushLast(offset);
-
-				for( asUINT j = 0; j < intf->methods.GetLength(); j++ )
-				{
-					asCScriptFunction *intfFunc = GetFunctionDescription(intf->methods[j]);
-
-					// Only create the table for functions that are explicitly from this interface,
-					// inherited interface methods will be put in that interface's table.
-					if( intfFunc->objectType != intf )
-						continue;
-
-					asASSERT((asUINT)intfFunc->vfTableIdx == j);
-
-					//Find the interface function in the list of methods
-					asCScriptFunction *realFunc = 0;
-					for( asUINT p = 0; p < ot->methods.GetLength(); p++ )
-					{
-						asCScriptFunction *func = GetFunctionDescription(ot->methods[p]);
-
-						if( func->signatureId == intfFunc->signatureId )
-						{
-							if( func->funcType == asFUNC_VIRTUAL )
-							{
-								realFunc = ot->virtualFunctionTable[func->vfTableIdx];
-							}
-							else
-							{
-								// This should not happen, all methods were moved into the virtual table
-								asASSERT(false);
-							}
-							break;
-						}
-					}
-
-					// If realFunc is still null, the interface was not
-					// implemented and we error out later in the checks.
-					ot->virtualFunctionTable.PushLast(realFunc);
-					if( realFunc )
-						realFunc->AddRefInternal();
-				}
-			}
-		}
-
-		// Enumerate each of the declared properties
-		asCScriptNode *node = decl->node->firstChild->next;
-
-		// Skip list of classes and interfaces
-		while( node && node->nodeType == snIdentifier )
-			node = node->next;
-
-		while( node && node->nodeType == snDeclaration )
-		{
-			asCScriptNode *nd = node->firstChild;
-
-			// Is the property declared as private or protected?
-			bool isPrivate = false, isProtected = false;
-			if( nd && nd->tokenType == ttPrivate )
-			{
-				isPrivate = true;
-				nd = nd->next;
-			}
-			else if( nd && nd->tokenType == ttProtected )
-			{
-				isProtected = true;
-				nd = nd->next;
-			}
-
-			// Determine the type of the property
-			asCScriptCode *file = decl->script;
-			asCDataType dt = CreateDataTypeFromNode(nd, file, ot->nameSpace, false, ot);
-			if( ot->IsShared() && dt.GetTypeInfo() && !dt.GetTypeInfo()->IsShared() )
-			{
-				asCString msg;
-				msg.Format(TXT_SHARED_CANNOT_USE_NON_SHARED_TYPE_s, dt.GetTypeInfo()->name.AddressOf());
-				WriteError(msg, file, node);
-			}
-
-			//if( dt.IsReadOnly() )
-				//WriteError(TXT_PROPERTY_CANT_BE_CONST, file, node);
-
-			// Multiple properties can be declared separated by ,
-			nd = nd->next;
-			while( nd )
-			{
-				asCString name(&file->code[nd->tokenPos], nd->tokenLength);
-
-				if( !decl->isExistingShared )
-				{
-					if (dt.IsObject()
-						&& (dt.GetTypeInfo()->flags & asOBJ_VALUE)
-						&& (dt.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT))
-					{
-						auto* otherType = dt.GetTypeInfo();
-						for (asUINT j = 0; j < classDeclarations.GetLength(); j++)
-						{
-							auto* otherDecl = classDeclarations[j];
-							if (otherDecl->typeInfo == otherType)
-							{
-								if (otherDecl->isResolving)
-								{
-									asCString str;
-									str.Format("Circular struct properties.", ot->GetName());
-									WriteError(str, file, nd);
-								}
-								if (!otherDecl->hasResolved && !otherDecl->isResolving)
-								{
-									ResolveObjectType(otherDecl);
-								}
-								break;
-							}
-						}
-					}
-
-					CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
-					AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
-				}
-				else
-				{
-					// Verify that the property exists in the original declaration
-					bool found = false;
-					for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
-					{
-						asCObjectProperty *prop = ot->properties[p];
-						if( prop->isPrivate == isPrivate &&
-							prop->isProtected == isProtected &&
-							prop->name == name &&
-							prop->type.IsEqualExceptRef(dt) )
-						{
-							found = true;
-							break;
-						}
-					}
-					if( !found )
-					{
-						asCString str;
-						str.Format(TXT_SHARED_s_DOESNT_MATCH_ORIGINAL, ot->GetName());
-						WriteError(str, file, nd);
-					}
-				}
-
-				// Skip the initialization node
-				if( nd->next && nd->next->nodeType != snIdentifier )
-					nd = nd->next;
-
-				nd = nd->next;
-			}
-
-			node = node->next;
-		}
-
-		// Add properties from included mixin classes that don't conflict with existing properties
-		IncludePropertiesFromMixins(decl);
-
-		if( !decl->isExistingShared )
-			toValidate.PushLast(decl);
-
-		asASSERT( ot->interfaces.GetLength() == ot->interfaceVFTOffsets.GetLength() );
-
-		decl->isResolving = false;
-		decl->hasResolved = true;
-
-		// Make sure the size of the struct is aligned with its alignment so it works in arrays and stuff
-		if (ot->alignment != 1)
-			ot->size = (ot->size + ot->alignment - 1) & ~(ot->alignment - 1);
-	};
-
 	for (n = 0; n < classDeclarations.GetLength(); n++)
-		ResolveObjectType(classDeclarations[n]);
+		CompileClass(classDeclarations[n]);
 
 	// TODO: Warn if a method overrides a base method without marking it as 'override'.
 	//       It must be possible to turn off this warning through engine property.
@@ -3587,306 +3251,423 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 			}
 		}
 	}
+}
 
-	// Verify that the declared structures are valid, e.g. that the structure
-	// doesn't contain a member of its own type directly or indirectly
-	while( toValidate.GetLength() > 0 )
+bool asCBuilder::EnsureClassCompiled(asITypeInfo* TypeInfo)
+{
+	auto flags = TypeInfo->GetFlags();
+	if (!(flags & asOBJ_SCRIPT_OBJECT))
+		return true;
+
+	auto* objType = (asCObjectType*)(TypeInfo);
+	if (objType->compilingDeclaration == nullptr)
+		return true;
+
+	asCBuilder* otherBuilder = objType->module->builder;
+	if (!otherBuilder->scriptsParsed)
+		otherBuilder->ParseScripts();
+	otherBuilder->CompileClass(objType->compilingDeclaration);
+
+	return true;
+}
+
+void asCBuilder::CompileClass(sClassDeclaration* decl)
+{
+	if (decl->hasResolved)
+		return;
+
+	decl->isResolving = true;
+	asCObjectType *ot = CastToObjectType(decl->typeInfo);
+	bool isStruct = ot->GetFlags() & asOBJ_VALUE;
+	if( decl->isExistingShared )
 	{
-		asUINT numClasses = (asUINT)toValidate.GetLength();
+		// Set the declaration as validated already, so that other
+		// types that contain this will accept this type
+		decl->validState = 1;
 
-		asCArray<sClassDeclaration*> toValidateNext((int)toValidate.GetLength());
-		while( toValidate.GetLength() > 0 )
+		// We'll still validate the declaration to make sure nothing new is
+		// added to the shared class that wasn't there in the previous
+		// compilation. We do not care if something that is there in the previous
+		// declaration is not included in the new declaration though.
+
+		asASSERT( ot->interfaces.GetLength() == ot->interfaceVFTOffsets.GetLength() );
+	}
+
+	if (ot->derivedFrom != nullptr)
+	{
+		if (!EnsureClassCompiled(ot->derivedFrom))
 		{
-			sClassDeclaration *decl = toValidate[toValidate.GetLength()-1];
-			asCObjectType *ot = CastToObjectType(decl->typeInfo);
-			int validState = 1;
-			for( n = 0; n < ot->properties.GetLength(); n++ )
-			{
-				// A valid structure is one that uses only primitives or other valid objects
-				asCObjectProperty *prop = ot->properties[n];
-				asCDataType dt = prop->type;
+			asCString msg;
+			msg.Format("Class %s has a circular inheritance hierarchy.", ot->name.AddressOf());
+			WriteError(msg, decl->script, decl->node);
 
-				// TODO: Add this check again, once solving the issues commented below
-				/*
-				if( dt.IsTemplate() )
-				{
-					// TODO: This must verify all sub types, not just the first one
-					// TODO: Just because the subtype is not a handle doesn't mean the template will actually instance the object
-					//       this it shouldn't automatically raise an error for this, e.g. weakref<Object> should be legal as member
-					//       of the Object class
-					asCDataType sub = dt;
-					while( sub.IsTemplate() && !sub.IsObjectHandle() )
-						sub = sub.GetSubType();
-
-					dt = sub;
-				}
-				*/
-
-				if( dt.IsObject() && !dt.IsObjectHandle() )
-				{
-					// Find the class declaration
-					sClassDeclaration *pdecl = 0;
-					for( asUINT p = 0; p < classDeclarations.GetLength(); p++ )
-					{
-						if( classDeclarations[p]->typeInfo == dt.GetTypeInfo() )
-						{
-							pdecl = classDeclarations[p];
-							break;
-						}
-					}
-
-					if( pdecl )
-					{
-						if( pdecl->typeInfo == decl->typeInfo )
-						{
-							WriteError(TXT_ILLEGAL_MEMBER_TYPE, decl->script, decl->node);
-							validState = 2;
-							break;
-						}
-						else if( pdecl->validState != 1 )
-						{
-							validState = pdecl->validState;
-							break;
-						}
-					}
-				}
-			}
-
-			if( validState == 1 )
-			{
-				decl->validState = 1;
-				toValidate.PopLast();
-			}
-			else if( validState == 2 )
-			{
-				decl->validState = 2;
-				toValidate.PopLast();
-			}
-			else
-			{
-				toValidateNext.PushLast(toValidate.PopLast());
-			}
+			ot->derivedFrom = nullptr;
 		}
-
-		toValidate = toValidateNext;
-		toValidateNext.SetLength(0);
-
-		if( numClasses == toValidate.GetLength() )
+		else
 		{
-			WriteError(TXT_ILLEGAL_MEMBER_TYPE, toValidate[0]->script, toValidate[0]->node);
-			break;
+			MarkDependency(ot->derivedFrom);
 		}
 	}
 
-	if( numErrors > 0 ) return;
+	// Methods included from mixin classes should take precedence over inherited methods
+	IncludeMethodsFromMixins(decl);
 
-	// Verify which script classes can really form circular references, and mark only those as garbage collected.
-	// This must be done in the correct order, so that a class that contains another class isn't needlessly marked
-	// as garbage collected, just because the contained class was evaluated afterwards.
-
-	// TODO: runtime optimize: This algorithm can be further improved by checking the types that inherits from
-	//                         a base class. If the base class is not shared all the classes that derive from it
-	//                         are known at compile time, and can thus be checked for potential circular references too.
-	//
-	//                         Observe, that doing this would conflict with another potential future feature, which is to
-	//                         allow incremental builds, i.e. allow application to add or replace classes in an
-	//                         existing module. However, the applications that want to use that should use a special
-	//                         build flag to not finalize the module.
-
-	/*asCArray<asCObjectType*> typesToValidate;
-	for( n = 0; n < classDeclarations.GetLength(); n++ )
+	// Add all properties and methods from the base class
+	if( !decl->isExistingShared )
 	{
-		// Existing shared classes won't need evaluating, nor interfaces
-		sClassDeclaration *decl = classDeclarations[n];
-		if( decl->isExistingShared ) continue;
+		if (ot->derivedFrom != nullptr)
+			ot->size = ot->derivedFrom->size;
+		else
+			ot->size = ot->basePropertyOffset;
 
-		asCObjectType *ot = CastToObjectType(decl->typeInfo);
-		if( ot->IsInterface() ) continue;
-
-		if( decl->isTidy )
+		for (asCObjectType* baseType : { ot->derivedFrom })
 		{
-			ot->flags &= ~asOBJ_GC;
-			continue;
-		}
-
-		typesToValidate.PushLast(ot);
-	}
-
-	asUINT numReevaluations = 0;
-	while( typesToValidate.GetLength() )
-	{
-		if( numReevaluations > typesToValidate.GetLength() )
-		{
-			// No types could be completely evaluated in the last iteration so
-			// we consider the remaining types in the array as garbage collected
-			break;
-		}
-
-		asCObjectType *type = typesToValidate[0];
-		typesToValidate.RemoveIndex(0);
-
-		// If the type inherits from another type that is yet to be validated, then reinsert it at the end
-		if( type->derivedFrom && typesToValidate.Exists(type->derivedFrom) )
-		{
-			typesToValidate.PushLast(type);
-			numReevaluations++;
-			continue;
-		}
-
-		// If the type inherits from a known garbage collected type, then this type must also be garbage collected
-		if( type->derivedFrom && (type->derivedFrom->flags & asOBJ_GC) )
-		{
-			type->flags |= asOBJ_GC;
-			continue;
-		}
-
-		// Evaluate template instances (silently) before verifying each of the classes, since it is possible that
-		// a class will be marked as non-garbage collected, which in turn will mark the template instance that uses
-		// it as non-garbage collected, which in turn means the class that contains the array also do not have to be
-		// garbage collected
-		EvaluateTemplateInstances(numTempl, true);
-
-		// Is there some path in which this structure is involved in circular references?
-		// If the type contains a member of a type that is yet to be validated, then reinsert it at the end
-		bool mustReevaluate = false;
-		bool gc = false;
-		for( asUINT p = 0; p < type->properties.GetLength(); p++ )
-		{
-			asCDataType dt = type->properties[p]->type;
-
-			if (dt.IsFuncdef())
-			{
-				// If a class holds a function pointer as member then the class must be garbage collected as the
-				// function pointer can form circular references with the class through use of a delegate. Example:
-				//
-				//   class A { B @b; void f(); }
-				//   class B { F @f; }
-				//   funcdef void F();
-				//
-				//   A a;
-				//   @a.b = B();       // instance of A refers to instance of B
-				//   @a.b.f = F(a.f);  // instance of B refers to delegate that refers to instance of A
-				//
-				gc = true;
-				break;
-			}
-
-			if( !dt.IsObject() )
+			bool isShadowType = baseType == ot->shadowType;
+			if (baseType == nullptr)
 				continue;
 
-			if( typesToValidate.Exists(CastToObjectType(dt.GetTypeInfo())) )
-				mustReevaluate = true;
-			else
+			// The derived class inherits all interfaces from the base class
+			for( unsigned int m = 0; m < baseType->interfaces.GetLength(); m++ )
 			{
-				if( dt.IsTemplate() )
+				if( !ot->Implements(baseType->interfaces[m]) )
+					ot->interfaces.PushLast(baseType->interfaces[m]);
+			}
+
+			// TODO: Need to check for name conflict with new class methods
+
+			// Copy properties from base class to derived class
+			if (!isShadowType || ot->derivedFrom == nullptr)
+			{
+				int origSize = ot->size;
+				for (asUINT p = 0; p < baseType->properties.GetLength(); p++)
 				{
-					// Check if any of the subtypes are yet to be evaluated
-					bool skip = false;
-					for( asUINT s = 0; s < dt.GetTypeInfo()->GetSubTypeCount(); s++ )
+					ot->properties.PushLast(baseType->properties[p]);
+					ot->propertyTable.Add(baseType->properties[p]);
+				}
+			}
+
+			// Copy methods from base class to derived class
+			for( asUINT m = 0; m < baseType->methods.GetLength(); m++ )
+			{
+				// If the derived class implements the same method, then don't add the base class' method
+				asCScriptFunction *baseFunc = GetFunctionDescription(baseType->methods[m]);
+				if (baseType != ot->shadowType && baseFunc->GetObjectType() == ot->shadowType)
+					continue;
+				if (baseType != ot->shadowType && baseFunc->funcType == asFUNC_SYSTEM)
+					continue;
+
+				asCScriptFunction *derivedFunc = 0;
+				bool found = false;
+				for( asUINT d = 0; d < ot->methods.GetLength(); d++ )
+				{
+					derivedFunc = GetFunctionDescription(ot->methods[d]);
+					if( baseFunc->name == "opConv" || baseFunc->name == "opImplConv" ||
+						baseFunc->name == "opCast" || baseFunc->name == "opImplCast" )
 					{
-						asCObjectType *t = reinterpret_cast<asCObjectType*>(dt.GetTypeInfo()->GetSubType(s));
-						if( typesToValidate.Exists(t) )
+						// For the opConv and opCast methods, the return type can differ if they are different methods
+						if( derivedFunc->name == baseFunc->name &&
+							derivedFunc->IsSignatureExceptNameEqual(baseFunc) )
 						{
-							mustReevaluate = true;
-							skip = true;
+							if( baseFunc->IsFinal() )
+							{
+								asCString msg;
+								msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
+								WriteError(msg, decl->script, decl->node);
+							}
+
+							// Move the function from the methods array to the virtualFunctionTable
+							if (!isShadowType)
+							{
+								ot->methodTable.Remove(derivedFunc);
+								ot->methods.RemoveIndex(d);
+
+								if (baseFunc->vfTableIdx != -1)
+								{
+									ot->virtualFunctionTable.PushLast(derivedFunc);
+									asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
+								}
+							}
+							found = true;
 							break;
 						}
 					}
-					if( skip )
-						continue;
-				}
-
-				if( dt.IsObjectHandle() )
-				{
-					// If it is known that the handle can't be involved in a circular reference
-					// then this object doesn't need to be marked as garbage collected.
-					asCObjectType *prop = CastToObjectType(dt.GetTypeInfo());
-
-					if( prop->flags & asOBJ_SCRIPT_OBJECT )
+					else
 					{
-						// For script objects, treat non-final classes as if they can contain references
-						// as it is not known what derived classes might do. For final types, check all
-						// properties to determine if any of those can cause a circular reference with this
-						// class.
-						if( prop->flags & asOBJ_NOINHERIT )
+						if( derivedFunc->name == baseFunc->name &&
+							derivedFunc->IsSignatureExceptNameAndReturnTypeEqual(baseFunc) )
 						{
-							if(prop->flags & asOBJ_GC) 
+							if( baseFunc->returnType != derivedFunc->returnType )
 							{
-								for( asUINT sp = 0; sp < prop->properties.GetLength(); sp++ )
-								{
-									asCDataType sdt = prop->properties[sp]->type;
-
-									if( sdt.IsObject() )
-									{
-										if( sdt.IsObjectHandle() )
-										{
-											// TODO: runtime optimize: If the handle is again to a final class, then we can recursively check if the circular reference can occur
-											if( sdt.GetTypeInfo()->flags & asOBJ_GC)
-											{
-												gc = true;
-												break;
-											}
-										}
-										else if( sdt.GetTypeInfo()->flags & asOBJ_GC )
-										{
-											// TODO: runtime optimize: Just because the member type is a potential circle doesn't mean that this one is.
-											//                         Only if the object is of a type that can reference this type, either directly or indirectly
-											gc = true;
-											break;
-										}
-									}
-								}
+								asCString msg;
+								msg.Format(TXT_DERIVED_METHOD_MUST_HAVE_SAME_RETTYPE_s, baseFunc->GetDeclaration(true, false, false, true));
+								WriteError(msg, decl->script, decl->node);
 							}
 
-							if( gc )
-								break;
+							if( baseFunc->IsFinal() )
+							{
+								asCString msg;
+								msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
+								WriteError(msg, decl->script, decl->node);
+							}
+
+							// Move the function from the methods array to the virtualFunctionTable
+							if (!isShadowType && baseFunc->vfTableIdx != -1)
+							{
+								ot->methodTable.Remove(derivedFunc);
+								ot->methods.RemoveIndex(d);
+
+								if (baseFunc->vfTableIdx != -1)
+								{
+									ot->virtualFunctionTable.PushLast(derivedFunc);
+									asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
+								}
+							}
+							found = true;
+							break;
+						}
+					}
+				}
+
+				if( !found )
+				{
+					// Push the base class function on the virtual function table
+					if (!isShadowType && !isStruct && baseFunc->vfTableIdx != -1)
+					{
+						int vfIdx = baseFunc->vfTableIdx;
+						ot->virtualFunctionTable.PushLast(baseType->virtualFunctionTable[vfIdx]);
+						baseType->virtualFunctionTable[vfIdx]->AddRefInternal();
+						asASSERT(vfIdx == ot->virtualFunctionTable.GetLength() - 1);
+
+						CheckForConflictsDueToDefaultArgs(decl->script, decl->node, baseType->virtualFunctionTable[vfIdx], ot);
+					}
+				}
+
+				ot->methods.PushLast(baseType->methods[m]);
+				ot->methodTable.Add(baseFunc);
+				engine->scriptFunctions[baseType->methods[m]]->AddRefInternal();
+			}
+		}
+	}
+
+	if( !decl->isExistingShared )
+	{
+		// Move this class' methods into the virtual function table
+		asCArray<int> systemMethods;
+		for( asUINT m = 0; m < ot->methods.GetLength(); m++ )
+		{
+			asCScriptFunction *func = GetFunctionDescription(ot->methods[m]);
+			if (func->funcType == asFUNC_SYSTEM)
+			{
+				ot->methods.RemoveIndex(m);
+				systemMethods.PushLast(func->GetId());
+			}
+			else if( func->funcType != asFUNC_VIRTUAL && !isStruct )
+			{
+				// Move the reference from the method list to the virtual function list
+				ot->methodTable.Remove(func);
+				ot->methods.RemoveIndex(m);
+				ot->virtualFunctionTable.PushLast(func);
+
+				// Substitute the function description in the method list for a virtual method
+				// Make sure the methods are in the same order as the virtual function table
+				int FuncId = CreateVirtualFunction(func, (int)ot->virtualFunctionTable.GetLength() - 1);
+				ot->methods.PushLast(FuncId);
+				ot->methodTable.Add(GetFunctionDescription(FuncId));
+				m--;
+			}
+		}
+
+		// Move all system methods to the end, so they don't interfere with the vftables
+		for (asUINT m = 0; m < systemMethods.GetLength(); m++)
+		{
+			ot->methods.PushLast(systemMethods[m]);
+		}
+
+		// Make virtual function table chunks for each implemented interface
+		for( asUINT m = 0; m < ot->interfaces.GetLength(); m++ )
+		{
+			asCObjectType *intf = ot->interfaces[m];
+
+			// Add all the interface's functions to the virtual function table
+			asUINT offset = asUINT(ot->virtualFunctionTable.GetLength());
+			ot->interfaceVFTOffsets.PushLast(offset);
+
+			for( asUINT j = 0; j < intf->methods.GetLength(); j++ )
+			{
+				asCScriptFunction *intfFunc = GetFunctionDescription(intf->methods[j]);
+
+				// Only create the table for functions that are explicitly from this interface,
+				// inherited interface methods will be put in that interface's table.
+				if( intfFunc->objectType != intf )
+					continue;
+
+				asASSERT((asUINT)intfFunc->vfTableIdx == j);
+
+				//Find the interface function in the list of methods
+				asCScriptFunction *realFunc = 0;
+				for( asUINT p = 0; p < ot->methods.GetLength(); p++ )
+				{
+					asCScriptFunction *func = GetFunctionDescription(ot->methods[p]);
+
+					if( func->signatureId == intfFunc->signatureId )
+					{
+						if( func->funcType == asFUNC_VIRTUAL )
+						{
+							realFunc = ot->virtualFunctionTable[func->vfTableIdx];
 						}
 						else
 						{
-							// Assume it is garbage collected as it is not known at compile time what might inherit from this type
-							gc = true;
-							break;
+							// This should not happen, all methods were moved into the virtual table
+							asASSERT(false);
 						}
-					}
-					else if( prop->flags & asOBJ_GC )
-					{
-						// If a type is not a script object, adopt its GC flag
-						// TODO: runtime optimize: Just because an application registered class is garbage collected, doesn't mean it
-						//                         can form a circular reference with this script class. Perhaps need a flag to tell
-						//                         if the script classes that contains the type should be garbage collected or not.
-						gc = true;
 						break;
 					}
 				}
-				else if( dt.GetTypeInfo()->flags & asOBJ_GC )
-				{
-					// TODO: runtime optimize: Just because the member type is a potential circle doesn't mean that this one is.
-					//                         Only if the object is of a type that can reference this type, either directly or indirectly
-					gc = true;
-					break;
-				}
+
+				// If realFunc is still null, the interface was not
+				// implemented and we error out later in the checks.
+				ot->virtualFunctionTable.PushLast(realFunc);
+				if( realFunc )
+					realFunc->AddRefInternal();
 			}
 		}
+	}
 
-		// If the class wasn't found to require garbage collection, but it
-		// contains another type that has yet to be evaluated then it must be
-		// re-evaluated.
-		if( !gc && mustReevaluate )
+	// Enumerate each of the declared properties
+	asCScriptNode *node = decl->node->firstChild->next;
+
+	// Skip list of classes and interfaces
+	while( node && node->nodeType == snIdentifier )
+		node = node->next;
+
+	while( node && node->nodeType == snDeclaration )
+	{
+		asCScriptNode *nd = node->firstChild;
+
+		// Is the property declared as private or protected?
+		asSAccessSpecifier* accessSpecifier = nullptr;
+		bool isPrivate = false, isProtected = false;
+		if( nd && nd->tokenType == ttPrivate )
 		{
-			typesToValidate.PushLast(type);
-			numReevaluations++;
-			continue;
+			isPrivate = true;
+			nd = nd->next;
+		}
+		else if( nd && nd->tokenType == ttProtected )
+		{
+			isProtected = true;
+			nd = nd->next;
+		}
+		else if( nd && nd->tokenType == ttAccess )
+		{
+			asCString accessName;
+			if (auto* specNameNode = nd->firstChild)
+			{
+				accessName.Assign(&decl->script->code[specNameNode->tokenPos], specNameNode->tokenLength);
+				accessSpecifier = ot->GetAccessSpecifier(accessName.AddressOf());
+			}
+
+			if (accessSpecifier == nullptr)
+			{
+				asCString msg;
+				msg.Format("Unknown access specifier '%s'", accessName.AddressOf());
+				WriteError(msg, decl->script, nd);
+			}
+
+			nd = nd->next;
 		}
 
-		// Update the flag in the object type
-		if( gc )
-			type->flags |= asOBJ_GC;
-		else
-			type->flags &= ~asOBJ_GC;
+		// Determine the type of the property
+		asCScriptCode *file = decl->script;
+		asCDataType dt = CreateDataTypeFromNode(nd, file, ot->nameSpace, false, ot);
+		if( ot->IsShared() && dt.GetTypeInfo() && !dt.GetTypeInfo()->IsShared() )
+		{
+			asCString msg;
+			msg.Format(TXT_SHARED_CANNOT_USE_NON_SHARED_TYPE_s, dt.GetTypeInfo()->name.AddressOf());
+			WriteError(msg, file, node);
+		}
 
-		// Reset the counter
-		numReevaluations = 0;
-	}*/
+		//if( dt.IsReadOnly() )
+			//WriteError(TXT_PROPERTY_CANT_BE_CONST, file, node);
+
+		// Multiple properties can be declared separated by ,
+		nd = nd->next;
+		while( nd )
+		{
+			asCString name(&file->code[nd->tokenPos], nd->tokenLength);
+
+			if( !decl->isExistingShared )
+			{
+				if (dt.IsObject()
+					&& (dt.GetTypeInfo()->flags & asOBJ_VALUE)
+					&& (dt.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT))
+				{
+					if (!EnsureClassCompiled(dt.GetTypeInfo()))
+					{
+						asCString msg;
+						msg.Format("Type %s includes a struct that includes itself.", ot->name.AddressOf());
+						WriteError(msg, decl->script, decl->node);
+
+						break;
+					}
+				}
+
+				CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
+				auto* Property = AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
+				if (Property != nullptr)
+					Property->accessSpecifier = accessSpecifier;
+
+				if (auto* TypeInfo = dt.GetTypeInfo())
+					MarkDependency(TypeInfo);
+			}
+			else
+			{
+				// Verify that the property exists in the original declaration
+				bool found = false;
+				for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
+				{
+					asCObjectProperty *prop = ot->properties[p];
+
+					if( prop->isPrivate == isPrivate &&
+						prop->isProtected == isProtected &&
+						prop->name == name &&
+						prop->type.IsEqualExceptRef(dt) )
+					{
+						found = true;
+						break;
+					}
+				}
+				if( !found )
+				{
+					asCString str;
+					str.Format(TXT_SHARED_s_DOESNT_MATCH_ORIGINAL, ot->GetName());
+					WriteError(str, file, nd);
+				}
+			}
+
+			// Skip the initialization node
+			if( nd->next && nd->next->nodeType != snIdentifier )
+				nd = nd->next;
+
+			nd = nd->next;
+		}
+
+		node = node->next;
+	}
+
+	// Add properties from included mixin classes that don't conflict with existing properties
+	IncludePropertiesFromMixins(decl);
+
+	asASSERT( ot->interfaces.GetLength() == ot->interfaceVFTOffsets.GetLength() );
+
+	decl->isResolving = false;
+	decl->hasResolved = true;
+
+	// Make sure the size of the struct is aligned with its alignment so it works in arrays and stuff
+	if (ot->alignment != 1)
+		ot->size = (ot->size + ot->alignment - 1) & ~(ot->alignment - 1);
+
+	// Done compiling
+	ot->compilingDeclaration = nullptr;
 }
 
 void asCBuilder::IncludeMethodsFromMixins(sClassDeclaration *decl)
@@ -4015,6 +3796,7 @@ void asCBuilder::IncludePropertiesFromMixins(sClassDeclaration *decl)
 			{
 				if( n->nodeType == snDeclaration )
 				{
+					asSAccessSpecifier* accessSpecifier = nullptr;
 					asCScriptNode *n2 = n->firstChild;
 					bool isPrivate = false, isProtected = false;
 					if( n2 && n2->tokenType == ttPrivate )
@@ -4025,6 +3807,26 @@ void asCBuilder::IncludePropertiesFromMixins(sClassDeclaration *decl)
 					else if( n2 && n2->tokenType == ttProtected )
 					{
 						isProtected = true;
+						n2 = n2->next;
+					}
+					else if( n2 && n2->tokenType == ttAccess )
+					{
+						asCString accessName;
+						if (auto* specNameNode = n2->firstChild)
+						{
+							accessName.Assign(&decl->script->code[specNameNode->tokenPos], specNameNode->tokenLength);
+
+							asCObjectType *ot = CastToObjectType(decl->typeInfo);
+							accessSpecifier = ot->GetAccessSpecifier(accessName.AddressOf());
+						}
+
+						if (accessSpecifier == nullptr)
+						{
+							asCString msg;
+							msg.Format("Unknown access specifier '%s'", accessName.AddressOf());
+							WriteError(msg, decl->script, n2);
+						}
+
 						n2 = n2->next;
 					}
 
@@ -4066,7 +3868,9 @@ void asCBuilder::IncludePropertiesFromMixins(sClassDeclaration *decl)
 								if( r < 0 )
 									WriteInfo(TXT_WHILE_INCLUDING_MIXIN, decl->script, node);
 
-								AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, n2);
+								auto* Property = AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, n2);
+								if (Property != nullptr)
+									Property->accessSpecifier = accessSpecifier;
 							}
 							else
 							{
@@ -4129,6 +3933,7 @@ int asCBuilder::CreateVirtualFunction(asCScriptFunction *func, int idx)
 	vf->signatureId      = func->signatureId;
 	vf->vfTableIdx       = idx;
 	vf->traits           = func->traits;
+	vf->accessSpecifier  = func->accessSpecifier;
 	engine->signatureIds.Add(vf);
 
 	// Clear the shared trait since the virtual function should not have that
@@ -4417,6 +4222,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 		decl->script           = file;
 		decl->typeInfo         = st;
 		namedTypeDeclarations.PushLast(decl);
+		engine->allScriptDeclaredTypes.Add(st);
 
 		asCDataType type = CreateDataTypeFromNode(tmp, file, ns);
 		asASSERT(!type.IsReference());
@@ -4521,6 +4327,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 				gvar->property->id        = 0;
 
 				globVariables.Put(gvar);
+				engine->allScriptGlobalVariables.Add(gvar->property);
 			}
 		}
 	}
@@ -4587,7 +4394,7 @@ int asCBuilder::RegisterTypedef(asCScriptNode *node, asCScriptCode *file, asSNam
 	return r;
 }
 
-void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *file, asCObjectType *objType, asCString &name, asCDataType &returnType, asCArray<asCString> &parameterNames, asCArray<asCDataType> &parameterTypes, asCArray<asETypeModifiers> &inOutFlags, asCArray<asCString *> &defaultArgs, asSFunctionTraits &funcTraits, asSNameSpace *implicitNamespace)
+void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *file, asCObjectType *objType, asCString &name, asCDataType &returnType, asCArray<asCString> &parameterNames, asCArray<asCDataType> &parameterTypes, asCArray<asETypeModifiers> &inOutFlags, asCArray<asCString *> &defaultArgs, asSFunctionTraits &funcTraits, asSNameSpace *implicitNamespace, asCString* accessSpecifier)
 {
 	node = node->firstChild;
 
@@ -4621,6 +4428,16 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	else if( node->tokenType == ttProtected )
 	{
 		funcTraits.SetTrait(asTRAIT_PROTECTED, true);
+		node = node->next;
+	}
+	else if( node->tokenType == ttAccess )
+	{
+		if (accessSpecifier != nullptr)
+		{
+			if (auto* specNameNode = node->firstChild)
+				accessSpecifier->Assign(&file->code[specNameNode->tokenPos], specNameNode->tokenLength);
+		}
+
 		node = node->next;
 	}
 
@@ -4866,9 +4683,10 @@ int asCBuilder::RegisterScriptFunctionFromNode(asCScriptNode *node, asCScriptCod
 			ns = engine->nameSpaces[0];
 	}
 
-	GetParsedFunctionDetails(node, file, objType, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits, ns);
+	asCString accessSpecifier;
+	GetParsedFunctionDetails(node, file, objType, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits, ns, &accessSpecifier);
 
-	return RegisterScriptFunction(node, file, objType, isInterface, isGlobalFunction, ns, isExistingShared, isMixin, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits);
+	return RegisterScriptFunction(node, file, objType, isInterface, isGlobalFunction, ns, isExistingShared, isMixin, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits, &accessSpecifier);
 }
 
 asCScriptFunction *asCBuilder::RegisterLambda(asCScriptNode *node, asCScriptCode *file, asCScriptFunction *funcDef, const asCString &name, asSNameSpace *ns)
@@ -4902,7 +4720,7 @@ asCScriptFunction *asCBuilder::RegisterLambda(asCScriptNode *node, asCScriptCode
 	return engine->scriptFunctions[functions[functions.GetLength()-1]->funcId];
 }
 
-int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file, asCObjectType *objType, bool isInterface, bool isGlobalFunction, asSNameSpace *ns, bool isExistingShared, bool isMixin, asCString &name, asCDataType &returnType, asCArray<asCString> &parameterNames, asCArray<asCDataType> &parameterTypes, asCArray<asETypeModifiers> &inOutFlags, asCArray<asCString *> &defaultArgs, asSFunctionTraits funcTraits)
+int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file, asCObjectType *objType, bool isInterface, bool isGlobalFunction, asSNameSpace *ns, bool isExistingShared, bool isMixin, asCString &name, asCDataType &returnType, asCArray<asCString> &parameterNames, asCArray<asCDataType> &parameterTypes, asCArray<asETypeModifiers> &inOutFlags, asCArray<asCString *> &defaultArgs, asSFunctionTraits funcTraits, asCString* accessSpecifier)
 {
 	// Determine default namespace if not specified
 	if( ns == 0 )
@@ -5299,9 +5117,25 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 				f->AddRefInternal();
 			}
 
+			// Lookup the access specifier
+			if (accessSpecifier != nullptr && accessSpecifier->GetLength() != 0)
+			{
+				f->accessSpecifier = objType->GetAccessSpecifier(accessSpecifier->AddressOf());
+				if (f->accessSpecifier == nullptr)
+				{
+					asCString str;
+					str.Format("Unknown access specifier %s on function %s", accessSpecifier->AddressOf(), name.AddressOf());
+					WriteError(str, file, node);
+				}
+			}
+
 			objType->methods.PushLast(funcId);
 			objType->methodTable.Add(f);
 		}
+	}
+	else
+	{
+		engine->allScriptGlobalFunctions.Add(engine->scriptFunctions[funcId]);
 	}
 
 	// We need to delete the node already if this is an interface method
@@ -5335,6 +5169,7 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 	asCDataType emulatedType;
 
 	asCScriptNode *mainNode = node;
+	asSAccessSpecifier* accessSpecifier = nullptr;
 	node = node->firstChild;
 
 	if( !isGlobalFunction && node->tokenType == ttPrivate )
@@ -5345,6 +5180,25 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 	else if( !isGlobalFunction && node->tokenType == ttProtected )
 	{
 		isProtected = true;
+		node = node->next;
+	}
+	else if( !isGlobalFunction && node->tokenType == ttAccess )
+	{
+		asCString accessName;
+		if (auto* specNameNode = node->firstChild)
+		{
+			accessName.Assign(&file->code[specNameNode->tokenPos], specNameNode->tokenLength);
+
+			accessSpecifier = objType->GetAccessSpecifier(accessName.AddressOf());
+		}
+
+		if (accessSpecifier == nullptr)
+		{
+			asCString msg;
+			msg.Format("Unknown access specifier '%s'", accessName.AddressOf());
+			WriteError(msg, file, node);
+		}
+
 		node = node->next;
 	}
 
@@ -5475,6 +5329,101 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 	return 0;
 }
 
+int asCBuilder::RegisterAccessSpecifier(asCScriptNode* node, asCScriptCode* file, asCObjectType* objType)
+{
+	asCScriptNode* mainNode = node;
+
+	asCScriptNode* nameNode = node->firstChild;
+	if (nameNode == nullptr)
+	{
+		mainNode->Destroy(engine);
+		return 0;
+	}
+
+	asCString name;
+	name.Assign(&file->code[nameNode->tokenPos], nameNode->tokenLength);
+
+	// Make sure we don't already have an access specifier with this name
+	for (asUINT n = 0, count = objType->accessSpecifiers.GetLength(); n < count; ++n)
+	{
+		if (objType->accessSpecifiers[n]->name == name)
+		{
+			asCString str;
+			str.Format("Access specifier %s is already declared.", name.AddressOf());
+			WriteError(str, file, node);
+
+			mainNode->Destroy(engine);
+			return 0;
+		}
+	}
+
+	asSAccessSpecifier* spec = asNEW(asSAccessSpecifier);
+	spec->name = name;
+
+	asCScriptNode* specNode = nameNode->next;
+	while (specNode != nullptr)
+	{
+		if (specNode->tokenType == ttPrivate)
+		{
+			spec->bIsPrivate = true;
+		}
+		else if (specNode->tokenType == ttProtected)
+		{
+			spec->bIsProtected = true;
+		}
+		else if (specNode->tokenType == ttStar)
+		{
+			asCScriptNode* modNode = specNode->firstChild;
+			while (modNode != nullptr)
+			{
+				if (file->TokenEquals(modNode->tokenPos, modNode->tokenLength, READONLY_TOKEN))
+				{
+					spec->bAnyReadOnly = true;
+				}
+				else if (file->TokenEquals(modNode->tokenPos, modNode->tokenLength, EDITDEFAULTS_TOKEN))
+				{
+					spec->bAnyEditDefaults = true;
+				}
+
+				modNode = modNode->next;
+			}
+		}
+		else if (specNode->firstChild && specNode->firstChild->tokenType == ttIdentifier)
+		{
+			asSAccessPermission perm;
+			perm.accessName.Assign(&file->code[specNode->firstChild->tokenPos], specNode->firstChild->tokenLength);
+
+			asCScriptNode* modNode = specNode->firstChild->next;
+			while (modNode != nullptr)
+			{
+				if (file->TokenEquals(modNode->tokenPos, modNode->tokenLength, READONLY_TOKEN))
+				{
+					perm.bReadOnly = true;
+				}
+				else if (file->TokenEquals(modNode->tokenPos, modNode->tokenLength, EDITDEFAULTS_TOKEN))
+				{
+					perm.bEditDefaults = true;
+				}
+				else if (file->TokenEquals(modNode->tokenPos, modNode->tokenLength, INHERITED_TOKEN))
+				{
+					perm.bInherited = true;
+				}
+
+				modNode = modNode->next;
+			}
+
+			spec->permissions.PushLast(perm);
+		}
+
+		specNode = specNode->next;
+	}
+
+	objType->accessSpecifiers.PushLast(spec);
+	mainNode->Destroy(engine);
+
+	return 0;
+}
+
 int asCBuilder::RegisterImportedFunction(int importID, asCScriptNode *node, asCScriptCode *file, asSNameSpace *ns)
 {
 	asCString                  name;
@@ -5487,6 +5436,13 @@ int asCBuilder::RegisterImportedFunction(int importID, asCScriptNode *node, asCS
 
 	if( ns == 0 )
 		ns = engine->nameSpaces[0];
+
+	// Function imports are meaningless when automatic imports are on
+	if (engine->ep.automaticImports)
+	{
+		node->Destroy(engine);
+		return 0;
+	}
 
 	GetParsedFunctionDetails(node->firstChild, file, 0, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits, ns);
 	CheckNameConflict(name.AddressOf(), node, file, ns);
@@ -5532,17 +5488,30 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 {
 	asUINT n;
 
-	module->FindGlobalFunctions(name, ns, funcs, lookForMixins);
-
-	// Add the imported functions
-	// TODO: optimize: Linear search: This is probably not that critial. Also bindInformation will probably be removed in near future
-	if (!lookForMixins)
+	if (engine->ep.automaticImports)
 	{
-		for (n = 0; n < module->bindInformations.GetLength(); n++)
+		engine->allScriptGlobalFunctions.FindAll(name, [&](asCScriptFunction* checkFunc)
 		{
-			if (module->bindInformations[n]->importedFunctionSignature->name == name &&
-				module->bindInformations[n]->importedFunctionSignature->nameSpace == ns)
-				funcs.PushLast(module->bindInformations[n]->importedFunctionSignature->id);
+			if (lookForMixins != checkFunc->IsMixin())
+				return;
+			if (checkFunc->nameSpace == ns)
+				funcs.PushLast(checkFunc->id);
+		});
+	}
+	else
+	{
+		module->FindGlobalFunctions(name, ns, funcs, lookForMixins);
+
+		// Add the imported functions
+		// TODO: optimize: Linear search: This is probably not that critial. Also bindInformation will probably be removed in near future
+		if (!lookForMixins)
+		{
+			for (n = 0; n < module->bindInformations.GetLength(); n++)
+			{
+				if (module->bindInformations[n]->importedFunctionSignature->name == name &&
+					module->bindInformations[n]->importedFunctionSignature->nameSpace == ns)
+					funcs.PushLast(module->bindInformations[n]->importedFunctionSignature->id);
+			}
 		}
 	}
 
@@ -5921,6 +5890,7 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 	{
 		// The namespace and parent type doesn't exist. Return a dummy type instead.
 		dt = asCDataType::CreatePrimitive(ttInt, false);
+		dt.SetIsErrorDataType(true);
 		if (isValid)
 			*isValid = false;
 		return dt;
@@ -6002,7 +5972,9 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 									*isValid = false;
 
 								// Return a dummy
-								return asCDataType::CreatePrimitive(ttInt, false);
+								auto dummy = asCDataType::CreatePrimitive(ttInt, false);
+								dummy.SetIsErrorDataType(true);
+								return dummy;
 							}
 						}
 						else if( n && n->next && n->next->nodeType == snDataType )
@@ -6034,6 +6006,7 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 					}
 
 					dt.SetTokenType(ttInt);
+					dt.SetIsErrorDataType(true);
 					if (isValid)
 						*isValid = false;
 				}
@@ -6068,6 +6041,7 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 			}
 
 			dt = asCDataType::CreatePrimitive(ttInt, isConst);
+			dt.SetIsErrorDataType(true);
 			if (isValid)
 				*isValid = false;
 			return dt;
@@ -6085,7 +6059,7 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 
 	// Determine array dimensions and object handles
 	n = n->next;
-	while( n && (n->tokenType == ttOpenBracket || n->tokenType == ttHandleSuffix) )
+	while( n && (n->tokenType == ttOpenBracket || n->tokenType == ttHandleSuffix || n->tokenType == ttUnresolvedObject) )
 	{
 		if( n->tokenType == ttOpenBracket )
 		{
@@ -6118,6 +6092,10 @@ asCDataType asCBuilder::CreateDataTypeFromNode(asCScriptNode *node, asCScriptCod
 					*isValid = false;
 				break;
 			}
+		}
+		else if (n->tokenType == ttUnresolvedObject)
+		{
+			dt.MakeUnresolvedObject(true);
 		}
 		else
 		{
@@ -6302,6 +6280,11 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 
 	if( autoHandle ) *autoHandle = false;
 
+	if (n && n->tokenType == ttUnresolvedObject)
+	{
+		dt.MakeUnresolvedObject(true);
+	}
+
 	if( n && n->tokenType == ttPlus )
 	{
 		// Autohandles are not supported for types with NOCOUNT
@@ -6339,9 +6322,41 @@ asCTypeInfo *asCBuilder::GetType(const char *type, asSNameSpace *ns, asCObjectTy
 
 	if (ns)
 	{
-		asCTypeInfo *ti = engine->GetRegisteredType(type, ns);
-		if (!ti && module)
-			ti = module->GetType(type, ns);
+		asCTypeInfo *ti = nullptr;
+		engine->allRegisteredTypesByName.FindAllUntil(type, [&](asCTypeInfo* checkType)
+		{
+			if (checkType->nameSpace == ns)
+			{
+				ti = checkType;
+				return true;
+			}
+			return false;
+		});
+
+		if (ti)
+		{
+			return ti;
+		}
+		else if (module)
+		{
+			if (engine->ep.automaticImports)
+			{
+				engine->allScriptDeclaredTypes.FindAllUntil(type, [&](asCTypeInfo* checkType)
+				{
+					if (checkType->nameSpace == ns)
+					{
+						ti = checkType;
+						return true;
+					}
+					return false;
+				});
+			}
+			else
+			{
+				ti = module->GetType(type, ns);
+			}
+		}
+
 		return ti;
 	}
 	else
@@ -6371,14 +6386,23 @@ asCObjectType *asCBuilder::GetObjectType(const char *type, asSNameSpace *ns)
 #ifndef AS_NO_COMPILER
 // This function will return true if there are any types in the engine or module
 // with the given name. The namespace is ignored in this verification.
-bool asCBuilder::DoesTypeExist(const asCString &type)
+bool asCBuilder::DoesTypeExist(const char* type)
 {
 	if (module)
 	{
-		if (module->GetType(type.AddressOf(), nullptr) != nullptr)
-			return true;
+		if (engine->ep.automaticImports)
+		{
+			if (engine->allScriptDeclaredTypes.Contains(type))
+				return true;
+		}
+		else
+		{
+			if (module->GetType(type, nullptr) != nullptr)
+				return true;
+		}
 	}
-	if (engine->allRegisteredTypesByName.Contains(type.AddressOf()))
+
+	if (engine->allRegisteredTypesByName.Contains(type))
 		return true;
 	return false;
 }
@@ -6530,6 +6554,53 @@ int asCBuilder::GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outV
 
 	// Didn't find any value
 	return 0;
+}
+
+void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo)
+{
+	if (!module)
+		return;
+	if (TypeInfo->module == nullptr)
+		return;
+
+	asUINT SubTypeCount = TypeInfo->GetSubTypeCount();
+	if (SubTypeCount != 0)
+	{
+		for (asUINT i = 0; i < SubTypeCount; ++i)
+		{
+			if (auto* SubTypeInfo = (asCTypeInfo*)TypeInfo->GetSubType(i))
+				MarkDependency(SubTypeInfo);
+		}
+		return;
+	}
+
+	if (TypeInfo->module == module)
+		return;
+	module->moduleDependencies.Add(TypeInfo->module);
+}
+
+void asCBuilder::MarkDependency(asCGlobalProperty* Variable)
+{
+	if (!module)
+		return;
+	if (Variable->module == nullptr)
+		return;
+	if (Variable->module == module)
+		return;
+
+	module->moduleDependencies.Add(Variable->module);
+}
+
+void asCBuilder::MarkDependency(asCScriptFunction* Function)
+{
+	if (!module)
+		return;
+	if (Function->module == nullptr)
+		return;
+	if (Function->module == module)
+		return;
+
+	module->moduleDependencies.Add(Function->module);
 }
 
 #endif // AS_NO_COMPILER

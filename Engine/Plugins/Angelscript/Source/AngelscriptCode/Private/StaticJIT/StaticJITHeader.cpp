@@ -86,7 +86,6 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 	if (callConv == ICC_GENERIC_FUNC || callConv == ICC_GENERIC_METHOD)
 	{
 		void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
-		int popSize = sysFunc->paramSize;
 		asDWORD *args = l_sp;
 
 		// Verify the object pointer if it is a class method
@@ -95,8 +94,6 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 		if( sysFunc->callConv == ICC_GENERIC_METHOD )
 		{
 			// The object pointer should be popped from the context stack
-			popSize += AS_PTR_SIZE;
-
 			// Check for null pointer
 			currentObject = (void*)*(asPWORD*)(args);
 			if( currentObject == 0 )
@@ -106,16 +103,6 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 			}
 
 			check( sysFunc->baseOffset == 0 );
-
-			// Skip object pointer
-			args += AS_PTR_SIZE;
-		}
-
-		if( descr->DoesReturnOnStack() )
-		{
-			// Skip the address where the return value will be stored
-			args += AS_PTR_SIZE;
-			popSize += AS_PTR_SIZE;
 		}
 
 		asCGeneric gen(engine, descr, currentObject, args);

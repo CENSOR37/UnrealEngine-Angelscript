@@ -47,6 +47,14 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bAllowScriptAssetReferences = true;
 
+	/* Whether to use the new automatic import system (explicit import statements no longer used) */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bAutomaticImports = true;
+
+	/* Emit warnings when import statements are used while automatic imports are turned on. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (EditCondition = "bAutomaticImports", EditConditionHides))
+	bool bWarnOnManualImportStatements = true;
+
 	/* Namespace to use for math library functions in angelscript */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptMathNamespace MathNamespace = EAngelscriptMathNamespace::Math;

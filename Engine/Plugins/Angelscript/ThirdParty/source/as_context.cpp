@@ -2480,6 +2480,21 @@ void asCContext::ExecuteNext()
 			l_bc += 1+AS_PTR_SIZE;
 			break;
 		}
+
+	case asBC_ResolveObjectPtr:
+	{
+		if (userResolveObjectPtr != nullptr)
+		{
+			asPWORD pointerToObjectPtr = *(asPWORD*)l_sp;
+			userResolveObjectPtr(
+				(void**)pointerToObjectPtr
+			);
+		}
+
+		l_bc++;
+	}
+	break;
+
 	case asBC_ALLOC:
 		{
 			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
@@ -4220,7 +4235,6 @@ void asCContext::ExecuteNext()
 
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 204: l_bc = (asDWORD*)204; break;
 	case 205: l_bc = (asDWORD*)205; break;
 	case 206: l_bc = (asDWORD*)206; break;
 	case 207: l_bc = (asDWORD*)207; break;
@@ -5004,15 +5018,11 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 		}
 
 		asASSERT( sysFunc->baseOffset == 0 );
-
-		// Skip object pointer
-		args += AS_PTR_SIZE;
 	}
 
 	if( descr->DoesReturnOnStack() )
 	{
 		// Skip the address where the return value will be stored
-		args += AS_PTR_SIZE;
 		popSize += AS_PTR_SIZE;
 	}
 
@@ -5051,43 +5061,6 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 	{
 		asASSERT(!(descr->returnType.GetTypeInfo()->flags & asOBJ_NOCOUNT));
 		m_engine->CallObjectMethod(m_regs.objectRegister, CastToObjectType(descr->returnType.GetTypeInfo())->beh.addref);
-	}
-
-	// Clean up arguments
-	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
-	if( cleanCount )
-	{
-		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
-		for( asUINT n = 0; n < cleanCount; n++, clean++ )
-		{
-			void **addr = (void**)&args[clean->off];
-			if( clean->op == 0 )
-			{
-				if( *addr != 0 )
-				{
-					m_engine->CallObjectMethod(*addr, clean->ot->beh.release);
-					*addr = 0;
-				}
-			}
-			else  if (clean->op == 1)
-			{
-				asASSERT( *addr );
-
-				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-			}
-			else if (clean->op == 3)
-			{
-#ifndef AS_CALLEE_DESTROY_OBJ_BY_VAL
-				asASSERT( *addr );
-
-				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-#endif
-			}
-			else
-			{
-				asASSERT(false);
-			}
-		}
 	}
 
 	// Return how much should be popped from the stack
@@ -5175,47 +5148,6 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 
 	tld->activeFunction = prevActiveFunction;
 	m_regs.objectType = descr->returnType.GetTypeInfo();
-
-	// Clean up arguments
-	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
-	if( cleanCount )
-	{
-		asDWORD* CleanStack = StackArgs;
-		if( sysFunc->callConv >= ICC_THISCALL )
-			CleanStack += AS_PTR_SIZE;
-		if( descr->DoesReturnOnStack() )
-			CleanStack += AS_PTR_SIZE;
-
-		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
-		for( asUINT n = 0; n < cleanCount; n++, clean++ )
-		{
-			void **addr = (void**)&CleanStack[clean->off];
-			if( clean->op == 0 )
-			{
-				if( *addr != 0 )
-				{
-					m_engine->CallObjectMethod(*addr, clean->ot->beh.release);
-					*addr = 0;
-				}
-			}
-			else  if (clean->op == 1)
-			{
-				asASSERT( *addr );
-
-				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-			}
-			else if (clean->op == 3)
-			{
-				asASSERT( *addr );
-
-				m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-			}
-			else
-			{
-				asASSERT(false);
-			}
-		}
-	}
 
 	// Return how much should be popped from the stack
 	return descr->totalSpaceBeforeFunction;

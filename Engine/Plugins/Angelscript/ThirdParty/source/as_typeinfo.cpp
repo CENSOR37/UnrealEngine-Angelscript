@@ -136,61 +136,7 @@ asIScriptModule *asCTypeInfo::GetModule() const
 
 void *asCTypeInfo::SetUserData(void *data, asPWORD type)
 {
-	if (type == 0)
-	{
-		plainUserData = (asPWORD)data;
-		return 0;
-	}
-
-	// As a thread might add a new new user data at the same time as another
-	// it is necessary to protect both read and write access to the userData member
-	ACQUIREEXCLUSIVE(engine->engineRWLock);
-
-	// It is not intended to store a lot of different types of userdata,
-	// so a more complex structure like a associative map would just have
-	// more overhead than a simple array.
-	for (asUINT n = 0; n < userData.GetLength(); n += 2)
-	{
-		if (userData[n] == type)
-		{
-			void *oldData = reinterpret_cast<void*>(userData[n + 1]);
-			userData[n + 1] = reinterpret_cast<asPWORD>(data);
-
-			RELEASEEXCLUSIVE(engine->engineRWLock);
-
-			return oldData;
-		}
-	}
-
-	userData.PushLast(type);
-	userData.PushLast(reinterpret_cast<asPWORD>(data));
-
-	RELEASEEXCLUSIVE(engine->engineRWLock);
-
-	return 0;
-}
-
-void *asCTypeInfo::GetUserData(asPWORD type) const
-{
-	if (type == 0)
-	{
-		return (void*)plainUserData;
-	}
-
-	// setting the user data nobody must be reading.
-	ACQUIRESHARED(engine->engineRWLock);
-
-	for (asUINT n = 0; n < userData.GetLength(); n += 2)
-	{
-		if (userData[n] == type)
-		{
-			RELEASESHARED(engine->engineRWLock);
-			return reinterpret_cast<void*>(userData[n + 1]);
-		}
-	}
-
-	RELEASESHARED(engine->engineRWLock);
-
+	plainUserData = (asPWORD)data;
 	return 0;
 }
 

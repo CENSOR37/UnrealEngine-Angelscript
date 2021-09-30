@@ -307,7 +307,7 @@ int asCModule::Build()
 	}
 
 	// Compile the script
-	r = builder->Build();
+	//r = builder->Build();
 	asDELETE(builder,asCBuilder);
 	builder = 0;
 
@@ -632,6 +632,7 @@ bool asCModule::HasExternalReferences(bool shuttingDown)
 void asCModule::InternalReset()
 {
 	CallExit();
+	RemoveTypesAndGlobalsFromEngineAvailability();
 
 	asUINT n;
 
@@ -1928,6 +1929,43 @@ void asCModule::FindGlobalFunctions(const char* funcName, asSNameSpace* ns, asCA
 				continue;
 			asASSERT( f->objectType == 0 );
 			outFuncs.PushLast(f->id);
+		}
+	}
+}
+
+void asCModule::RemoveTypesAndGlobalsFromEngineAvailability()
+{
+	for (asUINT n = 0, count = classTypes.GetLength(); n < count; ++n)
+	{
+		if (classTypes[n])
+			engine->allScriptDeclaredTypes.Remove(classTypes[n]);
+	}
+
+	for (asUINT n = 0, count = enumTypes.GetLength(); n < count; ++n)
+	{
+		if (enumTypes[n])
+			engine->allScriptDeclaredTypes.Remove(enumTypes[n]);
+	}
+
+	{
+		asCSymbolTableIterator<asCGlobalProperty> it = scriptGlobals.List();
+		while( it )
+		{
+			asCGlobalProperty *desc = *it;
+			if (desc)
+				engine->allScriptGlobalVariables.Remove(desc);
+			it++;
+		}
+	}
+
+	{
+		asCSymbolTableIterator<asCScriptFunction> it = globalFunctions.List();
+		while( it )
+		{
+			asCScriptFunction *desc = *it;
+			if (desc)
+				engine->allScriptGlobalFunctions.Remove(desc);
+			it++;
 		}
 	}
 }

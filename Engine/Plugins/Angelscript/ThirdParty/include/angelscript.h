@@ -143,6 +143,7 @@ enum asEEngineProp
 	asEP_HEREDOC_TRIM_MODE                  = 26,
 	asEP_MAX_NESTED_CALLS                   = 27,
 	asEP_GENERIC_CALL_MODE                  = 28,
+	asEP_AUTOMATIC_IMPORTS                  = 29,
 
 	asEP_LAST_PROPERTY
 };
@@ -403,6 +404,7 @@ typedef void (*asCLEANTYPEINFOFUNC_t)(asITypeInfo *);
 typedef void (*asCLEANSCRIPTOBJECTFUNC_t)(asIScriptObject *);
 typedef asIScriptContext *(*asREQUESTCONTEXTFUNC_t)(asIScriptEngine *, void *);
 typedef void (*asRETURNCONTEXTFUNC_t)(asIScriptEngine *, asIScriptContext *, void *);
+typedef void (*asRESOLVEOBJECTPTRFUNC_t)(void**);
 
 // Check if the compiler can use C++11 features
 #if !defined(_MSC_VER) || _MSC_VER >= 1700   // MSVC 2012
@@ -569,6 +571,7 @@ extern "C"
 	// Memory management
 	AS_API int   asSetGlobalMemoryFunctions(asALLOCFUNC_t allocFunc, asFREEFUNC_t freeFunc);
 	AS_API int   asSetAllocScriptObjectFunction(asALLOCSCRIPTOBJECTFUNC_t allocFunc, asFINISHCONSTRUCTOBJECTFUNC_t finishFunc);
+	AS_API int   asSetResolveObjectPtrFunction(asRESOLVEOBJECTPTRFUNC_t resolveFunc);
 	AS_API int   asResetGlobalMemoryFunctions();
 	AS_API void *asAllocMem(size_t size);
 	AS_API void  asFreeMem(void *mem);
@@ -829,6 +832,7 @@ struct asPreClassData
 {
 	size_t PropertyOffset = 0;
 	asITypeInfo* ShadowType = nullptr;
+	void* InitialUserData = nullptr;
 };
 
 class asIScriptModule
@@ -1142,7 +1146,7 @@ public:
 
 	// User data
 	virtual void *SetUserData(void *data, asPWORD type = 0) = 0;
-	virtual void *GetUserData(asPWORD type = 0) const = 0;
+	virtual void *GetUserData() const = 0;
 
 	virtual void CopySystemType(asITypeInfo* SystemType) {}
 	int                          alignment = 4;
@@ -1207,7 +1211,7 @@ public:
 
 	// User data
 	virtual void            *SetUserData(void *userData, asPWORD type = 0) = 0;
-	virtual void            *GetUserData(asPWORD type = 0) const = 0;
+	virtual void            *GetUserData() const = 0;
 
 protected:
 	virtual ~asIScriptFunction() {};
@@ -1642,7 +1646,8 @@ enum asEBCInstr
 	asBC_FinConstruct	= 201,
 	asBC_DestructScript	= 202,
 	asBC_CopyScript 	= 203,
-	asBC_MAXBYTECODE	= 204,
+	asBC_ResolveObjectPtr = 204,
+	asBC_MAXBYTECODE	= 205,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1942,8 +1947,8 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(FinConstruct, PTR_ARG,		-AS_PTR_SIZE),
 	asBCINFO(DestructScript, wW_PTR_ARG,	0),
 	asBCINFO(CopyScript,	PTR_ARG,		-AS_PTR_SIZE),
+	asBCINFO(ResolveObjectPtr,	NO_ARG,		0),
 
-	asBCINFO_DUMMY(204),
 	asBCINFO_DUMMY(205),
 	asBCINFO_DUMMY(206),
 	asBCINFO_DUMMY(207),

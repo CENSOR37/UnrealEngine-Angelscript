@@ -5,6 +5,11 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_generic.h"
+#include "as_scriptfunction.h"
+#include "EndAngelscriptHeaders.h"
+
 #include "Helper_FunctionSignature.h"
 
 #define AS_EVENT_MAX_ARGS 16
@@ -346,9 +351,10 @@ struct FBlueprintEventSignature
 	UFunction* UnrealFunction = nullptr;
 };
 
-void CallStaticWithSignature(asIScriptGeneric* Generic)
+void CallStaticWithSignature(asIScriptGeneric* InGeneric)
 {
-	auto* Function = Generic->GetFunction();
+	asCGeneric* Generic = static_cast<asCGeneric*>(InGeneric);
+	auto* Function = (asCScriptFunction*)Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 
 	FScriptCall& Call = CurrentCall();
@@ -366,8 +372,9 @@ void CallStaticWithSignature(asIScriptGeneric* Generic)
 	Call.ExecuteEvent(Sig->StaticObject, Sig->FunctionName);
 }
 
-void CallEventWithSignature(asIScriptGeneric* Generic)
+void CallEventWithSignature(asIScriptGeneric* InGeneric)
 {
+	asCGeneric* Generic = static_cast<asCGeneric*>(InGeneric);
 	auto* Function = Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 
@@ -386,8 +393,9 @@ void CallEventWithSignature(asIScriptGeneric* Generic)
 	Call.ExecuteEvent((UObject*)Generic->GetObject(), Sig->FunctionName);
 }
 
-void CallMixinWithSignature(asIScriptGeneric* Generic)
+void CallMixinWithSignature(asIScriptGeneric* InGeneric)
 {
+	asCGeneric* Generic = static_cast<asCGeneric*>(InGeneric);
 	auto* Function = Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 
@@ -504,9 +512,11 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 }
 
 template<bool TIsMulticast, bool TErrorIfUnbound>
-void CallDelegateEvent(asIScriptGeneric* Generic)
+void CallDelegateEvent(asIScriptGeneric* InGeneric)
 {
-	auto* Function = Generic->GetFunction();
+	asCGeneric* Generic = static_cast<asCGeneric*>(InGeneric);
+
+	auto* Function = (asCScriptFunction*)Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 	void* Object = Generic->GetObject();
 	if (!TIsMulticast)
@@ -555,8 +565,10 @@ void CallDelegateEvent(asIScriptGeneric* Generic)
 	}
 }
 
-void CallSparseDelegate(asIScriptGeneric* Generic)
+void CallSparseDelegate(asIScriptGeneric* InGeneric)
 {
+	asCGeneric* Generic = static_cast<asCGeneric*>(InGeneric);
+
 	auto* Function = Generic->GetFunction();
 	auto* Sig = (FBlueprintEventSignature*)Function->GetUserData();
 	void* Object = Generic->GetObject();

@@ -16,6 +16,7 @@ struct FAngelscriptPropertyBind
 	bool bGeneratedGetter = false;
 	bool bGeneratedSetter = false;
 	bool bGeneratedHandle = false;
+	bool bGeneratedUnresolvedObject = false;
 	FString GeneratedName;
 	int32 Offset = 0;
 
@@ -30,6 +31,7 @@ struct FAngelscriptPropertyBind
 		Archive << Data.bGeneratedSetter;
 		Archive << Data.GeneratedName;
 		Archive << Data.bGeneratedHandle;
+		Archive << Data.bGeneratedUnresolvedObject;
 		Archive << Data.Offset;
 		return Archive;
 	}

@@ -145,6 +145,9 @@ public:
 	asCArray<int> methods;
 	asCMapByName<asCScriptFunction*> methodTable;
 
+	asCArray<asSAccessSpecifier*> accessSpecifiers;
+	asSAccessSpecifier* GetAccessSpecifier(const char* name);
+
 	// TODO: These are not used by template types. Should perhaps create a derived class to save memory on ordinary object types
 	asCArray<asCObjectType*>     interfaces;
 	asCArray<asUINT>             interfaceVFTOffsets;
@@ -152,6 +155,7 @@ public:
 	asCArray<asCScriptFunction*> virtualFunctionTable;
 	asITypeInfo* shadowType = nullptr;
 	asCObjectType* templateBaseType = nullptr;
+	struct sClassDeclaration* compilingDeclaration = nullptr;
 
 	asCObjectProperty* GetPropertyByOffset(int ByteOffset, asCObjectType** OutObjectType = nullptr);
 

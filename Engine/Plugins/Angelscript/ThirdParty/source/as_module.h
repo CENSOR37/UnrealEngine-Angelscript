@@ -166,6 +166,8 @@ public:
 	virtual void ImportModule(asIScriptModule* module);
 	virtual void ClearImports();
 
+	void RemoveTypesAndGlobalsFromEngineAvailability();
+
 //-----------------------------------------------
 // Internal
 //-----------------------------------------------
@@ -230,6 +232,7 @@ public:
 
 	asCMapByName<asCTypeInfo*>    allLocalTypes;
 	asCArray<asCModule*> importedModules;
+	asCSet<asCModule*> moduleDependencies;
 
 	// This array holds class and interface types
 	asCArray<asCObjectType*>       classTypes; // increases ref count

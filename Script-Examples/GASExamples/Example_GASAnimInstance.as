@@ -2,8 +2,6 @@
  * This file provides a simple example of how a consumer class can use GAS in Angelscript.
  */
 
-import GASExamples.Example_GASAttributes;
-
 class UExample_GASAnimInstance : UAnimInstance
 {
 	// It's generally a good idea to store a cached version of the attribute if you intend to use it outside of the immediate callbacks.

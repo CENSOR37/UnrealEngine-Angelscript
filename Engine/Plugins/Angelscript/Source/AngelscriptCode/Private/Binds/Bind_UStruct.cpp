@@ -972,7 +972,9 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 				FAngelscriptDocs::AddUnrealDocumentationForProperty(ScriptType->GetTypeId(), Property->GetOffset_ForUFunction(), PropertyTooltip);
 #endif
 
-			FString Declaration = FString::Printf(TEXT("%s %s"), *Usage.GetAngelscriptDeclaration(), *Property->GetName());
+			FString Declaration = FString::Printf(TEXT("%s %s"),
+				*Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::MemberVariable),
+				*Property->GetName());
 			Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
 
 			// Simple declarations can be stored in the database by declaration

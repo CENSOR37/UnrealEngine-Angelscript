@@ -743,6 +743,10 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 {
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;
 
+	FAngelscriptDebugDatabaseSettings DebugSettings;
+	DebugSettings.bAutomaticImports = FAngelscriptManager::bUseAutomaticImportMethod;
+	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
+
 	auto Root = MakeShared<FJsonObject>();
 	auto SendTypes = [&]()
 	{
@@ -1569,6 +1573,7 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 		}
 		else
 		{
+			bValidValue = false;
 			break;
 		}
 	}

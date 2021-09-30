@@ -68,6 +68,8 @@ public:
 
 	virtual void RuntimeDestroyObject(UObject* Object) override;
 
+	virtual bool IsFunctionImplementedInScript(FName InFunctionName) const override;
+
 	virtual int32 GetContainerSize() const override { return ContainerSize; }
 
 	FString GetSourceFilePath() const;

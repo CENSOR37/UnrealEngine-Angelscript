@@ -374,6 +374,10 @@ public:
 	asCArray<int>                 freeScriptFunctionIds;
 	asCMapByName<asCScriptFunction*> signatureIds;
 
+	asCMapByName<asCScriptFunction*> allScriptGlobalFunctions;
+	asCMapByName<asCTypeInfo*> allScriptDeclaredTypes;
+	asCMapByName<asCGlobalProperty*> allScriptGlobalVariables;
+
 	// An array with all module imported functions
 	asCArray<sBindInfo *>  importedFunctions; // doesn't increase ref count
 	asCArray<int>          freeImportedFunctionIdxs;
@@ -512,6 +516,7 @@ public:
 		bool   privatePropAsProtected;
 		bool   allowUnicodeIdentifiers;
 		int    heredocTrimMode;
+		bool automaticImports;
 		asUINT maxNestedCalls;
 		asUINT genericCallMode;
 	} ep;

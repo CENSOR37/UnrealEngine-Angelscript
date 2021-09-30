@@ -1011,26 +1011,6 @@ struct FScriptSystemCall
 
 	void DoFunctionCleanup(FStaticJITContext& Context, int32 BaseOffset)
 	{
-		if (SysFunc->cleanArgs.GetLength() != 0)
-		{
-			int32 CleanCount = SysFunc->cleanArgs.GetLength();
-			for (int32 i = 0; i < CleanCount; ++i)
-			{
-				auto& Clean = SysFunc->cleanArgs[i];
-
-				if (Clean.op == 0)
-				{
-					check(false);
-				}
-				else
-				{
-					check(Clean.op == 1 || Clean.op == 3);
-
-					FDestructorCall DestructorCall(Clean.ot);
-					DestructorCall.CallDestroy(Context, Context.StackValue_At(BaseOffset + Clean.off, 2));
-				}
-			}
-		}
 	}
 
 	void MakeDynamicCall(FStaticJITContext& Context)
@@ -5535,6 +5515,16 @@ IMPL_BYTECODE_BEGIN(asBC_POWu64)
 	}
 };
 IMPL_BYTECODE_END(asBC_POWu64)
+
+IMPL_BYTECODE_BEGIN(asBC_ResolveObjectPtr)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		// Object pointers never need to be resolved in cooked games, it's an editor thing
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_ResolveObjectPtr)
 
 FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 {

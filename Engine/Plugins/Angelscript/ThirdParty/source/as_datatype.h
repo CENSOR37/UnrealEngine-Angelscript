@@ -79,6 +79,7 @@ public:
 	int MakeReference(bool b);
 	int MakeReadOnly(bool b);
 	int MakeHandleToConst(bool b);
+	void MakeUnresolvedObject(bool b) { isUnresolvedObject = b; }
 	void SetIfHandleThenConst(bool b) { ifHandleThenConst = b; }
 	bool HasIfHandleThenConst() const { return ifHandleThenConst; }
 
@@ -105,6 +106,7 @@ public:
 	bool IsAbstractClass()        const;
 	bool IsInterface()            const;
 	bool IsFuncdef()              const;
+	bool IsUnresolvedObject()     const { return isUnresolvedObject; }
 
 	bool IsReferenceType() const;
 
@@ -138,6 +140,9 @@ public:
 
 	asSTypeBehaviour *GetBehaviour() const;
 
+	void SetIsErrorDataType(bool b) { isErrorDataType = b; }
+	bool IsErrorDataType() const { return isErrorDataType; }
+
 protected:
 	// Base object type
 	eTokenType tokenType;
@@ -153,7 +158,31 @@ protected:
 	bool isAuto:1;
 	bool isHandleToAsHandleType:1; // Used by the compiler to know how to initialize the object
 	bool ifHandleThenConst:1; // Used when creating template instances to determine if a handle should be const or not
-	char dummy:1;
+	bool isUnresolvedObject:1; // Used when object pointers need to be resolved before use
+	bool isErrorDataType:1; // Used when the datatype was replaced because of a lookup error
+};
+
+struct asSAccessPermission
+{
+	asCString accessName;
+	bool bInherited = false;
+	bool bReadOnly = false;
+	bool bEditDefaults = false;
+};
+
+struct asSAccessSpecifier
+{
+	asCString name;
+
+	bool bIsPrivate = false;
+	bool bIsProtected = false;
+
+	bool bAnyReadOnly = false;
+	bool bAnyEditDefaults = false;
+
+	asCArray<asSAccessPermission> permissions;
+
+	void GetAllowedAccess(bool bAccessedFromDerivedClass, class asCScriptFunction* accessFromFunction, bool& Read, bool& Write, bool& Edit);
 };
 
 END_AS_NAMESPACE

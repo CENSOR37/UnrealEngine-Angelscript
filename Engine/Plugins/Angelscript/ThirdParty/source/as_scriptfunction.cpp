@@ -376,6 +376,7 @@ asCScriptFunction::asCScriptFunction(asCScriptEngine *engine, asCModule *mod, as
 	funcForDelegate        = 0;
 	listPattern            = 0;
 	funcdefType            = 0;
+	accessSpecifier = nullptr;
 
 	if( funcType == asFUNC_SCRIPT )
 		AllocateScriptFunctionData();
@@ -1619,12 +1620,6 @@ void *asCScriptFunction::SetUserData(void *data, asPWORD type)
 {
 	userData = data;
 	return 0;
-}
-
-// interface
-void *asCScriptFunction::GetUserData(asPWORD type) const
-{
-	return userData;
 }
 
 // internal

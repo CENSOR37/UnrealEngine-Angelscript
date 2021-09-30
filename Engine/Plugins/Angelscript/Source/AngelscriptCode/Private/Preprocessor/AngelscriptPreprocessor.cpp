@@ -243,6 +243,14 @@ void FAngelscriptPreprocessor::ProcessImports(FFile& File, TArray<FFile>& OutSor
 
 		File.Module->ImportedModules.Add(ImportDesc.ModuleName);
 		ReplaceWithBlank(File.ChunkedCode[ImportDesc.ChunkIndex], ImportDesc.StartPosInChunk, ImportDesc.EndPosInChunk+1);
+
+		if (FAngelscriptManager::bUseAutomaticImportMethod)
+		{
+			if (GetDefault<UAngelscriptSettings>()->bWarnOnManualImportStatements)
+			{
+				LineWarning(File, ImportDesc.FileLineNumber, TEXT("Automatic imports are active, import statements will be ignored."));
+			}
+		}
 	}
 
 	File.bImportsResolved = true;
@@ -613,8 +621,7 @@ TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsCl
 	ClassDesc->bIsStaticsClass = true;
 	ClassDesc->bSuperIsCodeClass = true;
 	ClassDesc->CodeSuperClass = UObject::StaticClass();
-	ClassDesc->Meta.Add(TEXT("NotBlueprintable"), TEXT("true"));
-	ClassDesc->Meta.Add(TEXT("IsBlueprintBase"), TEXT("false"));
+	ClassDesc->Meta.Add(TEXT("DisplayName"), FPaths::GetCleanFilename(File.RelativeFilename));
 
 	File.Module->Classes.Add(ClassDesc);
 	PreprocessingClasses.Add(ClassDesc->ClassName, ClassDesc);
@@ -3224,6 +3231,18 @@ void FAngelscriptPreprocessor::LineError(FFile& File, int32 Line, const FString&
 	Diagnostic.Row = Line;
 	Diagnostic.Column = 1;
 	Diagnostic.bIsError = true;
+	Diagnostic.bIsInfo = false;
+
+	FAngelscriptManager::Get().ScriptCompileError(File.AbsoluteFilename, Diagnostic);
+}
+
+void FAngelscriptPreprocessor::LineWarning(FFile& File, int32 Line, const FString& Message)
+{
+	FAngelscriptManager::FDiagnostic Diagnostic;
+	Diagnostic.Message = Message;
+	Diagnostic.Row = Line;
+	Diagnostic.Column = 1;
+	Diagnostic.bIsError = false;
 	Diagnostic.bIsInfo = false;
 
 	FAngelscriptManager::Get().ScriptCompileError(File.AbsoluteFilename, Diagnostic);

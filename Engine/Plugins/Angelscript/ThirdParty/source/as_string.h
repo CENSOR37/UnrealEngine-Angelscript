@@ -38,7 +38,7 @@
 #include <stdio.h>
 #include <string.h>
 
-class asCString
+class ANGELSCRIPTCODE_API asCString
 {
 public:
 	asCString();

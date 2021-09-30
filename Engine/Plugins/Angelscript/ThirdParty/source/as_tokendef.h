@@ -176,6 +176,9 @@ enum eTokenType
 	ttMixin,               // mixin
 	ttAuto,                // auto
 	ttStruct,              // struct
+
+	ttAccess,
+	ttUnresolvedObject,
 };
 
 #define ttHandleSuffix ttHandle
@@ -244,6 +247,7 @@ sTokenWord const tokenWords[] =
 	//asTokenDef("!is"       , ttNotIs),
 	//asTokenDef("@"         , ttHandle),
 	//asTokenDef("and"       , ttAnd),
+	asTokenDef("access"    , ttAccess),
 	asTokenDef("auto"      , ttAuto),
 	asTokenDef("bool"      , ttBool),
 	asTokenDef("break"     , ttBreak),
@@ -294,6 +298,7 @@ sTokenWord const tokenWords[] =
 	asTokenDef("uint16"    , ttUInt16),
 	asTokenDef("uint32"    , ttUInt),
 	asTokenDef("uint64"    , ttUInt64),
+	asTokenDef("unresolved_object" , ttUnresolvedObject),
 	asTokenDef("void"      , ttVoid),
 	asTokenDef("while"     , ttWhile),
 	//asTokenDef("xor"       , ttXor),
@@ -322,6 +327,9 @@ const char * const HANDLE_ONLY_TOKEN = "handle_only";
 const char * const EXTERNAL_TOKEN  = "external";
 const char * const PROPERTY_TOKEN  = "property";
 const char * const MIXIN_TOKEN  = "mixin";
+const char * const READONLY_TOKEN  = "readonly";
+const char * const EDITDEFAULTS_TOKEN  = "editdefaults";
+const char * const INHERITED_TOKEN  = "inherited";
 
 END_AS_NAMESPACE
 

@@ -65,6 +65,12 @@ FAngelscriptPostCompileClassCollection& FAngelscriptCodeModule::GetPostCompileCl
 	return Delegate;
 }
 
+FAngelscriptPreGenerateClasses& FAngelscriptCodeModule::GetPreGenerateClasses()
+{
+	static FAngelscriptPreGenerateClasses Delegate;
+	return Delegate;
+}
+
 FAngelscriptLiteralAssetCreated& FAngelscriptCodeModule::GetOnLiteralAssetCreated()
 {
 	static FAngelscriptLiteralAssetCreated Delegate;

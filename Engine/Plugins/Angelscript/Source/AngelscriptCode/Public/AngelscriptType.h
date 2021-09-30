@@ -92,8 +92,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		return GetAngelscriptTypeName();
 	}
 
+	// Some types want to specify their angelscript declaration differently depending on where it will be used
+	enum EAngelscriptDeclarationMode
+	{
+		Generic,
+		MemberVariable,
+		PreResolvedObject,
+	};
+
 	// Get the declaration for this type based on a type usage
-	virtual FString GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage) const;
+	virtual FString GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage, EAngelscriptDeclarationMode Mode = EAngelscriptDeclarationMode::Generic) const;
 
 	// Get the UClass that this angelscript type implements as a reference.
 	// Not all FAngelscriptTypes will be associated with a UClass (eg primitives).
@@ -142,6 +150,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 
 	// Whether this property represents a trivial UObject pointer.
 	virtual bool IsObjectPointer() const { return false; }
+
+	// Whether this property represents an unresolved UObject pointer.
+	virtual bool IsUnresolvedObjectPointer() const { return false; }
 
 	// Whether this object type can be a template subtype
 	virtual bool CanBeTemplateSubType() const { return true; }
@@ -360,7 +371,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	static FAngelscriptTypeUsage FromDataType(const class asCDataType& DataType);
 
 	// Get the actual string we should pass to angelscript for this type
-	FString GetAngelscriptDeclaration() const;
+	FString GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode Mode = FAngelscriptType::EAngelscriptDeclarationMode::Generic) const;
 
 	// Get the actual UClass* that corresponds to this. Will be nullptr if invalid or not an object handle.
 	UClass* GetClass() const;
@@ -475,6 +486,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Whether this property represents a trivial UObject pointer.
 	FORCEINLINE bool IsObjectPointer() const { return Type.IsValid() && Type->IsObjectPointer(); }
+
+	// Whether this property represents a potentially unresolved UObject pointer.
+	FORCEINLINE bool IsUnresolvedObjectPointer() const { return Type.IsValid() && Type->IsUnresolvedObjectPointer(); }
 
 	// Whether this object type can be a template subtype
 	FORCEINLINE bool CanBeTemplateSubType() const { return Type.IsValid() && Type->CanBeTemplateSubType(); }

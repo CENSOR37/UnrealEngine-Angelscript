@@ -130,6 +130,11 @@ void asCObjectType::DestroyInternal()
 
 	CleanUserData();
 
+	for (asUINT n = 0, count = accessSpecifiers.GetLength(); n < count; ++n)
+	{
+		asDELETE(accessSpecifiers[n], asSAccessSpecifier);
+	}
+
 	if( derivedFrom )
 		derivedFrom->ReleaseInternal();
 	derivedFrom = 0;
@@ -783,6 +788,16 @@ asCObjectProperty* asCObjectType::GetPropertyByOffset(int ByteOffset, asCObjectT
 			checkType = (asCObjectType*)checkType->shadowType;
 	}
 
+	return nullptr;
+}
+
+asSAccessSpecifier* asCObjectType::GetAccessSpecifier(const char* specName)
+{
+	for (asUINT n = 0, count = accessSpecifiers.GetLength(); n < count; ++n)
+	{
+		if (accessSpecifiers[n]->name == specName)
+			return accessSpecifiers[n];
+	}
 	return nullptr;
 }
 

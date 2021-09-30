@@ -1,5 +1,7 @@
 #if ANGELSCRIPT_INCLUDE_LIBRARY_IN_UE
 //#define AS_DEBUG
+//__pragma(optimize("",off))
+
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 

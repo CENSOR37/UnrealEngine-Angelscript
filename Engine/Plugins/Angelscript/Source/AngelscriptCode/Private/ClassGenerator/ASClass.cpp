@@ -722,6 +722,12 @@ void UASClass::RuntimeDestroyObject(UObject* Object)
 	ScriptObject->CallDestructor((asCObjectType*)ScriptTypePtr);
 }
 
+bool UASClass::IsFunctionImplementedInScript(FName InFunctionName) const
+{
+	UFunction* Function = FindFunctionByName(InFunctionName);
+	return Function && Function->GetOuterUClass() && Function->GetOuterUClass()->bIsScriptClass;
+}
+
 static TArray<FObjectInitializer> CurrentObjectInitializers;
 
 UObject* UASClass::GetConstructingASObject()

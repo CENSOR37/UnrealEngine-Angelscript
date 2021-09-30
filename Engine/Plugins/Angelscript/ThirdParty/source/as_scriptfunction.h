@@ -206,7 +206,7 @@ public:
 
 	// User data
 	void                *SetUserData(void *userData, asPWORD type);
-	void                *GetUserData(asPWORD type) const;
+	void                *GetUserData() const { return userData; }
 
 	void* DebugPrototypePtr = nullptr;
 
@@ -304,6 +304,7 @@ public:
 	asCObjectType               *objectType;
 	void* userData;
 	asUINT                       exposedType;
+	asSAccessSpecifier*          accessSpecifier;
 
 	asCArray<int>				 parameterOffsets;
 	asCString                    hiddenArgumentDefault;

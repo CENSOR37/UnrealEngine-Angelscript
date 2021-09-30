@@ -121,6 +121,7 @@ asALLOCFUNC_t userAlloc = nullptr;
 asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
+asRESOLVEOBJECTPTRFUNC_t userResolveObjectPtr = nullptr;
 #ifdef WIP_16BYTE_ALIGN
 #ifdef AS_DEBUG
 asALLOCALIGNEDFUNC_t userAllocAligned = (asALLOCALIGNEDFUNC_t)debugAlignedMalloc;
@@ -135,6 +136,7 @@ asALLOCFUNC_t userAlloc = nullptr;
 asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
+asRESOLVEOBJECTPTRFUNC_t userResolveObjectPtr = nullptr;
 #ifdef WIP_16BYTE_ALIGN
 asALLOCALIGNEDFUNC_t userAllocAligned = alignedMalloc;
 asFREEALIGNEDFUNC_t  userFreeAligned  = alignedFree;
@@ -162,6 +164,13 @@ int asSetAllocScriptObjectFunction(asALLOCSCRIPTOBJECTFUNC_t allocFunc, asFINISH
 {
 	userAllocScriptObject = allocFunc;
 	userFinishConstructObject = finishFunc;
+
+	return 0;
+}
+
+int asSetResolveObjectPtrFunction(asRESOLVEOBJECTPTRFUNC_t resolveFunc)
+{
+	userResolveObjectPtr = resolveFunc;
 
 	return 0;
 }

@@ -77,11 +77,13 @@ static const FName NAME_Actor_Attach(TEXT("Attach"));
 static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
 static const FName NAME_AnyStructRef(TEXT("__ANY_STRUCT_REF"));
 static const FName NAME_Function_MixinArgument(TEXT("MixinArgument"));
+static const FName NAME_Function_DefaultToSelf(TEXT("DefaultToSelf"));
 
 const static FName FUNCMETA_BlueprintThreadSafe("BlueprintThreadSafe");
 const static FName FUNCMETA_NotBlueprintThreadSafe("NotBlueprintThreadSafe");
 const static FName FUNCMETA_BlueprintProtected("BlueprintProtected");
 const static FName FUNCMETA_CrumbFunction("CrumbFunction");
+const static FName FUNCMETA_ScriptNoOp("ScriptNoOp");
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
@@ -1533,7 +1535,7 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 	}
 }
 
-void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
+void FAngelscriptClassGenerator::SetupModule(FModuleData& ModuleData)
 {
 	// Create internal class data for each class
 	for (auto ClassDesc : ModuleData.NewModule->Classes)
@@ -1601,7 +1603,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
 		DataRefByNewScriptType.Add(DelegateData.NewDelegate->ScriptType, FDataRef(ModuleData, DelegateData));
 		DataRefByName.Add(DelegateData.NewDelegate->DelegateName, FDataRef(ModuleData, DelegateData));
 	}
+}
 
+void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData)
+{
 	// Analyze each delegate in the module
 	for (auto& DelegateData : ModuleData.Delegates)
 	{
@@ -1666,6 +1671,10 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Setup
 {
 	FAngelscriptScopeTimer Timer(TEXT("class generator analysis"));
 
+	// Create data structures for each module we're generating for to use during analysis
+	for (auto& ModuleData : Modules)
+		SetupModule(ModuleData);
+
 	// Analyze all modules we're generating classes for
 	for (auto& ModuleData : Modules)
 		Analyze(ModuleData);
@@ -1718,6 +1727,9 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 
 FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::PropagateReloadRequirements(asITypeInfo* TypeInfo)
 {
+	if (TypeInfo == nullptr)
+		return EReloadRequirement::SoftReload;
+
 	FDataRef* Ref = DataRefByNewScriptType.Find(TypeInfo);
 	if (Ref != nullptr)
 	{
@@ -1737,6 +1749,22 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 
 			PropagateReloadRequirements(ModuleData, DelegateData);
 			return DelegateData.ReloadReq;
+		}
+	}
+	else
+	{
+		// If there's any subtypes, we should depend on those as well
+		int32 SubTypeCount = TypeInfo->GetSubTypeCount();
+		if (SubTypeCount != 0)
+		{
+			EReloadRequirement Req = EReloadRequirement::SoftReload;
+			for (int32 i = 0; i < SubTypeCount; ++i)
+			{
+				EReloadRequirement SubReq = PropagateReloadRequirements(TypeInfo->GetSubType(i));
+				if (SubReq > Req)
+					Req = SubReq;
+			}
+			return Req;
 		}
 	}
 
@@ -2878,8 +2906,11 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 #if WITH_EDITOR
 	UMetaData::CopyMetadata(SuperClass, NewClass);
 
-	NewClass->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
-	NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
+	if (!ClassDesc->bIsStaticsClass)
+	{
+		NewClass->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
+		NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
+	}
 
 	if (!ClassDesc->Meta.Contains("DisplayName"))
 	{
@@ -2970,8 +3001,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		if (ScriptFunction->traits.GetTrait(asTRAIT_MIXIN)
 			&& ScriptFunction->parameterNames.GetLength() >= 1)
 		{
-			NewFunction->SetMetaData(NAME_Function_MixinArgument, ANSI_TO_TCHAR(ScriptFunction->parameterNames[0].AddressOf()));
+			FString MixinArgumentName =  ANSI_TO_TCHAR(ScriptFunction->parameterNames[0].AddressOf());
+			NewFunction->SetMetaData(NAME_Function_MixinArgument, *MixinArgumentName);
+			NewFunction->SetMetaData(NAME_Function_DefaultToSelf, *MixinArgumentName);
 		}
+
+		if (NewFunction->bIsNoOp)
+			NewFunction->SetMetaData(FUNCMETA_ScriptNoOp, TEXT("true"));
 #endif
 
 		FunctionDesc->Function = NewFunction;
@@ -3594,6 +3630,17 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 			// We need to check the function's arguments and update the script types in them
 			SoftReloadFunction(OldFuncDesc->Function);
+
+#if WITH_EDITOR
+			// Update the no-op flag
+			if (FuncDesc->bIsNoOp != OldFuncDesc->bIsNoOp)
+			{
+				if (FuncDesc->bIsNoOp)
+					OldFuncDesc->Function->SetMetaData(FUNCMETA_ScriptNoOp, TEXT("true"));
+				else
+					OldFuncDesc->Function->RemoveMetaData(FUNCMETA_ScriptNoOp);
+			}
+#endif
 		}
 	}
 

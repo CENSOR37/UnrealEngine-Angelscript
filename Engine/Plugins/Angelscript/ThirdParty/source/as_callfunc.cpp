@@ -178,70 +178,6 @@ int PrepareSystemFunctionGeneric(asCScriptFunction *func, asSSystemFunctionInter
 	// Calculate the size needed for the parameters
 	internal->paramSize = func->GetSpaceNeededForArguments();
 
-	// Prepare the clean up instructions for the function arguments
-	internal->cleanArgs.SetLength(0);
-	int offset = 0;
-	for( asUINT n = 0; n < func->parameterTypes.GetLength(); n++ )
-	{
-		asCDataType &dt = func->parameterTypes[n];
-
-		if( (dt.IsObject() || dt.IsFuncdef()) && !dt.IsReference() )
-		{
-			if (dt.IsFuncdef())
-			{
-				// If the generic call mode is set to old behaviour then always release handles
-				// else only release the handle if the function is declared with auto handles
-				if (engine->ep.genericCallMode == 0 || (internal->paramAutoHandles.GetLength() > n && internal->paramAutoHandles[n]))
-				{
-					asSSystemFunctionInterface::SClean clean;
-					clean.op = 0; // call release
-					clean.ot = &engine->functionBehaviours;
-					clean.off = short(offset);
-					internal->cleanArgs.PushLast(clean);
-				}
-			}
-			else if( dt.GetTypeInfo()->flags & asOBJ_REF )
-			{
-				// If the generic call mode is set to old behaviour then always release handles
-				// else only release the handle if the function is declared with auto handles
-				if (!dt.IsObjectHandle() ||
-					engine->ep.genericCallMode == 0 || 
-					(internal->paramAutoHandles.GetLength() > n && internal->paramAutoHandles[n]) )
-				{
-					asSTypeBehaviour *beh = &CastToObjectType(dt.GetTypeInfo())->beh;
-					asASSERT((dt.GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release);
-					if (beh->release)
-					{
-						asSSystemFunctionInterface::SClean clean;
-						clean.op = 0; // call release
-						clean.ot = CastToObjectType(dt.GetTypeInfo());
-						clean.off = short(offset);
-						internal->cleanArgs.PushLast(clean);
-					}
-				}
-			}
-			else
-			{
-				// Call the destructor
-				asSTypeBehaviour *beh = &CastToObjectType(dt.GetTypeInfo())->beh;
-				if (beh->destruct)
-				{
-					asSSystemFunctionInterface::SClean clean;
-					clean.op = 1; // call destructor
-					clean.ot = CastToObjectType(dt.GetTypeInfo());
-					clean.off = short(offset);
-
-					internal->cleanArgs.PushLast(clean);
-				}
-			}
-		}
-
-		if( dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference() )
-			offset += AS_PTR_SIZE;
-		else
-			offset += dt.GetSizeOnStackDWords();
-	}
-
 	return 0;
 }
 
@@ -436,48 +372,6 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 		{
 			internal->maxNativeStackSize += 8;
 		}
-	}
-
-	// Prepare the clean up instructions for the function arguments
-	internal->cleanArgs.SetLength(0);
-	int offset = 0;
-	for( n = 0; n < func->parameterTypes.GetLength(); n++ )
-	{
-		asCDataType &dt = func->parameterTypes[n];
-
-		if( dt.IsObject() &&
-			!dt.IsObjectHandle() &&
-			!dt.IsReference() )
-		{
-			// Call the destructor
-			asSTypeBehaviour *beh = &CastToObjectType(dt.GetTypeInfo())->beh;
-			if (beh->destruct)
-			{
-				asSSystemFunctionInterface::SClean clean;
-				clean.op = 3; // call destructor only if native doesn't destroy params (AS_CALLEE_DESTROY_OBJ_BY_VAL)
-				clean.ot = CastToObjectType(dt.GetTypeInfo());
-				clean.off = short(offset);
-
-				internal->cleanArgs.PushLast(clean);
-			}
-		}
-
-		if( n < internal->paramAutoHandles.GetLength() && internal->paramAutoHandles[n] )
-		{
-			asSSystemFunctionInterface::SClean clean;
-			clean.op  = 0; // call release
-			if (dt.IsFuncdef())
-				clean.ot = &engine->functionBehaviours;
-			else
-				clean.ot  = CastToObjectType(dt.GetTypeInfo());
-			clean.off = short(offset);
-			internal->cleanArgs.PushLast(clean);
-		}
-
-		if( dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference() )
-			offset += AS_PTR_SIZE;
-		else
-			offset += dt.GetSizeOnStackDWords();
 	}
 #endif // !defined(AS_MAX_PORTABILITY)
 	return 0;

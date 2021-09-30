@@ -54,6 +54,7 @@ enum class EDebugMessageType : uint8
 	AssetDatabase,
 	AssetDatabaseFinished,
 	FindAssets,
+	DebugDatabaseSettings,
 };
 
 struct FDebugMessage
@@ -294,6 +295,19 @@ struct FAngelscriptFindAssets : FDebugMessage
 		int32 Version = 1;
 		Ar << Version;
 		Ar << Msg.Assets;
+		return Ar;
+	}
+};
+
+struct FAngelscriptDebugDatabaseSettings : FDebugMessage
+{
+	bool bAutomaticImports = false;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDebugDatabaseSettings& Msg)
+	{
+		int32 Version = 1;
+		Ar << Version;
+		Ar << Msg.bAutomaticImports;
 		return Ar;
 	}
 };

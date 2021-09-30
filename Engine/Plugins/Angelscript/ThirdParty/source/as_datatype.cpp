@@ -41,6 +41,7 @@
 #include "as_typeinfo.h"
 #include "as_objecttype.h"
 #include "as_scriptengine.h"
+#include "as_scriptfunction.h"
 #include "as_tokenizer.h"
 
 BEGIN_AS_NAMESPACE
@@ -56,6 +57,8 @@ asCDataType::asCDataType()
 	isConstHandle          = false;
 	isHandleToAsHandleType = false;
 	ifHandleThenConst      = false;
+	isUnresolvedObject     = false;
+	isErrorDataType        = false;
 }
 
 asCDataType::asCDataType(const asCDataType &dt)
@@ -69,6 +72,8 @@ asCDataType::asCDataType(const asCDataType &dt)
 	isConstHandle          = dt.isConstHandle;
 	isHandleToAsHandleType = dt.isHandleToAsHandleType;
 	ifHandleThenConst      = dt.ifHandleThenConst;
+	isUnresolvedObject     = dt.isUnresolvedObject;
+	isErrorDataType     = dt.isErrorDataType;
 }
 
 asCDataType::~asCDataType()
@@ -156,6 +161,8 @@ asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
 {
 	if( IsNullHandle() )
 		return "<null handle>";
+	if (isErrorDataType)
+		return "Unknown";
 
 	asCString str;
 
@@ -236,6 +243,8 @@ asCDataType &asCDataType::operator =(const asCDataType &dt)
 	isAuto                 = dt.isAuto;
 	isHandleToAsHandleType = dt.isHandleToAsHandleType;
 	ifHandleThenConst      = dt.ifHandleThenConst;
+	isUnresolvedObject     = dt.isUnresolvedObject;
+	isErrorDataType     = dt.isErrorDataType;
 
 	return (asCDataType &)*this;
 }
@@ -491,6 +500,7 @@ bool asCDataType::IsEqualExceptRefAndConst(const asCDataType &dt) const
 	if( tokenType != dt.tokenType ) return false;
 	if( typeInfo != dt.typeInfo ) return false;
 	if( isObjectHandle != dt.isObjectHandle ) return false;
+	if (isUnresolvedObject != dt.isUnresolvedObject) return false;
 	if( isObjectHandle )
 		if( isReadOnly != dt.isReadOnly ) return false;
 
@@ -706,6 +716,99 @@ bool asCDataType::IsReferenceType() const
 	if (typeInfo == 0)
 		return false;
 	return (typeInfo->GetFlags() & asOBJ_REF) != 0;
+}
+
+void asSAccessSpecifier::GetAllowedAccess(bool bAccessedFromDerivedType, asCScriptFunction* accessFromFunction, bool& Read, bool& Write, bool& Edit)
+{
+	Read = false;
+	Write = false;
+	Edit = false;
+
+	if (bIsProtected && bAccessedFromDerivedType)
+	{
+		Read = true;
+		Write = true;
+		Edit = true;
+	}
+
+	if (bAnyReadOnly)
+		Read = true;
+	if (bAnyEditDefaults)
+		Edit = true;
+
+	if (accessFromFunction != nullptr)
+	{
+		auto* accessFromType = accessFromFunction->objectType;
+		for (asUINT n = 0, count = permissions.GetLength(); n < count; ++n)
+		{
+			auto& spec = permissions[n];
+
+			bool bSpecApplies = false;
+			if (accessFromType != nullptr)
+			{
+				if (spec.accessName == accessFromType->name)
+					bSpecApplies = true;
+			}
+			else if (spec.accessName == accessFromFunction->name)
+			{
+				bSpecApplies = true;
+			}
+
+			if (spec.bInherited && !bSpecApplies && accessFromType != nullptr)
+			{
+				auto* superType = accessFromType->derivedFrom;
+				while (superType != nullptr)
+				{
+					if (spec.accessName == superType->name)
+					{
+						bSpecApplies = true;
+						break;
+					}
+					superType = superType->derivedFrom;
+				}
+
+				if (!bSpecApplies)
+				{
+					superType = (asCObjectType*)accessFromType->shadowType;
+					while (superType != nullptr)
+					{
+						if (spec.accessName == superType->name)
+						{
+							bSpecApplies = true;
+							break;
+						}
+						superType = superType->derivedFrom;
+					}
+				}
+			}
+
+			if (bSpecApplies)
+			{
+				if (spec.bReadOnly)
+				{
+					Read = true;
+
+					if (spec.bEditDefaults)
+					{
+						Edit = true;
+					}
+				}
+				else
+				{
+					if (spec.bEditDefaults)
+					{
+						Edit = true;
+					}
+					else
+					{
+						Read = true;
+						Write = true;
+						Edit = true;
+					}
+				}
+			}
+		}
+	}
 }
 
 END_AS_NAMESPACE

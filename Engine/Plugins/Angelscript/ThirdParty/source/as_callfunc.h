@@ -121,7 +121,6 @@ struct asSSystemFunctionInterface
 		short op;          // clean up operation: 0 = release, 1 = free, 2 = destruct then free
 		short off;         // argument offset on the stack
 	};
-	asCArray<SClean>     cleanArgs;
 
 	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), maxNativeStackSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
 
@@ -148,7 +147,6 @@ struct asSSystemFunctionInterface
 		compositeOffset     = in.compositeOffset;
 		isCompositeIndirect = in.isCompositeIndirect;
 		auxiliary           = in.auxiliary;
-		cleanArgs           = in.cleanArgs;
 		caller = in.caller;
 		return *this;
 	}

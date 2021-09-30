@@ -214,6 +214,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void FileWideError(FFile& File, const FString& Message);
 	void FileWideWarning(FFile& File, const FString& Message);
 	void LineError(FFile& File, int32 Line, const FString& Message);
+	void LineWarning(FFile& File, int32 Line, const FString& Message);
 	void ChunkError(FFile& File, FChunk& Chunk, const FString& Message);
 	void MacroError(FFile& File, FMacro& Macro, const FString& Message);
 

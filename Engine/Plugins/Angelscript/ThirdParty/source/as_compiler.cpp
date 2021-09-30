@@ -422,6 +422,8 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 
 	// Examine return type
 	returnType = outFunc->returnType;
+	if (auto* TypeInfo = returnType.GetTypeInfo())
+		builder->MarkDependency(TypeInfo);
 
 	// Check if this is a constructor or destructor
 	if( returnType.GetTokenType() == ttVoid && outFunc->objectType )
@@ -490,6 +492,9 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 		}
 		else
 			vs.DeclareVariable("", type, stackPos, true);
+
+		if (auto* TypeInfo = type.GetTypeInfo())
+			builder->MarkDependency(TypeInfo);
 
 		// Move to next parameter
 		stackPos -= type.GetSizeOnStackDWords();
@@ -767,7 +772,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		{
 			// Call variable destructors here, for variables not yet destroyed
 			if( v->name != "return" && v->name != "return address" )
-				CallDestructor(v->type, v->stackOffset, v->onHeap, &byteCode);
+				CallDestructor(v->type, v->stackOffset, v->onHeap, &byteCode, false);
 		}
 
 		// Do not deallocate parameters
@@ -1913,6 +1918,13 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 				ctx->bc.AddCode(&tmpBC);
 			}
 
+			if (ctx->type.dataType.IsPrimitive() && paramType->IsPrimitive()
+				&& !ctx->type.dataType.IsEqualExceptRefAndConst(*paramType))
+			{
+				if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
+				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true);
+			}
+
 			// Literal constants cannot be passed to inout ref arguments
 			if( !ctx->type.isVariable && 
 				ctx->type.isConstant &&
@@ -1937,10 +1949,30 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			}
 
 			// Perform implicit ref cast if necessary, but don't allow the implicit conversion to create new objects
-			if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) && ctx->type.dataType.GetTypeInfo() != dt.GetTypeInfo() )
+			if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef() || ctx->type.dataType.IsPrimitive()) && ctx->type.dataType.GetTypeInfo() != dt.GetTypeInfo() )
 			{
 				bool allowObjectConstruct = dt.IsReadOnly();
 				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true, allowObjectConstruct);
+			}
+
+			// We cannot pass a temporary object as an inout reference unless it's const
+			if (ctx->type.isTemporary && !ctx->type.dataType.IsReference() && !dt.IsReadOnly())
+			{
+				asCString str;
+				str.Format("Cannot pass a temporary value of type '%s' into non-const reference parameter '%s'",
+					ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), param.Format(outFunc->nameSpace).AddressOf());
+				Error(str, node);
+				return -1;
+			}
+
+			// We cannot pass a const reference into this parameter unless the parameter is also const
+			if (!dt.IsReadOnly() && !ctx->type.isTemporary && ctx->type.dataType.IsReadOnly())
+			{
+				asCString str;
+				str.Format("Cannot pass a reference of type '%s' into non-const reference parameter '%s'",
+					ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), param.Format(outFunc->nameSpace).AddressOf());
+				Error(str, node);
+				return -1;
 			}
 
 			// Only objects that support object handles
@@ -2003,6 +2035,10 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 	{
 		ProcessPropertyGetAccessor(ctx, node);
 
+		// By-value arguments are always considered const
+		if (isFunction && !dt.IsReference())
+			dt.MakeReadOnly(true);
+
 		if( dt.IsPrimitive() )
 		{
 			IsVariableInitialized(&ctx->type, node);
@@ -2057,8 +2093,11 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 
 				// Don't make temporary copies of handles if it is going to be used
 				// for handle assignment anyway, i.e. REFCPY.
-				if( !(ctx->type.dataType.IsObjectHandle() && (ctx->type.isVariable || ctx->type.isRefSafe) && !isMakingCopy) )
+				//if( !ctx->type.dataType.IsObjectHandle() || (!ctx->type.isVariable && !ctx->type.isRefSafe) || isMakingCopy )
+				if( isMakingCopy && !isFunction )
 					PrepareTemporaryVariable(node, ctx);
+				else
+					ctx->type.isRefSafe = true;
 			}
 		}
 	}
@@ -2070,8 +2109,6 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 		// references considered safe too, i.e. when the life time is known
 		if( refType != asTM_INOUTREF && !ctx->type.isRefSafe )
 		{
-			asASSERT( ctx->type.isVariable || ctx->type.isRefSafe || ctx->type.isTemporary || isMakingCopy );
-
 			if( ctx->type.isVariable || ctx->type.isTemporary )
 			{
 				ctx->bc.Instr(asBC_PopPtr);
@@ -2760,8 +2797,30 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 		if( funcs.GetLength() == 0 )
 		{
-			str.Format(TXT_NO_MATCHING_SIGNATURES_TO_s, str.AddressOf());
-			Error(str, node);
+			bool bIsInvalidConstCall = false;
+			if (isConstMethod && objectType != nullptr)
+			{
+				// Check if we actually have a non-const version of this function available
+				asCArray<int> nonConstFuncs;
+				builder->GetObjectMethodDescriptions(name, objectType, nonConstFuncs, false, "", node, nullptr);
+				MatchFunctions(nonConstFuncs, args, node, name, namedArgs, objectType, false, true, allowObjectConstruct, scope);
+
+				if (nonConstFuncs.GetLength() != 0)
+				{
+					bIsInvalidConstCall = true;
+					origFuncs = nonConstFuncs;
+				}
+			}
+
+			if (bIsInvalidConstCall)
+			{
+				Error(TXT_NON_CONST_METHOD_ON_CONST_OBJ, node);
+			}
+			else
+			{
+				str.Format(TXT_NO_MATCHING_SIGNATURES_TO_s, str.AddressOf());
+				Error(str, node);
+			}
 
 			if( attemptsPassingClassMethod )
 			{
@@ -2884,6 +2943,7 @@ bool asCCompiler::CompileAutoType(asCDataType &type, asCExprContext &compiledCtx
 	{
 		Error(TXT_CANNOT_RESOLVE_AUTO, errNode);
 		type = asCDataType::CreatePrimitive(ttInt, false);
+		type.SetIsErrorDataType(true);
 		return false;
 	}
 }
@@ -3065,6 +3125,9 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 		// Add marker that the variable has been declared
 		bc->VarDecl((int)outFunc->scriptData->variables.GetLength());
 		outFunc->AddVariable(name, type, offset);
+
+		if (auto* TypeInfo = type.GetTypeInfo())
+			builder->MarkDependency(TypeInfo);
 
 		// Keep the node for the variable decl
 		asCScriptNode *varNode = node;
@@ -3309,15 +3372,18 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 			}
 			else
 			{
-				if (!expr->type.dataType.IsReference())
-				{
-					if(!expr->type.isLValue && !expr->type.isVariable)
-						bValidRef = false;
-				}
-
 				if (!type.IsReadOnly() && expr->type.dataType.IsReadOnly())
 				{
 					bValidRef = false;
+				}
+
+				if (expr->type.isConstant)
+				{
+					asCString str;
+					str.Format("Cannot initialize reference variable of type %s with constant.",
+						type.Format(outFunc->nameSpace).AddressOf());
+					Error(str, node);
+					return false;
 				}
 
 				if (expr->type.isVariable && expr->type.isTemporary)
@@ -5382,7 +5448,7 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 				if( var != -1 )
 				{
 					asCDataType dt = variableAllocations[var];
-					if( dt.IsObject() && !dt.IsReference() )
+					if( dt.IsObject() && !dt.IsReference() && !dt.IsObjectHandle() )
 					{
 						ProcessDeferredParams(&expr);
 						Error(TXT_REF_CANT_BE_RETURNED_LOCAL_VARS, rnode);
@@ -6063,7 +6129,27 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 {
 	if(!isProcessingInitDefault && lvalue->dataType.IsReadOnly() )
 	{
-		Error(TXT_REF_IS_READ_ONLY, node);
+		if (lvalue->isVariable && lvalue->stackOffset <= 0)
+		{
+			const char* varName = "?";
+			if (variables)
+			{
+				if (auto* varDesc = variables->GetVariableByOffset(lvalue->stackOffset))
+				{
+					if (varDesc->name.GetLength() != 0)
+						varName = varDesc->name.AddressOf();
+				}
+			}
+
+			asCString str;
+			str.Format(TXT_CANNOT_ASSIGN_ARGUMENT, varName);
+			Error(str, node);
+		}
+		else
+		{
+			Error(TXT_NOT_ASSIGNABLE, node);
+		}
+
 		return -1;
 	}
 
@@ -8766,7 +8852,26 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 	{
 		if( !lctx->type.isLValue )
 		{
-			Error(TXT_NOT_LVALUE, lexpr);
+			if (lctx->type.isVariable && lctx->type.stackOffset <= 0)
+			{
+				const char* varName = "?";
+				if (variables)
+				{
+					if (auto* varDesc = variables->GetVariableByOffset(lctx->type.stackOffset))
+					{
+						if (varDesc->name.GetLength() != 0)
+							varName = varDesc->name.AddressOf();
+					}
+				}
+
+				asCString str;
+				str.Format(TXT_CANNOT_ASSIGN_ARGUMENT, varName);
+				Error(str, lexpr);
+			}
+			else
+			{
+				Error(TXT_NOT_ASSIGNABLE, lexpr);
+			}
 			return -1;
 		}
 
@@ -8815,7 +8920,26 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 	{
 		if( !lctx->type.isLValue )
 		{
-			Error(TXT_NOT_LVALUE, lexpr);
+			if (lctx->type.isVariable && lctx->type.stackOffset <= 0)
+			{
+				const char* varName = "?";
+				if (variables)
+				{
+					if (auto* varDesc = variables->GetVariableByOffset(lctx->type.stackOffset))
+					{
+						if (varDesc->name.GetLength() != 0)
+							varName = varDesc->name.AddressOf();
+					}
+				}
+
+				asCString str;
+				str.Format(TXT_CANNOT_ASSIGN_ARGUMENT, varName);
+				Error(str, lexpr);
+			}
+			else
+			{
+				Error(TXT_NOT_ASSIGNABLE, lexpr);
+			}
 			return -1;
 		}
 
@@ -9707,20 +9831,38 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 				if( prop->isPrivate && inType->derivedFrom != nullptr && prop->byteOffset < inType->derivedFrom->size)
 				{
-					if( engine->ep.privatePropAsProtected )
+					asCString msg;
+					msg.Format(TXT_INHERITED_PRIVATE_PROP_ACCESS_s, name.AddressOf());
+					Error(msg, errNode);
+				}
+
+				if (prop->accessSpecifier != nullptr && inType->derivedFrom != nullptr && prop->byteOffset < inType->derivedFrom->size)
+				{
+					bool Read, Write, Edit;
+					prop->accessSpecifier->GetAllowedAccess(true, outFunc, Read, Write, Edit);
+
+					if (isProcessingInitDefault)
 					{
-						// The application is allowing inherited classes to access private properties of the parent
-						// class. This option is allowed to provide backwards compatibility with pre-2.30.0 versions
-						// as it was how the compiler behaved earlier.
-						asCString msg;
-						msg.Format(TXT_ACCESSING_PRIVATE_PROP_s, name.AddressOf());
-						Warning(msg, errNode);
+						if (!Edit)
+						{
+							makeConst = true;
+
+							asCString str;
+							str.Format("Access specifier for property %s does not allow setting from defaults here.", prop->name.AddressOf());
+							Error(str, errNode);
+						}
 					}
 					else
 					{
-						asCString msg;
-						msg.Format(TXT_INHERITED_PRIVATE_PROP_ACCESS_s, name.AddressOf());
-						Error(msg, errNode);
+						if (!Read)
+						{
+							asCString str;
+							str.Format("Access specifier for property %s does not allow access from here.", prop->name.AddressOf());
+							Error(str, errNode);
+						}
+
+						if (!Write)
+							makeConst = true;
 					}
 				}
 
@@ -9766,6 +9908,14 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				else if (ctx->type.dataType.IsObjectHandle())
 				{
 					ctx->type.isRefSafe = true;
+
+					if (prop->type.IsUnresolvedObject())
+					{
+						// We should emit a resolve instruction to call the resolve object ptr function that unreal gave us
+						if (userResolveObjectPtr != nullptr)
+							ctx->bc.Instr(asBC_ResolveObjectPtr);
+						ctx->type.dataType.MakeUnresolvedObject(false);
+					}
 				}
 
 				// If the object reference is const, the property will also be const
@@ -9920,6 +10070,8 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 							ctx->type.dataType.MakeHandle(true);
 							ctx->type.isExplicitHandle = true;
 						}
+
+						builder->MarkDependency(prop);
 
 						// If the global property is a pure constant
 						// we can allow the compiler to optimize it. Pure
@@ -10123,7 +10275,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			Error(str, errNode);
 
 			// Declare the variable now so that it will not be reported again
-			variables->DeclareVariable(name.AddressOf(), asCDataType::CreatePrimitive(ttInt, false), 0x7FFF, true);
+			auto dummyType = asCDataType::CreatePrimitive(ttInt, false);
+			dummyType.SetIsErrorDataType(true);
+			variables->DeclareVariable(name.AddressOf(), dummyType, 0x7FFF, true);
 
 			// Mark the variable as initialized so that the user will not be bother by it again
 			v = variables->GetVariable(name.AddressOf());
@@ -10720,6 +10874,10 @@ int asCCompiler::CompileConversion(asCScriptNode *node, asCExprContext *ctx)
 			anyErrors = true;
 		}
 	}
+
+	// Mark the target type as a dependency for this module since it might not otherwise be used
+	if (asCTypeInfo* toType = to.GetTypeInfo())
+		builder->MarkDependency(toType);
 
 	// Do not allow casting to non shared type if we're compiling a shared method
 	if( outFunc->IsShared() &&
@@ -12086,7 +12244,26 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 		}
 		if( !ctx->type.isLValue )
 		{
-			Error(TXT_NOT_LVALUE, node);
+			if (ctx->type.isVariable && ctx->type.stackOffset <= 0)
+			{
+				const char* varName = "?";
+				if (variables)
+				{
+					if (auto* varDesc = variables->GetVariableByOffset(ctx->type.stackOffset))
+					{
+						if (varDesc->name.GetLength() != 0)
+							varName = varDesc->name.AddressOf();
+					}
+				}
+
+				asCString str;
+				str.Format(TXT_CANNOT_ASSIGN_ARGUMENT, varName);
+				Error(str, node);
+			}
+			else
+			{
+				Error(TXT_NOT_ASSIGNABLE, node);
+			}
 			return -1;
 		}
 
@@ -12976,7 +13153,26 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 		}
 		if( !ctx->type.isLValue )
 		{
-			Error(TXT_NOT_LVALUE, node);
+			if (ctx->type.isVariable && ctx->type.stackOffset <= 0)
+			{
+				const char* varName = "?";
+				if (variables)
+				{
+					if (auto* varDesc = variables->GetVariableByOffset(ctx->type.stackOffset))
+					{
+						if (varDesc->name.GetLength() != 0)
+							varName = varDesc->name.AddressOf();
+					}
+				}
+
+				asCString str;
+				str.Format(TXT_CANNOT_ASSIGN_ARGUMENT, varName);
+				Error(str, node);
+			}
+			else
+			{
+				Error(TXT_NOT_ASSIGNABLE, node);
+			}
 			return -1;
 		}
 
@@ -13110,6 +13306,36 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						Error(msg, node);
 					}
 
+					if (prop->accessSpecifier != nullptr && (!outFunc || outFunc->objectType != ctx->type.dataType.GetTypeInfo()))
+					{
+						bool Read, Write, Edit;
+						prop->accessSpecifier->GetAllowedAccess(false, outFunc, Read, Write, Edit);
+
+						if (isProcessingInitDefault)
+						{
+							if (!Edit)
+							{
+								isConst = true;
+
+								asCString str;
+								str.Format("Access specifier for property %s does not allow setting from defaults here.", prop->name.AddressOf());
+								Error(str, node);
+							}
+						}
+						else
+						{
+							if (!Read)
+							{
+								asCString str;
+								str.Format("Access specifier for property %s does not allow access from here.", prop->name.AddressOf());
+								Error(str, node);
+							}
+
+							if (!Write)
+								isConst = true;
+						}
+					}
+
 					// Adjust the pointer for composite member
 					// This must always be done even if the offset is 0 because the asCWriter needs the meta data in ADDSi to identify the composite property
 					if( prop->compositeOffset || prop->isCompositeIndirect )
@@ -13160,6 +13386,14 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					else if (ctx->type.dataType.IsObjectHandle())
 					{
 						ctx->type.isRefSafe = true;
+
+						if (prop->type.IsUnresolvedObject())
+						{
+							// We should emit a resolve instruction to call the resolve object ptr function that unreal gave us
+							if (userResolveObjectPtr != nullptr)
+								ctx->bc.Instr(asBC_ResolveObjectPtr);
+							ctx->type.dataType.MakeUnresolvedObject(false);
+						}
 					}
 
 					// Is the property access allowed?
@@ -14059,7 +14293,12 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable, int stackOffset, int funcPtrVar)
 {
 	if( objectType )
+	{
+		if (ctx->type.dataType.IsUnresolvedObject())
+			Error("Cannot call methods on unresolved object pointers. This is an angelscript compiler bug.", node);
+
 		Dereference(ctx, true);
+	}
 
 	asCScriptFunction *func = builder->GetFunctionDescription(funcId);
 	bool reverseObjectValue = func->GetObjectType() != nullptr;
@@ -15995,6 +16234,38 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		}
 	}
 
+	if (descr->accessSpecifier != nullptr && descr->objectType != outFunc->GetObjectType() && descr->objectType != nullptr)
+	{
+		bool bIsDerivedClass = (outFunc->objectType && outFunc->objectType->DerivesFrom(descr->objectType));
+		bool Read, Write, Edit;
+		descr->accessSpecifier->GetAllowedAccess(bIsDerivedClass, outFunc, Read, Write, Edit);
+
+		if (isProcessingInitDefault)
+		{
+			if (!Edit && !(Read && descr->IsReadOnly()))
+			{
+				asCString msg;
+				msg.Format("Function access specifier for %s does not allow access from defaults here.", descr->name.AddressOf());
+				Error(msg, ctx->exprNode);
+			}
+		}
+		else
+		{
+			if (!Read)
+			{
+				asCString msg;
+				msg.Format("Function access specifier for %s does not allow access from here.", descr->name.AddressOf());
+				Error(msg, ctx->exprNode);
+			}
+			else if (!Write && !descr->IsReadOnly())
+			{
+				asCString msg;
+				msg.Format("Function access specifier for %s does not allow access from here.", descr->name.AddressOf());
+				Error(msg, ctx->exprNode);
+			}
+		}
+	}
+
 	int argSize = descr->GetSpaceNeededForArguments();
 
 	// If we're calling a class method we must make sure the object is guaranteed to stay
@@ -16113,6 +16384,8 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		}
 		else if( descr->funcType == asFUNC_FUNCDEF )
 			ctx->bc.CallPtr(asBC_CallPtr, funcPtrVar, argSize);
+
+		builder->MarkDependency(descr);
 	}
 
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
@@ -16566,7 +16839,9 @@ bool asCExprValue::IsVoid() const
 
 void asCExprValue::SetDummy()
 {
-	SetConstantDW(asCDataType::CreatePrimitive(ttInt, true), 0);
+	auto dummyType = asCDataType::CreatePrimitive(ttInt, true);
+	dummyType.SetIsErrorDataType(true);
+	SetConstantDW(dummyType, 0);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
