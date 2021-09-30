@@ -13,16 +13,9 @@ constexpr size_t SmallOptionalSize = 32;
 
 struct alignas(FScriptArray) FScriptOptional
 {
-	explicit FScriptOptional(bool bIsPrimitive)
+	explicit FScriptOptional()
 	{
-		if (bIsPrimitive)
-		{
-			Storage.StackStorage = {};
-		}
-		else
-		{
-			new (Storage.HeapStorage) FScriptArray();
-		}
+		FMemory::Memzero(this, sizeof(FScriptOptional));
 	}
 
 	void Destroy(bool bIsPrimitive)
@@ -93,6 +86,8 @@ private:
 
 struct ANGELSCRIPTCODE_API FOptionalOperations
 {
+	FOptionalOperations() {}
+
 	explicit FOptionalOperations(const FAngelscriptTypeUsage& Usage)
 	{
 		bValid = Usage.IsValid() && Usage.CanConstruct() && Usage.CanDestruct() && Usage.CanCopy();
@@ -234,6 +229,20 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		return TEXT("TOptional");
 	}
 
+	FOptionalOperations* GetOperationsFromUsage(const FAngelscriptTypeUsage& Usage) const
+	{
+		if (Usage.ScriptClass != nullptr)
+		{
+			return reinterpret_cast<FOptionalOperations*>(((asCObjectType*)Usage.ScriptClass)->plainUserData);
+		}
+		else
+		{
+			static FOptionalOperations LocalOperations;
+			LocalOperations = FOptionalOperations(Usage);
+			return &LocalOperations;
+		}
+	}
+
 	virtual bool CanQueryPropertyType() const override { return false; }
 	virtual bool CanBeTemplateSubType() const override { return false; }
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
@@ -280,15 +289,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		FScriptOptional& SourceOptional = *static_cast<FScriptOptional*>(SourcePtr);
 		FScriptOptional& DestOptional = *static_cast<FScriptOptional*>(DestinationPtr);
 
-		auto& Ops = FOptionalOperations::GetOperations();
+		FOptionalOperations* Ops = GetOperationsFromUsage(Usage);
+		if (Ops == nullptr)
+			return;
 
-		if (SourceOptional.IsSet(Ops.IsPrimitive()))
+		if (SourceOptional.IsSet(Ops->IsPrimitive()))
 		{
-			Ops.Set(DestOptional, Ops.Get(SourceOptional));
+			Ops->Set(DestOptional, Ops->Get(SourceOptional));
 		}
 		else
 		{
-			Ops.Reset(DestOptional);
+			Ops->Reset(DestOptional);
 		}
 	}
 
@@ -301,8 +312,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 
 	virtual void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
 	{
-		auto& Ops = FOptionalOperations::GetOperations();
-		new(DestinationPtr) FScriptOptional(Ops.IsPrimitive());
+		new(DestinationPtr) FScriptOptional();
 	}
 
 	virtual bool CanDestruct(const FAngelscriptTypeUsage& Usage) const override
@@ -316,9 +326,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	{
 		FScriptOptional& Optional = *static_cast<FScriptOptional*>(DestinationPtr);
 
-		auto& Ops = FOptionalOperations::GetOperations();
-		Ops.Reset(Optional);
-		Optional.Destroy(Ops.IsPrimitive());
+		FOptionalOperations* Ops = GetOperationsFromUsage(Usage);
+		if (Ops == nullptr)
+			return;
+		Ops->Reset(Optional);
+		Optional.Destroy(Ops->IsPrimitive());
 	}
 
 	virtual int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
@@ -448,14 +460,13 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 
 	TOptional_.Constructor("void f()", [](FScriptOptional* Address)
 	{
-		auto& Ops = FOptionalOperations::GetOperations();
-		new(Address) FScriptOptional(Ops.IsPrimitive());
+		new(Address) FScriptOptional();
 	});
 
 	TOptional_.Constructor("void f(const T& Other)", [](FScriptOptional* Address, void* Other)
 	{
 		auto& Ops = FOptionalOperations::GetOperations();
-		new(Address) FScriptOptional(Ops.IsPrimitive());
+		new(Address) FScriptOptional();
 		Ops.Set(*Address, Other);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Initialize the optional with a valid value.\n")

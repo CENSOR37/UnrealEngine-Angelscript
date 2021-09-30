@@ -369,6 +369,7 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromTypeId(int32 TypeId)
 			}
 
 			Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(ANSI_TO_TCHAR(ScriptType->GetName()));
+			Usage.ScriptClass = ScriptType;
 
 			// Add type usage for template subtypes
 			for (int32 i = 0, SubTypeCount = ScriptType->GetSubTypeCount(); i < SubTypeCount; ++i)
