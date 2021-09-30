@@ -164,12 +164,13 @@ public:
 	asCArray<asCFuncdefType*> childFuncDefs;
 
 	asSTypeBehaviour beh;
-	bool hasImplicitConstructors = false;
 
 	// Used for template types
 	asCArray<asCDataType> templateSubTypes;   // increases refCount for typeinfo held in datatype
 	bool                  acceptValueSubType;
 	bool                  acceptRefSubType;
+	bool hasImplicitConstructors = false;
+	bool isInvalidGeneratedType = false;
 
 	asCScriptFunction* GetFirstMethod(const char* in_name) const
 	{

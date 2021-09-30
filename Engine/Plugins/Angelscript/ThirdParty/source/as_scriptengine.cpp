@@ -1446,7 +1446,7 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 		return ConfigError(asINVALID_OBJECT, "RegisterObjectProperty", obj, declaration);
 
 	// Don't allow modifying generated template instances
-	if( dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_TEMPLATE) && generatedTemplateTypes.Exists(CastToObjectType(dt.GetTypeInfo())) )
+	if( dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_TEMPLATE) && CastToObjectType(dt.GetTypeInfo())->module != nullptr )
 		return ConfigError(asINVALID_TYPE, "RegisterObjectProperty", obj, declaration);
 
 	asCDataType type;
@@ -3271,7 +3271,12 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	});
 
 	if (existingInstance != nullptr)
+	{
+		// Could be a previously invalid instance
+		if (existingInstance->isInvalidGeneratedType)
+			return nullptr;
 		return existingInstance;
+	}
 
 	// No previous template instance exists
 

@@ -255,7 +255,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		bool bShouldMakeProperty = false;
 		if (ClassData.NewClass->bIsStruct)
 			bShouldMakeProperty = true;
-		if (PropertyTypes[Elem.Value].RequiresProperty())
+
+		FAngelscriptTypeUsage PropertyType = PropertyTypes[Elem.Value];
+		if (PropertyType.RequiresProperty())
 			bShouldMakeProperty = true;
 
 		if (!bShouldMakeProperty)
@@ -264,6 +266,16 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		// Skip properties that are already added
 		if (ClassData.NewClass->GetProperty(Elem.Key).IsValid())
 			continue;
+
+		// Show an error if we can't create a UPROPERTY for this type
+		if (!PropertyType.CanCreateProperty())
+		{
+			FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, ClassData.NewClass->LineNumber, FString::Printf(
+				TEXT("Property %s with type %s is in a context where a UPROPERTY must be generated for GC reasons, but the property type is not supported by UPROPERTY."),
+				*Elem.Key, *PropertyType.GetAngelscriptDeclaration()));
+			ClassData.ReloadReq = EReloadRequirement::Error;
+			continue;
+		}
 
 		// Add new property
 		auto PropDesc = MakeShared<FAngelscriptPropertyDesc>();
@@ -301,11 +313,12 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			ScriptType->GetProperty(ScriptIndex, &Name, &TypeId, &bIsPrivate, &bIsProtected, &PropertyOffset);
 
 			auto PropertyType = PropertyTypes[ScriptIndex];
-			if (!PropertyType.IsValid())
+			if (!PropertyType.IsValid() || !PropertyType.CanCreateProperty())
 			{
 				// Emit an error, this type is not valid for usage as FProperty
 				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
-					TEXT("Property %s in class %s to reload has an invalid type to be a UPROPERTY()."), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
+					TEXT("Property %s %s in class %s has a type that cannot be a UPROPERTY."),
+					*PropertyType.GetAngelscriptDeclaration(), *PropertyDesc->PropertyName, *ClassData.NewClass->ClassName));
 				ModuleData.ReloadReq = EReloadRequirement::Error;
 				break;
 			}
@@ -1716,7 +1729,7 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 	}
 
 	// Types that don't have a script class will never reload
-	if (Type.ScriptClass == nullptr)
+	if (Type.ScriptClass == nullptr && (Type.ScriptClass->GetFlags() & asOBJ_SCRIPT_OBJECT))
 		return Req;
 
 	EReloadRequirement TypeReq = PropagateReloadRequirements(Type.ScriptClass);
