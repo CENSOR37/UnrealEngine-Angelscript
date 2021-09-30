@@ -1729,7 +1729,7 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 	}
 
 	// Types that don't have a script class will never reload
-	if (Type.ScriptClass == nullptr && (Type.ScriptClass->GetFlags() & asOBJ_SCRIPT_OBJECT))
+	if (Type.ScriptClass == nullptr || !(Type.ScriptClass->GetFlags() & asOBJ_SCRIPT_OBJECT))
 		return Req;
 
 	EReloadRequirement TypeReq = PropagateReloadRequirements(Type.ScriptClass);
