@@ -2145,6 +2145,7 @@ FAngelscriptPreprocessor::FFile* FAngelscriptPreprocessor::GetFileForClass(TShar
 }
 
 
+static FName CP_NAME_CannotDeriveAngelscript("CannotDeriveAngelscript");
 void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, bool bShowError)
 {
 	if (ClassDesc->CodeSuperClass != nullptr)
@@ -2161,6 +2162,20 @@ void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDes
 		{
 			ClassDesc->bSuperIsCodeClass = true;
 			ClassDesc->CodeSuperClass = Class;
+
+#if WITH_EDITOR
+			// Check to make sure we're actually allowed to derive from this code class
+			if (Class->HasMetaData(CP_NAME_CannotDeriveAngelscript))
+			{
+				auto* File = GetFileForClass(ClassDesc);
+				if (File != nullptr)
+				{
+					LineError(*File, ClassDesc->LineNumber, FString::Printf(TEXT("Class %s cannot inherit from C++ class %s which specifies CannotDeriveAngelscript meta"),
+						*ClassDesc->ClassName, *ClassDesc->SuperClass));
+				}
+				bHasError = true;
+			}
+#endif
 		}
 	}
 
