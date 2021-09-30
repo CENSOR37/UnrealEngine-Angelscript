@@ -2238,6 +2238,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	struct FActiveIfDef
 	{
 		bool bValue;
+		bool bAnyBranchTaken;
+		bool bHasElse;
 		FString Condition;
 	};
 	TArray<FActiveIfDef> IfDefStack;
@@ -2412,7 +2414,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 7);
 				const bool bValue = PreprocessorFlags.Find(Identifier) != nullptr;
 				KillRawLine(File, ChunkEnd);
-				IfDefStack.Push({bValue, Identifier});
+				IfDefStack.Push({bValue, bValue, false, Identifier});
 			}
 			else if ((RawSize - ChunkEnd) >= 8
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0
@@ -2421,7 +2423,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 8);
 				const bool bValue = PreprocessorFlags.Find(Identifier) == nullptr;
 				KillRawLine(File, ChunkEnd);
-				IfDefStack.Push({bValue, Identifier});
+				IfDefStack.Push({bValue, bValue, false, Identifier});
 			}
 			else if ((RawSize - ChunkEnd) >= 4
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
@@ -2431,8 +2433,37 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				bool bValue = ParsePreProc(File, LineNumber, PreProc);
 				KillRawLine(File, ChunkEnd);
 
-				IfDefStack.Push({bValue, PreProc});
+				IfDefStack.Push({bValue, bValue, false, PreProc});
 
+			}
+			else if ((RawSize - ChunkEnd) >= 6
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#elif "), 6) == 0
+				&& !bInComment)
+			{
+				FString PreProc = ReadIdentifier(File, ChunkEnd + 6);
+				KillRawLine(File, ChunkEnd);
+
+				if (IfDefStack.Num() == 0 || IfDefStack.Last().bHasElse)
+				{
+					LineError(File, LineNumber, TEXT("Invalid #elif, no matching #if found."));
+					bHasError = true;
+				}
+				else
+				{
+					bool bValue = ParsePreProc(File, LineNumber, PreProc);
+					IfDefStack.Last().Condition = PreProc;
+
+					if (IfDefStack.Last().bAnyBranchTaken)
+					{
+						IfDefStack.Last().bValue = false;
+					}
+					else
+					{
+						IfDefStack.Last().bValue = bValue;
+						if (bValue)
+							IfDefStack.Last().bAnyBranchTaken = true;
+					}
+				}
 			}
 			else if ((RawSize - ChunkEnd) >= 5
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#else"), 5) == 0
@@ -2440,14 +2471,16 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			{
 				KillRawLine(File, ChunkEnd);
 
-				if (IfDefStack.Num() == 0)
+				if (IfDefStack.Num() == 0 || IfDefStack.Last().bHasElse)
 				{
 					LineError(File, LineNumber, TEXT("Invalid #else, no matching #if found."));
 					bHasError = true;
 				}
 				else
 				{
-					IfDefStack.Last().bValue = !IfDefStack.Last().bValue;
+					IfDefStack.Last().bValue = !IfDefStack.Last().bAnyBranchTaken;
+					IfDefStack.Last().bAnyBranchTaken = true;
+					IfDefStack.Last().bHasElse = true;
 					IfDefStack.Last().Condition = TEXT("!") + IfDefStack.Last().Condition;
 				}
 			}
