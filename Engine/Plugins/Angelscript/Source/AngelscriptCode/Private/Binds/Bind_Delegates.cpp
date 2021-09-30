@@ -186,6 +186,111 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		OutCppForm.bNativeCannotBeGeneric = true;
 		return true;
 	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		FScriptDelegate& Delegate = Usage.ResolvePrimitive<FScriptDelegate>(Address);
+
+		if (Function != nullptr)
+			Value.Type = Name;
+		else if(Usage.ScriptClass != nullptr)
+			Value.Type = ANSI_TO_TCHAR(Usage.ScriptClass->GetName());
+
+		Value.Usage = Usage;
+		Value.Address = Address;
+
+		if (Delegate.IsBound())
+		{
+			UObject* Object = Delegate.GetUObject();
+			FName FunctionName = Delegate.GetFunctionName();
+
+			Value.bHasMembers = true;
+			Value.Value = FString::Printf(TEXT("Bound to %s.%s"),
+				*GetNameSafe(Object),
+				*FunctionName.ToString()
+			);
+		}
+		else
+		{
+			Value.bHasMembers = false;
+			Value.Value = TEXT("Unbound");
+		}
+
+		return true;
+	}
+
+	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
+	{
+		FScriptDelegate& Delegate = Usage.ResolvePrimitive<FScriptDelegate>(Address);
+		if (!Delegate.IsBound())
+			return false;
+
+		UObject* Object = Delegate.GetUObject();
+		FName FunctionName = Delegate.GetFunctionName();
+
+		FAngelscriptTypeUsage ObjectUsage(FAngelscriptType::GetByClass(UObject::StaticClass()));
+		if (ObjectUsage.IsValid())
+		{
+			FDebuggerValue ObjectValue;
+			const UObject*& ObjectRef = ObjectValue.AllocatePODLiteral<const UObject*>();
+			ObjectRef = Object;
+
+			ObjectValue.Name = TEXT("Object");
+			ObjectValue.Usage = ObjectUsage;
+			ObjectValue.Address = &ObjectRef;
+			ObjectUsage.GetDebuggerValue(&ObjectRef, ObjectValue);
+			Scope.Values.Add(MoveTemp(ObjectValue));
+		}
+
+		FDebuggerValue NameValue;
+		NameValue.Name = TEXT("Function");
+		NameValue.Type = TEXT("FName");
+		NameValue.Value = FString::Printf(TEXT("n\"%s\""), *FunctionName.ToString());
+		Scope.Values.Add(MoveTemp(NameValue));
+
+		return true;
+	}
+
+	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
+	{
+		FScriptDelegate& Delegate = Usage.ResolvePrimitive<FScriptDelegate>(Address);
+		if (!Delegate.IsBound())
+			return false;
+
+		if (Member == TEXT("Object"))
+		{
+			UObject* Object = Delegate.GetUObject();
+			Value.Name = TEXT("Object");
+
+			const UObject*& ObjectRef = Value.AllocatePODLiteral<const UObject*>();
+			ObjectRef = Object;
+
+			FAngelscriptTypeUsage ObjectUsage(FAngelscriptType::GetByClass(UObject::StaticClass()));
+			if (ObjectUsage.IsValid())
+			{
+				Value.Usage = ObjectUsage;
+				Value.Address = &ObjectRef;
+				ObjectUsage.GetDebuggerValue(&ObjectRef, Value);
+			}
+			else
+			{
+				Value.Type = TEXT("UObject");
+				Value.Value = GetNameSafe(Object);
+			}
+
+			return true;
+		}
+		else if (Member == TEXT("Function"))
+		{
+			FName FunctionName = Delegate.GetFunctionName();
+			Value.Name = TEXT("Function");
+			Value.Type = TEXT("FName");
+			Value.Value = FString::Printf(TEXT("n\"%s\""), *FunctionName.ToString());
+			return true;
+		}
+
+		return false;
+	}
 };
 
 bool CheckAngelscriptPropertyCompatibility(const FProperty* A, const FProperty* B)
@@ -569,6 +674,31 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 			OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
 		}
 		OutCppForm.bNativeCannotBeGeneric = true;
+		return true;
+	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		FMulticastScriptDelegate& Delegate = Usage.ResolvePrimitive<FMulticastScriptDelegate>(Address);
+
+		if (Function != nullptr)
+			Value.Type = Name;
+		else if(Usage.ScriptClass != nullptr)
+			Value.Type = ANSI_TO_TCHAR(Usage.ScriptClass->GetName());
+
+		Value.Usage = Usage;
+		Value.Address = Address;
+
+		if (Delegate.IsBound())
+		{
+			Value.Value = Delegate.ToString<UObject>();
+		}
+		else
+		{
+			Value.bHasMembers = false;
+			Value.Value = TEXT("Unbound");
+		}
+
 		return true;
 	}
 };

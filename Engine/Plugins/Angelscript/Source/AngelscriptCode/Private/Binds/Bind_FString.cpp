@@ -430,6 +430,50 @@ void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, 
 		}
 	}
 
+	// Delegates show their binds when append to a string
+	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_SCRIPT_OBJECT) && (TypeInfo->GetFlags() & asOBJ_VALUE))
+	{
+		void* UserData = TypeInfo->GetUserData();
+		if (UserData != nullptr
+			&& UserData != FAngelscriptType::TAG_UserData_Delegate
+			&& UserData != FAngelscriptType::TAG_UserData_Multicast_Delegate)
+		{
+			UObject* UserObj = (UObject*)UserData;
+			UDelegateFunction* DelegateSignature = Cast<UDelegateFunction>(UserObj);
+			if (DelegateSignature != nullptr)
+			{
+				if (DelegateSignature->HasAnyFunctionFlags(FUNC_MulticastDelegate))
+				{
+					FMulticastScriptDelegate& Delegate = *(FMulticastScriptDelegate*)ValuePtr;
+					if (Delegate.IsBound())
+						AppendTo += Delegate.ToString<UObject>();
+					else
+						AppendTo += TEXT("Unbound");
+					return;
+				}
+				else
+				{
+					FScriptDelegate& Delegate = *(FScriptDelegate*)ValuePtr;
+					if (Delegate.IsBound())
+					{
+						UObject* Object = Delegate.GetUObject();
+						FName FunctionName = Delegate.GetFunctionName();
+
+						AppendTo += FString::Printf(TEXT("%s.%s"),
+							*GetNameSafe(Object),
+							*FunctionName.ToString());
+					}
+					else
+					{
+						AppendTo += TEXT("Unbound");
+					}
+					return;
+				}
+			}
+		}
+	}
+
+
 	FAngelscriptManager::Throw("Invalid type to append to string.");
 };
 
