@@ -690,8 +690,9 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 		}
 	};
 
-	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame());
-	const bool bSkipEditorScripts = bSkipDevelopmentScripts && !(WITH_EDITOR && IsRunningGame());
+	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame()
+		|| IsRunningDedicatedServer());
+	const bool bSkipEditorScripts = bSkipDevelopmentScripts;
 	FFindScriptFiles::FindScriptFiles(
 		IFileManager::Get(),
 		TEXT(""),
