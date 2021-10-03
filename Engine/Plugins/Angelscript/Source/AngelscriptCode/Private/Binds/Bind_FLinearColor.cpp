@@ -108,13 +108,6 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FLinearColor_, "FLinearColor");
 
-	FLinearColor_.Constructor("void f(FVector Other, float A = 1.f)",
-	[](FLinearColor* Address, FVector Other, float A)
-	{
-		new(Address) FLinearColor(Other.X, Other.Y, Other.Z, A);
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FLinearColor_, "FLinearColor");
-
 	FLinearColor_.Constructor("void f(const FLinearColor& Other)", [](FLinearColor* Address, const FLinearColor& Other)
 	{
 		new(Address) FLinearColor(Other);
@@ -207,5 +200,14 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	FToStringHelper::Register(TEXT("FLinearColor"), [](void* Ptr, FString& Str)
 	{
 		Str += ((FLinearColor*)Ptr)->ToString();
+	});
+});
+
+FAngelscriptBinds::FBind Bind_FLinearColor_Conversion(FAngelscriptBinds::EOrder::Late, []
+{
+	auto FLinearColor_ = FAngelscriptBinds::ExistingClass("FLinearColor");
+	FLinearColor_.Constructor("void f(FVector Other, float A = 1.f)", [](FLinearColor* Address, FVector Other, float A)
+	{
+		new(Address) FLinearColor(Other.X, Other.Y, Other.Z, A);
 	});
 });
