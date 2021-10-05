@@ -1988,7 +1988,10 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		{
 			if (Module->ScriptModule != nullptr)
 			{
-				Engine->DiscardModule(Module->ScriptModule->GetName());
+				auto* OldScriptModule = (asCModule*)Module->ScriptModule;
+				OldScriptModule->RemoveTypesAndGlobalsFromEngineAvailability();
+				Engine->DiscardModule(OldScriptModule->GetName());
+
 				Module->ScriptModule = nullptr;
 			}
 		}
