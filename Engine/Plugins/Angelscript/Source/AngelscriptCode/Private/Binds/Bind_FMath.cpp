@@ -447,4 +447,6 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	{
 		return UKismetMathLibrary::FindNearestPointsOnLineSegments(Segment1Start, Segment1End, Segment2Start, Segment2End, Segment1Point, Segment2Point);
 	});
+
+	FAngelscriptBinds::BindGlobalFunction("float NormalizeToRange(float Value, float RangeMin, float RangeMax)", FUNC_TRIVIAL(UKismetMathLibrary::NormalizeToRange));
 });
