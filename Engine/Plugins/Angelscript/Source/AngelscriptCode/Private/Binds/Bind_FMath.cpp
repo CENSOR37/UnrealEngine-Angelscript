@@ -307,6 +307,21 @@ FAngelscriptBinds::FBind Bind_FMath([]
     "@return true if intersection occurred"
     )
 
+	FAngelscriptBinds::BindGlobalFunction("float FloatSpringInterp(float Current, float Target, FFloatSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f)",
+	[](float Current, float Target, FFloatSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f) -> float
+	{
+		return UKismetMathLibrary::FloatSpringInterp(Current, Target, SpringState, Stiffness, CriticalDampingFactor, DeltaTime, Mass);
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Uses a simple spring model to interpolate a float from Current to Target.\n"
+		"@param Current				Current value\n"
+		"@param Target				Target value\n"
+		"@param SpringState			Data related to spring model (velocity, error, etc..) - Create a unique variable per spring\n"
+		"@param Stiffness				How stiff the spring model is (more stiffness means more oscillation around the target value)\n"
+		"@param CriticalDampingFactor	How much damping to apply to the spring (0 means no damping, 1 means critically damped which means no oscillation)\n"
+		"@param Mass					Multiplier that acts like mass on a spring")
+
+
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float EaseIn(const float& A, const float& B, float Alpha, float Exp)", [](const float& A, const float& B, float Alpha, float Exp)
 	{
