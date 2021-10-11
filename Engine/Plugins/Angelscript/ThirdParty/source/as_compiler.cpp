@@ -5271,6 +5271,41 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 		if( expr.IsLambda() )
 			Error(TXT_INVALID_EXPRESSION_LAMBDA, enode);
 
+		// If the root expression is a comparison, emit a warning because we're not using it
+		if (expr.exprNode && expr.exprNode->nodeType == snExprOperator)
+		{
+			switch (expr.exprNode->tokenType)
+			{
+			case ttEqual:
+			case ttNotEqual:
+			case ttAnd:
+			case ttOr:
+			case ttLessThan:
+			case ttGreaterThan:
+			case ttLessThanOrEqual:
+			case ttGreaterThanOrEqual:
+			case ttNot:
+				Warning("Result of conditional is unused", expr.exprNode);
+			break;
+			}
+		}
+
+		// If the root expressionis a ternary, emit a warning because we're not using it
+		if (enode->firstChild->nodeType == snAssignment)
+		{
+			asCScriptNode* assignmentNode = enode->firstChild;
+			asCScriptNode* lexpr = assignmentNode->firstChild; 
+			if (lexpr && !lexpr->next)
+			{
+				asCScriptNode* cexpr = lexpr->firstChild;
+				if (cexpr && cexpr->next)
+				{
+					Warning("Result of ternary expression is unused", lexpr);
+				}
+			}
+		}
+
+
 		// If we get here and there is still an unprocessed property
 		// accessor, then process it as a get access. Don't call if there is
 		// already a compile error, or we might report an error that is not valid
