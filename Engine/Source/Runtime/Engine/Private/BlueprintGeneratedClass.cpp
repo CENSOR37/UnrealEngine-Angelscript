@@ -759,7 +759,13 @@ void UBlueprintGeneratedClass::InitArrayPropertyFromCustomList(const FArrayPrope
 bool UBlueprintGeneratedClass::IsFunctionImplementedInScript(FName InFunctionName) const
 {
 	UFunction* Function = FindFunctionByName(InFunctionName);
-	return Function && Function->GetOuter() && Function->GetOuter()->IsA(UBlueprintGeneratedClass::StaticClass());
+// AS FIX (LV): Count angelscript functions as script here as well
+	//return Function && Function->GetOuter() && Function->GetOuter()->IsA(UBlueprintGeneratedClass::StaticClass());
+	if (Function == nullptr)
+		return false;
+	UClass* FunctionClass = Function->GetOuterUClass();
+	return FunctionClass && (FunctionClass->bIsScriptClass || FunctionClass->IsChildOf(UBlueprintGeneratedClass::StaticClass()));
+// END AS FIX
 }
 
 UInheritableComponentHandler* UBlueprintGeneratedClass::GetInheritableComponentHandler(const bool bCreateIfNecessary)
