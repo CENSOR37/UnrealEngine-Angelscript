@@ -284,6 +284,11 @@ void FComponentTypeRegistryData::ForceRefreshComponentList()
 			const bool bBlueprintSkeletonClass = FKismetEditorUtilities::IsClassABlueprintSkeleton(Class);
 			const bool bPassesAllowedClasses = GetDefault<UClassViewerSettings>()->AllowedClasses.Num() == 0 || GetDefault<UClassViewerSettings>()->AllowedClasses.Contains(Class->GetName());
 
+// AS FIX(LV): Don't take references to REINST classes, things break
+			if (Class->GetFName().ToString().StartsWith(TEXT("REINST")))
+				continue;
+// END AS FIX
+
 			if (!bOutOfDateClass &&
 				!bBlueprintSkeletonClass &&
 				bPassesAllowedClasses)
