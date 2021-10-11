@@ -2441,7 +2441,6 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				KillRawLine(File, ChunkEnd);
 
 				IfDefStack.Push({bValue, bValue, false, PreProc});
-
 			}
 			else if ((RawSize - ChunkEnd) >= 6
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#elif "), 6) == 0
@@ -2839,7 +2838,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			BracketCount -= 1;
 			if (BracketCount < 0)
 				BracketCount = 0;
-			if (bIsParsingMacro && MacroExitScope == BracketCount)
+			if (bIsParsingMacro && MacroExitScope == BracketCount && ParsingMacro.MacroEndPos == -1)
 				ParsingMacro.MacroEndPos = ChunkEnd + 1;
 		break;
 		case ';':
