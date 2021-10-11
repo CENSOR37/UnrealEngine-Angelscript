@@ -90,7 +90,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	});
 
 	// Down-casting is handled generically so we don't have to register a gajillion different functions
-	UObject_.Method("void opCast(?&out)",
+	UObject_.Method("void opCast(?&) const",
 	[](UObject* Object, void* OutAddress, int TypeId)
 	{
 		// Can't cast if it's not a handle, need to store somewhere
@@ -579,7 +579,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	#endif
 		});
 
-		AssetRef.Method("void opImplCast(?&out)", [](UObject* Object, void* OutAddress, int TypeId)
+		AssetRef.Method("void opImplCast(?&) const", [](UObject* Object, void* OutAddress, int TypeId)
 		{
 			// Can't cast if it's not a handle, need to store somewhere
 			if (!(TypeId & asTYPEID_OBJHANDLE))

@@ -6471,11 +6471,10 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 		{
 			ot->FindMethod("opCast", [&](asCScriptFunction* func)
 			{
-				// Does the operator take the ?&out parameter?
+				// Does the operator take the ?& parameter?
 				if( func->returnType.GetTokenType() != ttVoid ||
 					func->parameterTypes.GetLength() != 1 ||
-					func->parameterTypes[0].GetTokenType() != ttQuestion ||
-					func->inOutFlags[0] != asTM_OUTREF )
+					func->parameterTypes[0].GetTokenType() != ttQuestion)
 					return;
 
 				ops.PushLast(func->id);
@@ -6484,11 +6483,10 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 		ot->FindMethod("opImplCast", [&](asCScriptFunction* func)
 		{
-			// Does the operator take the ?&out parameter?
+			// Does the operator take the ?& parameter?
 			if( func->returnType.GetTokenType() != ttVoid ||
 				func->parameterTypes.GetLength() != 1 ||
-				func->parameterTypes[0].GetTokenType() != ttQuestion ||
-				func->inOutFlags[0] != asTM_OUTREF )
+				func->parameterTypes[0].GetTokenType() != ttQuestion)
 				return;
 
 			ops.PushLast(func->id);
@@ -6561,6 +6559,7 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 				// Pass the reference of that variable to the function as output parameter
 				asCDataType toRef(to);
+				toRef.MakeReadOnly(false);
 				toRef.MakeReference(true);
 				asCArray<asCExprContext *> args;
 				asCExprContext arg(engine);
