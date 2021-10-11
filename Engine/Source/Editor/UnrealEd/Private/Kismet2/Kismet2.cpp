@@ -1027,7 +1027,6 @@ bool FKismetEditorUtilities::CanCreateBlueprintOfClass(const UClass* Class)
 
 		const bool bIsValidClass = Class->GetBoolMetaDataHierarchical(FBlueprintMetadata::MD_IsBlueprintBase)
 			|| (Class == UObject::StaticClass())
-			|| (Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint) || Class == USceneComponent::StaticClass() || Class == UActorComponent::StaticClass())
 // AS FIX(LV): Fix NotBlueprintable in script
 			|| ((Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !Class->bIsScriptClass) || Class == USceneComponent::StaticClass() || Class == UActorComponent::StaticClass())
 // END AS FIX
