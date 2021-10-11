@@ -668,7 +668,21 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				if (AngelscriptSuperClass.IsValid())
 				{
 					// Check if our angelscript superclass will create this event before we override it
-					auto SuperFunctionDesc = AngelscriptSuperClass->GetMethod(FunctionDesc->FunctionName);
+					TSharedPtr<FAngelscriptClassDesc> CheckSuperClass = AngelscriptSuperClass;
+					TSharedPtr<FAngelscriptFunctionDesc> SuperFunctionDesc;
+
+					while (CheckSuperClass.IsValid())
+					{
+						SuperFunctionDesc = CheckSuperClass->GetMethod(FunctionDesc->FunctionName);
+						if (SuperFunctionDesc.IsValid())
+							break;
+
+						if (!CheckSuperClass->bSuperIsCodeClass)
+							CheckSuperClass = EnsureClassAnalyzed(CheckSuperClass->SuperClass);
+						else
+							break;
+					}
+
 					if (!SuperFunctionDesc.IsValid())
 					{
 						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
@@ -676,7 +690,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName, *AngelscriptSuperClass->ClassName));
 						ClassData.ReloadReq = EReloadRequirement::Error;
 					}
-					else if (!SuperFunctionDesc->bBlueprintEvent)
+					else if (!SuperFunctionDesc->bBlueprintEvent && !SuperFunctionDesc->bBlueprintOverride)
 					{
 						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
 							TEXT("BlueprintOverride method %s in class %s is not marked BlueprintEvent in superclass %s."),
