@@ -39,14 +39,13 @@ void OnScriptFileChanges(const TArray<FFileChangeData>& Changes)
 		if (!Change.Filename.EndsWith(TEXT(".as")))
 			continue;
 
-		if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Added
-			|| Change.Action == FFileChangeData::EFileChangeAction::FCA_Modified)
-		{
-			FString RelativePath = Change.Filename;
-			FPaths::MakePathRelativeTo(RelativePath, *ScriptRootPath);
+		FString RelativePath = Change.Filename;
+		FPaths::MakePathRelativeTo(RelativePath, *ScriptRootPath);
 
+		if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Removed)
+			FAngelscriptManager::Get().FileDeletionsDetectedForReload.AddUnique(RelativePath);
+		else
 			FAngelscriptManager::Get().FileChangesDetectedForReload.AddUnique(RelativePath);
-		}
 	}
 }
 

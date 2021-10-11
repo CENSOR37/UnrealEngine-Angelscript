@@ -1377,6 +1377,11 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 
 	if (FileList.Num() != 0)
 	{
+		// If we've decided to do a reload, also reload files we've deleted
+		for (const FString& DeletedFile : FileDeletionsDetectedForReload)
+			FileList.AddUnique(DeletedFile);
+		FileDeletionsDetectedForReload.Empty();
+
 		// Background task gave us stuff to reload, so do it now
 		PerformHotReload(CompileType, FileList);
 	}

@@ -283,6 +283,7 @@ private:
 
 public:
 	TArray<FString> FileChangesDetectedForReload;
+	TArray<FString> FileDeletionsDetectedForReload;
 
 	bool bDidInitialCompileSucceed = true;
 	static bool bIsInitialCompileFinished;
