@@ -3,6 +3,10 @@
 #include "AngelscriptManager.h"
 #include "LineCoverage.h"
 
+#if WITH_EDITOR
+#include "IAutomationControllerModule.h"
+#endif
+
 class asIScriptModule;
 class asCScriptFunction;
 
@@ -40,8 +44,13 @@ struct FAngelscriptCodeCoverage
 #endif
 
 private:
+#if WITH_EDITOR
+	// Starts recording when run from the test framework.
+	void OnTestsStarting(EAutomationControllerModuleState::Type Type);
+
 	// Writes a report for the case we were run from the tests.
-	void StopRecordingAndWriteReportForTest();
+	void OnTestsStopping();
+#endif
 
 	// Clear all line hits so far.
 	void ResetHits();

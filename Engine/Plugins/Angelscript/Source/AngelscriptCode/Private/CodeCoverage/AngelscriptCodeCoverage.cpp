@@ -11,8 +11,31 @@
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
-#include "IAutomationControllerModule.h"
 #include "Misc/AutomationTest.h"
+#endif
+
+#if WITH_EDITOR
+void FAngelscriptCodeCoverage::AddTestFrameworkHooks()
+{
+	IAutomationControllerModule& AutomationModule =
+		FModuleManager::LoadModuleChecked<IAutomationControllerModule>("AutomationController");
+	IAutomationControllerManagerRef AutomationController = AutomationModule.GetAutomationController();
+	AutomationController->OnTestsAvailable().AddRaw(this, &FAngelscriptCodeCoverage::OnTestsStarting);
+	AutomationController->OnTestsComplete().AddRaw(this, &FAngelscriptCodeCoverage::OnTestsStopping);
+}
+
+void FAngelscriptCodeCoverage::OnTestsStarting(EAutomationControllerModuleState::Type Type)
+{
+	if (Type == EAutomationControllerModuleState::Type::Running) {
+		StartRecording();
+	}
+}
+
+void FAngelscriptCodeCoverage::OnTestsStopping()
+{
+	FString OutputDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("CodeCoverage"));
+	StopRecordingAndWriteReport(OutputDir);
+}
 #endif
 
 bool FAngelscriptCodeCoverage::CoverageEnabled()
@@ -53,6 +76,7 @@ void FAngelscriptCodeCoverage::MapExecutableLines(FAngelscriptModuleDesc& Module
 	}
 
 	TMap<int, int>& HitCounts = FilesToCoverage[RelativeFilename].HitCounts;
+	HitCounts.Empty();
 	for (unsigned int i = 0; i < ScriptModule->GetFunctionCount(); i++)
 	{
 		asCScriptFunction* GlobalFunction = (asCScriptFunction*) ScriptModule->GetFunctionByIndex(i);
@@ -110,23 +134,6 @@ const FLineCoverage* FAngelscriptCodeCoverage::GetLineCoverage(FAngelscriptModul
 {
 	return FilesToCoverage.Find(Module.Code[0].RelativeFilename);
 }
-
-void FAngelscriptCodeCoverage::StopRecordingAndWriteReportForTest()
-{
-	FString OutputDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("CodeCoverage"));
-	StopRecordingAndWriteReport(OutputDir);
-}
-
-#if WITH_EDITOR
-void FAngelscriptCodeCoverage::AddTestFrameworkHooks()
-{
-	IAutomationControllerModule& AutomationModule =
-		FModuleManager::LoadModuleChecked<IAutomationControllerModule>("AutomationController");
-	IAutomationControllerManagerRef AutomationController = AutomationModule.GetAutomationController();
-	AutomationController->OnTestsRefreshed().AddRaw(this, &FAngelscriptCodeCoverage::StartRecording);
-	AutomationController->OnTestsComplete().AddRaw(this, &FAngelscriptCodeCoverage::StopRecordingAndWriteReportForTest);
-}
-#endif
 
 void FAngelscriptCodeCoverage::MapFunction(asCScriptFunction* F, TMap<int, int>& HitCounts)
 {
