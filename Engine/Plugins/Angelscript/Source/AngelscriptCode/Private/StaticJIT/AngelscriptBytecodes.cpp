@@ -1184,7 +1184,7 @@ struct FCallScriptFunction
 				bDoDynamicCall = false;
 			}
 		}
-		else if (Context.JIT->IsFunctionAlwaysJIT(ScriptFunction) && OverrideObjectAddress.Len() == 0)
+		else if (Context.JIT->IsFunctionAlwaysJIT(ScriptFunction))
 		{
 			WriteDirectCall(Context, nullptr, nullptr);
 			bDoDynamicCall = false;
@@ -1261,8 +1261,6 @@ struct FCallScriptFunction
 			auto ParamType = FAngelscriptTypeUsage::FromParam(ScriptFunction, i);
 
 			FString LiteralType;
-			check(OverrideObjectAddress.Len() == 0);
-
 			if (ParamType.IsValid())
 			{
 				FAngelscriptType::FCppForm CppForm;
@@ -1330,9 +1328,8 @@ struct FCallScriptFunction
 			FAngelscriptTypeUsage ReturnType = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
 			FString LiteralType;
 
-			check(OverrideObjectAddress.Len() == 0);
-
 			int32 VMOffset = (ScriptFunction->objectType != nullptr) ? 2 : 0;
+			bool bStoreReturnValueInVM = OverrideObjectAddress.IsEmpty();
 
 			if (ReturnType.IsValid())
 			{
@@ -1356,7 +1353,9 @@ struct FCallScriptFunction
 				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
 				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
 				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
-				FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+
+				if (bStoreReturnValueInVM)
+					FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
 			}
 			else if (ScriptFunction->returnType.IsReferenceType())
 			{
@@ -1366,7 +1365,9 @@ struct FCallScriptFunction
 				HeadCode += FString::Printf(TEXT("%s CallReturnValue = nullptr;\n"), *LiteralType);
 				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
 				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
-				FootCode += TEXT("\nl_objectRegister = (asPWORD)CallReturnValue;");
+
+				if (bStoreReturnValueInVM)
+					FootCode += TEXT("\nl_objectRegister = (asPWORD)CallReturnValue;");
 			}
 			else if (ScriptFunction->returnType.IsReference())
 			{
@@ -1376,11 +1377,14 @@ struct FCallScriptFunction
 				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
 				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
 				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
-				FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+
+				if (bStoreReturnValueInVM)
+					FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
 			}
 			else if (ScriptFunction->returnType.IsObject())
 			{
 				check(ScriptFunction->DoesReturnOnStack());
+				check(bStoreReturnValueInVM);
 
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("FUnknownValueType");
@@ -1405,7 +1409,9 @@ struct FCallScriptFunction
 				HeadCode += TEXT("asQWORD CallReturnValue = 0;\n");
 				ArgumentString = FString::Printf(TEXT(",\n\t\t(%s&)CallReturnValue"), *LiteralType) + ArgumentString;
 				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
-				FootCode += TEXT("\nl_valueRegister = CallReturnValue;");
+
+				if (bStoreReturnValueInVM)
+					FootCode += TEXT("\nl_valueRegister = CallReturnValue;");
 			}
 		}
 

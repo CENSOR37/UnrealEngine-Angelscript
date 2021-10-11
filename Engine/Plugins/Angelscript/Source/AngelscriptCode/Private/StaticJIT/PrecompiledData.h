@@ -285,6 +285,10 @@ struct FAngelscriptPrecompiledClass
 	FStringInArchive ComposeOntoClassModule;
 	FStringInArchive ComposeOntoClassName;
 
+	// TRANSIENT
+	mutable bool bFunctionsPreProcessed = false;
+	// END TRANSIENT
+
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledClass& Data)
 	{
 		Ar << Data.ClassName;
@@ -326,7 +330,7 @@ struct FAngelscriptPrecompiledClass
 	void InitFrom(FAngelscriptPrecompiledData& Context, class asCModule* Module, class asCObjectType* Type);
 
 	asCObjectType* Create(FAngelscriptPrecompiledData& Context, class asCModule* Module) const;
-	void ProcessProperties(FAngelscriptPrecompiledData& Context, const struct FAngelscriptPrecompiledModule& Module, asCObjectType* Type) const;
+	void ProcessProperties(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 	void CreateFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 	void PreProcessFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
 	void ProcessFunctions(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const;
@@ -408,8 +412,9 @@ struct FAngelscriptPrecompiledModule
 	FStringInArchive ScriptRelativeFilename;
 
 	// TRANSIENT:
-	mutable TArray<asCObjectType*, TInlineAllocator<16>> ClassTypes;
-	mutable TArray<bool, TInlineAllocator<16>> ClassTypesPropertiesProcessed;
+	mutable TArray<class asCObjectType*> ClassTypes;
+	mutable TArray<asCGlobalProperty*> GlobalProperties;
+	mutable TArray<asCScriptFunction*> GlobalFunctions;
 	void ProcessProperties(FAngelscriptPrecompiledData& Context, asITypeInfo* TypeInfo) const;
 	// END TRANSIENT
 
@@ -431,7 +436,10 @@ struct FAngelscriptPrecompiledModule
 	}
 
 	void InitFrom(FAngelscriptPrecompiledData& Context, class asCModule* Module);
-	void ApplyToModule(FAngelscriptPrecompiledData& Context, class asIScriptModule* Module) const;
+
+	void ApplyToModule_Stage1(FAngelscriptPrecompiledData& Context, class asIScriptModule* Module) const;
+	void ApplyToModule_Stage2(FAngelscriptPrecompiledData& Context, class asIScriptModule* Module) const;
+	void ApplyToModule_Stage3(FAngelscriptPrecompiledData& Context, class asIScriptModule* Module) const;
 };
 
 struct FAngelscriptTypeReference
@@ -580,7 +588,6 @@ struct FAngelscriptPrecompiledData
 	void AddRefTo(const class asCDataType& DataType);
 
 	void PrepareToFinalizePrecompiledModules();
-	void FinalizePrecompiledModule(TSharedPtr<FAngelscriptModuleDesc> ModuleDesc);
 	void ClearUnneededRuntimeData();
 
 	// Serve loaded data that would normally come from preprocessor
@@ -588,6 +595,9 @@ struct FAngelscriptPrecompiledData
 
 	// Processed function guid maps
 	TMap<asIScriptFunction*, FGuid> ProcessedFunctionToGuid;
+
+	TMap<void*, const FAngelscriptPrecompiledClass*> ClassesLoadedFromPrecompiledData;
+	void ProcessProperties(asITypeInfo* TypeInfo);
 
 	FGuid CreateFunctionGuid(asIScriptFunction* Function);
 	void MapFunctionGuid(asIScriptFunction* Function, const FGuid& Guid);

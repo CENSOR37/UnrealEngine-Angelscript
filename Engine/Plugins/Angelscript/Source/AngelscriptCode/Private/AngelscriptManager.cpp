@@ -1746,6 +1746,12 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 			}
 		}
 
+		// If we added any precompiled modules, finalize them now
+		if (PrecompiledData != nullptr && bUsePrecompiledData)
+		{
+			PrecompiledData->PrepareToFinalizePrecompiledModules();
+		}
+
 		{
 			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage4"));
 
@@ -1796,18 +1802,6 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 					if (Module->bCompileError)
 						bHadCompileErrors = true;
 				}
-			}
-		}
-
-		// If we added any precompiled modules, finalize them now
-		if (PrecompiledData != nullptr && bUsePrecompiledData)
-		{
-			PrecompiledData->PrepareToFinalizePrecompiledModules();
-
-			for (auto Module : Modules)
-			{
-				if (Module->bLoadedPrecompiledCode)
-					PrecompiledData->FinalizePrecompiledModule(Module);
 			}
 		}
 	}
@@ -2062,8 +2056,9 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 			// Check if file content hashes are the same or not
 			if (CompiledModule->CodeHash == Module->CodeHash)
 			{
-				CompiledModule->ApplyToModule(*PrecompiledData, ScriptModule);
+				CompiledModule->ApplyToModule_Stage1(*PrecompiledData, ScriptModule);
 
+				Module->PrecompiledData = CompiledModule;
 				Module->bCompileError = false;
 				Module->ScriptModule = ScriptModule;
 				Module->bLoadedPrecompiledCode = true;
@@ -2130,10 +2125,14 @@ void FAngelscriptManager::CompileModule_Functions_Stage2(ECompileType CompileTyp
 	auto* ScriptModule = (asCModule*)Module->ScriptModule;
 	if (Module->bCompileError)
 		return;
-	if (Module->bLoadedPrecompiledCode)
-		return;
 	if (ScriptModule == nullptr)
 		return;
+
+	if (Module->bLoadedPrecompiledCode)
+	{
+		Module->PrecompiledData->ApplyToModule_Stage2(*PrecompiledData, ScriptModule);
+		return;
+	}
 
 	auto Result = ScriptModule->builder->BuildGenerateFunctions();
 	if (Result != asSUCCESS)
@@ -2145,8 +2144,12 @@ void FAngelscriptManager::CompileModule_Code_Stage3(ECompileType CompileType, TS
 	auto* ScriptModule = (asCModule*)Module->ScriptModule;
 	if (ScriptModule == nullptr)
 		return;
+
 	if (Module->bLoadedPrecompiledCode)
+	{
+		Module->PrecompiledData->ApplyToModule_Stage3(*PrecompiledData, ScriptModule);
 		return;
+	}
 
 	auto Result = ScriptModule->builder->BuildCompileCode();
 	if (Result != asSUCCESS)

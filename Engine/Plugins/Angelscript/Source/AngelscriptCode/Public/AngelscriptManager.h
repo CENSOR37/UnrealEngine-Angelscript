@@ -949,6 +949,7 @@ struct FAngelscriptModuleDesc
 
 	/* Internal angelscript data that get set during compilation. */
 	asIScriptModule* ScriptModule = nullptr;
+	const struct FAngelscriptPrecompiledModule* PrecompiledData = nullptr;
 	bool bCompileError = false;
 	bool bLoadedPrecompiledCode = false;
 

@@ -489,6 +489,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 
 	ReturnType.Create(Context, Function->returnType);
 	Context.AddRefTo(Function->returnType);
+	Context.ProcessProperties(Function->returnType.GetTypeInfo());
 
 	int32 ParamCount = ParameterTypes.Num();
 	Function->parameterTypes.SetLength(ParamCount);
@@ -502,6 +503,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 		{
 			ParameterTypes[i].Create(Context, Function->parameterTypes[i]);
 			Context.AddRefTo(Function->parameterTypes[i]);
+			Context.ProcessProperties(Function->parameterTypes[i].GetTypeInfo());
 
 			if (!Context.bMinimizeMemoryUsage)
 				Function->parameterNames[i] = *ParameterNames[i];
@@ -880,6 +882,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 
 	Type->alignment = Alignment;
 	Type->flags = (asDWORD)Flags;
+	Type->size = -1;
 
 	Type->module = Module;
 	Module->classTypes.PushLast(Type);
@@ -888,7 +891,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 	return Type;
 }
 
-void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData& Context, const FAngelscriptPrecompiledModule& PrecompiledModule, asCObjectType* Type) const
+void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData& Context, asCObjectType* Type) const
 {
 	FAngelscriptScopeTotalTimer Timer(TIMER_ProcessProperties);
 
@@ -904,7 +907,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 
 	if (Type->derivedFrom != nullptr)
 	{
-		PrecompiledModule.ProcessProperties(Context, Type->derivedFrom);
+		Context.ProcessProperties(Type->derivedFrom);
 		Type->size = Type->derivedFrom->size;
 	}
 	else if (Type->shadowType != nullptr)
@@ -943,7 +946,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 			if ((Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0)
 			{
 				if (auto* TypeInfo = Property->type.GetTypeInfo())
-					PrecompiledModule.ProcessProperties(Context, TypeInfo);
+					Context.ProcessProperties(TypeInfo);
 				Type->size += Property->type.GetSizeInMemoryBytes();
 			}
 			else
@@ -1121,6 +1124,7 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 	FAngelscriptScopeTotalTimer Timer(TIMER_PreProcessFunctions);
 
 	auto* Module = (asCModule*)Type->GetModule();
+	bFunctionsPreProcessed = true;
 
 	int32 PotentialMethods = Type->methods.GetLength();
 	int32 PotentialProperties = Type->properties.GetLength();
@@ -1128,6 +1132,11 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 	{
 		int32 DerivedProperties = ((asCObjectType*)Type->derivedFrom)->properties.GetLength();;
 		PotentialProperties += DerivedProperties;
+
+		// Make sure functions are preprocessed on the derived type first
+		const FAngelscriptPrecompiledClass** DerivedData = Context.ClassesLoadedFromPrecompiledData.Find(Type->derivedFrom);
+		if (DerivedData != nullptr && !(*DerivedData)->bFunctionsPreProcessed)
+			(*DerivedData)->PreProcessFunctions(Context, Type->derivedFrom);
 	}
 
 	Type->properties.AllocateNoConstruct(PotentialProperties, true);
@@ -1376,6 +1385,7 @@ asCGlobalProperty* FAngelscriptPrecompiledGlobalVariable::Create(FAngelscriptPre
 {
 	asCDataType DataType;
 	Type.Create(Context, DataType);
+	Context.ProcessProperties(DataType.GetTypeInfo());
 
 	asCGlobalProperty* Property = Module->AllocateGlobalProperty(
 		*Name,
@@ -1417,6 +1427,10 @@ void FAngelscriptPrecompiledFunctionImport::AddToModule(FAngelscriptPrecompiledD
 {
 	FAppliedFunctionSignature Sig;
 	Signature.Create(Context, Sig);
+
+	Context.ProcessProperties(Sig.returnType.GetTypeInfo());
+	for (int i = 0, Count = Sig.params.GetLength(); i < Count; ++i)
+		Context.ProcessProperties(Sig.params[i].GetTypeInfo());
 
 	asCString moduleName = *ImportedFromModule;
 	Module->AddImportedFunction(Module->GetNextImportedFunctionId(),
@@ -1508,38 +1522,34 @@ int32 FAngelscriptPrecompiledData::GetScriptSection()
 	return ScriptSectionIdx;
 }
 
-void FAngelscriptPrecompiledModule::ProcessProperties(FAngelscriptPrecompiledData& Context, asITypeInfo* TypeInfo) const
+void FAngelscriptPrecompiledData::ProcessProperties(asITypeInfo* TypeInfo)
 {
+	if (TypeInfo == nullptr)
+		return;
+
 	int32 Flags = ((asCTypeInfo*)TypeInfo)->flags;
 
 	// C++ Objects don't need to process properties
 	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
 		return;
 
-	for (int32 i = 0, Count = ClassTypes.Num(); i < Count; ++i)
-	{
-		if (ClassTypes[i] == TypeInfo)
-		{
-			if (!ClassTypesPropertiesProcessed[i])
-			{
-				ClassTypesPropertiesProcessed[i] = true;
-				Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
-			}
-			return;
-		}
-	}
+	// If size is not -1 we've already processed it
+	auto* ObjectType = (asCObjectType*)TypeInfo;
+	if (ObjectType->size != -1)
+		return;
+
+	const FAngelscriptPrecompiledClass* PrecompiledClass = ClassesLoadedFromPrecompiledData.FindChecked(TypeInfo);
+	PrecompiledClass->ProcessProperties(*this, ObjectType);
 
 	// If it's not in our current module's list of classes to process, that
 	// means our dependency ordering has already processed it for us.
 }
 
-void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
+void FAngelscriptPrecompiledModule::ApplyToModule_Stage1(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
 {
 	asCModule* Module = (asCModule*)InModule;
 
 	Context.Engine->deferValidationOfTemplateTypes = true;
-	int32 InitialTemplateCount = Context.Engine->templateInstanceTypes.GetLength();
-
 	Context.ScriptRelativeFilename = &ScriptRelativeFilename;
 	Context.ScriptSectionIdx = -1;
 
@@ -1548,39 +1558,32 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 	{
 		asCObjectType* Type = Classes[i].Create(Context, Module);
 		ClassTypes.Add(Type);
+		Context.ClassesLoadedFromPrecompiledData.Add(Type, &Classes[i]);
 	}
 
 	// Create enum types
 	for (const FAngelscriptPrecompiledEnum& Enum : Enums)
 		Enum.Create(Context, Module);
+}
+
+void FAngelscriptPrecompiledModule::ApplyToModule_Stage2(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
+{
+	asCModule* Module = (asCModule*)InModule;
 
 	// Process properties for all classes we created
-	ClassTypesPropertiesProcessed.SetNumZeroed(ClassTypes.Num());
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
-	{
-		if (!ClassTypesPropertiesProcessed[i])
-		{
-			ClassTypesPropertiesProcessed[i] = true;
-			Classes[i].ProcessProperties(Context, *this, ClassTypes[i]);
-		}
-	}
-
-	// Create function objects for each class
-	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
-		Classes[i].CreateFunctions(Context, ClassTypes[i]);
-
-	// Allocate global variables
-	TArray<asCGlobalProperty*> GlobalProperties;
-	GlobalProperties.SetNum(GlobalVariables.Num());
-	for (int32 i = 0, Count = GlobalVariables.Num(); i < Count; ++i)
-		GlobalProperties[i] = GlobalVariables[i].Create(Context, Module);
+		Classes[i].ProcessProperties(Context, ClassTypes[i]);
 
 	// Create imported function stubs
 	for (const FAngelscriptPrecompiledFunctionImport& ImportedFunction : FunctionImports)
 		ImportedFunction.AddToModule(Context, Module);
 
+	// Allocate global variables
+	GlobalProperties.SetNum(GlobalVariables.Num());
+	for (int32 i = 0, Count = GlobalVariables.Num(); i < Count; ++i)
+		GlobalProperties[i] = GlobalVariables[i].Create(Context, Module);
+
 	// Create global functions
-	TArray<asCScriptFunction*> GlobalFunctions;
 	GlobalFunctions.SetNum(Functions.Num());
 	for (int32 i = 0, Count = Functions.Num(); i < Count; ++i)
 	{
@@ -1592,6 +1595,15 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 		GlobalFunctions[i] = Function;
 		Module->globalFunctions.Put(Function);
 	}
+
+	// Create function objects for each class
+	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
+		Classes[i].CreateFunctions(Context, ClassTypes[i]);
+}
+
+void FAngelscriptPrecompiledModule::ApplyToModule_Stage3(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
+{
+	asCModule* Module = (asCModule*)InModule;
 
 	// Do pre-processing on all classes
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
@@ -1611,28 +1623,6 @@ void FAngelscriptPrecompiledModule::ApplyToModule(FAngelscriptPrecompiledData& C
 
 	// Trigger steps normally performed by a call to Build()
 	Module->JITCompile();
-
-	// Do the delayed validation step for all template types we generated
-	Context.Engine->deferValidationOfTemplateTypes = false;
-	for( asUINT n = InitialTemplateCount, Count = Context.Engine->templateInstanceTypes.GetLength(); n < Count; n++ )
-	{
-		bool dontGarbageCollect = false;
-		asCObjectType *tmpl = Context.Engine->templateInstanceTypes[n];
-		if (tmpl->beh.templateCallback != 0)
-		{
-			asCScriptFunction *callback = Context.Engine->scriptFunctions[tmpl->beh.templateCallback];
-			if (callback && !Context.Engine->CallGlobalFunctionRetBool(tmpl, &dontGarbageCollect, callback->sysFuncIntf, callback))
-			{
-				check(false);
-			}
-			else
-			{
-				// If the callback said this template instance won't be garbage collected then remove the flag
-				if (dontGarbageCollect)
-					tmpl->flags &= ~asOBJ_GC;
-			}
-		}
-	}
 }
 
 asSNameSpace* FAngelscriptPrecompiledData::GetNamespace(const FStringInArchive& Namespace)
@@ -2003,6 +1993,15 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 	{
 		// Look up the function from the object type
 		asCObjectType* Type = (asCObjectType*)GetTypeInfo(Ref.ObjectType, false);
+
+		// Type must be preprocessed before we can load anything on it
+		if (Type->flags & asOBJ_SCRIPT_OBJECT)
+		{
+			// Make sure functions are preprocessed on the derived type first
+			const FAngelscriptPrecompiledClass** DerivedData = ClassesLoadedFromPrecompiledData.Find(Type->derivedFrom);
+			if (DerivedData != nullptr && !(*DerivedData)->bFunctionsPreProcessed)
+				(*DerivedData)->PreProcessFunctions(*this, Type->derivedFrom);
+		}
 
 		Type->FindMethodUntil(*Ref.Name, [&](asCScriptFunction* CheckFunc)
 		{
@@ -2386,13 +2385,6 @@ void FAngelscriptPrecompiledData::PrepareToFinalizePrecompiledModules()
 	{
 		FAngelscriptManager::StaticNames.Add(FName(*StaticName.UnrealString()));
 	}
-}
-
-void FAngelscriptPrecompiledData::FinalizePrecompiledModule(TSharedPtr<FAngelscriptModuleDesc> Desc)
-{
-	// Initialize all the globals located in the script module
-	if (Desc->ScriptModule != nullptr)
-		Desc->ScriptModule->ResetGlobalVars(0);
 }
 
 void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
