@@ -55,6 +55,11 @@ struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 
 FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 {
+	auto ETextIdenticalModeFlags_ = FAngelscriptBinds::Enum("ETextIdenticalModeFlags");
+	ETextIdenticalModeFlags_["None"]  = ETextIdenticalModeFlags::None;
+	ETextIdenticalModeFlags_["DeepCompare"] = ETextIdenticalModeFlags::DeepCompare;
+	ETextIdenticalModeFlags_["LexicalCompareInvariants"] = ETextIdenticalModeFlags::LexicalCompareInvariants;
+
 	// Register text type
 	auto FText_ = FAngelscriptBinds::ValueClass<FText>("FText", FBindFlags());
 	FAngelscriptType::Register(MakeShared<FTextType>());
@@ -85,7 +90,7 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	FText_.Method("bool IsCultureInvariant() const", METHOD_TRIVIAL(FText, IsCultureInvariant));
 	FText_.Method("bool IsInitializedFromString() const", METHOD_TRIVIAL(FText, IsInitializedFromString));
 	FText_.Method("bool IsFromStringTable() const", METHOD_TRIVIAL(FText, IsFromStringTable));
-	FText_.Method("bool IdenticalTo(const FText& Other) const", METHOD_TRIVIAL(FText, IdenticalTo));
+	FText_.Method("bool IdenticalTo( const FText& Other, const ETextIdenticalModeFlags CompareModeFlags = ETextIdenticalModeFlags::None ) const", METHOD_TRIVIAL(FText, IdenticalTo));
 
 	FText_.Method("FText& opAssign(const FText& Other)", METHODPR_TRIVIAL(FText&, FText, operator=, (const FText&)));
 
