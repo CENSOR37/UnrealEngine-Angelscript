@@ -1281,13 +1281,6 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 		return;
 	}
 
-	// Tag the script type as a delegate so we can classify it before the
-	// actual delegate signature function is generated.
-	if (DelegateDesc->bIsMulticast)
-		ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Multicast_Delegate);
-	else
-		ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Delegate);
-
 	if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->ScriptType)
 		UpdatedScriptTypeMap.Add(DelegateData.OldDelegate->ScriptType, ScriptType);
 
@@ -1625,6 +1618,13 @@ void FAngelscriptClassGenerator::SetupModule(FModuleData& ModuleData)
 		auto* ScriptType = ModuleData.NewModule->ScriptModule->GetTypeInfoByName(TCHAR_TO_ANSI(*DelegateDesc->DelegateName));
 		DelegateData.NewDelegate->ScriptType = ScriptType;
 
+		// Tag the script type as a delegate so we can classify it before the
+		// actual delegate signature function is generated.
+		if (DelegateDesc->bIsMulticast)
+			ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Multicast_Delegate);
+		else
+			ScriptType->SetUserData(FAngelscriptType::TAG_UserData_Delegate);
+
 		check(!DataRefByNewScriptType.Contains(ScriptType));
 
 		DataRefByNewScriptType.Add(DelegateData.NewDelegate->ScriptType, FDataRef(ModuleData, DelegateData));
@@ -1730,32 +1730,25 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Setup
 	return ReloadReq;
 }
 
-FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::PropagateReloadRequirements(const FAngelscriptTypeUsage& Type)
+void FAngelscriptClassGenerator::AddReloadDependency(FReloadPropagation* Source, const FAngelscriptTypeUsage& Type)
 {
 	EReloadRequirement Req = EReloadRequirement::SoftReload;
 
 	// Recursively propagate for any subtypes in this type (ex. array element type)
 	for (const FAngelscriptTypeUsage& SubType : Type.SubTypes)
-	{
-		EReloadRequirement SubReq = PropagateReloadRequirements(SubType);
-		if (SubReq > Req)
-			Req = SubReq;
-	}
+		AddReloadDependency(Source, SubType);
 
 	// Types that don't have a script class will never reload
 	if (Type.ScriptClass == nullptr || !(Type.ScriptClass->GetFlags() & asOBJ_SCRIPT_OBJECT))
-		return Req;
+		return;
 
-	EReloadRequirement TypeReq = PropagateReloadRequirements(Type.ScriptClass);
-	if (TypeReq > Req)
-		Req = TypeReq;
-	return Req;
+	AddReloadDependency(Source, Type.ScriptClass);
 }
 
-FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::PropagateReloadRequirements(asITypeInfo* TypeInfo)
+void FAngelscriptClassGenerator::AddReloadDependency(FReloadPropagation* Source, asITypeInfo* TypeInfo)
 {
 	if (TypeInfo == nullptr)
-		return EReloadRequirement::SoftReload;
+		return;
 
 	FDataRef* Ref = DataRefByNewScriptType.Find(TypeInfo);
 	if (Ref != nullptr)
@@ -1767,7 +1760,14 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 			check(ClassData.NewClass->ScriptType == TypeInfo);
 
 			PropagateReloadRequirements(ModuleData, ClassData);
-			return ClassData.ReloadReq;
+			if (!ClassData.bFinishedPropagating || ClassData.bHasOutstandingDependencies)
+			{
+				ClassData.PendingDependees.AddUnique(Source);
+				Source->bHasOutstandingDependencies = true;
+			}
+
+			if (ClassData.ReloadReq > Source->ReloadReq)
+				Source->ReloadReq = ClassData.ReloadReq;
 		}
 		else if (Ref->bIsDelegate)
 		{
@@ -1775,7 +1775,14 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 			check(DelegateData.NewDelegate->ScriptType == TypeInfo);
 
 			PropagateReloadRequirements(ModuleData, DelegateData);
-			return DelegateData.ReloadReq;
+			if (!DelegateData.bFinishedPropagating || DelegateData.bHasOutstandingDependencies)
+			{
+				DelegateData.PendingDependees.AddUnique(Source);
+				Source->bHasOutstandingDependencies = true;
+			}
+
+			if (DelegateData.ReloadReq > Source->ReloadReq)
+				Source->ReloadReq = DelegateData.ReloadReq;
 		}
 	}
 	else
@@ -1784,46 +1791,21 @@ FAngelscriptClassGenerator::EReloadRequirement FAngelscriptClassGenerator::Propa
 		int32 SubTypeCount = TypeInfo->GetSubTypeCount();
 		if (SubTypeCount != 0)
 		{
-			EReloadRequirement Req = EReloadRequirement::SoftReload;
 			for (int32 i = 0; i < SubTypeCount; ++i)
-			{
-				EReloadRequirement SubReq = PropagateReloadRequirements(TypeInfo->GetSubType(i));
-				if (SubReq > Req)
-					Req = SubReq;
-			}
-			return Req;
+				AddReloadDependency(Source, TypeInfo->GetSubType(i));
 		}
 	}
-
-	return EReloadRequirement::SoftReload;
 }
 
 void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& ModuleData, FClassData& ClassData)
 {
-	if (ClassData.bPropagated)
+	if (ClassData.bStartedPropagating)
 		return;
-	ClassData.bPropagated = true;
+	ClassData.bStartedPropagating = true;
 
 	// Don't need to propagate if we're already forcing a full reload
 	if (ClassData.ReloadReq >= EReloadRequirement::FullReloadRequired)
 		return;
-
-	auto Propagate = [&](const FAngelscriptTypeUsage& Type)
-	{
-		auto Req = PropagateReloadRequirements(Type);
-		if (Req > ClassData.ReloadReq)
-			ClassData.ReloadReq = Req;
-	};
-
-	auto PropagateScript = [&](const asCDataType& DataType)
-	{
-		if (!DataType.IsObject())
-			return false;
-		auto Req = PropagateReloadRequirements(DataType.GetTypeInfo());
-		if (Req > ClassData.ReloadReq)
-			ClassData.ReloadReq = Req;
-		return Req >= EReloadRequirement::FullReloadRequired;
-	};
 
 	auto ClassDesc = ClassData.NewClass;
 
@@ -1835,21 +1817,8 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		asITypeInfo* SuperScriptType = ClassDesc->ScriptType->GetBaseType();
 
 		// Check if it's a class we're reloading
-		if (SuperScriptType != nullptr && GetDataFor(SuperScriptType, OtherModule, OtherClass, OtherDelegate))
-		{
-			if (OtherClass != nullptr)
-			{
-				PropagateReloadRequirements(*OtherModule, *OtherClass);
-				if (OtherClass->ReloadReq > ClassData.ReloadReq)
-					ClassData.ReloadReq = OtherClass->ReloadReq;
-			}
-			if (OtherDelegate != nullptr)
-			{
-				PropagateReloadRequirements(*OtherModule, *OtherDelegate);
-				if (OtherDelegate->ReloadReq > ClassData.ReloadReq)
-					ClassData.ReloadReq = OtherDelegate->ReloadReq;
-			}
-		}
+		if (SuperScriptType != nullptr)
+			AddReloadDependency(&ClassData, SuperScriptType);
 	}
 
 	if (ClassData.NewClass->ScriptType != nullptr)
@@ -1859,21 +1828,22 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 		for (int PropIndex = 0; PropIndex < PropCount; ++PropIndex)
 		{
 			asCObjectProperty* Prop = ObjType->localProperties[PropIndex];
-			if (PropagateScript(Prop->type))
-				return;
+			if (Prop->type.IsObject())
+				AddReloadDependency(&ClassData, Prop->type.GetTypeInfo());
 		}
 
 		int MethodCount = ObjType->methods.GetLength();
 		for (int MethodIndex = 0; MethodIndex < MethodCount; ++MethodIndex)
 		{
 			asCScriptFunction* Func = (asCScriptFunction*)ObjType->engine->GetFunctionById(ObjType->methods[MethodIndex]);
-			PropagateScript(Func->returnType);
+			if (Func->returnType.IsObject())
+				AddReloadDependency(&ClassData, Func->returnType.GetTypeInfo());
 
 			int ParamCount = Func->parameterTypes.GetLength();
 			for (int ParamIndex = 0; ParamIndex < ParamCount; ++ParamIndex)
 			{
-				if (PropagateScript(Func->parameterTypes[ParamIndex]))
-					return;
+				if (Func->parameterTypes[ParamIndex].IsObject())
+					AddReloadDependency(&ClassData, Func->parameterTypes[ParamIndex].GetTypeInfo());
 			}
 		}
 	}
@@ -1881,41 +1851,56 @@ void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& Module
 	{
 		for (auto Property : ClassDesc->Properties)
 		{
-			Propagate(Property->PropertyType);
+			AddReloadDependency(&ClassData, Property->PropertyType);
 		}
 
 		for (auto Function : ClassDesc->Methods)
 		{
-			Propagate(Function->ReturnType);
+			AddReloadDependency(&ClassData, Function->ReturnType);
 			for (auto Argument : Function->Arguments)
-			{
-				Propagate(Argument.Type);
-			}
+				AddReloadDependency(&ClassData, Argument.Type);
 		}
 	}
+
+	ClassData.bFinishedPropagating = true;
+	ResolvePendingReloadDependees(&ClassData);
 }
 
 void FAngelscriptClassGenerator::PropagateReloadRequirements(FModuleData& ModuleData, FDelegateData& DelegateData)
 {
-	if (DelegateData.bPropagated)
+	if (DelegateData.bStartedPropagating)
 		return;
-	DelegateData.bPropagated = true;
+	DelegateData.bStartedPropagating = true;
 
 	// Don't need to propagate if we're already forcing a full reload
 	if (DelegateData.ReloadReq >= EReloadRequirement::FullReloadRequired)
 		return;
 
-	auto Propagate = [&](const FAngelscriptTypeUsage& Type)
-	{
-		auto Req = PropagateReloadRequirements(Type);
-		if (Req > DelegateData.ReloadReq)
-			DelegateData.ReloadReq = Req;
-	};
-
 	auto Function = DelegateData.NewDelegate->Signature;
-	Propagate(Function->ReturnType);
+	AddReloadDependency(&DelegateData, Function->ReturnType);
 	for (auto Argument : Function->Arguments)
-		Propagate(Argument.Type);
+		AddReloadDependency(&DelegateData, Argument.Type);
+
+	DelegateData.bFinishedPropagating = true;
+	ResolvePendingReloadDependees(&DelegateData);
+}
+
+void FAngelscriptClassGenerator::ResolvePendingReloadDependees(FReloadPropagation* Source)
+{
+	check(Source->bFinishedPropagating);
+
+	// Anything that was marked dependent on us before we finished propagation should
+	// receive our latest reload requirement via recursive push.
+	for (FReloadPropagation* Dependee : Source->PendingDependees)
+	{
+		if (Source->ReloadReq > Dependee->ReloadReq)
+		{
+			Dependee->ReloadReq = Source->ReloadReq;
+
+			// Need to recurse so we apply the same reload requirement forward
+			ResolvePendingReloadDependees(Dependee);
+		}
+	}
 }
 
 bool FAngelscriptClassGenerator::ShouldFullReload(FClassData& Class)

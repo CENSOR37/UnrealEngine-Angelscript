@@ -41,17 +41,24 @@ struct FAngelscriptClassGenerator
 	bool NeedsFullReload(TSharedRef<FAngelscriptModuleDesc> Module);
 
 private:
-	struct FClassData
+	struct FReloadPropagation
+	{
+		bool bStartedPropagating = false;
+		bool bFinishedPropagating = false;
+		bool bHasOutstandingDependencies = false;
+		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
+		TArray<FReloadPropagation*> PendingDependees;
+	};
+
+	struct FClassData : public FReloadPropagation
 	{
 		int32 DataIndex;
 		TSharedPtr<FAngelscriptClassDesc> NewClass;
 		TSharedPtr<FAngelscriptClassDesc> OldClass;
 		bool bAnalyzed = false;
 		bool bReloaded = false;
-		bool bPropagated = false;
 		UASClass* ReplacedClass = nullptr;
 		UStruct* ReplacedStruct = nullptr;
-		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
 		TArray<int32> ReloadReqLines;
 		bool bHasEvalTick = false;
 		bool bFinalized = false;
@@ -65,14 +72,12 @@ private:
 		bool bNeedReload = false;
 	};
 
-	struct FDelegateData
+	struct FDelegateData : public FReloadPropagation
 	{
 		int32 DataIndex;
 		TSharedPtr<FAngelscriptDelegateDesc> NewDelegate;
 		TSharedPtr<FAngelscriptDelegateDesc> OldDelegate;
 		bool bAnalyzed = false;
-		bool bPropagated = false;
-		EReloadRequirement ReloadReq = EReloadRequirement::SoftReload;
 		TArray<int32> ReloadReqLines;
 	};
 
@@ -136,10 +141,13 @@ private:
 	bool ShouldFullReload(FDelegateData& Enum);
 
 	void PerformReload(bool bFullReload);
-	EReloadRequirement PropagateReloadRequirements(const FAngelscriptTypeUsage& Type);
-	EReloadRequirement PropagateReloadRequirements(class asITypeInfo* TypeInfo);
+
+	void AddReloadDependency(FReloadPropagation* Source, const FAngelscriptTypeUsage& Type);
+	void AddReloadDependency(FReloadPropagation* Source, class asITypeInfo* TypeInfo);
+
 	void PropagateReloadRequirements(FModuleData& Module, FClassData& Class);
 	void PropagateReloadRequirements(FModuleData& Module, FDelegateData& Delegate);
+	void ResolvePendingReloadDependees(FReloadPropagation* Source);
 
 	TArray<FModuleData> Modules;
 	TMap<class asITypeInfo*, class asITypeInfo*> UpdatedScriptTypeMap;
