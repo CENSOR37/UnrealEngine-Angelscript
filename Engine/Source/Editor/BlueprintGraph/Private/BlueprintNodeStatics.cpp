@@ -29,6 +29,12 @@ UEdGraphPin* FBlueprintNodeStatics::CreateSelfPin(UK2Node* Node, const UFunction
 	{
 		FunctionClass = FunctionClass->GetAuthoritativeClass();
 	}
+// AS FIX(LV): Make sure we pick the superclass that has been reloaded
+	else
+	{
+		FunctionClass = FunctionClass->GetMostUpToDateClass();
+	}
+// END AS FIX
 
 	UEdGraphPin* SelfPin = NULL;
 	if (FunctionClass == Node->GetBlueprint()->GeneratedClass)
