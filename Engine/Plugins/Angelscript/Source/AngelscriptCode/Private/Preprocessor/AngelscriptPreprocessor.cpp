@@ -621,7 +621,7 @@ TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsCl
 	ClassDesc->bIsStaticsClass = true;
 	ClassDesc->bSuperIsCodeClass = true;
 	ClassDesc->CodeSuperClass = UObject::StaticClass();
-	ClassDesc->Meta.Add(TEXT("DisplayName"), FPaths::GetCleanFilename(File.RelativeFilename));
+	ClassDesc->Meta.Add(TEXT("DisplayName"), FPaths::GetBaseFilename(File.RelativeFilename));
 
 	File.Module->Classes.Add(ClassDesc);
 	PreprocessingClasses.Add(ClassDesc->ClassName, ClassDesc);
