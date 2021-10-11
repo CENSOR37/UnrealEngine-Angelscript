@@ -2544,7 +2544,10 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 				if (USkeletalMeshComponent* SkelComponent = Cast<USkeletalMeshComponent>(AnimTree->GetOuter()))
 				{
 					SkelComponent->ClearAnimScriptInstance();
-					SkelComponent->InitAnim(true);
+// AS FIX(LV): Don't init the animation if we're doing a script reload, because the blueprint hasn't been recompiled yet!
+					if (!bReplaceClassReferences)
+						SkelComponent->InitAnim(true);
+// END AS FIX
 					// compile change ignores motion vector, so ignore this. 
 					SkelComponent->ClearMotionVector();
 				}
