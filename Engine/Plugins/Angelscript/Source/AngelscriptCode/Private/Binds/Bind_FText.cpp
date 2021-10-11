@@ -169,6 +169,22 @@ static void Generic_TextFormat(asIScriptGeneric* Generic)
 	new (Generic->GetAddressOfReturnLocation()) FText(OutText);
 }
 
+static FText Named_TextFormat(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments)
+{
+	FFormatNamedArguments FormatArguments;
+	FormatArguments.Reserve(Arguments.Num());
+	for (auto& Argument : Arguments)
+	{
+		FormatArguments.Add(Argument.Key, Argument.Value);
+	}
+	return FText::Format(Format, FormatArguments);
+}
+
+static FText Ordered_TextFormat(const FText& Format, const TArray<FFormatArgumentValue>& Arguments)
+{
+	return FText::Format(Format, Arguments);
+}
+
 FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FText_ = FAngelscriptBinds::ExistingClass("FText");
@@ -177,12 +193,16 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 		FAngelscriptBinds::FNamespace ns("FText");
 		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", FUNC_TRIVIAL(FText::FromName));
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
+		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FFormatArgumentValue>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FFormatArgumentValue>&)));
+		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FText>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FText>&)));
 
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments)", &Named_TextFormat);
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments)", &Ordered_TextFormat);
 	}
 
 	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text)",
