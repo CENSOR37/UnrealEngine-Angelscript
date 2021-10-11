@@ -173,6 +173,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("bool SphereAABBIntersection(const FVector& SphereCenter, const float RadiusSquared, const FBox& AABB)",
 		FUNCPR_TRIVIAL(bool, FMath::SphereAABBIntersection, (const FVector&, const float, const FBox&)));
+	FAngelscriptBinds::BindGlobalFunction("bool SphereAABBIntersection(const FSphere& Sphere, const FBox& AABB)",
+		FUNCPR_TRIVIAL(bool, FMath::SphereAABBIntersection, (const FSphere&, const FBox&)));
 
 	FAngelscriptBinds::BindGlobalFunction("FVector LinePlaneIntersection(const FVector& Point1, const FVector& Point2, const FVector& PlaneOrigin, const FVector& PlaneNormal)",
 		FUNCPR_TRIVIAL(FVector, FMath::LinePlaneIntersection, (const FVector&, const FVector&, const FVector&, const FVector&)));
@@ -180,6 +182,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector& Start, const FVector& Dir, float Length, const FVector& Origin, float Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection));
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnLine));
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnInfiniteLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnInfiniteLine));
+
+	FAngelscriptBinds::BindGlobalFunction("FSphere ComputeBoundingSphereForCone(const FVector& ConeOrigin, const FVector& ConeDirection, float ConeRadius, float CosConeAngle, float SinConeAngle)",
+		FUNCPR_TRIVIAL(bool, FMath::ComputeBoundingSphereForCone, (const FVector&, const FVector&, float, float, float)));
 
 	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float F)", FUNC_TRIVIAL(FMath::TruncToInt));
 	FAngelscriptBinds::BindGlobalFunction("float TruncToFloat(float F)", FUNC_TRIVIAL(FMath::TruncToFloat));

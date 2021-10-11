@@ -227,6 +227,12 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 		return Component->Bounds.Origin;
 	});
 
+	USceneComponent_.Method("FBoxSphereBounds GetBounds() const",
+	[](USceneComponent* Component)
+	{
+		return Component->Bounds;
+	});
+
 	USceneComponent_.Method("void GetChildrenComponentsByClass(UClass ComponentClass, bool bIncludeAllDescendants, ?& OutChildren)",
 	[](USceneComponent* ParentComp, UClass* ComponentClass, bool bIncludeAllDescendants, TArray<USceneComponent*>& OutComponents, int TypeId)
 	{

@@ -1,0 +1,91 @@
+#include "Misc/DefaultValueHelper.h"
+
+#include "AngelscriptBinds.h"
+#include "AngelscriptManager.h"
+
+#include "Helper_CppType.h"
+#include "Helper_ToString.h"
+
+struct FBoxSphereBoundsType : TAngelscriptCppType<FBoxSphereBounds>
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("FBoxSphereBounds");
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.CppType = GetAngelscriptTypeName();
+		return true;
+	}
+};
+
+FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptBinds::EOrder::Early, []
+{
+	FBindFlags Flags;
+	Flags.bPOD = true;
+
+	auto FBoxSphereBounds_ = FAngelscriptBinds::ValueClass<FBoxSphereBounds>("FBoxSphereBounds", Flags);
+	FAngelscriptType::Register(MakeShared<FBoxSphereBoundsType>());
+
+	FBoxSphereBounds_.Constructor("void f()", [](FBoxSphereBounds* Address)
+	{
+		new(Address) FBoxSphereBounds(ForceInit);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBoxSphereBounds_, "FBoxSphereBounds", "ForceInit");
+
+	FBoxSphereBounds_.Method("FBoxSphereBounds opAdd(const FBoxSphereBounds& Other) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, operator+, (const FBoxSphereBounds&) const));
+	FBoxSphereBounds_.Method("bool opEquals(const FBoxSphereBounds& Other) const", METHODPR_TRIVIAL(bool, FBoxSphereBounds, operator==, (const FBoxSphereBounds&) const));
+
+	FToStringHelper::Register(TEXT("FBoxSphereBounds"), [](void* Ptr, FString& Str)
+	{
+		Str += ((FBoxSphereBounds*)Ptr)->ToString();
+	});
+});
+
+FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::Late, []
+{
+	auto FBoxSphereBounds_ = FAngelscriptBinds::ExistingClass("FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const FVector& InOrigin, const FVector& InBoxExtent, float InSphereRadius)", [](FBoxSphereBounds* Address, const FVector& InOrigin, const FVector& InBoxExtent, float InSphereRadius)
+	{
+		new(Address) FBoxSphereBounds(InOrigin, InBoxExtent, InSphereRadius);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const FBox& Box, const FSphere& Sphere)", [](FBoxSphereBounds* Address, const FBox& Box, const FSphere& Sphere)
+	{
+		new(Address) FBoxSphereBounds(Box, Sphere);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const FBox& Box)", [](FBoxSphereBounds* Address, const FBox& Box)
+	{
+		new(Address) FBoxSphereBounds(Box);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const FSphere& Sphere)", [](FBoxSphereBounds* Address, const FSphere& Sphere)
+	{
+		new(Address) FBoxSphereBounds(Sphere);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const TArray<FVector>& Points)", [](FBoxSphereBounds* Address, TArray<FVector>& Points)
+	{
+		new(Address) FBoxSphereBounds(Points.GetData(), Points.Num());
+	});
+
+	FBoxSphereBounds_.Method("float ComputeSquaredDistanceFromBoxToPoint( const FVector& Point ) const", METHODPR_TRIVIAL(float, FBoxSphereBounds, ComputeSquaredDistanceFromBoxToPoint, (const FVector&) const));
+	FBoxSphereBounds_.Method("FBox GetBox() const", METHOD_TRIVIAL(FBoxSphereBounds, GetBox));
+	FBoxSphereBounds_.Method("FVector GetBoxExtrema( uint32 Extrema ) const", METHODPR_TRIVIAL(FVector, FBoxSphereBounds, GetBoxExtrema, (uint32) const));
+	FBoxSphereBounds_.Method("FSphere GetSphere() const", METHOD_TRIVIAL(FBoxSphereBounds, GetSphere));
+	FBoxSphereBounds_.Method("FBoxSphereBounds ExpandBy( float ExpandAmount ) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, ExpandBy, (float) const));
+	FBoxSphereBounds_.Method("FBoxSphereBounds TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, TransformBy, (const FTransform&) const));
+
+	{
+		FAngelscriptBinds::FNamespace ns("FBoxSphereBounds");
+		FAngelscriptBinds::BindGlobalFunction("bool SpheresIntersect(const FBoxSphereBounds& A, const FBoxSphereBounds& B, float Tolerance = KINDA_SMALL_NUMBER)", FUNC_TRIVIAL(FBoxSphereBounds::SpheresIntersect));
+		FAngelscriptBinds::BindGlobalFunction("bool BoxesIntersect(const FBoxSphereBounds& A, const FBoxSphereBounds& B)", FUNC_TRIVIAL(FBoxSphereBounds::BoxesIntersect));
+	}
+});
