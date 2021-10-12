@@ -6066,6 +6066,12 @@ UScriptStruct* TBaseStructure<FIntVector>::Get()
 	return ScriptStruct;
 }
 
+UScriptStruct* TBaseStructure<FBoxSphereBounds>::Get()
+{
+	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("BoxSphereBounds"));
+	return ScriptStruct;
+}
+
 // END HAZE-FIX
 //////////////////////////////////////////////////////////////////////////
 

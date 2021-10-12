@@ -846,6 +846,8 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 			return false;
 		if (Struct == TBaseStructure<FRandomStream>::Get())
 			return false;
+		if (Struct == TBaseStructure<FBoxSphereBounds>::Get())
+			return false;
 	}
 
 	// Allowing opting out of automatic bind

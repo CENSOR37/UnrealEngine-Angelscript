@@ -3,10 +3,10 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
-#include "Helper_CppType.h"
+#include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
-struct FBoxSphereBoundsType : TAngelscriptCppType<FBoxSphereBounds>
+struct FBoxSphereBoundsType : TAngelscriptBaseStructType<FBoxSphereBounds>
 {
 	FString GetAngelscriptTypeName() const override
 	{
