@@ -184,7 +184,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnInfiniteLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnInfiniteLine));
 
 	FAngelscriptBinds::BindGlobalFunction("FSphere ComputeBoundingSphereForCone(const FVector& ConeOrigin, const FVector& ConeDirection, float ConeRadius, float CosConeAngle, float SinConeAngle)",
-		FUNCPR_TRIVIAL(bool, FMath::ComputeBoundingSphereForCone, (const FVector&, const FVector&, float, float, float)));
+		FUNCPR_TRIVIAL(FSphere, FMath::ComputeBoundingSphereForCone, (const FVector&, const FVector&, float, float, float)));
 
 	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float F)", FUNC_TRIVIAL(FMath::TruncToInt));
 	FAngelscriptBinds::BindGlobalFunction("float TruncToFloat(float F)", FUNC_TRIVIAL(FMath::TruncToFloat));
