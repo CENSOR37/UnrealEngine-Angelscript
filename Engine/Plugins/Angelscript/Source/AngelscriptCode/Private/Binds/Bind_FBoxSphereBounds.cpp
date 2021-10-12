@@ -76,6 +76,10 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::L
 		new(Address) FBoxSphereBounds(Points.GetData(), Points.Num());
 	});
 
+	FBoxSphereBounds_.Property("FVector Origin", &FBoxSphereBounds::Origin);
+	FBoxSphereBounds_.Property("FVector BoxExtent", &FBoxSphereBounds::BoxExtent);
+	FBoxSphereBounds_.Property("float SphereRadius", &FBoxSphereBounds::SphereRadius);
+
 	FBoxSphereBounds_.Method("float ComputeSquaredDistanceFromBoxToPoint( const FVector& Point ) const", METHODPR_TRIVIAL(float, FBoxSphereBounds, ComputeSquaredDistanceFromBoxToPoint, (const FVector&) const));
 	FBoxSphereBounds_.Method("FBox GetBox() const", METHOD_TRIVIAL(FBoxSphereBounds, GetBox));
 	FBoxSphereBounds_.Method("FVector GetBoxExtrema( uint32 Extrema ) const", METHODPR_TRIVIAL(FVector, FBoxSphereBounds, GetBoxExtrema, (uint32) const));
