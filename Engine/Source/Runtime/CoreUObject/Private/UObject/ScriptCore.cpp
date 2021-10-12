@@ -21,6 +21,7 @@
 #include "UObject/Class.h"
 #include "Templates/Casts.h"
 #include "UObject/SoftObjectPtr.h"
+#include "UObject/StructOnScope.h"
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UnrealType.h"
 #include "UObject/Stack.h"
@@ -1944,13 +1945,51 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 			UFunction* ValidateFunction = Function->GetRuntimeValidateFunction();
 			if (ValidateFunction)
 			{
-				uint8 RetValue = 0;
-				ValidateFunction->RuntimeCallEvent(this, Parms, &RetValue);
+				// Allocate new params for the validation function in this scope. This should also contain space for the return value.
+				FStructOnScope ValidateFunctionParms(ValidateFunction);
+				uint8* ValidateFunctionParmsPtr = ValidateFunctionParms.GetStructMemory();
+
+				TFieldIterator<FProperty> FunctionPropertyIt(Function);
+				TFieldIterator<FProperty> ValidateFunctionPropertyIt(ValidateFunction);
+
+				// Then copy the parameter values from our parent function in there.
+				for (int32 ParamIdx = 0; ParamIdx < Function->NumParms; ParamIdx++)
+				{
+					if (!FunctionPropertyIt)
+					{
+						break;
+					}
+
+					check(ValidateFunctionPropertyIt);
+
+					FProperty* SourceProp = *FunctionPropertyIt;
+					FProperty* TargetProp = *ValidateFunctionPropertyIt;
+
+					// Copy parameters, but not return values.
+					if (SourceProp && TargetProp
+						&& ((SourceProp->PropertyFlags & CPF_Parm) != 0)
+						&& ((SourceProp->PropertyFlags & CPF_ReturnParm) == 0))
+					{
+						check(SourceProp->SameType(TargetProp));
+
+						const uint8* SrcPtr = SourceProp->ContainerPtrToValuePtr<uint8>(Parms);
+						uint8* DestPtr = TargetProp->ContainerPtrToValuePtr<uint8>(ValidateFunctionParmsPtr);
+
+						SourceProp->CopyCompleteValue(DestPtr, SrcPtr);
+					}
+
+					++FunctionPropertyIt;
+					++ValidateFunctionPropertyIt;
+				}
+
+				// Now invoke the validation function with our validation parameters.
+				ValidateFunction->RuntimeCallEvent(this, ValidateFunctionParmsPtr);
+				void* RetPtr = (void*)((SIZE_T)ValidateFunctionParmsPtr + ValidateFunction->ReturnValueOffset);
 
 				// Check return value of _Validate function
-				if (RetValue != 0)
+				if (*(uint8*)RetPtr != 0)
 				{
-					Function->RuntimeCallEvent(this, Parms, (void*) ((SIZE_T) Parms + Function->ReturnValueOffset));
+					Function->RuntimeCallEvent(this, Parms);
 				}
 				else
 				{
@@ -1960,7 +1999,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		}
 		else
 		{
-			Function->RuntimeCallEvent(this, Parms, (void*)((SIZE_T) Parms + Function->ReturnValueOffset));
+			Function->RuntimeCallEvent(this, Parms);
 		}
 
 #if DO_BLUEPRINT_GUARD

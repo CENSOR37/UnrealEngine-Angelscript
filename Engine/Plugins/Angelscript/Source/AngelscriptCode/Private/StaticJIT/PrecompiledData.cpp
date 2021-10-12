@@ -2445,7 +2445,7 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 
 				if (bCanDelete)
 				{
-					Engine->scriptFunctions[func->id] = nullptr;
+					func->id = 0;
 					asDELETE(func, asCScriptFunction);
 					continue;
 				}

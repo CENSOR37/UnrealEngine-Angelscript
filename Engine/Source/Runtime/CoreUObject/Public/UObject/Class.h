@@ -1897,7 +1897,7 @@ public:
 
 // AS FIX (LV): Allow calling runtime generated functions directly through UFunction
 	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) { ensureAlways(false); }
-	virtual void RuntimeCallEvent(UObject* Object, void* Params, void* RetPtr) { ensureAlways(false); }
+	virtual void RuntimeCallEvent(UObject* Object, void* Params) { ensureAlways(false); }
 	virtual UFunction* GetRuntimeValidateFunction() { ensureAlways(false); return nullptr; }
 // END AS FIX
 
