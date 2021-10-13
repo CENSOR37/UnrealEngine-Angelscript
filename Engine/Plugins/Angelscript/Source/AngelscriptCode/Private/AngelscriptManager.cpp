@@ -224,6 +224,8 @@ void FAngelscriptManager::Initialize_AnyThread()
 
 	Engine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, AS_PROPERTY_ACCESSOR_MODE);
 
+	Engine->SetEngineProperty(asEP_TYPECHECK_SWITCH_ENUMS, 1);
+
 	if (FAngelscriptManager::bUseAutomaticImportMethod)
 		Engine->SetEngineProperty(asEP_AUTOMATIC_IMPORTS, 1);
 

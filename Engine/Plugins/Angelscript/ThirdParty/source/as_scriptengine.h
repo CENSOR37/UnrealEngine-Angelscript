@@ -519,6 +519,7 @@ public:
 		bool automaticImports;
 		asUINT maxNestedCalls;
 		asUINT genericCallMode;
+		bool   typeCheckSwitchEnums;
 	} ep;
 
 	// Callbacks

@@ -4496,6 +4496,13 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 	else if( expr.type.dataType.IsUnsignedType() )
 		to.SetTokenType(ttUInt);
 
+	// Save the original type info of the expression if this is an enum, so we can typecheck against it later
+	asCTypeInfo* originalTypeInfo = nullptr;
+	if (engine->ep.typeCheckSwitchEnums && expr.type.dataType.IsEnumType())
+	{
+		originalTypeInfo = expr.type.dataType.GetTypeInfo();
+	}
+
 	// Make sure the value is in a variable
 	if( expr.type.dataType.IsReference() )
 		ConvertToVariable(&expr);
@@ -4533,6 +4540,14 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 			// Verify that the result is a constant
 			if( !c.type.isConstant )
 				Error(TXT_SWITCH_CASE_MUST_BE_CONSTANT, cnode->firstChild);
+
+			asCTypeInfo* typeInfo = c.type.dataType.GetTypeInfo();
+			if (engine->ep.typeCheckSwitchEnums && originalTypeInfo && typeInfo && originalTypeInfo != typeInfo)
+			{
+				asCString msg;
+				msg.Format(TXT_SWITCH_TYPES_ARE_NOT_THE_SAME_s_s, originalTypeInfo->name.AddressOf(), typeInfo->name.AddressOf());
+				Error(msg, cnode->firstChild);
+			}
 
 			// Verify that the result is an integral number
 			if (!c.type.dataType.IsIntegerType() && !c.type.dataType.IsUnsignedType())

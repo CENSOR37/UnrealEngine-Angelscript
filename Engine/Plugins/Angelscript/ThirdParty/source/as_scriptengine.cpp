@@ -460,6 +460,10 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 		ep.automaticImports = value ? true : false;
 		break;
 
+	case asEP_TYPECHECK_SWITCH_ENUMS:
+		ep.typeCheckSwitchEnums = value ? true : false;
+		break;
+
 	default:
 		return asINVALID_ARG;
 	}
@@ -555,6 +559,9 @@ asPWORD asCScriptEngine::GetEngineProperty(asEEngineProp property) const
 
 	case asEP_GENERIC_CALL_MODE:
 		return ep.genericCallMode;
+
+	case asEP_TYPECHECK_SWITCH_ENUMS:
+		return ep.typeCheckSwitchEnums;
 
 	default:
 		return 0;

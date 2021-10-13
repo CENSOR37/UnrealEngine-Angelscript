@@ -144,6 +144,7 @@ enum asEEngineProp
 	asEP_MAX_NESTED_CALLS                   = 27,
 	asEP_GENERIC_CALL_MODE                  = 28,
 	asEP_AUTOMATIC_IMPORTS                  = 29,
+	asEP_TYPECHECK_SWITCH_ENUMS             = 30,
 
 	asEP_LAST_PROPERTY
 };
