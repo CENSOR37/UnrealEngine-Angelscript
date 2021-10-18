@@ -28,6 +28,10 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
 	int GarbageCollectEveryNTests;
 
+	/** The game instance class to use for unit tests. */
+	UPROPERTY(EditAnywhere, config, Category = UnitTests)
+	FSoftClassPath UnitTestGameInstanceClass;
+
 	/** Turn on code coverage measurements. Reports are written to Saved/CodeCoverage/.
 	 *  Needs a restart to take effect.
 	 */

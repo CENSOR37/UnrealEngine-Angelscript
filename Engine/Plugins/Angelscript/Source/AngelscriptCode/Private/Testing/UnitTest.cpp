@@ -5,7 +5,6 @@
 #include "Testing/AngelscriptTest.h"
 #include "Testing/AngelscriptTestSettings.h"
 #include "Testing/Network/FakeNetDriver.h"
-#include "Testing/UnitTestGameState.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -140,11 +139,18 @@ void MaybeGarbageCollect()
 
 void ConfigureUnitTestWorld(UWorld* World)
 {
-	// No map is ever loaded in unit tests, so set an empty game state and game mode to save
-	// some nullptrs. The UnitTest game mode is defined in DefaultEngine.ini.
-	AUnitTestsGameState* TestGamestate = World->SpawnActor<AUnitTestsGameState>();
-	UGameInstance* GameInstance = NewObject<UGameInstance>();
-	World->SetGameState(TestGamestate);
+	// No map is ever loaded in unit tests, so set game state, game mode and game instance. These can be configured
+	// in .ini files in some cases, and if they're not configured we set empty modes.
+	UClass* GameInstanceClass = GetDefault<UAngelscriptTestSettings>()->UnitTestGameInstanceClass.TryLoadClass<UGameInstance>();
+	UGameInstance* GameInstance;
+	if (GameInstanceClass == nullptr)
+	{
+		GameInstance = NewObject<UGameInstance>();
+	}
+	else
+	{
+		GameInstance = NewObject<UGameInstance>((UObject*)GetTransientPackage(), GameInstanceClass);
+	}
 	World->SetGameInstance(GameInstance);
 
 	UNavigationSystemV1* NavigationSystem = NewObject<UNavigationSystemV1>(World);
@@ -157,7 +163,6 @@ void ConfigureUnitTestWorld(UWorld* World)
 	FString GameModeName = GetDefault<UGameMapsSettings>()->GetGameModeForName("UnitTest");
 	if (GameModeName == "UnitTest")
 	{
-		UE_LOG(Angelscript, Log, TEXT("Found no +GameModeClassAliases=(Name=\"UnitTest\"...) in any .ini, tests will run without a game mode."));
 		return;
 	}
 
