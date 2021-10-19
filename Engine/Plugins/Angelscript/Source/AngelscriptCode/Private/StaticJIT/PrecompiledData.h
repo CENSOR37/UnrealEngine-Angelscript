@@ -207,6 +207,7 @@ struct FAngelscriptPrecompiledProperty
 	bool bReplicated;
 	int32 ReplicationCondition;
 	bool bSkipReplication;
+	bool bSkipSerialization;
 	bool bRepNotify;
 	bool bConfig;
 	bool bInterp;
@@ -234,6 +235,7 @@ struct FAngelscriptPrecompiledProperty
 			Ar << Data.bTransient;
 			Ar << Data.bReplicated;
 			Ar << Data.bSkipReplication;
+			Ar << Data.bSkipSerialization;
 			if (Data.bReplicated)
 			{
 				Ar << Data.ReplicationCondition;

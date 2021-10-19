@@ -664,6 +664,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 		bTransient = PropertyDesc->bTransient;
 		bReplicated = PropertyDesc->bReplicated;
 		bSkipReplication = PropertyDesc->bSkipReplication;
+		bSkipSerialization = PropertyDesc->bSkipSerialization;
 		bRepNotify = PropertyDesc->bRepNotify;
 		bConfig = PropertyDesc->bConfig;
 		bInterp = PropertyDesc->bInterp;
@@ -2781,6 +2782,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 					PropertyDesc->bRepNotify = Property.bRepNotify;
 				}
 				PropertyDesc->bSkipReplication = Property.bSkipReplication;
+				PropertyDesc->bSkipSerialization = Property.bSkipSerialization;
 				PropertyDesc->bConfig = Property.bConfig;
 				PropertyDesc->bInterp = Property.bInterp;
 
