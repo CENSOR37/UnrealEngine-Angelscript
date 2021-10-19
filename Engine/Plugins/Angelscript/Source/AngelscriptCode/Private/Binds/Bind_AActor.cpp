@@ -433,6 +433,44 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
 	});
 
+	FAngelscriptBinds::BindGlobalFunction("void GetAllActorsOfClassWithTag(FName TagName, ?& OutActors)",
+	[](FName Tag, TArray<AActor*>& OutActors, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		auto* ActorTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (ActorTypeInfo == nullptr
+			|| (ActorTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (ActorTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		UClass* ActorClass = (UClass*)ActorTypeInfo->plainUserData;
+		if (!ActorClass->IsChildOf<AActor>())
+		{
+			FAngelscriptManager::Throw("GetAllActors must take a TArray of actors as its out argument.");
+			return;
+		}
+
+		UGameplayStatics::GetAllActorsOfClassWithTag(FAngelscriptManager::CurrentWorldContext, ActorClass, Tag, OutActors);
+	});
+
 	FAngelscriptBinds::BindGlobalFunction(
 	  "AActor SpawnActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
 	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level) -> UObject*
