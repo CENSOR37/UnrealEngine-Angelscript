@@ -239,6 +239,17 @@ int FAngelscriptBinds::CompileOutAsEnsure(int FunctionId)
 	return FunctionId;
 }
 
+int FAngelscriptBinds::CompileOutAsCheck(int FunctionId)
+{
+	if (UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+		Function->compileOutType = asECompileOutType::CompileOutEntirely;
+	}
+	return FunctionId;
+}
+
 int FAngelscriptBinds::CompileReplaceWithFirstArgInTest(int FunctionId)
 {
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))

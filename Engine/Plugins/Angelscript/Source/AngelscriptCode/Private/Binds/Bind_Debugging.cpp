@@ -132,6 +132,34 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 		return Condition;
 	}));
 
+	FAngelscriptBinds::CompileOutAsCheck(FAngelscriptBinds::BindGlobalFunction(
+	"void check(bool Condition)", [](bool Condition) -> void
+	{
+#if DO_CHECK
+		if (!Condition)
+		{
+			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
+			UE_LOG(Angelscript, Error, TEXT("Check condition failed\n%s"), *Position);
+			ASDebugBreak();
+		}
+#endif
+	}));
+
+	FAngelscriptBinds::CompileOutAsCheck(FAngelscriptBinds::BindGlobalFunction(
+	"void check(bool Condition, const FString& Message)",
+	[](bool Condition, const FString& Message) -> void
+	{
+#if DO_CHECK
+		if (!Condition)
+		{
+			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
+			UE_LOG(Angelscript, Error, TEXT("Check condition failed: %s\n%s"), *Message, *Position);
+			ASDebugBreak();
+		}
+#endif
+	}));
+
+
 	FAngelscriptBinds::BindGlobalFunction("void throw(const FString& Message)",
 	[](const FString& Message)
 	{

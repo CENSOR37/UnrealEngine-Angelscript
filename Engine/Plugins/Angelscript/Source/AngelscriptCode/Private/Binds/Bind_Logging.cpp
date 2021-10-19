@@ -35,6 +35,51 @@ FAngelscriptBinds::FBind Bind_Logging([]
 		UE_LOG(Angelscript, Warning, TEXT("%s"), *Text);
 	}));
 
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+		"void LogIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+		{
+			if (Condition)
+			{
+				UE_LOG(Angelscript, Log, TEXT("%s"), *Text);
+			}
+		}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+		"void LogInfoIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+		{
+			if (Condition)
+			{
+				UE_LOG(Angelscript, Log, TEXT("[Information] %s"), *Text);
+			}
+		}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+		"void LogDisplayIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+		{
+			if (Condition)
+			{
+				UE_LOG(Angelscript, Display, TEXT("[Display] %s"), *Text);
+			}
+		}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+		"void ErrorIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+		{
+			if (Condition)
+			{
+				UE_LOG(Angelscript, Error, TEXT("%s"), *Text);
+			}
+		}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+		"void WarningIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+		{
+			if (Condition)
+			{
+				UE_LOG(Angelscript, Warning, TEXT("%s"), *Text);
+			}
+		}));
+
 	// Logging with category, though not allowing verbosity suppression
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void Log(const FName& CategoryName, const FString& Text)", [](const FName& CategoryName, const FString& Text)
@@ -69,6 +114,14 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	FAngelscriptBinds::BindGlobalFunction("void Throw(const FString& Text)", [](const FString& Text)
 	{
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Text));
+	});
+
+	FAngelscriptBinds::BindGlobalFunction("void ThrowIf(bool Condition, const FString& Text)", [](bool Condition, const FString& Text)
+	{
+		if (Condition)
+		{
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Text));
+		}
 	});
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(

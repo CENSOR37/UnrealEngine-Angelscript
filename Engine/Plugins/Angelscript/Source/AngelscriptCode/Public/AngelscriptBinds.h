@@ -411,6 +411,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int CompileOutInTest(int FunctionId);
 	static int CompileOutIfNoLog(int FunctionId);
 	static int CompileOutAsEnsure(int FunctionId);
+	static int CompileOutAsCheck(int FunctionId);
 	static int CompileReplaceWithFirstArgInTest(int FunctionId);
 
 	asITypeInfo* GetTypeInfo();
