@@ -1408,5 +1408,3 @@ namespace ChaosTest {
 		EXPECT_TRUE(HitBuffer.HasBlockingHit());
 	}
 }
-
-#endif
