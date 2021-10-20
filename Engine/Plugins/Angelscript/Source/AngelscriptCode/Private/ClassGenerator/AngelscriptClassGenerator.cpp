@@ -3622,6 +3622,24 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		Property->Link(ArDummy);
 	}
 
+	// If the class has default components, update the offsets to match the new property offsets
+	for (auto& DefaultComp : Class->DefaultComponents)
+	{
+		FProperty* Property = Class->FindPropertyByName(DefaultComp.ComponentName);
+		check(Property != nullptr);
+
+		DefaultComp.VariableOffset = Property->GetOffset_ForUFunction();
+	}
+
+	// If the class has override components, update the offsets to match the new property offsets
+	for (auto& OverrideComp : Class->OverrideComponents)
+	{
+		FProperty* Property = Class->FindPropertyByName(OverrideComp.VariableName);
+		check(Property != nullptr);
+
+		OverrideComp.VariableOffset = Property->GetOffset_ForUFunction();
+	}
+
 	// The associated angelscript type should know which class it is so it can create objects
 	asITypeInfo* OldScriptType = ClassData.OldClass->ScriptType;
 	asITypeInfo* ScriptType = GetNamespacedTypeInfoForClass(ClassData.NewClass, ModuleData.NewModule);
