@@ -3263,10 +3263,13 @@ bool asCBuilder::EnsureClassCompiled(asITypeInfo* TypeInfo)
 	auto* objType = (asCObjectType*)(TypeInfo);
 	if (objType->compilingDeclaration == nullptr)
 		return true;
+	if (objType->compilingDeclaration->isResolving)
+		return false;
 
 	asCBuilder* otherBuilder = objType->module->builder;
 	if (!otherBuilder->scriptsParsed)
 		otherBuilder->ParseScripts();
+
 	otherBuilder->CompileClass(objType->compilingDeclaration);
 
 	return true;
