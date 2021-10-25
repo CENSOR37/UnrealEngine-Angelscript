@@ -22,6 +22,10 @@
 #include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
+// AS FIX (PG): Allow shift-click editing Angelscript Blutility classes
+#include "SourceCodeNavigation.h"
+// END AS FIX
+
 #define LOCTEXT_NAMESPACE "BlutilityMenuExtensions"
 
 /** Dialog widget used to display function properties */
@@ -284,6 +288,15 @@ void FBlutilityMenuExtensions::CreateBlutilityActionsMenu(FMenuBuilder& MenuBuil
 									BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
 								}
 							}
+							// AS FIX (PG): Allow shift-click editing Angelscript Blutility classes
+							else if (UClass* UtilClass = Cast<UObject>(FunctionAndUtil.Util)->GetClass())
+							{
+								if (UtilClass->bIsScriptClass)
+								{
+									FSourceCodeNavigation::NavigateToClass(UtilClass);
+								}
+							}
+							// END AS FIX
 						}
 						else
 						{
