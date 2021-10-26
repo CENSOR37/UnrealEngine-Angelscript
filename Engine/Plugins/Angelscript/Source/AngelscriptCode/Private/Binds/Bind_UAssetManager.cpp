@@ -46,13 +46,64 @@ FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBinds::EOrder::Late, []
 	});
 });
 
+void AssetManager_LoadPrimaryAssets(UAssetManager* AssetManager, const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, int32 Priority, UObject* OptionalCallbackObject, FName OptionalFinishedCallbackFunctionName, FName OptionalCanceledCallbackName)
+{
+	bool bShouldLoad = true;
+	for (const FPrimaryAssetId& Asset : AssetsToLoad)
+	{
+		if (!ensureMsgf(Asset.IsValid(), TEXT("Tried to load invalid asset!")))
+		{
+			bShouldLoad = false;
+			break;
+		}
+	}
+
+	if (!bShouldLoad)
+	{
+		return;
+	}
+
+	FStreamableDelegate CompleteDelegate{};
+	if (OptionalCallbackObject != nullptr && !OptionalFinishedCallbackFunctionName.IsNone())
+	{
+		// We bind the complete delegate here since it can be called by LoadPrimaryAssets if there's no work to be done.
+		CompleteDelegate.BindUFunction(OptionalCallbackObject, OptionalFinishedCallbackFunctionName);
+	}
+
+	TSharedPtr<FStreamableHandle> Handle = AssetManager->LoadPrimaryAssets(AssetsToLoad, LoadBundles, CompleteDelegate, Priority);
+
+	if (Handle.IsValid() && OptionalCallbackObject != nullptr && !OptionalCanceledCallbackName.IsNone())
+	{
+		FStreamableDelegate CancelDelegate;
+		CancelDelegate.BindUFunction(OptionalCallbackObject, OptionalCanceledCallbackName);
+		Handle->BindCancelDelegate(CancelDelegate);
+	}
+}
+
 FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UAssetManager_ = FAngelscriptBinds::ExistingClass("UAssetManager");
-	
+
 	UAssetManager_.Method("FPrimaryAssetId GetPrimaryAssetIdForPath(const FSoftObjectPath& ObjectPath) const", METHODPR_TRIVIAL(FPrimaryAssetId, UAssetManager, GetPrimaryAssetIdForPath, (const FSoftObjectPath&) const));
 	UAssetManager_.Method("FPrimaryAssetId GetPrimaryAssetIdForPath(FName ObjectPath) const", METHODPR_TRIVIAL(FPrimaryAssetId, UAssetManager, GetPrimaryAssetIdForPath, (FName ObjectPath) const));
 	UAssetManager_.Method("FSoftObjectPath GetPrimaryAssetPath(const FPrimaryAssetId& PrimaryAssetId) const", METHOD_TRIVIAL(UAssetManager, GetPrimaryAssetPath));
+
+	UAssetManager_.Method("FPrimaryAssetId GetPrimaryAssetIdForData(const FAssetData& AssetData) const", METHODPR_TRIVIAL(FPrimaryAssetId, UAssetManager, GetPrimaryAssetIdForData, (const FAssetData& AssetData) const));
+	UAssetManager_.Method("int UnloadPrimaryAsset(const FPrimaryAssetId& AssetToUnload)", METHODPR_TRIVIAL(int32, UAssetManager, UnloadPrimaryAsset, (const FPrimaryAssetId& AssetToUnload)));
+	UAssetManager_.Method("int UnloadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToUnload)", METHODPR_TRIVIAL(int32, UAssetManager, UnloadPrimaryAssets, (const TArray<FPrimaryAssetId>&AssetsToUnload)));
+	UAssetManager_.Method("void LoadPrimaryAsset(const FPrimaryAssetId& AssetToLoad, const TArray<FName>& LoadBundles, int32 Priority = 0, UObject OptionalCallbackObject = nullptr, FName OptionalFinishedCallbackFunctionName = NAME_None, FName OptionalCanceledCallbackName = NAME_None)",
+		[](UAssetManager* AssetManager, const FPrimaryAssetId& AssetToLoad, const TArray<FName>& LoadBundles, int32 Priority, UObject* OptionalCallbackObject, FName OptionalFinishedCallbackFunctionName, FName OptionalCanceledCallbackName)
+	{
+		TArray<FPrimaryAssetId> AssetsToLoad;
+		AssetsToLoad.Add(AssetToLoad);
+
+		AssetManager_LoadPrimaryAssets(AssetManager, AssetsToLoad, LoadBundles, Priority, OptionalCallbackObject, OptionalFinishedCallbackFunctionName, OptionalCanceledCallbackName);
+	});
+	UAssetManager_.Method("void LoadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, int32 Priority = 0, UObject OptionalCallbackObject = nullptr, FName OptionalFinishedCallbackFunctionName = NAME_None, FName OptionalCanceledCallbackName = NAME_None)",
+		[](UAssetManager* AssetManager, const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, int32 Priority, UObject* OptionalCallbackObject, FName OptionalFinishedCallbackFunctionName, FName OptionalCanceledCallbackName)
+	{
+		AssetManager_LoadPrimaryAssets(AssetManager, AssetsToLoad, LoadBundles, Priority, OptionalCallbackObject, OptionalFinishedCallbackFunctionName, OptionalCanceledCallbackName);
+	});
 
 	{
 		FAngelscriptBinds::FNamespace ns("UAssetManager");
