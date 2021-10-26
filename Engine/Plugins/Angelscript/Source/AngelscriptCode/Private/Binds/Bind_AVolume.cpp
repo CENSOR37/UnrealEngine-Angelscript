@@ -6,6 +6,8 @@ FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOrder::Late, []
 {
 	auto AVolume_ = FAngelscriptBinds::ExistingClass("AVolume");
 
+	AVolume_.Method("FBoxSphereBounds GetBounds() const", METHOD_TRIVIAL(AVolume, GetBounds));
+
 	AVolume_.Method("bool EncompassesPoint(const FVector& Point, float SphereRadius = 0.f) const",
 	[](AVolume* Volume, const FVector& Point, float SphereRadius) -> bool
 	{
