@@ -663,7 +663,8 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 			FString RecursiveDirSearch = SearchDirectory / TEXT("*");
 			FileManager.FindFiles(LocalDirs, *RecursiveDirSearch, false, true);
 
-			for (const FString& FoundDirectory : LocalDirs)
+			// FindFiles can return the same dir twice on Linux sometimes so eliminate dupes.
+			for (const FString& FoundDirectory : TSet<FString>(LocalDirs))
 			{
 				if (bSkipDevelopmentScripts)
 				{
@@ -1601,6 +1602,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		}
 
 		// Add it to a lookup table so imports can do fast lookups later
+		ensureMsgf(!CompilingModulesByName.Contains(Module->ModuleName), TEXT("Duplicate module %s"), *Module->ModuleName);
 		CompilingModulesByName.Add(Module->ModuleName, Module);
 	}
 
