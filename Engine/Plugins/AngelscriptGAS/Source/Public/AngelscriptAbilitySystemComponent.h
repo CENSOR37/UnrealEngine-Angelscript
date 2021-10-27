@@ -15,6 +15,7 @@ struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
 {
 	GENERATED_BODY()
 
+public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gameplay Effect Data")
 	FName Name;
 
@@ -34,6 +35,7 @@ struct ANGELSCRIPTGAS_API FAngelscriptInputBindData
 {
 	GENERATED_BODY()
 
+public:
 	/** Defines command string that will be bound to Confirm Targeting */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
 	FName ConfirmTargetCommand;
@@ -53,6 +55,16 @@ struct ANGELSCRIPTGAS_API FAngelscriptInputBindData
 	/** If >=0, Cancel is bound to an entry in the enum */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
 	int32 CancelTargetInputID;
+
+public:
+	FAngelscriptInputBindData()
+		: ConfirmTargetCommand(NAME_None)
+		, CancelTargetCommand(NAME_None)
+		, EnumName(NAME_None)
+		, ConfirmTargetInputID(-1)
+		, CancelTargetInputID(-1)
+	{
+	}
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeChangedDelegate, const FAngelscriptModifiedAttribute&, AttributeChangeData);
