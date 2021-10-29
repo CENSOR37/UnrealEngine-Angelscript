@@ -216,6 +216,14 @@ void RunOneUnitTest(FAngelscriptTest& T)
 
 bool RunOneUnitTestHotReload(FAngelscriptTest& T)
 {
+#if WITH_EDITOR
+	if (GEditor && (GEditor->PlayWorld || GIsPlayInEditorWorld))
+	{
+		UE_LOG(Angelscript, Error, TEXT("I can't run unit tests while you have a PIE session running."));
+		return false;
+	}
+#endif
+
 	// On hot reload we need to install our own log device so we pick up Error-level logs outside the
 	// test framework.
 	FUnitTestHotReloadFeedbackContext LogDevice;
@@ -327,6 +335,14 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 // Runs one test listed by GetTests.
 bool FAngelscriptUnitTests::RunTest(const FString& ModuleAndTestName)
 {
+#if WITH_EDITOR
+	if (GEditor && (GEditor->PlayWorld || GIsPlayInEditorWorld))
+	{
+		UE_LOG(Angelscript, Error, TEXT("I can't run unit tests while you have a PIE session running."));
+		return false;
+	}
+#endif
+
 	asIScriptFunction* TestFunction;
 	TSharedPtr<struct FAngelscriptModuleDesc> Module;
 	if (!LookupUnitTest(ModuleAndTestName, &Module, &TestFunction))
