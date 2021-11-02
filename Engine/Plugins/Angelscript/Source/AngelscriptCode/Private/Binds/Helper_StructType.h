@@ -151,7 +151,7 @@ struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 		}
 
 		auto* ScriptType = FAngelscriptManager::Get().Engine->GetTypeInfoByName(
-			TCHAR_TO_ANSI(*GetAngelscriptTypeName(Usage))
+			TCHAR_TO_ANSI(*this->GetAngelscriptTypeName(Usage))
 		);
 		if (ScriptType != nullptr)
 		{
@@ -159,7 +159,7 @@ struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, &NativeValue, Value))
+				if (this->GetDebuggerValueFromFunction(ScriptFunction, &NativeValue, Value))
 				{
 					Value.Name = Member;
 					return true;
