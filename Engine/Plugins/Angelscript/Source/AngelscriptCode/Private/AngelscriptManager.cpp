@@ -63,6 +63,7 @@ bool FAngelscriptManager::bIsHotReloading = false;
 bool FAngelscriptManager::bForcePreprocessEditorCode = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
 bool FAngelscriptManager::bUseAutomaticImportMethod = false;
+bool FAngelscriptManager::bStaticJITTranspiledCodeLoaded = false;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 class asCThreadLocalData* FAngelscriptManager::GameThreadTLD = nullptr;
@@ -372,9 +373,12 @@ void FAngelscriptManager::Initialize_AnyThread()
 		bForcedExit = true;
 	}
 
-	// Delete any precompiled data we used during initial compile
 	if (PrecompiledData != nullptr)
 	{
+		// See if we actually loaded and are going to use any transpiled code.
+		bStaticJITTranspiledCodeLoaded = FJITDatabase::Get().Functions.Num() > 0;
+
+		// Delete any precompiled data we used during initial compile
 		if (!bScriptDevelopmentMode && !bGeneratePrecompiledData)
 			PrecompiledData->ClearUnneededRuntimeData();
 

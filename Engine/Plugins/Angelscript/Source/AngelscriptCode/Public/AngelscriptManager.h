@@ -71,6 +71,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bIsHotReloading;
 	static bool bForcePreprocessEditorCode;
 	static bool bGeneratePrecompiledData;
+	static bool bStaticJITTranspiledCodeLoaded;
 
 	void Initialize();
 
