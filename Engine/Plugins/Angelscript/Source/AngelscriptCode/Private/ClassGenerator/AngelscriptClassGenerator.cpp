@@ -4537,6 +4537,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 
 					if (ClassOfOverrideComponent != nullptr)
 						break;
+					ParentClass = ParentClass->GetSuperClass();
 					continue;
 				}
 
@@ -4555,6 +4556,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 
 					break;
 				}
+				ParentClass = ParentClass->GetSuperClass();
 			}
 
 			if (ClassOfOverrideComponent == nullptr)

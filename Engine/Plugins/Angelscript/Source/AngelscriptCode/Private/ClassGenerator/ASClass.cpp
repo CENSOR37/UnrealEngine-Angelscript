@@ -1006,6 +1006,12 @@ static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UAS
 
 static FORCEINLINE_DEBUGGABLE void ApplyOverrideComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
 {
+	// Parent class should get a chance to override components first
+	if (UASClass* ParentClass = Cast<UASClass>(ScriptClass->GetSuperClass()))
+	{
+		ApplyOverrideComponents(Initializer, Actor, ParentClass);
+	}
+
 	for(int32 i = 0, Count = ScriptClass->OverrideComponents.Num(); i < Count; ++i)
 	{
 		auto& Override = ScriptClass->OverrideComponents[i];
