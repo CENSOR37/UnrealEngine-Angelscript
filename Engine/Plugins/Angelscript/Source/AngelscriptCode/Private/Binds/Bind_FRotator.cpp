@@ -147,8 +147,8 @@ FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EOrder::Early, []
 		Str += ((FRotator*)Ptr)->ToString();
 	});
 
-	FRotator_.Method("FRotator Compose(FRotator& B) const",
-		[](const FRotator& A, FRotator& B)
+	FRotator_.Method("FRotator Compose(const FRotator& B) const",
+		[](const FRotator& A, const FRotator& B)
 	{
 		const FQuat AQuat(A);
 		const FQuat BQuat(B);
