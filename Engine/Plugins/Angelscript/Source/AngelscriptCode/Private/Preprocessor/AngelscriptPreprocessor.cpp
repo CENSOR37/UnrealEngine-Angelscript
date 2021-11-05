@@ -2649,10 +2649,13 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							// Check if we are allowed to specify these ifdefs
 							for (int i = ClassIfDefs.Num(), Count = IfDefStack.Num(); i < Count; ++i)
 							{
-								if (IfDefStack[i].Condition != TEXT("EDITOR") && IfDefStack[i].Condition != TEXT("EDITORONLY_DATA"))
+								const bool bIsEditorData = IfDefStack[i].Condition == TEXT("EDITOR") || IfDefStack[i].Condition == TEXT("EDITORONLY_DATA");
+								const bool bIsPreprocessorFlag = PreprocessorFlags.Contains(IfDefStack[i].Condition) && PreprocessorFlags[IfDefStack[i].Condition];
+
+								if (!bIsEditorData && !bIsPreprocessorFlag)
 								{
 									// Invalid condition
-									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR."));
+									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR or flags declared in configuration."));
 									bHasError = true;
 								}
 							}
