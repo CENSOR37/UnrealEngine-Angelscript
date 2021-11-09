@@ -188,6 +188,12 @@ static FText Named_TextFormat(const FText& Format, const TMap<FString, FFormatAr
 	return FText::Format(Format, FormatArguments);
 }
 
+template<typename Type>
+static FText AsNumber_TextFormat(Type Val, const FNumberFormattingOptions& Options)
+{
+	return FText::AsNumber(Val, &Options);
+}
+
 static FText Ordered_TextFormat(const FText& Format, const TArray<FFormatArgumentValue>& Arguments)
 {
 	return FText::Format(Format, Arguments);
@@ -214,6 +220,17 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 			[](const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle) -> FText { return FText::AsTime(DateTime, TimeStyle); });
 		FAngelscriptBinds::BindGlobalFunction("FText AsTimespan(const FTimespan& Timespan)",
 			[](const FTimespan& Timespan) -> FText { return FText::AsTimespan(Timespan); });
+
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<float>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<double>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int8 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int8>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int16 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int16>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int32>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int64>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint8 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint8>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint16>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint32>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint64>);
 
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &Generic_TextFormat);
