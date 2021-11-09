@@ -2261,7 +2261,8 @@ IMPL_BYTECODE_BEGIN(asBC_NOT)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asBYTE*){0} == 0) ? 1 : 0;", Context.VArg(0));
+		// The reason we do greater than here instead of an equals is to work around this compiler bug: https://developercommunity.visualstudio.com/t/Bug:-ICE-C1002-caused-with-a-simple-loop/1574281
+		Context.Line("*(asDWORD*){0} = (*(asBYTE*){0} > 0) ? 0 : 1;", Context.VArg(0));
 		return true;
 	}
 };
