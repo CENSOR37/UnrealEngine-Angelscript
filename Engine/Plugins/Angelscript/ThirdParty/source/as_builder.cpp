@@ -4405,6 +4405,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	// Is the function shared?
 	funcTraits.SetTrait(asTRAIT_SHARED, false);
 	funcTraits.SetTrait(asTRAIT_EXTERNAL, false);
+	funcTraits.SetTrait(asTRAIT_LOCAL, false);
 	/*while (node->tokenType == ttIdentifier)
 	{
 		if (file->TokenEquals(node->tokenPos, node->tokenLength, SHARED_TOKEN))
@@ -4418,6 +4419,11 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	if (node->tokenType == ttMixin)
 	{
 		funcTraits.SetTrait(asTRAIT_MIXIN, true);
+		node = node->next;
+	}
+	if (node->tokenType == ttLocal)
+	{
+		funcTraits.SetTrait(asTRAIT_LOCAL, true);
 		node = node->next;
 	}
 
@@ -5137,7 +5143,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 			objType->methodTable.Add(f);
 		}
 	}
-	else
+	else if (!funcTraits.GetTrait(asTRAIT_LOCAL))
 	{
 		engine->allScriptGlobalFunctions.Add(engine->scriptFunctions[funcId]);
 	}

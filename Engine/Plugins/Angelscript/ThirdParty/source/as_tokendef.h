@@ -176,6 +176,7 @@ enum eTokenType
 	ttMixin,               // mixin
 	ttAuto,                // auto
 	ttStruct,              // struct
+	ttLocal,               // local
 
 	ttAccess,
 	ttUnresolvedObject,
@@ -280,6 +281,7 @@ sTokenWord const tokenWords[] =
 	asTokenDef("int64"     , ttInt64),
 	//asTokenDef("interface" , ttInterface),
 	//asTokenDef("is"        , ttIs),
+	asTokenDef("local"     , ttLocal),
 	asTokenDef("mixin"     , ttMixin),
 	asTokenDef("namespace" , ttNamespace),
 	//asTokenDef("not"       , ttNot),

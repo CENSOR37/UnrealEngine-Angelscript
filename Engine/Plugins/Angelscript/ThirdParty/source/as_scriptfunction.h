@@ -111,6 +111,7 @@ enum asEFuncTrait
 	asTRAIT_PROPERTY    = 0x200,
 	asTRAIT_IMPLICITCONSTRUCTOR = 0x400,
 	asTRAIT_MIXIN = 0x800,
+	asTRAIT_LOCAL = 0x1000,
 };
 
 enum class asECompileOutType

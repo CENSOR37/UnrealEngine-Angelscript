@@ -2375,7 +2375,7 @@ asCScriptNode *asCParser::ParseImport()
 	return node;
 }
 
-// BNF:0: SCRIPT        ::= {IMPORT | ENUM | TYPEDEF | CLASS | MIXIN | INTERFACE | FUNCDEF | VIRTPROP | VAR | FUNC | NAMESPACE | ';'}
+// BNF:0: SCRIPT        ::= {IMPORT | ENUM | TYPEDEF | CLASS | MIXIN | LOCAL | INTERFACE | FUNCDEF | VIRTPROP | VAR | FUNC | NAMESPACE | ';'}
 asCScriptNode *asCParser::ParseScript(bool inBlock)
 {
 	asCScriptNode *node = CreateNode(snScript);
@@ -2413,6 +2413,8 @@ asCScriptNode *asCParser::ParseScript(bool inBlock)
 				node->AddChildLast(ParseMixin());
 			else if( t1.type == ttFuncDef )
 				node->AddChildLast(ParseFuncDef());
+			else if( t1.type == ttLocal )
+				node->AddChildLast(ParseLocal());
 			else if( t1.type == ttConst || t1.type == ttScope || t1.type == ttAuto || IsDataType(t1) )
 			{
 				if( IsVirtualPropertyDecl() )
@@ -3185,7 +3187,7 @@ asCScriptNode *asCParser::ParseFuncDef()
 	return node;
 }
 
-// BNF:1: FUNC          ::= {'shared' | 'external'} ['private' | 'protected'] [((TYPE ['&']) | '~')] IDENTIFIER PARAMLIST ['const'] {'override' | 'final'} (';' | STATBLOCK)
+// BNF:1: FUNC          ::= {'shared' | 'external' } ['private' | 'protected'] [((TYPE ['&']) | '~')] IDENTIFIER PARAMLIST ['const'] {'override' | 'final'} (';' | STATBLOCK)
 asCScriptNode *asCParser::ParseFunction(bool isMethod)
 {
 	asCScriptNode *node = CreateNode(snFunction);
@@ -3560,6 +3562,23 @@ asCScriptNode *asCParser::ParseMixin()
 		return nullptr;
 
 	// A mixin token must be followed by a function declaration
+	auto* funcNode = ParseFunction();
+	if (funcNode == nullptr)
+		return tokenNode;
+
+	tokenNode->next = funcNode->firstChild;
+	funcNode->firstChild = tokenNode;
+	return funcNode;
+}
+
+// BNF:1: LOCAL         ::= 'local' FUNCTION
+asCScriptNode* asCParser::ParseLocal()
+{
+	auto* tokenNode = ParseToken(ttLocal);
+	if (tokenNode == nullptr)
+		return nullptr;
+
+	// A local token must be followed by a function declaration
 	auto* funcNode = ParseFunction();
 	if (funcNode == nullptr)
 		return tokenNode;

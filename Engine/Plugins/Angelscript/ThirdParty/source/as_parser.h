@@ -125,6 +125,7 @@ protected:
 	asCScriptNode *ParseFuncDef();
 	asCScriptNode *ParseClass();
 	asCScriptNode *ParseMixin();
+	asCScriptNode *ParseLocal();
 	asCScriptNode *ParseInitList();
 	asCScriptNode *ParseInterface();
 	asCScriptNode *ParseInterfaceMethod();
