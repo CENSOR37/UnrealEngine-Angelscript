@@ -5143,7 +5143,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 			objType->methodTable.Add(f);
 		}
 	}
-	else if (!funcTraits.GetTrait(asTRAIT_LOCAL))
+	else
 	{
 		engine->allScriptGlobalFunctions.Add(engine->scriptFunctions[funcId]);
 	}
@@ -5503,6 +5503,8 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 		engine->allScriptGlobalFunctions.FindAll(name, [&](asCScriptFunction* checkFunc)
 		{
 			if (lookForMixins != checkFunc->IsMixin())
+				return;
+			if (checkFunc->traits.GetTrait(asTRAIT_LOCAL) && checkFunc->module != module)
 				return;
 			if (checkFunc->nameSpace == ns)
 				funcs.PushLast(checkFunc->id);
