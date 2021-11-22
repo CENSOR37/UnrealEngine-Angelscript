@@ -329,6 +329,19 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 		return false;
 	}
 
+	FString NamingConventionRegex = GetDefault<UAngelscriptTestSettings>()->UnitTestNamingConventionRegex;
+	if (NamingConventionRegex.Len() > 0)
+	{
+		FRegexPattern Pattern(NamingConventionRegex);
+		FRegexMatcher Matcher(Pattern, ModuleName);
+		if (!Matcher.FindNext())
+		{
+			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."), 
+				*TestFunctionName, *ModuleName, *NamingConventionRegex);
+			return false;
+		}
+	}
+
 	return true;
 }
 

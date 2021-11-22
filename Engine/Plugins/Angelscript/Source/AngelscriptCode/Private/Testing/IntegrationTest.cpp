@@ -497,6 +497,19 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 	}
 	*OutTestFuncDesc = *ModuleTestFuncDesc;
 
+	FString NamingConventionRegex = GetDefault<UAngelscriptTestSettings>()->IntegrationTestNamingConventionRegex;
+	if (NamingConventionRegex.Len() > 0)
+	{
+		FRegexPattern Pattern(NamingConventionRegex);
+		FRegexMatcher Matcher(Pattern, ModuleName);
+		if (!Matcher.FindNext())
+		{
+			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."), 
+				*TestFunctionName, *ModuleName, *NamingConventionRegex);
+			return false;
+		}
+	}
+
 	// For the test IntegrationTest_Whatever, the expected map name is {IntegrationTestMapRoot}/Whatever_IntegrationTest.umap.
 	FString MapRoot = GetDefault<UAngelscriptTestSettings>()->IntegrationTestMapRoot;
 	*OutMapObjectPath = MapRoot + OutTestFuncDesc->Function->GetName();

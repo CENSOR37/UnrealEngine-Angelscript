@@ -43,4 +43,12 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = Debugging)
 	bool bEnableDebugBreaksInTests;
+
+	/** Module names containing IntegrationTests must match the following regex pattern */
+	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
+	FString IntegrationTestNamingConventionRegex;
+
+	/** Module names containing UnitTests must match the following regex pattern */
+	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
+	FString UnitTestNamingConventionRegex;
 };
