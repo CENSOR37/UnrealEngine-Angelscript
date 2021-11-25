@@ -4461,7 +4461,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				continue;
 			}
 
-			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract) && !ClassDesc->bAbstract)
 			{
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
@@ -4506,7 +4506,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				continue;
 			}
 
-			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract))
+			if (Comp.ComponentClass->HasAnyClassFlags(CLASS_Abstract) && !ClassDesc->bAbstract)
 			{
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
@@ -4554,7 +4554,28 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 						}
 					}
 
-					break;
+					if (ClassOfOverrideComponent == nullptr)
+					{
+						// if the parent component is an abstract class it won't show up in GetComponents, 
+						// so iterate over all the fields and use the property name.
+						for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+						{
+							FProperty* Prop = *It;
+							FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Prop);
+
+							if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
+							{
+								if (ObjectProperty != nullptr && ObjectProperty->GetFName() == Comp.OverrideComponentName)
+								{
+									ClassOfOverrideComponent = ObjectProperty->PropertyClass;
+									break;
+								}
+							}
+						}
+					}
+
+					if (ClassOfOverrideComponent != nullptr)
+						break;
 				}
 				ParentClass = ParentClass->GetSuperClass();
 			}
@@ -4581,6 +4602,78 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
 		}
 	}
+
+#if WITH_EDITOR
+	// if this class isn't abstract, verify that we've provided overrides for any components that are abstract in any abstract super classes
+	if (!ClassDesc->bAbstract)
+	{
+		// We'll need to collect all AS override components to check against as we go up the class chain
+		TArray<UASClass::FOverrideComponent> OverrideComponentsInHierarchy;
+		OverrideComponentsInHierarchy.Append(((UASClass*)ClassDesc->Class)->OverrideComponents);
+
+		auto* ParentClass = ClassDesc->Class->GetSuperClass();
+		while (ParentClass != nullptr)
+		{
+			// if we've hit a non-abstract parent class, we can assume that all abstract component classes have been dealt with.
+			if (!ParentClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				break;
+			}
+
+			auto* ParentASClass = Cast<UASClass>(ParentClass);
+			auto* CppCDO = Cast<AActor>(ParentClass->GetDefaultObject());
+
+			if (ParentASClass != nullptr || CppCDO != nullptr)
+			{
+				if (ParentASClass)
+				{
+					EnsureClassFinalized(ParentASClass);
+				}
+
+				for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+				{
+					FProperty* Property = *It;
+					FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
+
+					if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
+					{
+						UClass* PropertyClass = ObjectProperty->PropertyClass;
+
+						if (PropertyClass && PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+						{
+							bool bFoundOverride = false;
+
+							for (UASClass::FOverrideComponent& OverrideComponent : OverrideComponentsInHierarchy)
+							{
+								if (Property->GetFName() == OverrideComponent.OverrideComponentName)
+								{
+									bFoundOverride = true;
+									break;
+								}
+							}
+
+							if (!bFoundOverride)
+							{
+								FAngelscriptManager::Get().ScriptCompileError(
+									ModuleData.NewModule, ClassDesc->LineNumber,
+									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Needs an override of type %s"),
+									*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
+							}
+						}
+					}
+				}
+
+				if (ParentASClass)
+				{
+					// add the override components from the parent AS class to the list for us to query as we go up the chain. 
+					OverrideComponentsInHierarchy.Append(ParentASClass->OverrideComponents);
+				}
+			}
+
+			ParentClass = ParentClass->GetSuperClass();
+		}
+	}
+#endif
 }
 
 static const FName NAME_Component_Spawnable("BlueprintSpawnableComponent");
