@@ -2728,7 +2728,7 @@ asCScriptNode* asCParser::ParseAccessDecl()
 	if (t1.type != ttAccess)
 	{
 		RewindTo(&t1);
-		return false;
+		return 0;
 	}
 
 	auto* identifierNode = ParseIdentifier();

@@ -4309,7 +4309,7 @@ void *asCScriptEngine::CallObjectMethodRetPtr(void *obj, int param1, asCScriptFu
 #endif
 	if( i->callConv == ICC_GENERIC_METHOD )
 	{
-		asDWORD paramStack[] = {0, 0, param1, 0};
+		asDWORD paramStack[] = {0, 0, (asDWORD)param1, 0};
 		asCGeneric gen(const_cast<asCScriptEngine*>(this), func, obj, (asDWORD*)&paramStack[0]);
 		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
 		f(&gen);
