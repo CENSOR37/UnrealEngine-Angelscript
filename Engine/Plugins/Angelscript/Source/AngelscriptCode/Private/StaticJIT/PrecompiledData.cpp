@@ -462,6 +462,7 @@ void FAngelscriptPrecompiledFunction::InitFrom(FAngelscriptPrecompiledData& Cont
 		bNetValidate = FunctionDesc->bNetValidate;
 		bUnreliable = FunctionDesc->bUnreliable;
 		bBlueprintAuthorityOnly = FunctionDesc->bBlueprintAuthorityOnly;
+		bExec = FunctionDesc->bExec;
 		bCanOverrideEvent = FunctionDesc->bCanOverrideEvent;
 		bDevFunction = FunctionDesc->bDevFunction;
 		bIsStatic = FunctionDesc->bIsStatic;
@@ -2864,6 +2865,7 @@ TSharedPtr<FAngelscriptFunctionDesc> FAngelscriptPrecompiledFunction::MakeDesc()
 	FunctionDesc->bNetValidate = bNetValidate;
 	FunctionDesc->bUnreliable = bUnreliable;
 	FunctionDesc->bBlueprintAuthorityOnly = bBlueprintAuthorityOnly;
+	FunctionDesc->bExec = bExec;
 	FunctionDesc->bCanOverrideEvent = bCanOverrideEvent;
 	FunctionDesc->bDevFunction = bDevFunction;
 	FunctionDesc->bIsStatic = bIsStatic;

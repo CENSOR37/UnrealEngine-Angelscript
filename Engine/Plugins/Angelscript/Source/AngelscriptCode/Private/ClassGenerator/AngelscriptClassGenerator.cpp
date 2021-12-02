@@ -3055,6 +3055,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		}
 		if (FunctionDesc->bBlueprintAuthorityOnly)
 			NewFunction->FunctionFlags |= FUNC_BlueprintAuthorityOnly;
+		if (FunctionDesc->bExec)
+			NewFunction->FunctionFlags |= FUNC_Exec;
 		if ((NewFunction->FunctionFlags & FUNC_NetFuncFlags) != 0)
 		{
 			NewFunction->FunctionFlags |= FUNC_Net;

@@ -117,6 +117,7 @@ struct FAngelscriptPrecompiledFunction
 	bool bNetValidate;
 	bool bUnreliable;
 	bool bBlueprintAuthorityOnly;
+	bool bExec;
 	bool bCanOverrideEvent;
 	bool bDevFunction;
 	bool bIsStatic;
@@ -165,6 +166,7 @@ struct FAngelscriptPrecompiledFunction
 			Ar << Data.bNetValidate;
 			Ar << Data.bUnreliable;
 			Ar << Data.bBlueprintAuthorityOnly;
+			Ar << Data.bExec;
 			Ar << Data.bCanOverrideEvent;
 			Ar << Data.bDevFunction;
 			Ar << Data.bIsStatic;

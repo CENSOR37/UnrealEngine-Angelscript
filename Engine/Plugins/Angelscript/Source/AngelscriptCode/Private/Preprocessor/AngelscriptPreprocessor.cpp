@@ -942,6 +942,7 @@ static FName PP_NAME_DevFunction("DevFunction");
 static FName PP_NAME_CallInEditor("CallInEditor");
 static FName PP_NAME_ForcedAssets("ForcedAssets");
 static FName PP_NAME_BlueprintAuthorityOnly("BlueprintAuthorityOnly");
+static FName PP_NAME_Exec("Exec");
 static FName PP_NAME_BlueprintProtected("BlueprintProtected");
 static FName PP_NAME_BlueprintSetter("BlueprintSetter");
 static FName PP_NAME_BlueprintGetter("BlueprintGetter");
@@ -1155,6 +1156,10 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 			FunctionDesc->bBlueprintAuthorityOnly = true;
 		}
 #endif
+		else if (Spec.Name == PP_NAME_Exec)
+		{
+			FunctionDesc->bExec = true;
+		}
 		else if (Spec.Name == PP_NAME_Unreliable)
 		{
 			FunctionDesc->bUnreliable = true;

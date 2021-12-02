@@ -684,6 +684,9 @@ struct FAngelscriptFunctionDesc
 	/* Whether to tag the function as blueprint authority only. */
 	bool bBlueprintAuthorityOnly = false;
 
+	/* Whether the function is marked as Exec in angelscript. */
+	bool bExec = false;
+
 	/* Whether the blueprint event can be overridden or not. */
 	bool bCanOverrideEvent = true;
 
@@ -733,6 +736,7 @@ struct FAngelscriptFunctionDesc
 			&& Other.bNetClient == bNetClient
 			&& Other.bNetServer == bNetServer
 			&& Other.bBlueprintAuthorityOnly == bBlueprintAuthorityOnly
+			&& Other.bExec == bExec
 			&& Other.bCanOverrideEvent == bCanOverrideEvent
 			&& Other.bIsStatic == bIsStatic
 			&& Other.bDevFunction == bDevFunction
