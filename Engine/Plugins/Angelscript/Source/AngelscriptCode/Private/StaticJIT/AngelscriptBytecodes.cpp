@@ -548,8 +548,19 @@ struct FScriptSystemCall
 				{
 					FString ReturnNative = ReturnType.GetNativeForm();
 					if (ReturnType.Usage.bIsReference)
+					{
 						ReturnNative = FString::Printf(TEXT("const %s&"), *ReturnNative);
-					CallPrefix = FString::Printf(TEXT("%s FunctionReturnValue = "), *ReturnNative);
+					}
+					
+					if (ReturnType.Usage.IsObjectPointer())
+					{
+						// Cast away any potential const-ness for pointers here as it has already been enforced earlier.
+						CallPrefix = FString::Printf(TEXT("%s FunctionReturnValue = (%s)"), *ReturnNative, *ReturnNative);
+					}
+					else
+					{
+						CallPrefix = FString::Printf(TEXT("%s FunctionReturnValue = "), *ReturnNative);
+					}
 				}
 			}
 		}
