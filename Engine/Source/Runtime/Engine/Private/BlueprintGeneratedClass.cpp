@@ -764,7 +764,7 @@ bool UBlueprintGeneratedClass::IsFunctionImplementedInScript(FName InFunctionNam
 	if (Function == nullptr)
 		return false;
 	UClass* FunctionClass = Function->GetOuterUClass();
-	return FunctionClass && (FunctionClass->bIsScriptClass || FunctionClass->IsChildOf(UBlueprintGeneratedClass::StaticClass()));
+	return FunctionClass && (FunctionClass->bIsScriptClass || Function->GetOuter()->IsA(UBlueprintGeneratedClass::StaticClass()));
 // END AS FIX
 }
 
