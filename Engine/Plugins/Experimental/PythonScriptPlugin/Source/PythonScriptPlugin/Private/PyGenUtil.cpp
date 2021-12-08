@@ -2413,6 +2413,12 @@ FName GetTypeRegistryName(const UScriptStruct* InStruct)
 
 FName GetTypeRegistryName(const UEnum* InEnum)
 {
+	// AS FIX (RB): Use FName for UserDefinedEnums created outside blueprint
+    if (InEnum->GetPackage()->HasAnyPackageFlags(PKG_CompiledIn))
+    {
+        return InEnum->GetFName();
+    }
+    // AS FIX END
 	return IsBlueprintGeneratedEnum(InEnum)
 		? GetAssetTypeRegistryName(InEnum)
 		: InEnum->GetFName();
