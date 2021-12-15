@@ -18,6 +18,10 @@
 
 #include "Helper_ToString.h"
 
+#if WITH_EDITOR
+#include "UObject/MetaData.h"
+#endif
+
 /**
  * Binds default methods that all UObjects have
  */
@@ -29,7 +33,6 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Method("bool GetIsRooted() const", METHOD_TRIVIAL(UObject, IsRooted));
 	UObject_.Method("bool IsTransient() const", [](UObject* Object) { return Object->HasAnyFlags(RF_Transient); });
 	UObject_.Method("bool Modify(bool bAlwaysMarkDirty = true)", METHOD(UObject, Modify));
-	UObject_.Method("bool IsSupportedForNetworking() const", METHOD_TRIVIAL(UObject, IsSupportedForNetworking));
 	UObject_.Method("void SetTransactional(bool bTransactional)", [](UObject* Object, bool bTransactional)
 	{
 		if (bTransactional)
@@ -37,6 +40,10 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 		else
 			Object->ClearFlags(RF_Transactional);
 	});
+
+#if !WITH_ANGELSCRIPT_HAZE
+	UObject_.Method("bool IsSupportedForNetworking() const", METHOD_TRIVIAL(UObject, IsSupportedForNetworking));
+#endif
 
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
 	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
@@ -334,6 +341,19 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				AssetClass,
 				*(TEXT("Asset_") + AssetName),
 				RF_Public | RF_Standalone | RF_MarkAsRootSet);
+
+#if WITH_EDITOR
+			if (ScriptPackage->MetaData != nullptr)
+			{
+				FString Filename;
+				int LineNumber;
+
+				FAngelscriptManager::GetAngelscriptExecutionFileAndLine(Filename, LineNumber);
+
+				ScriptPackage->MetaData->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
+				ScriptPackage->MetaData->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
+			}
+#endif
 		}
 		else
 		{

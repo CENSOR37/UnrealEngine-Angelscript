@@ -1519,7 +1519,7 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 		}
 
 		UClass* InClass = ((TSubclassOf<UObject>*)ValuePtr)->Get();
-		if (InClass->IsChildOf(ToTemplateClass))
+		if (InClass == nullptr || InClass->IsChildOf(ToTemplateClass))
 		{
 			new (Ptr) TSubclassOf<UObject>(InClass);
 		}

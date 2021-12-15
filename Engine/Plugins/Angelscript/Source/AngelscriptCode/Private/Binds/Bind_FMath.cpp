@@ -81,6 +81,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 		"@return Smoothed value between 0 and 1\n"
 	);
 
+#if ENGINE_MAJOR_VERSION >= 5
 	FAngelscriptBinds::BindGlobalFunction("double SmoothStep(double A, double B, double X)", FUNCPR_TRIVIAL(double, FMath::SmoothStep, (double, double, double)));
 	SCRIPT_BIND_DOCUMENTATION(
 		"Returns a smooth Hermite interpolation between 0 and 1 for the value X (where X ranges between A and B)\n"
@@ -90,6 +91,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 		"@param X Parameter\n"
 		"@return Smoothed value between 0 and 1\n"
 	);
+#endif
 
 	FAngelscriptBinds::BindGlobalFunction("float Clamp(float X, float Min, float Max)", FUNC_TRIVIAL(FMath::Clamp<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Clamp<int32>));
@@ -254,19 +256,11 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float Min(float A, float B)", FUNCPR_TRIVIAL(float, FMath::Min<float>, (const float, const float)));
 	FAngelscriptBinds::BindGlobalFunction("int32 Min(int32 A, int32 B)", FUNCPR_TRIVIAL(int32, FMath::Min<int32>, (const int32, const int32)));
 	FAngelscriptBinds::BindGlobalFunction("double Min(double A, double B)", FUNCPR_TRIVIAL(double, FMath::Min<double>, (const double, const double)));
-	FAngelscriptBinds::BindGlobalFunction("FVector Min(const FVector& A, const FVector& B)", [](const FVector& A, const FVector& B)
-	{
-		return (A.SizeSquared() <= B.SizeSquared()) ? A : B;
-	});
 
 	FAngelscriptBinds::BindGlobalFunction("float Max3(float A, float B, float C)", FUNCPR_TRIVIAL(float, FMath::Max3<float>, (const float, const float, const float)));
 	FAngelscriptBinds::BindGlobalFunction("float Max(float A, float B)", FUNCPR_TRIVIAL(float, FMath::Max<float>, (const float, const float)));
 	FAngelscriptBinds::BindGlobalFunction("int32 Max(int32 A, int32 B)", FUNCPR_TRIVIAL(int32, FMath::Max<int32>, (const int32, const int32)));
 	FAngelscriptBinds::BindGlobalFunction("double Max(double A, double B)", FUNCPR_TRIVIAL(double, FMath::Max<double>, (const double, const double)));
-	FAngelscriptBinds::BindGlobalFunction("FVector Max(const FVector& A, const FVector& B)", [](const FVector& A, const FVector& B)
-	{
-		return (A.SizeSquared() >= B.SizeSquared()) ? A : B;
-	});
 
 	FAngelscriptBinds::BindGlobalFunction("float Square(float Value)", FUNC_TRIVIAL(FMath::Square<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Square(int32 Value)", FUNC_TRIVIAL(FMath::Square<int32>));

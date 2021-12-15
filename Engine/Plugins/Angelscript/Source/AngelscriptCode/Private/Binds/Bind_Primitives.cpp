@@ -437,6 +437,7 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptBinds::BindGlobalVariable("const float EULERS_NUMBER", &AS_EULERS_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float PI", &AS_PI);
 	FAngelscriptBinds::BindGlobalVariable("const float HALF_PI", &AS_HALF_PI);
+	FAngelscriptBinds::BindGlobalVariable("const float TWO_PI", &AS_TAU);
 	FAngelscriptBinds::BindGlobalVariable("const float TAU", &AS_TAU);
 	FAngelscriptBinds::BindGlobalVariable("const float SMALL_NUMBER", &AS_SMALL_NUMBER);
 	FAngelscriptBinds::BindGlobalVariable("const float KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);

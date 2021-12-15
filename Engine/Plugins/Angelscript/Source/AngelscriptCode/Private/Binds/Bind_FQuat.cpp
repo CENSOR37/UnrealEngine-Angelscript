@@ -93,6 +93,7 @@ FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
 	FQuat_.Property("float W", &FQuat::W);
 
 	FQuat_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FQuat, ContainsNaN));
+	FQuat_.Method("void EnforceShortestArcWith(const FQuat& Other)", METHOD_TRIVIAL(FQuat, EnforceShortestArcWith));
 
 	FToStringHelper::Register(TEXT("FQuat"), [](void* Ptr, FString& Str)
 	{

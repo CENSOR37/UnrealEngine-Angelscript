@@ -125,6 +125,78 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return Reply;
 		});
 
+	FEventReply_.Method("FEventReply& CaptureMouse(UWidget Widget)",
+		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
+		{
+			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
+			if (CapturingSlateWidget.IsValid())
+			{
+				Reply.NativeReply.CaptureMouse(CapturingSlateWidget.ToSharedRef());
+			}
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& UseHighPrecisionMouseMovement(UWidget Widget)",
+		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
+		{
+			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
+			if (CapturingSlateWidget.IsValid())
+			{
+				Reply.NativeReply.UseHighPrecisionMouseMovement(CapturingSlateWidget.ToSharedRef());
+			}
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& ReleaseMouseCapture()",
+		[](FEventReply& Reply) -> FEventReply&
+		{
+			Reply.NativeReply.ReleaseMouseCapture();
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& LockMouseToWidget(UWidget Widget)",
+		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
+		{
+			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
+			if (CapturingSlateWidget.IsValid())
+			{
+				Reply.NativeReply.LockMouseToWidget(CapturingSlateWidget.ToSharedRef());
+			}
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& ReleaseMouseLock()",
+		[](FEventReply& Reply) -> FEventReply&
+		{
+			Reply.NativeReply.ReleaseMouseLock();
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& SetMousePos(const FIntPoint& NewMousePos)",
+		[](FEventReply& Reply, const FIntPoint& NewMousePos) -> FEventReply&
+		{
+			Reply.NativeReply.SetMousePos(NewMousePos);
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& SetNavigation(EUINavigation NavigationType, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget)",
+		[](FEventReply& Reply, EUINavigation NavigationType, ENavigationGenesis Genesis, ENavigationSource Source) -> FEventReply&
+		{
+			Reply.NativeReply.SetNavigation(NavigationType, Genesis, Source);
+			return Reply;
+		});
+
+	FEventReply_.Method("FEventReply& SetNavigation(UWidget NavigationDestination, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget)",
+		[](FEventReply& Reply, UWidget* NavigationDestination, ENavigationGenesis Genesis, ENavigationSource Source) -> FEventReply&
+		{
+			TSharedPtr<SWidget> CapturingSlateWidget = NavigationDestination->GetCachedWidget();
+			if (CapturingSlateWidget.IsValid())
+			{
+				Reply.NativeReply.SetNavigation(CapturingSlateWidget.ToSharedRef(), Genesis, Source);
+			}
+			return Reply;
+		});
+
 	{
 		FAngelscriptBinds::FNamespace ns("FEventReply");
 

@@ -211,6 +211,10 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 
 	FVector_.Method("FVector ComponentMin(const FVector& Other) const", METHOD_TRIVIAL(FVector, ComponentMin));
 	FVector_.Method("FVector ComponentMax(const FVector& Other) const", METHOD_TRIVIAL(FVector, ComponentMax));
+
+	// This is only available as BoundToBox in C++, but I like the symmetry with ComponentMin/ComponentMax
+	FVector_.Method("FVector ComponentClamp(const FVector& Min, const FVector& Max) const", METHOD_TRIVIAL(FVector, BoundToBox));
+
 	FVector_.Method("FVector GetAbs() const", METHOD_TRIVIAL(FVector, GetAbs));
 	FVector_.Method("float Size() const", METHOD_TRIVIAL(FVector, Size));
 	FVector_.Method("float SizeSquared() const", METHOD_TRIVIAL(FVector, SizeSquared));
@@ -248,6 +252,7 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("FVector GridSnap(const float& GridSize) const", METHOD_TRIVIAL(FVector, GridSnap));
 
 	FVector_.Method("FVector BoundToCube(float Radius) const", METHOD_TRIVIAL(FVector, BoundToCube));
+	FVector_.Method("FVector BoundToBox(const FVector& Min, const FVector& Max) const", METHOD_TRIVIAL(FVector, BoundToBox));
 	FVector_.Method("FVector GetClampedToSize(float Min, float Max) const", METHOD_TRIVIAL(FVector, GetClampedToSize));
 	FVector_.Method("FVector GetClampedToSize2D(float Min, float Max) const", METHOD_TRIVIAL(FVector, GetClampedToSize2D));
 	FVector_.Method("FVector GetClampedToMaxSize(float Max) const", METHOD_TRIVIAL(FVector, GetClampedToMaxSize));
