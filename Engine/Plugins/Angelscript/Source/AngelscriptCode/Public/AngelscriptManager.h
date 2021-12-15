@@ -157,8 +157,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	/* Get a string representation of the current location of angelscript execution (ie the top most stack frame's position). */
 	static FString GetAngelscriptExecutionPosition();
 
+	/* Get the file and line number of the current location of angelscript execution (ie the top most stack frame's position). */
+	static void GetAngelscriptExecutionFileAndLine(FString& OutFilename, int& OutLineNumber);
+
 	/* Get the UObject that the current angelscript callstack is operating on. */
-	static UObject* GetAngelscriptExecutionThisObject();
+	static UObject* GetAngelscriptExecutionThisObject(int32 StackFrame = 0);
 
 	/* If the angelscript debugger is attached, do an angelscript breakpoint. Returns whether we broke in AS debugging. */
 	static bool TryBreakpointAngelscriptDebugging(const TCHAR* Message = nullptr);

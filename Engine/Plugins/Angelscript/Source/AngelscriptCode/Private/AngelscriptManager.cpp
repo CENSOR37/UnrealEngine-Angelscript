@@ -3191,13 +3191,42 @@ FString FAngelscriptManager::GetAngelscriptExecutionPosition()
 	}
 }
 
-UObject* FAngelscriptManager::GetAngelscriptExecutionThisObject()
+void FAngelscriptManager::GetAngelscriptExecutionFileAndLine(FString& OutFilename, int& OutLineNumber)
+{
+	auto* tld = asCThreadManager::GetLocalData();
+	if (tld->activeExecution != nullptr)
+	{
+		auto* DebugStack = (FScopeJITDebugCallstack*)tld->activeExecution->debugCallStack;
+		if (DebugStack == nullptr)
+			return;
+
+		OutFilename = ANSI_TO_TCHAR(DebugStack->Filename);
+		OutLineNumber = DebugStack->LineNumber;
+	}
+	else
+	{
+		auto* Context = asGetActiveContext();
+		if (Context == nullptr)
+			return;
+
+		if (Context->GetCallstackSize() == 0)
+			return;
+
+		const char* Filename;
+		int32 LineNumber = Context->GetLineNumber(0, nullptr, &Filename);
+
+		OutFilename = ANSI_TO_TCHAR(Filename);
+		OutLineNumber = LineNumber;
+	}
+}
+
+UObject* FAngelscriptManager::GetAngelscriptExecutionThisObject(int32 StackFrame)
 {
 	auto* Context = asGetActiveContext();
 	if (Context == nullptr)
 		return nullptr;
 
-	void* ThisPtr = Context->GetThisPointer();
+	void* ThisPtr = Context->GetThisPointer(StackFrame);
 	if (ThisPtr != nullptr)
 	{
 		asITypeInfo* ThisType = Context->GetEngine()->GetTypeInfoById(Context->GetThisTypeId());
