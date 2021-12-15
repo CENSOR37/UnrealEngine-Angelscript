@@ -22,9 +22,14 @@
 
 #if WITH_EDITOR
 #include "SourceCodeNavigation.h"
-#endif
 
 const FName NAME_ScriptKeywords("ScriptKeywords");
+const TArray<FName> NAMES_InformedMeta = {
+	"DelegateBindType",
+	"DelegateFunctionParam",
+	"DelegateObjectParam",
+};
+#endif
 
 bool FAngelscriptDebugServer::HandleConnectionAccepted(class FSocket* ClientSocket, const FIPv4Endpoint& ClientEndpoint)
 {
@@ -948,6 +953,20 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			const FString& Keywords = UnrealFunction->GetMetaData(NAME_ScriptKeywords);
 			if (Keywords.Len() != 0)
 				FuncDesc->SetStringField(TEXT("keywords"), Keywords);
+
+			TSharedPtr<FJsonObject> MetaObject;
+			for (FName MetaTag : NAMES_InformedMeta)
+			{
+				const FString& MetaValue = UnrealFunction->GetMetaData(MetaTag);
+				if (!MetaValue.IsEmpty())
+				{
+					if (!MetaObject.IsValid())
+						MetaObject = MakeShared<FJsonObject>();
+					MetaObject->SetStringField(MetaTag.ToString(), MetaValue);
+				}
+			}
+
+			FuncDesc->SetObjectField(TEXT("meta"), MetaObject);
 #endif
 		}
 
