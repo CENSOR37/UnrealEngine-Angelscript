@@ -523,6 +523,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 		FScriptMap& Map = Usage.ResolvePrimitive<FScriptMap>(Address);
 
 		Value.Usage = Usage;
+		Value.Usage.TypeIndex = 0;
 		Value.Address = Address;
 		Value.bHasMembers = true;
 		Value.Type = Usage.GetAngelscriptDeclaration();
