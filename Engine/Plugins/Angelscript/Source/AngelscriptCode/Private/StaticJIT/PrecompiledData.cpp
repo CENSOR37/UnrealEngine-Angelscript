@@ -2518,6 +2518,9 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 	Manager.ActiveModules.Empty();
 	Manager.BoundBlueprintEventArgumentSpecializations.Empty();
 	Manager.ModulesByScriptModule.Empty();
+
+	extern TMap<UClass*, TMap<FString, UFunction*>> GBlueprintEventsByScriptName;
+	GBlueprintEventsByScriptName.Empty();
 }
 
 FAngelscriptPrecompiledData::FAngelscriptPrecompiledData(asIScriptEngine* InEngine)

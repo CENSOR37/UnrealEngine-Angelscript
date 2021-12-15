@@ -19,7 +19,7 @@ struct FScriptCall;
 static FScriptCall* GCurrentCall = nullptr;
 static FScriptCall* GStoredCall = nullptr;
 
-static TMap<UClass*, TMap<FString, UFunction*>> GBlueprintEventsByScriptName;
+TMap<UClass*, TMap<FString, UFunction*>> GBlueprintEventsByScriptName;
 
 UFunction* GetBlueprintEventByScriptName(UClass* Class, const FString& ScriptName)
 {
