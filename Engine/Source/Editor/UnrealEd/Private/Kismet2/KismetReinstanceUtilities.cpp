@@ -2481,6 +2481,17 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 
 	{ BP_SCOPED_COMPILER_EVENT_STAT(EKismetReinstancerStats_ReplacementConstruction);
 
+// AS FIX(LV): References to other actors within the actors we're reconstructing should already be replaced now
+// This is basically the same as what Epic's wall of text comment says right below, but I think the comment is outdated,
+// because there is no actual FArchiveReplaceObjectRef happening anywhere before we call ReplacementActor.Finalize()
+//
+// I see no way of doing this that doesn't involve running FindAndReplaceReferences twice, unfortunately.
+// Construction scripts require old references to already be replaced, but will also add new references to replace to the list.
+//
+		if (ReplacementActors.Num() != 0)
+			FReplaceReferenceHelper::FindAndReplaceReferences(SourceObjects, ObjectsThatShouldUseOldStuff, ObjectsReplaced, OldToNewInstanceMap, ReinstancedObjectsWeakReferenceMap);
+// END AS FIX
+
 		// the process of setting up new replacement actors is split into two 
 		// steps (this here, is the second)...
 		// 
