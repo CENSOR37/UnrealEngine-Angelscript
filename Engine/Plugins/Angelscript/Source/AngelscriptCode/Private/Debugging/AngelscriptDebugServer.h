@@ -330,10 +330,11 @@ public:
 	TArray<FName> BreakOptions;
 	bool ShouldBreakOnActiveSide();
 
-	void ProcessScriptLine(class asIScriptContext* Context);
+	void ProcessScriptLine(class asCContext* Context);
 	void ProcessException(class asIScriptContext* Context);
 	void PauseExecution(FStoppedMessage* StopMessage = nullptr);
 	void SleepForCommunicate(float Duration);
+	void ReapplyBreakpoints();
 
 
 public:
@@ -415,6 +416,7 @@ public:
 
 	struct FFileBreakpoints
 	{
+		TSharedPtr<struct FAngelscriptModuleDesc> Module;
 		TSet<int32> Lines;
 	};
 
@@ -434,6 +436,8 @@ public:
 	TMap<FString, TSharedPtr<FFileBreakpoints>> Breakpoints;
 	TMap<const char*, TSharedPtr<FFileBreakpoints>> SectionBreakpoints;
 	TArray<FSocket*> CallstackRequests;
+
+	void ClearAllBreakpoints();
 
 	const char* IgnoreBreakSection = nullptr;
 	int32 IgnoreBreakLine = -1;

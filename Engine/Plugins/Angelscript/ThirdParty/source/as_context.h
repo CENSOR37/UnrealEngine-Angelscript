@@ -52,6 +52,8 @@ BEGIN_AS_NAMESPACE
 class asCScriptFunction;
 class asCScriptEngine;
 
+using asLineCallback = void(*)(asCContext*);
+
 class ANGELSCRIPTCODE_API asCContext final : public asIScriptContext
 {
 public:
@@ -111,7 +113,8 @@ public:
 	void               ClearExceptionCallback();
 
 	// Debugging
-	int                SetLineCallback(asSFuncPtr callback, void *obj, int callConv);
+	int                SetLineCallback(asLineCallback Callback);
+	int                SetLoopDetectionCallback(asLineCallback Callback);
 	void               ClearLineCallback();
 	asUINT             GetCallstackSize() const;
 	asIScriptFunction *GetFunction(asUINT stackLevel);
@@ -139,7 +142,6 @@ public:
 //protected:
 	friend class asCScriptEngine;
 
-	void CallLineCallback();
 	void CallExceptionCallback();
 
 	int  CallGeneric(asCScriptFunction *func);
@@ -165,6 +167,9 @@ public:
 	bool ReserveStackSpace(asUINT size);
 
 	void SetInternalException(const char *descr);
+
+	static bool CanEverRunLineCallback;
+	static bool ShouldAlwaysRunLineCallback;
 
 	// Must be protected for multiple accesses
 	mutable asCAtomic m_refCount;
@@ -207,9 +212,10 @@ public:
 	int                m_argumentsSize;
 
 	// callbacks
-	bool                       m_lineCallback;
-	asSSystemFunctionInterface m_lineCallbackFunc;
-	void *                     m_lineCallbackObj;
+	asLineCallback m_lineCallback = nullptr;
+	asLineCallback m_loopDetectionCallback = nullptr;
+	double m_loopDetectionTimer = -1.0;
+	int m_loopDetectionCounter = 0;
 
 	bool                       m_exceptionCallback;
 	asSSystemFunctionInterface m_exceptionCallbackFunc;

@@ -75,6 +75,14 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bMarkNonUpropertyPropertiesAsTransient = false;
 
+	/**
+	 * Only in editor:
+	 * If a script function takes longer than this time to execute, kill it with an exception.
+	 * This allows the editor to recover from accidental infinite loops, but does not work in cooked games!
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	float EditorMaximumScriptExecutionTime = 1.f;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

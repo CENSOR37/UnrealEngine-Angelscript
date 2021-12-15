@@ -71,7 +71,8 @@ thread_local FAngelscriptContextPool GAngelscriptContextPool;
 
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
 void LogAngelscriptException(asIScriptContext* Context);
-void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr);
+void AngelscriptLineCallback(asCContext* Context);
+void AngelscriptLoopDetectionCallback(asCContext* Context);
 
 bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
 
@@ -477,7 +478,10 @@ asCContext* FAngelscriptManager::CreateContext()
 	auto* Context = (asCContext*)Engine->CreateContext();
 	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
 #if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
-	Context->SetLineCallback(asFUNCTION(AngelscriptLineCallback), 0, asCALL_CDECL);
+	Context->SetLineCallback(AngelscriptLineCallback);
+#endif
+#if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
+	Context->SetLoopDetectionCallback(AngelscriptLoopDetectionCallback);
 #endif
 	return Context;
 }
@@ -1149,6 +1153,12 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 			if (PostCompileDelegate.IsBound())
 				PostCompileDelegate.Broadcast(Preprocessor.GetModulesToCompile());
 	}
+
+#if WITH_AS_DEBUGSERVER
+	// Make sure all our breakpoints are applied to modules that might be newly compiled now
+	if (DebugServer != nullptr)
+		DebugServer->ReapplyBreakpoints();
+#endif
 
 	return true;
 }
@@ -2994,15 +3004,42 @@ FAngelscriptManager::FAngelscriptDebugFrame::~FAngelscriptDebugFrame()
 #endif
 }
 
-void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
+void FAngelscriptManager::UpdateLineCallbackState()
+{
+	bool bEverRunLineCallback = false;
+	bool bAlwaysRunLineCallback = false;
+
+#if WITH_AS_DEBUGSERVER
+	if (DebugServer != nullptr)
+	{
+		if (DebugServer->bIsDebugging)
+			bEverRunLineCallback = true;
+		if (DebugServer->bBreakNextScriptLine)
+			bAlwaysRunLineCallback = true;
+	}
+#endif
+
+#if WITH_AS_COVERAGE
+	if (CodeCoverage != nullptr)
+	{
+		bEverRunLineCallback = true;
+		bAlwaysRunLineCallback = true;
+	}
+#endif
+
+#if WITH_AS_DEBUGVALUES
+	bEverRunLineCallback = true;
+	bAlwaysRunLineCallback = true;
+#endif
+
+	asCContext::CanEverRunLineCallback = bEverRunLineCallback;
+	asCContext::ShouldAlwaysRunLineCallback = bAlwaysRunLineCallback;
+}
+
+void AngelscriptLineCallback(asCContext* Context)
 {
 	// Only do this for things running on the game thread
 	if (!IsInGameThread())
-		return;
-
-	// Don't run any line callbacks until the initial compile is completed,
-	// we don't want to get any debug connections during startup
-	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
 		return;
 
 	// Guard for reentry on this function. Script called
@@ -3010,6 +3047,8 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 	if (GAngelscriptLineReentry)
 		return;
 	GAngelscriptLineReentry = true;
+
+	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 
 #if WITH_AS_DEBUGVALUES
 	auto& Stack = GetStack(Context);
@@ -3064,17 +3103,16 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 	else if(StackSize != 0)
 	{
 		auto& Frame = Stack.Frames[0];
-		Frame.LineNumber = Context->GetLineNumber(0);
+		Frame.LineNumber = Context->GetLineNumber(0, nullptr, nullptr);
 	}
 #endif
 
 #if WITH_AS_DEBUGSERVER
-	if (auto* DebugServer = FAngelscriptManager::Get().DebugServer)
+	if (auto* DebugServer = AngelscriptManager.DebugServer)
 		DebugServer->ProcessScriptLine(Context);
 #endif
 
 #if WITH_AS_COVERAGE
-	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 	if (AngelscriptManager.CodeCoverage != nullptr)
 	{
 		int Column;
@@ -3090,6 +3128,26 @@ void AngelscriptLineCallback(asIScriptContext* Context, void* DataPtr)
 #endif
 
 	GAngelscriptLineReentry = false;
+}
+
+void AngelscriptLoopDetectionCallback(asCContext* Context)
+{
+	// Loop detection triggers every 10,000 executed lines of script code or so,
+	// and should kill script functions that run for too long.
+	// Note that loop detection won't happen in release builds.
+	double CurrentTime = FPlatformTime::Seconds();
+	if (Context->m_loopDetectionTimer == -1.0)
+	{
+		// No time has been established for this context yet, so set it and see if we time out later
+		Context->m_loopDetectionTimer = CurrentTime;
+		return;
+	}
+
+	if (Context->m_loopDetectionTimer < CurrentTime - UAngelscriptSettings::Get().EditorMaximumScriptExecutionTime)
+	{
+		Context->SetException("Script function took too long to execute. Potentially an infinite loop? (timeout controlled by EditorMaximumScriptExecutionTime setting)");
+		return;
+	}
 }
 
 TArray<FString> FAngelscriptManager::GetAngelscriptCallstack()

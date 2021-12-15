@@ -17,6 +17,7 @@
 #include "as_scriptfunction.h"
 #include "as_objecttype.h"
 #include "as_module.h"
+#include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
@@ -56,14 +57,16 @@ void FAngelscriptDebugServer::Tick()
 
 void FAngelscriptDebugServer::ProcessException(class asIScriptContext* Context)
 {
-	if (!bIsDebugging)
-	{
-		return;
-	}
-
 	if (bIsPaused)
 	{
 		// Maybe we need to do something if an exception occurs while paused?
+		return;
+	}
+
+	ProcessMessages();
+
+	if (!bIsDebugging)
+	{
 		return;
 	}
 
@@ -77,17 +80,10 @@ void FAngelscriptDebugServer::ProcessException(class asIScriptContext* Context)
 	PauseExecution(&StopMsg);
 }
 
-void FAngelscriptDebugServer::ProcessScriptLine(class asIScriptContext* Context)
+void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 {
 	if (IsEngineExitRequested())
 		return;
-
-	// Every once in a while, process the socket, so we can attach to infinite loops
-	if (PokeSocketCounter++ > 100)
-	{
-		ProcessMessages();
-		PokeSocketCounter = 0;
-	}
 	
 	// Early out from the line callback if we're not debugging
 	if (!bIsDebugging)
@@ -121,9 +117,14 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asIScriptContext* Context)
 
 			ConditionBreakFrame = -1;
 			ConditionBreakFunction = nullptr;
+
+			FAngelscriptManager::Get().UpdateLineCallbackState();
 		}
 	}
-	else if (BreakpointCount > 0)
+	else if (BreakpointCount > 0
+		&& Context->m_currentFunction != nullptr
+		&& Context->m_currentFunction->module != nullptr
+		&& Context->m_currentFunction->module->hasBreakPoints)
 	{
 		const char* Section = nullptr;
 		int32 Line = Context->GetLineNumber(0, nullptr, &Section);
@@ -318,6 +319,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		ConditionBreakFrame = -1;
 		ConditionBreakFunction = nullptr;
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::Continue)
 	{
@@ -326,6 +329,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		ConditionBreakFrame = -1;
 		ConditionBreakFunction = nullptr;
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StepIn)
 	{
@@ -334,6 +339,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		ConditionBreakFrame = -1;
 		ConditionBreakFunction = nullptr;
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StepOver)
 	{
@@ -352,6 +359,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			ConditionBreakFrame = -1;
 			ConditionBreakFunction = nullptr;
 		}
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StepOut)
 	{
@@ -370,23 +379,24 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			ConditionBreakFrame = -1;
 			ConditionBreakFunction = nullptr;
 		}
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StartDebugging)
 	{
 		bIsDebugging = true;
 		BreakOptions.Empty();
-		Breakpoints.Empty();
-		SectionBreakpoints.Empty();
-		BreakpointCount = 0;
+		ClearAllBreakpoints();
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StopDebugging)
 	{
 		bIsDebugging = false;
 		bIsPaused = false;
+		ClearAllBreakpoints();
 
-		Breakpoints.Empty();
-		SectionBreakpoints.Empty();
-		BreakpointCount = 0;
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::RequestCallStack)
 	{
@@ -405,6 +415,13 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		BreakpointCount -= Active->Lines.Num();
 		Active->Lines.Empty();
+
+		if (Active->Module.IsValid())
+		{
+			auto* Module = (asCModule*)Active->Module->ScriptModule;
+			if (Module != nullptr)
+				Module->hasBreakPoints = false;
+		}
 	}
 	else if (MessageType == EDebugMessageType::SetBreakpoint)
 	{
@@ -432,9 +449,12 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		}
 		else
 		{
+			Active->Module = ModuleDesc;
+
 			asCModule* FoundModule = (asCModule*)ModuleDesc->ScriptModule;
 			if (FoundModule != nullptr)
 			{
+				FoundModule->hasBreakPoints = true;
 				int32 BestLine = -1;
 
 				// Find the script function that is closest after this line
@@ -599,6 +619,47 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 	{
 		Client->Close();
 	}
+}
+
+void FAngelscriptDebugServer::ReapplyBreakpoints()
+{
+	auto& Manager = FAngelscriptManager::Get();
+	for (auto& BreakpointElem : Breakpoints)
+	{
+		auto FileBreakpoints = BreakpointElem.Value;
+		if (FileBreakpoints->Lines.Num() == 0)
+		{
+			FileBreakpoints->Module = nullptr;
+		}
+		else
+		{
+			auto ModuleDesc = Manager.GetModuleByFilename(BreakpointElem.Key);
+			FileBreakpoints->Module = ModuleDesc;
+
+			if (ModuleDesc.IsValid())
+			{
+				auto* ScriptModule = (asCModule*)ModuleDesc->ScriptModule;
+				if (ScriptModule != nullptr)
+					ScriptModule->hasBreakPoints = true;
+			}
+		}
+	}
+}
+
+void FAngelscriptDebugServer::ClearAllBreakpoints()
+{
+	for (auto& Elem : Breakpoints)
+	{
+		if (Elem.Value->Module.IsValid())
+		{
+			auto* Module = (asCModule*)Elem.Value->Module->ScriptModule;
+			if (Module != nullptr)
+				Module->hasBreakPoints = false;
+		}
+	}
+	Breakpoints.Empty();
+	SectionBreakpoints.Empty();
+	BreakpointCount = 0;
 }
 
 void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition GoTo)

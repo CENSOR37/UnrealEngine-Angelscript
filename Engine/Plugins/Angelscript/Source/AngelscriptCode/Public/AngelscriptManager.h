@@ -350,6 +350,7 @@ public:
 
 	static void HandleExceptionFromJIT(const ANSICHAR* ExceptionString);
 	asCContext* CreateContext();
+	void UpdateLineCallbackState();
 
 	static TArray<FName> StaticNames;
 	static TMap<FName, int32> StaticNamesByIndex;

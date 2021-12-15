@@ -229,6 +229,7 @@ public:
 	// This array holds the global variables declared in the script
 	asCSymbolTable<asCGlobalProperty> scriptGlobals; // increases ref count
 	bool                              isGlobalVarInitialized;
+	bool hasBreakPoints = false;
 
 	asCMapByName<asCTypeInfo*>    allLocalTypes;
 	asCArray<asCModule*> importedModules;

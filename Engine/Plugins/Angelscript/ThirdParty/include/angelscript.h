@@ -968,7 +968,6 @@ public:
 	virtual void               ClearExceptionCallback() = 0;
 
 	// Debugging
-	virtual int                SetLineCallback(asSFuncPtr callback, void *obj, int callConv) = 0;
 	virtual void               ClearLineCallback() = 0;
 	virtual asUINT             GetCallstackSize() const = 0;
 	virtual asIScriptFunction *GetFunction(asUINT stackLevel = 0) = 0;
@@ -1422,7 +1421,6 @@ struct asSVMRegisters
 	asQWORD           valueRegister;      // temp register for primitives
 	void             *objectRegister;     // temp register for objects and handles
 	asITypeInfo      *objectType;         // type of object held in object register
-	bool              doProcessSuspend;   // whether or not the JIT should break out when it encounters a suspend instruction
 	asIScriptContext *ctx;                // the active context
 	class asCThreadLocalData* tld;
 };

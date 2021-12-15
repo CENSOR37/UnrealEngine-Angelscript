@@ -61,6 +61,9 @@ const int RESERVE_STACK = 2*AS_PTR_SIZE;
 // For each script function call we push 9 PTRs on the call stack
 const int CALLSTACK_FRAME_SIZE = 10;
 
+bool asCContext::CanEverRunLineCallback = false;
+bool asCContext::ShouldAlwaysRunLineCallback = false;
+
 #if defined(AS_DEBUG)
 
 class asCDebugStats
@@ -220,10 +223,8 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_currentFunction           = 0;
 	m_regs.objectRegister       = 0;
 	m_initialFunction           = 0;
-	m_lineCallback              = false;
+	m_lineCallback              = nullptr;
 	m_exceptionCallback         = false;
-	m_regs.doProcessSuspend     = false;
-	m_doSuspend                 = false;
 	m_userData                  = 0;
 	m_regs.ctx                  = this;
 	m_regs.tld = asCThreadManager::GetLocalData();
@@ -419,7 +420,11 @@ int asCContext::Prepare(asIScriptFunction *func)
 
 	// Clean the stack if not done before
 	if( m_status != asEXECUTION_FINISHED && m_status != asEXECUTION_UNINITIALIZED )
+	{
+		m_loopDetectionCounter = 0;
+		m_loopDetectionTimer = -1.0;
 		CleanStack();
+	}
 
 	// Release the returned object (if any)
 	CleanReturnObject();
@@ -519,12 +524,16 @@ int asCContext::Prepare(asIScriptFunction *func)
 		m_exceptionLine           = -1;
 		m_exceptionFunction       = 0;
 		m_doAbort                 = false;
-		m_doSuspend               = false;
-		m_regs.doProcessSuspend   = m_lineCallback;
 		m_externalSuspendRequest  = false;
 	}
 	m_status = asEXECUTION_PREPARED;
 	m_regs.programPointer = 0;
+
+	if (m_callStack.GetLength() == 0)
+	{
+		m_loopDetectionCounter = 0;
+		m_loopDetectionTimer = -1.0;
+	}
 
 	// Reserve space for the arguments and return value
 	m_originalStackPointer   = m_regs.stackPointer;
@@ -870,35 +879,13 @@ void *asCContext::GetAddressOfArg(asUINT arg)
 
 int asCContext::Abort()
 {
-	if( m_engine == 0 ) return asERROR;
-
-	// TODO: multithread: Make thread safe. There is a chance that the status
-	//                    changes to something else after being set to ABORTED here.
-	if( m_status == asEXECUTION_SUSPENDED )
-		m_status = asEXECUTION_ABORTED;
-
-	m_doSuspend = true;
-	m_regs.doProcessSuspend = true;
-	m_externalSuspendRequest = true;
-	m_doAbort = true;
-
-	return 0;
+	return asERROR;
 }
 
 // interface
 int asCContext::Suspend()
 {
-	// This function just sets some internal flags and is safe
-	// to call from a secondary thread, even if the library has
-	// been built without multi-thread support.
-
-	if( m_engine == 0 ) return asERROR;
-
-	m_doSuspend = true;
-	m_externalSuspendRequest = true;
-	m_regs.doProcessSuspend = true;
-
-	return 0;
+	return asERROR;
 }
 
 // interface
@@ -1058,17 +1045,15 @@ int asCContext::Execute()
 	while (m_status == asEXECUTION_ACTIVE)
 		ExecuteNext();
 
-	if( m_lineCallback )
+	if( CanEverRunLineCallback && m_lineCallback )
 	{
-		// Call the line callback one last time before leaving
-		// so anyone listening can catch the state change
-		CallLineCallback();
-		m_regs.doProcessSuspend = true;
+		if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
+		{
+			// Call the line callback one last time before leaving
+			// so anyone listening can catch the state change
+			m_lineCallback(this);
+		}
 	}
-	else
-		m_regs.doProcessSuspend = false;
-
-	m_doSuspend = false;
 
 	if( m_engine->ep.autoGarbageCollect )
 	{
@@ -1466,9 +1451,16 @@ void asCContext::CallScriptFunction(asCScriptFunction *func)
 		else
 		{
 			m_status = asEXECUTION_EXCEPTION;
-			m_regs.doProcessSuspend = true;
 			return;
 		}
+	}
+
+	// We don't allow recursion beyond the point of sanity.
+	// This lets scripters see better exceptions when they create infinite recursion.
+	if (m_callStack.GetLength() > 10000)
+	{
+		SetInternalException("Stack overflow: potential infinite recursion detected?");
+		return;
 	}
 
 	asASSERT( func->scriptData );
@@ -1521,12 +1513,12 @@ void asCContext::PrepareScriptFunction()
 
 	// Call the line callback for each script function, to guarantee that infinitely recursive scripts can
 	// be interrupted, even if the scripts have been compiled with asEP_BUILD_WITHOUT_LINE_CUES
-	if( m_regs.doProcessSuspend )
+	if( CanEverRunLineCallback && m_lineCallback )
 	{
-		if( m_lineCallback )
-			CallLineCallback();
-		if( m_doSuspend )
-			m_status = asEXECUTION_SUSPENDED;
+		if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
+		{
+			m_lineCallback(this);
+		}
 	}
 }
 
@@ -2324,27 +2316,14 @@ void asCContext::ExecuteNext()
 			// Update the program position after the call so that line number is correct
 			l_bc += 3;
 
-			if( m_regs.doProcessSuspend )
+			// An exception might have been raised
+			if( m_status != asEXECUTION_ACTIVE )
 			{
-				// Should the execution be suspended?
-				if( m_doSuspend )
-				{
-					m_regs.programPointer    = l_bc;
-					m_regs.stackPointer      = l_sp;
-					m_regs.stackFramePointer = l_fp;
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
 
-					m_status = asEXECUTION_SUSPENDED;
-					return;
-				}
-				// An exception might have been raised
-				if( m_status != asEXECUTION_ACTIVE )
-				{
-					m_regs.programPointer    = l_bc;
-					m_regs.stackPointer      = l_sp;
-					m_regs.stackFramePointer = l_fp;
-
-					return;
-				}
+				return;
 			}
 		}
 		break;
@@ -2431,28 +2410,37 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_SUSPEND:
-		if( m_regs.doProcessSuspend )
+		if( CanEverRunLineCallback )
 		{
-			if( m_lineCallback )
+			if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
+			{
+				if( m_lineCallback )
+				{
+					m_regs.programPointer    = l_bc;
+					m_regs.stackPointer      = l_sp;
+					m_regs.stackFramePointer = l_fp;
+
+					m_lineCallback(this);
+				}
+			}
+		}
+
+		if (++m_loopDetectionCounter > 10000)
+		{
+			if (m_loopDetectionCallback)
 			{
 				m_regs.programPointer    = l_bc;
 				m_regs.stackPointer      = l_sp;
 				m_regs.stackFramePointer = l_fp;
 
-				CallLineCallback();
-			}
-			if( m_doSuspend )
-			{
-				l_bc++;
+				m_loopDetectionCallback(this);
 
-				// Need to move the values back to the context
-				m_regs.programPointer    = l_bc;
-				m_regs.stackPointer      = l_sp;
-				m_regs.stackFramePointer = l_fp;
-
-				m_status = asEXECUTION_SUSPENDED;
-				return;
+				// If status isn't active anymore then we must stop
+				if( m_status != asEXECUTION_ACTIVE )
+					return;
 			}
+
+			m_loopDetectionCounter = 0;
 		}
 
 		l_bc++;
@@ -2564,30 +2552,17 @@ void asCContext::ExecuteNext()
 
 				l_bc += 2+AS_PTR_SIZE;
 
-				if( m_regs.doProcessSuspend )
+				// An exception might have been raised
+				if( m_status != asEXECUTION_ACTIVE )
 				{
-					// Should the execution be suspended?
-					if( m_doSuspend )
-					{
-						m_regs.programPointer    = l_bc;
-						m_regs.stackPointer      = l_sp;
-						m_regs.stackFramePointer = l_fp;
+					m_regs.programPointer    = l_bc;
+					m_regs.stackPointer      = l_sp;
+					m_regs.stackFramePointer = l_fp;
 
-						m_status = asEXECUTION_SUSPENDED;
-						return;
-					}
-					// An exception might have been raised
-					if( m_status != asEXECUTION_ACTIVE )
-					{
-						m_regs.programPointer    = l_bc;
-						m_regs.stackPointer      = l_sp;
-						m_regs.stackFramePointer = l_fp;
+					m_engine->CallFree(mem);
+					*a = 0;
 
-						m_engine->CallFree(mem);
-						*a = 0;
-
-						return;
-					}
+					return;
 				}
 			}
 		}
@@ -4208,27 +4183,14 @@ void asCContext::ExecuteNext()
 			// Update the program position after the call so that line number is correct
 			l_bc += 1 + AS_PTR_SIZE;
 
-			if( m_regs.doProcessSuspend )
+			// An exception might have been raised
+			if( m_status != asEXECUTION_ACTIVE )
 			{
-				// Should the execution be suspended?
-				if( m_doSuspend )
-				{
-					m_regs.programPointer    = l_bc;
-					m_regs.stackPointer      = l_sp;
-					m_regs.stackFramePointer = l_fp;
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
 
-					m_status = asEXECUTION_SUSPENDED;
-					return;
-				}
-				// An exception might have been raised
-				if( m_status != asEXECUTION_ACTIVE )
-				{
-					m_regs.programPointer    = l_bc;
-					m_regs.stackPointer      = l_sp;
-					m_regs.stackFramePointer = l_fp;
-
-					return;
-				}
+				return;
 			}
 		}
 		break;
@@ -4330,7 +4292,6 @@ void asCContext::SetInternalException(const char *descr)
 	}
 
 	m_status                = asEXECUTION_EXCEPTION;
-	m_regs.doProcessSuspend = true;
 
 	m_exceptionString       = descr;
 	m_exceptionFunction     = m_currentFunction->id;
@@ -4888,47 +4849,16 @@ asEContextState asCContext::GetState() const
 }
 
 // interface
-int asCContext::SetLineCallback(asSFuncPtr callback, void *obj, int callConv)
+int asCContext::SetLineCallback(asLineCallback LineCallback)
 {
-	// First turn off the line callback to avoid a second thread 
-	// attempting to call it while the new one is still being set
-	m_lineCallback = false;
-
-	m_lineCallbackObj = obj;
-	bool isObj = false;
-	if( (unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST )
-	{
-		m_regs.doProcessSuspend = m_doSuspend;
-		return asNOT_SUPPORTED;
-	}
-	if( (unsigned)callConv >= asCALL_THISCALL )
-	{
-		isObj = true;
-		if( obj == 0 )
-		{
-			m_regs.doProcessSuspend = m_doSuspend;
-			return asINVALID_ARG;
-		}
-	}
-
-	int r = DetectCallingConvention(isObj, callback, callConv, 0, nullptr, &m_lineCallbackFunc);
-
-	// Turn on the line callback after setting both the function pointer and object pointer
-	if( r >= 0 ) m_lineCallback = true;
-
-	// The BC_SUSPEND instruction should be processed if either line 
-	// callback is set or if the application has requested a suspension
-	m_regs.doProcessSuspend = m_doSuspend || m_lineCallback;
-
-	return r;
+	m_lineCallback = LineCallback;
+	return 0;
 }
 
-void asCContext::CallLineCallback()
+int asCContext::SetLoopDetectionCallback(asLineCallback Callback)
 {
-	if( m_lineCallbackFunc.callConv < ICC_THISCALL )
-		m_engine->CallGlobalFunction(this, m_lineCallbackObj, &m_lineCallbackFunc, 0);
-	else
-		m_engine->CallObjectMethod(m_lineCallbackObj, this, &m_lineCallbackFunc, 0);
+	m_loopDetectionCallback = Callback;
+	return 0;
 }
 
 // interface
@@ -4984,8 +4914,7 @@ void asCContext::HandleAppException()
 // interface
 void asCContext::ClearLineCallback()
 {
-	m_lineCallback = false;
-	m_regs.doProcessSuspend = m_doSuspend;
+	m_lineCallback = nullptr;
 }
 
 // interface
