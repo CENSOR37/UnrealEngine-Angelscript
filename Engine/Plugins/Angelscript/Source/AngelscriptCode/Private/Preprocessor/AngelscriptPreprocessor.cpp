@@ -822,7 +822,7 @@ void FAngelscriptPreprocessor::ProcessDefaults(FFile& File, FChunk& Chunk)
 
 void FAngelscriptPreprocessor::ReplaceWithBlank(FChunk& Chunk, int32 StartPos, int32 EndPos)
 {
-	if (!Chunk.Content.IsValidIndex(StartPos) || !Chunk.Content.IsValidIndex(EndPos))
+	if (!Chunk.Content.IsValidIndex(StartPos) || !Chunk.Content.IsValidIndex(EndPos-1))
 		return;
 	for (int32 Pos = StartPos; Pos < EndPos; ++Pos)
 		Chunk.Content[Pos] = ' ';
@@ -2942,7 +2942,18 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case '"':
 			if (!bInComment)
 			{
-				if (ChunkEnd == 0 || File.RawCode[ChunkEnd - 1] != '\\')
+				bool bInEscapeSequence = false;
+				if (bInString)
+				{
+					int CheckEscape = ChunkEnd-1;
+					while (CheckEscape >= 0 && File.RawCode[CheckEscape] == '\\')
+					{
+						bInEscapeSequence = !bInEscapeSequence;
+						CheckEscape -= 1;
+					}
+				}
+
+				if (!bInEscapeSequence)
 				{
 					bInString = !bInString;
 
@@ -2975,7 +2986,6 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			++LineNumber;
 		break;
 		}
-
 		ChunkEnd += 1;
 	}
 
