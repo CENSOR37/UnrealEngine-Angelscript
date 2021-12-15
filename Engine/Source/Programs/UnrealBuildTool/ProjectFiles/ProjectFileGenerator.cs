@@ -2074,6 +2074,7 @@ namespace UnrealBuildTool
 						WantProjectFileForModule = false;
 						continue;
 					}
+				}
 
 				if( CurModuleFile.IsUnderDirectory(UnrealBuildTool.EnterpriseDirectory) && !bIncludeEnterpriseSource )
 				{
