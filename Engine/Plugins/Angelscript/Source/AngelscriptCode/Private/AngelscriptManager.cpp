@@ -152,6 +152,7 @@ void FAngelscriptManager::Initialize()
 		while (!bInitializationDone)
 		{
 			FCoreDelegates::OnAsyncLoadingFlushUpdate.Broadcast();
+			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
 			FPlatformProcess::Sleep(0.002f);
 		}
 	}
@@ -426,11 +427,9 @@ void FAngelscriptManager::PostInitialize_GameThread()
 
 void FAngelscriptManager::StartHotReloadThread()
 {
-	ensure(bUseHotReloadCheckerThread);
-
 	if (bUsedPrecompiledDataForPreprocessor)
 		return;
-	if (!bScriptDevelopmentMode)
+	if (!bUseHotReloadCheckerThread)
 		return;
 	if (bHotReloadThreadStarted)
 		return;
@@ -781,63 +780,83 @@ void FAngelscriptManager::InitialCompile()
 		for (const FFilenamePair& Filename : Filenames)
 			PreviouslyFailedReloadFiles.Add(Filename.RelativePath);
 
-		// Prematurely start the hot reload thread since we will be using it in our modal window
-		bUseHotReloadCheckerThread = true;
-		StartHotReloadThread();
-
-		auto PromptWindow = SNew(SWindow)
-			.Title(FText::FromString("Angelscript Compile Errors"))
-			.ClientSize(FVector2D(800, 600))
-			.SizingRule(ESizingRule::UserSized);
-
-		auto PromptText = SNew(STextBlock);
-		PromptWindow->SetContent(
-			SNew(SBorder)
-			[
-				SNew(SScrollBox)
-				+ SScrollBox::Slot()
-					.Padding(10.f)
-					[
-						PromptText
-					]
-			]);
-
-		auto TickHandle = FSlateApplication::Get().GetOnModalLoopTickEvent().AddLambda([&](float DeltaTime)
+		volatile bool bErrorResponseDone = false;
+		auto ShowErrorDialog = [&]()
 		{
-			if (PreviouslyFailedReloadFiles.Num() == 0)
+			// Prematurely start the hot reload thread since we will be using it in our modal window
+			bUseHotReloadCheckerThread = true;
+			StartHotReloadThread();
+
+			auto PromptWindow = SNew(SWindow)
+				.Title(FText::FromString("Angelscript Compile Errors"))
+				.ClientSize(FVector2D(800, 600))
+				.SizingRule(ESizingRule::UserSized);
+
+			auto PromptText = SNew(STextBlock);
+			PromptWindow->SetContent(
+				SNew(SBorder)
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()
+						.Padding(10.f)
+						[
+							PromptText
+						]
+				]);
+
+			auto TickHandle = FSlateApplication::Get().GetOnModalLoopTickEvent().AddLambda([&](float DeltaTime)
 			{
-				// We succesfully compiled! Close the prompt.
-				FSlateApplication::Get().RequestDestroyWindow(PromptWindow);
-				bSuccess = true;
+				if (PreviouslyFailedReloadFiles.Num() == 0)
+				{
+					// We succesfully compiled! Close the prompt.
+					FSlateApplication::Get().RequestDestroyWindow(PromptWindow);
+					bSuccess = true;
+				}
+
+				// Show an error and prompt for retry
+				FString Callstack = FormatDiagnostics();
+				FString Message = FString::Printf(
+					TEXT("Angelscript code failed to compile at engine startup.\n")
+					TEXT("Various assets will not load correctly without working angelscript code.\n")
+					TEXT("\n\nPlease fix the errors and save the script files to proceed to open the editor.")
+					TEXT("\n\n%s"),
+					*Callstack);
+				PromptText->SetText(FText::FromString(Message));
+
+				// Make sure we detect hot reloads when we need them
+				CheckForHotReload(ECompileType::FullReload);
+
+				// Run the debug server if we have one to send diagnostics through
+	#if WITH_AS_DEBUGSERVER
+				if (DebugServer != nullptr)
+					DebugServer->ProcessMessages();
+	#endif
+			});
+
+			FSlateApplication::Get().AddModalWindow(PromptWindow, nullptr);
+			FSlateApplication::Get().GetOnModalLoopTickEvent().Remove(TickHandle);
+
+			if (!bSuccess)
+			{
+				FPlatformMisc::RequestExit(true);
+				return;
 			}
+			else
+			{
+				bErrorResponseDone = true;
+			}
+		};
 
-			// Show an error and prompt for retry
-			FString Callstack = FormatDiagnostics();
-			FString Message = FString::Printf(
-				TEXT("Angelscript code failed to compile at engine startup.\n")
-				TEXT("Various assets will not load correctly without working angelscript code.\n")
-				TEXT("\n\nPlease fix the errors and save the script files to proceed to open the editor.")
-				TEXT("\n\n%s"),
-				*Callstack);
-			PromptText->SetText(FText::FromString(Message));
-
-			// Make sure we detect hot reloads when we need them
-			CheckForHotReload(ECompileType::FullReload);
-
-			// Run the debug server if we have one to send diagnostics through
-#if WITH_AS_DEBUGSERVER
-			if (DebugServer != nullptr)
-				DebugServer->ProcessMessages();
-#endif
-		});
-
-		FSlateApplication::Get().AddModalWindow(PromptWindow, nullptr);
-		FSlateApplication::Get().GetOnModalLoopTickEvent().Remove(TickHandle);
-
-		if (!bSuccess)
+		if (IsInGameThread())
 		{
-			FPlatformMisc::RequestExit(true);
-			return;
+			ShowErrorDialog();
+		}
+		else
+		{
+			AsyncTask(ENamedThreads::GameThread, [&]() { ShowErrorDialog(); });
+
+			while (!bErrorResponseDone)
+				FPlatformProcess::Sleep(0.01f);
 		}
 
 		// Reset the hot reload detection mmethod we were using
