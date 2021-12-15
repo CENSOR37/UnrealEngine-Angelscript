@@ -53,6 +53,44 @@ struct FAngelscriptFunctionSignature
 	{
 		InitFromFunction(InType, InFunction);
 	}
+
+	static FString GetScriptNameForFunction(UFunction* InFunction)
+	{
+		// Determine the actual name of the function to bind
+		FString OutScriptName = InFunction->GetName();
+
+		if (InFunction->HasMetaData(NAME_Signature_ScriptName))
+		{
+			OutScriptName = InFunction->GetMetaData(NAME_Signature_ScriptName);
+		}
+		else
+		{
+			bool bChangedName = false;
+			bChangedName |= OutScriptName.RemoveFromStart(TEXT("K2_"));
+			bChangedName |= OutScriptName.RemoveFromStart(TEXT("BP_"));
+			bChangedName |= OutScriptName.RemoveFromStart(TEXT("AS_"));
+
+			if (InFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent))
+			{
+				bChangedName |= OutScriptName.RemoveFromStart(TEXT("Received_"));
+				bChangedName |= OutScriptName.RemoveFromStart(TEXT("Receive"));
+			}
+
+			if (bChangedName)
+			{
+				// If another function already exists with this name, don't bind it without the prefix
+				UClass* OwningClass = CastChecked<UClass>(InFunction->GetOuter());
+				if (UFunction* ExistingFunction = OwningClass->FindFunctionByName(*OutScriptName))
+				{
+					if (ExistingFunction != InFunction && ExistingFunction->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent))
+					{
+						OutScriptName = InFunction->GetName();
+					}
+				}
+			}
+		}
+		return OutScriptName;
+	}
 	
 	void InitFromFunction(TSharedRef<FAngelscriptType> InType, UFunction* InFunction)
 	{
@@ -113,42 +151,11 @@ struct FAngelscriptFunctionSignature
 			}
 		}
 
-		// Determine the actual name of the function to bind
-		ScriptName = Function->GetName();
-		if (Function->HasMetaData(NAME_Signature_ScriptName))
-		{
-			ScriptName = Function->GetMetaData(NAME_Signature_ScriptName);
+		ScriptName = GetScriptNameForFunction(Function);
 
-			// Functions with - as their script name are excluded from being bound
-			if (ScriptName == TEXT("-"))
-				return;
-		}
-		else
-		{
-			bool bChangedName = false;
-			bChangedName |= ScriptName.RemoveFromStart(TEXT("K2_"));
-			bChangedName |= ScriptName.RemoveFromStart(TEXT("BP_"));
-			bChangedName |= ScriptName.RemoveFromStart(TEXT("AS_"));
-
-			if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent))
-			{
-				bChangedName |= ScriptName.RemoveFromStart(TEXT("Received_"));
-				bChangedName |= ScriptName.RemoveFromStart(TEXT("Receive"));
-			}
-
-			if (bChangedName)
-			{
-				// If another function already exists with this name, don't bind it without the prefix
-				UClass* OwningClass = CastChecked<UClass>(Function->GetOuter());
-				if (UFunction* ExistingFunction = OwningClass->FindFunctionByName(*ScriptName))
-				{
-					if (ExistingFunction != Function && ExistingFunction->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent))
-					{
-						ScriptName = Function->GetName();
-					}
-				}
-			}
-		}
+		// Functions with - as their script name are excluded from being bound
+		if (ScriptName == TEXT("-"))
+			return;
 
 		bNotAngelscriptProperty = Function->HasMetaData(NAME_Signature_NotAngelscriptProperty);
 

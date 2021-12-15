@@ -20,6 +20,7 @@
 #include "AngelscriptDebugValue.h"
 #include "AngelscriptInclude.h"
 #include "AngelscriptSettings.h"
+#include "Binds/Helper_FunctionSignature.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_config.h"
@@ -709,10 +710,34 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				{
 					if (auto* NonEvent = CodeSuperClass->FindFunctionByName(*FunctionDesc->FunctionName))
 					{
-						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
-							TEXT("Method %s in parent class %s is not a BlueprintImplementableEvent or BlueprintNativeEvent in C++ and cannot be overridden."),
-							*NonEvent->GetName(), *NonEvent->GetOwnerClass()->GetName()));
-						ClassData.ReloadReq = EReloadRequirement::Error;
+#if WITH_EDITOR
+						bool bShouldUseScriptName = false;
+						FString ScriptName = FAngelscriptFunctionSignature::GetScriptNameForFunction(NonEvent);
+
+						if (NonEvent->HasAnyFunctionFlags(FUNC_BlueprintEvent))
+						{
+							if (ScriptName != FunctionDesc->FunctionName
+								&& GetBlueprintEventByScriptName(CodeSuperClass, ScriptName) != nullptr)
+							{
+								bShouldUseScriptName = true;
+							}
+						}
+
+						if (bShouldUseScriptName)
+						{
+							FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+								TEXT("Use name `%s` instead to override C++ event %s in parent class %s, as it has a ScriptName or stripped prefix."),
+								*ScriptName, *NonEvent->GetName(), *NonEvent->GetOwnerClass()->GetName()));
+							ClassData.ReloadReq = EReloadRequirement::Error;
+						}
+						else
+#endif
+						{
+							FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+								TEXT("Method %s in parent class %s is not a BlueprintImplementableEvent or BlueprintNativeEvent in C++ and cannot be overridden."),
+								*NonEvent->GetName(), *NonEvent->GetOwnerClass()->GetName()));
+							ClassData.ReloadReq = EReloadRequirement::Error;
+						}
 					}
 					else
 					{
@@ -2789,16 +2814,17 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	NewStruct->MinAlignment = ScriptType->alignment;
 	NewStruct->Bind();
 
-	// Add all properties from angelscript as FProperty to the class
-	int32 PropertiesSize = AddClassProperties(ClassDesc);
-	NewStruct->SetPropertiesSize(PropertiesSize);
-
 	// Record data about the class in the descriptor for further pipeline use
 	ClassDesc->Struct = NewStruct;
 	NewStruct->ScriptType = ScriptType;
+	NewStruct->SetPropertiesSize(ScriptType->GetSize());
 
 	NewStruct->SetCppStructOps(NewStruct->CreateCppStructOps());
 	NewStruct->PrepareCppStructOps();
+
+	// Add all properties from angelscript as FProperty to the class
+	int32 PropertiesSize = AddClassProperties(ClassDesc);
+	NewStruct->SetPropertiesSize(PropertiesSize);
 
 	NewStruct->StaticLink();
 	NewStruct->DestructorLink = nullptr;
