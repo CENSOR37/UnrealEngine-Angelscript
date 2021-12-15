@@ -88,6 +88,12 @@ void FAngelscriptEditorModule::StartupModule()
 	FAngelscriptCodeModule::GetDebugListAssets().AddLambda(
 		[](TArray<FString> AssetPaths)
 		{
+			// Ignore open blueprint messages until everything is initialized
+			if (!FAngelscriptManager::IsInitialized())
+				return;
+			if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
+				return;
+
 			if (AssetPaths.Num() == 1)
 			{
 				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(AssetPaths[0]);
