@@ -489,6 +489,46 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 			// Add marker for variable declaration
 			byteCode.VarDecl((int)outFunc->scriptData->variables.GetLength());
 			outFunc->AddVariable(name, type, stackPos);
+
+			// Check for shadowing with any class members
+			if (outFunc->objectType != nullptr)
+			{
+				if (outFunc->objectType->GetFirstProperty(name.AddressOf()) != nullptr)
+				{
+					asCString str;
+					str.Format("Parameter name '%s' shadows class member.", name.AddressOf());
+					Warning(str, func);
+				}
+
+				bool foundGetter = false;
+				asCString getName = AS_GET_PREFIX + name;
+				outFunc->objectType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
+				{
+					bool isValidGetter = true;
+					for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+					{
+						if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
+						{
+							isValidGetter = false;
+							break;
+						}
+					}
+
+					if (isValidGetter)
+					{
+						foundGetter = true;
+						return true;
+					}
+					return false;
+				});
+
+				if (foundGetter)
+				{
+					asCString str;
+					str.Format("Parameter name '%s' shadows class property accessor '%s'.", name.AddressOf(), getName.AddressOf());
+					Warning(str, func);
+				}
+			}
 		}
 		else
 			vs.DeclareVariable("", type, stackPos, true);
