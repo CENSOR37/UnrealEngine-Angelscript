@@ -2069,11 +2069,10 @@ namespace UnrealBuildTool
 				if( !bIncludeEngineSource )
 				{
 					if (CurModuleFile.IsUnderDirectory(UnrealBuildTool.EngineDirectory))
-						{
-							// We were asked to exclude engine modules from the generated projects
-							WantProjectFileForModule = false;
-							break;
-						}
+					{
+						// We were asked to exclude engine modules from the generated projects
+						WantProjectFileForModule = false;
+						continue;
 					}
 
 				if( CurModuleFile.IsUnderDirectory(UnrealBuildTool.EnterpriseDirectory) && !bIncludeEnterpriseSource )

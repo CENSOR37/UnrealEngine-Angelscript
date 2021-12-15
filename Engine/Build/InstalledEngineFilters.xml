@@ -64,6 +64,7 @@
 		Engine/Content/...
 
 		<!-- Plugins -->
+		Engine/Extras/ThirdPartyNotUE/SwitchboardThirdParty/...
 		Engine/Plugins/VirtualProduction/RemoteControlWebInterface/WebApp/...
 
 		<!-- Source code -->
@@ -168,6 +169,15 @@
 		<!-- Shaders -->
 		Shaders/...
 	</Property>
+	
+	<!-- Projects to be compiled for UAT -->
+	<Property Name="AutomationToolPaths" Value="Engine/Source/Programs/AutomationTool/..."/>
+	
+	<!-- Platform extensions filter overrides -->
+	<ForEach Name="Platform" Values="$(ExtensionPlatforms)">
+		<Expand Name="$(Platform)FilterOverrides"/>
+	</ForEach>
+	
 	<ForEach Name="Filter" Values="$(CopyEditorEngineOrPlatformFilter)">
 		<Property Name="CopyEditorFilter" Value="$(CopyEditorFilter);Engine/$(Filter);Engine/Platforms/*/$(Filter)"/>
 	</ForEach>
@@ -225,9 +235,6 @@
 	<Property Name="InstalledDDCEngineShadersExcept" Value=""/>
 
 
-	<!-- Projects to be compiled for UAT -->
-	<Property Name="AutomationToolPaths" Value="Engine/Source/Programs/AutomationTool/..."/>
-	
 	<!-- Win64 editor specific dependencies -->
 	
 	<Property Name="CopyEditorFilterWin64" Value="$(CopyEditorFilter)">
@@ -270,6 +277,9 @@
 
 		<!-- Binaries required to make Bink2 videos -->
 		Engine/Binaries/ThirdParty/Bink/...
+
+		<!-- Used by Switchboard application, and by iOS/tvOS build automation -->
+		Engine/Extras/ThirdPartyNotUE/cwrsync/...
 	</Property>
 
 	<Property Name="CopyEditorExceptionsWin64" Value="$(CopyEditorExceptions)">
@@ -455,7 +465,6 @@
 		Engine/Binaries/ThirdParty/IOS/*
 		Engine/Build/BatchFiles/MakeAndInstallSSHKey.bat
 		Engine/Build/Rsync/...
-		Engine/Extras/ThirdPartyNotUE/cwrsync/...
 	</Property>
 
 	<Property Name="CopyIOSExceptions">
@@ -476,7 +485,6 @@
 		Engine/Binaries/DotNET/IOS/openssl.exe
 		Engine/Binaries/ThirdParty/IOS/*
 		Engine/Build/BatchFiles/MakeAndInstallSSHKey.bat
-		Engine/Extras/ThirdPartyNotUE/cwrsync/...
 	</Property>
 
 	<Property Name="CopyTVOSExceptions">
@@ -506,11 +514,6 @@
 
 	<!-- Win64 specific -->
 
-	<!-- Platform extensions filter overrides -->
-	<ForEach Name="Platform" Values="$(ExtensionPlatforms)">
-		<Expand Name="$(Platform)FilterOverrides"/>
-	</ForEach>
-	
 	<!-- Lumin -->
 	<Property Name="CopyLuminFilter">
 		<!-- Build Files -->
