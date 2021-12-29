@@ -7,21 +7,21 @@ FAngelscriptBinds::FBind Bind_FPlane(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FPlane_ = FAngelscriptBinds::ExistingClass("FPlane");
 
-	FPlane_.Constructor("void f(FVector InLocation, FVector InNormal)", [](FPlane* Address, const FVector& InLocation, const FVector& InNormal)
+	FPlane_.Constructor("void f(const FVector& InLocation, const FVector& InNormal)", [](FPlane* Address, const FVector& InLocation, const FVector& InNormal)
 	{
 		new(Address) FPlane(InLocation, InNormal);
 	});
 
-	FPlane_.Constructor("void f(FVector PointA, FVector PointB, FVector PointC)", [](FHitResult* Address, const FVector& PointA, const FVector& PointB, const FVector& PointC)
+	FPlane_.Constructor("void f(const FVector& PointA, const FVector& PointB, const FVector& PointC)", [](FPlane* Address, const FVector& PointA, const FVector& PointB, const FVector& PointC)
 	{
 	    new(Address) FPlane(PointA, PointB, PointC);
 	});
 
-	FPlane_.Method("float PlaneDot(FVector Location) const", METHOD_TRIVIAL(FPlane, PlaneDot));
+	FPlane_.Method("float PlaneDot(const FVector& Location) const", METHOD_TRIVIAL(FPlane, PlaneDot));
 	FPlane_.Method("FVector GetOrigin() const", METHOD_TRIVIAL(FPlane, GetOrigin));
 	FPlane_.Method("FVector GetNormal() const", METHOD_TRIVIAL(FPlane, GetNormal));
 
-	FPlane_.Method("bool SegmentPlaneIntersection(FVector StartPoint, FVector EndPoint, FVector& OutIntersectionPoint) const",
+	FPlane_.Method("bool SegmentPlaneIntersection(const FVector& StartPoint, const FVector& EndPoint, FVector& OutIntersectionPoint) const",
 	[](const FPlane& Plane, const FVector& StartPoint, const FVector& EndPoint, FVector& OutIntersectionPoint)
 	{
 	    return FMath::SegmentPlaneIntersection(StartPoint, EndPoint, Plane, OutIntersectionPoint);
