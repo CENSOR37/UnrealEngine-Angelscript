@@ -4,7 +4,7 @@
 #include "IAssetRegistry.h"
 #include "AssetRegistryModule.h"
 #include "Engine/Blueprint.h"
-
+#include "Internationalization/Regex.h"
 
 IAssetRegistry& GetAssetRegistry()
 {
@@ -118,14 +118,26 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
-			"void LoadAllBlueprintsUnderPath(FName PathToLoadFrom)",
-			[](FName PathToLoadFrom) -> void {
+			"void LoadAllBlueprintsUnderPath(FName PathToLoadFrom, FString OptionalFileIncludeRegex = \"\")",
+			[](FName PathToLoadFrom, FString OptionalFileIncludeRegex) -> void
+			{
+				const FRegexPattern InclusiveRegex(OptionalFileIncludeRegex);
 				IAssetRegistry& AssetRegistry = GetAssetRegistry();
 
 				TArray<FAssetData> AllSubAssets;
 				AssetRegistry.GetAssetsByPath(PathToLoadFrom, AllSubAssets, true);
 				for (FAssetData& AssetData : AllSubAssets)
 				{
+					if (!OptionalFileIncludeRegex.IsEmpty())
+					{
+						FRegexMatcher InclusiveRegexMatcher(InclusiveRegex, AssetData.AssetName.ToString());
+						if (!InclusiveRegexMatcher.FindNext())
+						{
+							// We required that the regex should match all asset names, but this name did not match, so skip it.
+							continue;
+						}
+					}
+
 					AssetData.GetAsset();
 				}
 			}
