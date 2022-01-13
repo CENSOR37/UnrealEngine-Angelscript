@@ -3,6 +3,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptSort.h"
 
 #include "Helper_Reification.h"
 
@@ -484,7 +485,7 @@ FArrayOperations* GetArrayOperations()
 	return GetOperations();
 }
 
-template<int Size>
+template<int Size = 1>
 struct FScriptArraySorter
 {
 	struct FElement
@@ -503,8 +504,29 @@ struct FScriptArraySorter
 
 	bool operator()(const FElement& A, const FElement& B) const
 	{
-		int32 Order = Ops->Type.CompareOrder((void*)&A, (void*)&B);
+		const int32 Order = Ops->CompareFunction != nullptr
+							? InvokeCompareFunction((void*)&A, (void*)&B) // We have an explicit compare function, use that.
+							: Ops->Type.CompareOrder((void*)&A, (void*)&B); // Use the default CompareOrder for this type.
+
 		return bDescendingOrder ? Order > 0 : Order < 0;
+	}
+
+	static int DynamicCompareFunction(void* Context, void const* A, void const* B)
+	{
+		FScriptArraySorter<>* Sorter = static_cast<FScriptArraySorter<>*>(Context);
+		const int32 DescendingOrderSign = Sorter->bDescendingOrder ? -1.0f : 1.0f;
+		return Sorter->InvokeCompareFunction(const_cast<void*>(A), const_cast<void*>(B)) * DescendingOrderSign;
+	}
+
+	int32 InvokeCompareFunction(void* A, void* B) const
+	{
+		ensure(Ops->CompareFunction != nullptr);
+		FAngelscriptContext Context;
+		Context->Prepare(Ops->CompareFunction);
+		Context->SetObject(A);
+		Context->SetArgAddress(0, B);
+		Context->Execute();
+		return Context->GetReturnDWord();
 	}
 
 	static void Sort(FArrayOperations* Ops, FScriptArray& Arr, bool bDescendingOrder)
@@ -1203,7 +1225,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
-		if (!Ops->Type.IsOrdered())
+		if (!Ops->Type.IsOrdered() && Ops->CompareFunction == nullptr)
 		{
 			FAngelscriptManager::Throw("Array element type is not sortable.");
 			return;
@@ -1223,7 +1245,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		else if (Size == 16)
 			FScriptArraySorter<16>::Sort(Ops, Arr, bDescendingOrder);
 		else
-			FAngelscriptManager::Throw("Array element type is not sortable.");
+		{
+			FScriptArraySorter<> Sorter(Ops, bDescendingOrder);
+			AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction>(Arr.GetData(), Arr.Num(), Size, &Sorter);
+		}
 	});
 
 	TArray_.Method("int Num() const", [](FScriptArray& Arr) -> int32
@@ -1386,6 +1411,15 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 			Ops->bNeedCopy = Type.NeedCopy();
 
 			Ops->bValid = Ops->NumBytesPerElement > 0;
+
+			if (Ops->bValid)
+			{
+				if (asITypeInfo* SubType = TemplateType->GetSubType())
+				{
+					const FString CmpDecl = FString::Printf(TEXT("int opCmp(const %s&) const"), ANSI_TO_TCHAR(SubType->GetName()));
+					Ops->CompareFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
+				}
+			}
 		}
 	}
 

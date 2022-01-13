@@ -43,6 +43,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	int32 NumBytesPerElement;
 	bool bValid = false;
 	FAngelscriptTypeUsage Type;
+	asIScriptFunction* CompareFunction = nullptr;
 
 	bool bNeedConstruct;
 	bool bNeedDestruct;
