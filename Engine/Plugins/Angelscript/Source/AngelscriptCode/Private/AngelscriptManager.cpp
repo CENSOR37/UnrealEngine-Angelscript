@@ -3132,21 +3132,25 @@ void AngelscriptLineCallback(asCContext* Context)
 
 void AngelscriptLoopDetectionCallback(asCContext* Context)
 {
-	// Loop detection triggers every 10,000 executed lines of script code or so,
-	// and should kill script functions that run for too long.
-	// Note that loop detection won't happen in release builds.
-	double CurrentTime = FPlatformTime::Seconds();
-	if (Context->m_loopDetectionTimer == -1.0)
+	float MaximumScriptExecutionTime = UAngelscriptSettings::Get().EditorMaximumScriptExecutionTime;
+	if (MaximumScriptExecutionTime > 0)
 	{
-		// No time has been established for this context yet, so set it and see if we time out later
-		Context->m_loopDetectionTimer = CurrentTime;
-		return;
-	}
+		// Loop detection triggers every 10,000 executed lines of script code or so,
+		// and should kill script functions that run for too long.
+		// Note that loop detection won't happen in release builds.
+		double CurrentTime = FPlatformTime::Seconds();
+		if (Context->m_loopDetectionTimer == -1.0)
+		{
+			// No time has been established for this context yet, so set it and see if we time out later
+			Context->m_loopDetectionTimer = CurrentTime;
+			return;
+		}
 
-	if (Context->m_loopDetectionTimer < CurrentTime - UAngelscriptSettings::Get().EditorMaximumScriptExecutionTime)
-	{
-		Context->SetException("Script function took too long to execute. Potentially an infinite loop? (timeout controlled by EditorMaximumScriptExecutionTime setting)");
-		return;
+		if (Context->m_loopDetectionTimer < CurrentTime - MaximumScriptExecutionTime)
+		{
+			Context->SetException("Script function took too long to execute. Potentially an infinite loop? (timeout controlled by EditorMaximumScriptExecutionTime setting)");
+			return;
+		}
 	}
 }
 

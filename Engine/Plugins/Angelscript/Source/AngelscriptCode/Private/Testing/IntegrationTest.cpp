@@ -199,12 +199,17 @@ struct FEditorState
 #if WITH_EDITOR
 	EPlayNetMode NetMode;
 	bool bAutoRecompileBlueprints;
+        float EditorMaximumScriptExecutionTime;
 #endif // WITH_EDITOR
 };
 
 void ConfigureEditorForTest(FEditorState& OutOriginalState)
 {
 #if WITH_EDITOR
+	UAngelscriptSettings* AngelscriptSettings = GetMutableDefault<UAngelscriptSettings>();
+	OutOriginalState.EditorMaximumScriptExecutionTime = AngelscriptSettings->EditorMaximumScriptExecutionTime;
+	AngelscriptSettings->EditorMaximumScriptExecutionTime = 300.0f;
+
 	// To give the tests a predictable environment: ignore any user settings for the game server.
 	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
 	PlayInSettings->GetPlayNetMode(OutOriginalState.NetMode);
@@ -256,6 +261,9 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 void RestoreEditorAfterTest(const FEditorState& OriginalState)
 {
 #if WITH_EDITOR
+	UAngelscriptSettings* AngelscriptSettings = GetMutableDefault<UAngelscriptSettings>();
+	AngelscriptSettings->EditorMaximumScriptExecutionTime = OriginalState.EditorMaximumScriptExecutionTime;
+
 	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
 	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);
 	PlayInSettings->NewWindowWidth = OriginalState.WindowWidth;

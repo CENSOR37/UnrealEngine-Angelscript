@@ -1,6 +1,7 @@
 #include "UnitTest.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 #include "Binds/Bind_Debugging.h"
 #include "Testing/AngelscriptTest.h"
 #include "Testing/AngelscriptTestSettings.h"
@@ -170,8 +171,17 @@ void ConfigureUnitTestWorld(UWorld* World)
 	World->SetGameMode(URL);
 }
 
-void ConfigureAngelscriptForTest()
+struct FAngelscriptState
 {
+	float EditorMaximumScriptExecutionTime;
+};
+
+void ConfigureAngelscriptForTest(FAngelscriptState& OutOriginalState)
+{
+	UAngelscriptSettings* AngelscriptSettings = GetMutableDefault<UAngelscriptSettings>();
+	OutOriginalState.EditorMaximumScriptExecutionTime = AngelscriptSettings->EditorMaximumScriptExecutionTime;
+	AngelscriptSettings->EditorMaximumScriptExecutionTime = 300.0f;
+
 	if (!GetDefault<UAngelscriptTestSettings>()->bEnableDebugBreaksInTests)
 	{
 		// Debug breaks on ensures are disabled since tests intentionally provoke ensures all the time.
@@ -179,9 +189,12 @@ void ConfigureAngelscriptForTest()
 	}
 }
 
-void RestoreAngelscriptAfterTest()
+void RestoreAngelscriptAfterTest(const FAngelscriptState& OriginalState)
 {
 	AngelscriptEnableDebugBreaks();
+
+	UAngelscriptSettings* AngelscriptSettings = GetMutableDefault<UAngelscriptSettings>();
+	AngelscriptSettings->EditorMaximumScriptExecutionTime = OriginalState.EditorMaximumScriptExecutionTime;
 }
 
 void RunOneUnitTest(FAngelscriptTest& T)
@@ -196,7 +209,9 @@ void RunOneUnitTest(FAngelscriptTest& T)
 	WorldContext.SetCurrentWorld(World);
 
 	ConfigureUnitTestWorld(World);
-	ConfigureAngelscriptForTest();
+
+	FAngelscriptState State;
+	ConfigureAngelscriptForTest(State);
 
 	FURL URL;
 	World->InitializeActorsForPlay(URL);
@@ -207,7 +222,7 @@ void RunOneUnitTest(FAngelscriptTest& T)
 	FAngelscriptContext Context(World);
 	T.StartTest(Context);
 
-	RestoreAngelscriptAfterTest();
+	RestoreAngelscriptAfterTest(State);
 
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
