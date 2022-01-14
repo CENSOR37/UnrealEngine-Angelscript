@@ -420,6 +420,7 @@ void FAngelscriptManager::Initialize_AnyThread()
 #if !UE_BUILD_SHIPPING
 	FCoreDelegates::OnGetOnScreenMessages.AddRaw(this, &FAngelscriptManager::GetOnScreenMessages);
 #endif
+	UpdateLineCallbackState();
 }
 
 void FAngelscriptManager::PostInitialize_GameThread()
