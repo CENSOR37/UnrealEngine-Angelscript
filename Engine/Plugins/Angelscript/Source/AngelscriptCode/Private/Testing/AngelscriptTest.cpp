@@ -252,16 +252,13 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 class AssertFormatter
 {
 public:
-	AssertFormatter(const FString& TestName)
-		: TestName(TestName) {}
-
 	template<typename T>
 	FString AssertFailed(
 		const FString& AssertMessage, const FString& CustomMessage, const T Expected, const T Actual)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\n Expected: `%s`\nActual: `%s`\nIn: %s"),
-			*AssertMessage, *ToString(Expected), *ToString(Actual), *TestName);
+			TEXT("%s\n Expected: `%s`\nActual: `%s`"),
+			*AssertMessage, *ToString(Expected), *ToString(Actual));
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -276,7 +273,7 @@ public:
 	{
 		FString ErrorMessage = FString::Printf(
 			TEXT("%s\n Got %s\nIn: %s"),
-			*AssertMessage, *ToString(Value), *TestName);
+			*AssertMessage, *ToString(Value));
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -287,9 +284,7 @@ public:
 
 	FString AssertFailed(const FString& AssertMessage, const FString& CustomMessage)
 	{
-		FString ErrorMessage = FString::Printf(
-			TEXT("%s\nIn: %s"), *AssertMessage, *TestName);
-
+		FString ErrorMessage = AssertMessage;
 		if (!CustomMessage.IsEmpty())
 		{
 			ErrorMessage += "\n" + CustomMessage;
@@ -320,15 +315,12 @@ private:
 	FString ToString(const UObject* Value) {
 		return Value->GetPathName();
 	}
-
-private:
-	FString TestName;
 };
 
 FAngelscriptTest::FAngelscriptTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
 	: Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
 {
-    Formatter = new AssertFormatter(QualifiedTestName());
+    Formatter = new AssertFormatter();
 }
 
 FAngelscriptTest::~FAngelscriptTest()
@@ -364,18 +356,17 @@ void FAngelscriptTest::ReportError(const FString& Message, int Line, int Column)
 		return;
 	}
 
-	const FString& Filename = Module->Code[0].AbsoluteFilename;
 
 	FAngelscriptManager::FDiagnostic Diagnostic;
 	Diagnostic.Row = Line;
 	Diagnostic.Column = Column;
 	Diagnostic.bIsError = true;
 	Diagnostic.bIsInfo = false;
-	Diagnostic.Message = FString::Printf(
-		TEXT("%s\n%s (%d)"), *Message, *Filename, Line);
+	Diagnostic.Message = Message;
 
 	// ScriptCompileError logs an error to the Unreal log, which is sufficient to break
 	// the test if we're running in the automation framework or on hot reload.
+	const FString& Filename = Module->Code[0].AbsoluteFilename;
 	AngelscriptManager->ScriptCompileError(Filename, Diagnostic);
 }
 

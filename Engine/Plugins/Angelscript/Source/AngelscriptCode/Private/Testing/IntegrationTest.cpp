@@ -2,6 +2,7 @@
 #include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptTestSettings.h"
+#include "AngelscriptSettings.h"
 #include "Binds/Bind_Debugging.h"
 
 #if WITH_EDITOR
