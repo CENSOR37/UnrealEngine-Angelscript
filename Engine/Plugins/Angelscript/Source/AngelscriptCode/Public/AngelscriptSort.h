@@ -14,7 +14,7 @@ namespace AngelscriptSort
 		, UserData(InUserData)
 		{}
 		
-		FORCEINLINE void Swap(size_t A, size_t B) const
+		FORCEINLINE void Swap(int A, int B) const
 		{
 			if (A == B)
 			{
@@ -26,7 +26,7 @@ namespace AngelscriptSort
 			FMemory::Memswap(AElement, BElement, ElementSize);
 		}
 
-		FORCEINLINE int Compare(size_t A, size_t B) const
+		FORCEINLINE int Compare(int A, int B) const
 		{
 			const char* AElement = ToElement(A);
 			const char* BElement = ToElement(B);
@@ -34,7 +34,7 @@ namespace AngelscriptSort
 		}
 
 	private:
-		FORCEINLINE char* ToElement(size_t Index) const
+		FORCEINLINE char* ToElement(int Index) const
 		{
 			return Data + Index * ElementSize;
 		}
@@ -45,12 +45,12 @@ namespace AngelscriptSort
 	};
 
 	template <ComparatorFunction Comparator>
-	FORCEINLINE static size_t Partition(const SortData<Comparator>& Data, size_t Low, size_t High)
+	FORCEINLINE static int Partition(const SortData<Comparator>& Data, int Low, int High)
 	{
-		const size_t Pivot = High;
-		size_t Midpoint = Low - 1;
+		const int Pivot = High;
+		int Midpoint = Low - 1;
 
-		for (size_t i = Low; i <= High - 1; i++)
+		for (int i = Low; i <= High - 1; i++)
 		{
 			if (Data.Compare(i, Pivot) <= 0)
 			{
@@ -64,19 +64,19 @@ namespace AngelscriptSort
 	}
 
 	template <ComparatorFunction Comparator>
-	FORCEINLINE static void QuickSortInternal(const SortData<Comparator>& Data, size_t Low, size_t High)
+	FORCEINLINE static void QuickSortInternal(const SortData<Comparator>& Data, int Low, int High)
 	{
-		if (Low < High)
-		{
-			const size_t Pivot = Partition(Data, Low, High);
+		if (Low >= High || Low < 0)
+			return;
 
-			QuickSortInternal(Data, Low, Pivot - 1);
-			QuickSortInternal(Data, Pivot + 1, High);
-		}
+		const int Pivot = Partition(Data, Low, High);
+
+		QuickSortInternal(Data, Low, Pivot - 1);
+		QuickSortInternal(Data, Pivot + 1, High);
 	}
 
 	template <ComparatorFunction Comparator>
-	void QuickSort(void* Data, size_t Length, size_t ElementSize, void* UserData)
+	void QuickSort(void* Data, int Length, size_t ElementSize, void* UserData)
 	{
 		QuickSortInternal(SortData<Comparator>(reinterpret_cast<char*>(Data), ElementSize, UserData), 0, Length - 1);
 	}
