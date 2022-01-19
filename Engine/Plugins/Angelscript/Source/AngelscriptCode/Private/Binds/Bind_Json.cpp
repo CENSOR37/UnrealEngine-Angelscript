@@ -249,8 +249,6 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 		JsonValue.Method("bool TryGetNumber(int64& OutNumber) const", &FJsonValueContainer::TryGetNumberI64);
 		JsonValue.Method("bool TryGetString(FString& OutString) const", &FJsonValueContainer::TryGetString);
 		JsonValue.Method("bool TryGetBool(bool& OutBool) const", &FJsonValueContainer::TryGetBool);
-		JsonValue.Method("bool TryGetArray(FJsonArray& OutArray) const", &FJsonValueContainer::TryGetArray);
-		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", &FJsonValueContainer::TryGetObject);
 		JsonValue.Method("bool IsNull() const", &FJsonValueContainer::IsNull);
 
 		auto JsonValueArray = FAngelscriptBinds::ValueClass<FJsonValueArrayContainer>("FJsonArray", {});
@@ -365,6 +363,10 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 				}
 				return TEXT("");
 			});
+			
+		// Binds that depend on arrays and objects for values
+		JsonValue.Method("bool TryGetArray(FJsonArray& OutArray) const", &FJsonValueContainer::TryGetArray);
+		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", &FJsonValueContainer::TryGetObject);
 
 		{
 			FAngelscriptBinds::FNamespace ns("Json");
