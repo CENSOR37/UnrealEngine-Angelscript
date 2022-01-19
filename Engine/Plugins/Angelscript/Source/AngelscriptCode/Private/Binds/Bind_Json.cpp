@@ -249,8 +249,8 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 		JsonValue.Method("bool TryGetNumber(int64& OutNumber) const", &FJsonValueContainer::TryGetNumberI64);
 		JsonValue.Method("bool TryGetString(FString& OutString) const", &FJsonValueContainer::TryGetString);
 		JsonValue.Method("bool TryGetBool(bool& OutBool) const", &FJsonValueContainer::TryGetBool);
-		JsonValue.Method("bool TryGetArray(struct FJsonValueArrayContainer& OutArray) const", &FJsonValueContainer::TryGetArray);
-		JsonValue.Method("bool TryGetObject(struct FJsonObjectContainer& Object) const", &FJsonValueContainer::TryGetObject);
+		JsonValue.Method("bool TryGetArray(FJsonValueArray& OutArray) const", &FJsonValueContainer::TryGetArray);
+		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", &FJsonValueContainer::TryGetObject);
 		JsonValue.Method("bool IsNull() const", &FJsonValueContainer::IsNull);
 
 		auto JsonValueArray = FAngelscriptBinds::ValueClass<FJsonValueArrayContainer>("FJsonArray", {});
