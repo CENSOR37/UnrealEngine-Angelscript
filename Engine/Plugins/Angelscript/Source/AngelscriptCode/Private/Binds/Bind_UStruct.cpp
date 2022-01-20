@@ -810,6 +810,7 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 static const FName NAME_Meta_PassAsInt("PassAsInt");
 static const FName NAME_Meta_PassAsFloat("PassAsFloat");
 static const FName NAME_Meta_PassAsMemory("PassAsMemory");
+static const FName NAME_Meta_ForceAngelscriptBind("ForceAngelscriptBind");
 
 static const FName NAME_STRUCT_BlueprintType("BlueprintType");
 static const FName NAME_STRUCT_NotBlueprintType("NotBlueprintType");
@@ -849,6 +850,10 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (Struct == TBaseStructure<FBoxSphereBounds>::Get())
 			return false;
 	}
+	
+	// Force binds always gets bound
+	if (Struct->HasMetaData(NAME_Meta_ForceAngelscriptBind))
+		return true;
 
 	// Allowing opting out of automatic bind
 	if (Struct->HasMetaData(NAME_STRUCT_NoAutoAngelscriptBind))
@@ -1015,6 +1020,12 @@ void HardCodeCallingMetaForUnrealStructs()
 		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
 			Struct->SetMetaData(NAME_Meta_PassAsMemory, TEXT(""));
 	};
+	
+	auto ForceBind = [](const TCHAR* Path)
+	{
+		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
+			Struct->SetMetaData(NAME_Meta_ForceAngelscriptBind, TEXT(""));
+	};
 
 	PassAsInt(TEXT("/Script/GameplayTags.GameplayTag"));
 	PassAsInt(TEXT("/Script/Engine.SourceEffectChainEntry"));
@@ -1057,5 +1068,7 @@ void HardCodeCallingMetaForUnrealStructs()
 #if WITH_EDITOR
 	PassAsInt(TEXT("/Script/FunctionalTesting.AutomationWaitForLoadingOptions"));
 #endif
+
+	ForceBind(TEXT("/Script/Engine.OverlapResult"));
 }
 #endif // AS_USE_BIND_DB
