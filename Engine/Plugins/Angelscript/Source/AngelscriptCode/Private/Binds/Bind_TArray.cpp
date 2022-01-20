@@ -511,11 +511,32 @@ struct FScriptArraySorter
 		return bDescendingOrder ? Order > 0 : Order < 0;
 	}
 
-	static int DynamicCompareFunction(void* Context, void const* A, void const* B)
+	static int DynamicCompareFunction_NonObjectPointer(void* Context, void const* A, void const* B)
 	{
 		FScriptArraySorter<>* Sorter = static_cast<FScriptArraySorter<>*>(Context);
 		const int32 DescendingOrderSign = Sorter->bDescendingOrder ? -1.0f : 1.0f;
 		return Sorter->InvokeCompareFunction(const_cast<void*>(A), const_cast<void*>(B)) * DescendingOrderSign;
+	}
+	
+	static int DynamicCompareFunction_ObjectPointer(void* Context, void const* A, void const* B)
+	{
+		FScriptArraySorter<>* Sorter = static_cast<FScriptArraySorter<>*>(Context);
+		const int32 DescendingOrderSign = Sorter->bDescendingOrder ? -1.0f : 1.0f;
+
+		void* AObjectPtr = *static_cast<void**>(const_cast<void*>(A));
+		void* BObjectPtr = *static_cast<void**>(const_cast<void*>(B));
+
+		int32 Result;
+		if (AObjectPtr == nullptr || BObjectPtr == nullptr)
+		{
+			Result = AObjectPtr == nullptr ? -1 : 1;
+		}
+		else
+		{
+			Result = Sorter->InvokeCompareFunction(AObjectPtr, BObjectPtr);
+		}
+
+		return Result * DescendingOrderSign;
 	}
 
 	int32 InvokeCompareFunction(void* A, void* B) const
@@ -1225,13 +1246,33 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
-		if (!Ops->Type.IsOrdered() && Ops->CompareFunction == nullptr)
+		const int32 Size = Ops->NumBytesPerElement;
+
+		if (Ops->CompareFunction != nullptr)
 		{
-			FAngelscriptManager::Throw("Array element type is not sortable.");
+			FScriptArraySorter<> Sorter(Ops, bDescendingOrder);
+			if (Ops->bIsObjectPointer)
+			{
+				AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_ObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
+			}
+			else
+			{
+				AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_NonObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
+			}
+			return;
+		}
+		
+		if (!Ops->Type.IsOrdered())
+		{
+			const FString ParamType = Ops->bIsObjectPointer ? TEXT("{0}") : TEXT("const {0}&");
+			const FString Parameter = FString::Format(*ParamType, { *Ops->Type.GetFriendlyTypeName() });
+			const FString FunctionDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
+
+			const FString Error = FString::Format(TEXT("Array element type not sortable. To sort TArray<{0}>, {1} needs to be implemented."), { *Ops->Type.GetFriendlyTypeName(), FunctionDecl });
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Error));
 			return;
 		}
 
-		int32 Size = Ops->NumBytesPerElement;
 		if (Size == 1)
 			FScriptArraySorter<1>::Sort(Ops, Arr, bDescendingOrder);
 		else if (Size == 2)
@@ -1245,10 +1286,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		else if (Size == 16)
 			FScriptArraySorter<16>::Sort(Ops, Arr, bDescendingOrder);
 		else
-		{
-			FScriptArraySorter<> Sorter(Ops, bDescendingOrder);
-			AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction>(Arr.GetData(), Arr.Num(), Size, &Sorter);
-		}
+			FAngelscriptManager::Throw("Array element is too large to sort.");
 	});
 
 	TArray_.Method("int Num() const", [](FScriptArray& Arr) -> int32
@@ -1379,6 +1417,17 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });
 
+asIScriptFunction* GetCompareFunction(const asITypeInfo& Type, bool bIsObjectPointer)
+{
+	const FString MutableParam = TEXT("{0}");
+	const FString ConstRefParam = TEXT("const {0}&");
+
+	const FString ParamType = bIsObjectPointer ? MutableParam : ConstRefParam;
+	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type.GetName()) });
+	const FString CmpDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
+	return Type.GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);	
+}
+
 FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 {
 	FArrayOperations* Ops = (FArrayOperations*)TemplateType->GetUserData();
@@ -1399,29 +1448,34 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	Ops = new FArrayOperations();
 	TemplateType->SetUserData(Ops);
 
-	if (Type.IsValid())
+	if (!Type.IsValid())
 	{
-		if (Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy())
-		{
-			Ops->NumBytesPerElement = Type.GetValueSize();
-			Ops->Type = Type;
-			Ops->bNeedConstruct = Type.NeedConstruct();
-			Ops->bIsObjectPointer = Type.IsObjectPointer();
-			Ops->bNeedDestruct = Type.NeedDestruct();
-			Ops->bNeedCopy = Type.NeedCopy();
-
-			Ops->bValid = Ops->NumBytesPerElement > 0;
-
-			if (Ops->bValid)
-			{
-				if (asITypeInfo* SubType = TemplateType->GetSubType())
-				{
-					const FString CmpDecl = FString::Printf(TEXT("int opCmp(const %s&) const"), ANSI_TO_TCHAR(SubType->GetName()));
-					Ops->CompareFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
-				}
-			}
-		}
+		return nullptr;
 	}
 
-	return Ops->bValid ? Ops : nullptr;
+	if (!(Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy()))
+	{
+		return nullptr;
+	}
+	
+	Ops->NumBytesPerElement = Type.GetValueSize();
+	Ops->Type = Type;
+	Ops->bNeedConstruct = Type.NeedConstruct();
+	Ops->bIsObjectPointer = Type.IsObjectPointer();
+	Ops->bNeedDestruct = Type.NeedDestruct();
+	Ops->bNeedCopy = Type.NeedCopy();
+
+	Ops->bValid = Ops->NumBytesPerElement > 0;
+
+	if (!Ops->bValid)
+	{
+		return nullptr;
+	}
+	
+	if (asITypeInfo* SubType = TemplateType->GetSubType())
+	{
+		Ops->CompareFunction = GetCompareFunction(*SubType, Type.IsObjectPointer());
+	}
+	
+	return Ops;
 }
