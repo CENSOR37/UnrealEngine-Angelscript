@@ -37,10 +37,13 @@ struct FSetOperations
 	bool bNeedConstruct;
 	bool bNeedDestruct;
 	bool bNeedCopy;
+	
+	asIScriptFunction* HashFunction;
 
 	FSetOperations()
 	{
 		bValid = false;
+		HashFunction = nullptr;
 	}
 
 	FSetOperations(const FAngelscriptTypeUsage& Usage)
@@ -52,6 +55,29 @@ struct FSetOperations
 		bNeedConstruct = Type.NeedConstruct();
 		bNeedDestruct = Type.NeedDestruct();
 		bNeedCopy = Type.NeedCopy();
+		
+		HashFunction = nullptr;
+	}
+
+	FORCEINLINE uint32 GetHash(const void* Ptr) const
+	{
+		if (this->HashFunction != nullptr)
+		{
+			return this->InvokeHashFunction(Ptr);
+		}
+
+		// If we don't have a hashing function, GetHash must be valid if this is being called.
+		return this->Type.GetHash(Ptr);
+	}
+
+	uint32 InvokeHashFunction(const void* Object) const
+	{
+		ensure(HashFunction != nullptr);
+		FAngelscriptContext Context;
+		Context->Prepare(HashFunction);
+		Context->SetObject(const_cast<void*>(Object));
+		Context->Execute();
+		return Context->GetReturnDWord();
 	}
 
 	FORCEINLINE void* GetElement(FScriptSet& Set, int32 Index)
@@ -63,7 +89,7 @@ struct FSetOperations
 	{
 		auto GetKeyHash = [this](const void* Ptr) -> uint32
 		{
-			return Type.GetHash(Ptr);
+			return GetHash(Ptr);
 		};
 
 		auto Compare = [this](const void* A, const void* B) -> bool
@@ -99,7 +125,7 @@ struct FSetOperations
 	{
 		auto GetKeyHash = [this](const void* Ptr) -> uint32
 		{
-			return Type.GetHash(Ptr);
+			return GetHash(Ptr);
 		};
 
 		auto Compare = [this](const void* A, const void* B) -> bool
@@ -762,7 +788,19 @@ bool ValidateSetOperations(asITypeInfo* TemplateType)
 		return false;
 
 	Ops = new FSetOperations(Type);
-	Ops->bValid = Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy() && Type.CanCompare() && Type.CanHashValue();
+
+	bool bCanHash = Type.CanHashValue();
+	if (!bCanHash)
+	{
+		if (asITypeInfo* SubType = TemplateType->GetSubType(0))
+		{
+			const FString HashDecl = TEXT("uint32 Hash() const");
+			Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
+			bCanHash = Ops->HashFunction != nullptr;
+		}
+	}
+
+	Ops->bValid = Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy() && Type.CanCompare() && bCanHash;
 	TemplateType->SetUserData(Ops);
 
 	return Ops->bValid;

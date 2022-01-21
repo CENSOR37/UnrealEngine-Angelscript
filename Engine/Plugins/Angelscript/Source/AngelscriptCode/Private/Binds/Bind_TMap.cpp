@@ -51,9 +51,12 @@ struct FMapOperations
 	bool bValueNeedCopy;
 	bool bValueNeedDestruct;
 
+	asIScriptFunction* HashFunction;
+
 	FMapOperations()
 	{
 		bValid = false;
+		HashFunction = nullptr;
 	}
 
 	FMapOperations(const FAngelscriptTypeUsage& InKeyType, const FAngelscriptTypeUsage& InValueType)
@@ -74,6 +77,8 @@ struct FMapOperations
 		bValueNeedConstruct = ValueType.NeedConstruct();
 		bValueNeedCopy = ValueType.NeedCopy();
 		bValueNeedDestruct = ValueType.NeedDestruct();
+
+		HashFunction = nullptr;
 
 		Layout = FScriptMap::GetScriptLayout(KeySize, KeyAlignment, ValueSize, ValueAlignment);
 	}
@@ -98,11 +103,32 @@ struct FMapOperations
 		return (void*)((SIZE_T)Map.GetData(Index, Layout) + (SIZE_T)Layout.ValueOffset);
 	}
 
+	FORCEINLINE uint32 HashKey(const void* Ptr) const
+	{
+		if (this->HashFunction != nullptr)
+		{
+			return this->InvokeHashFunction(Ptr);
+		}
+
+		// If we don't have a hashing function, GetHash must be valid if this is being called.
+		return this->KeyType.GetHash(Ptr);
+	}
+
+	uint32 InvokeHashFunction(const void* Object) const
+	{
+		ensure(HashFunction != nullptr);
+		FAngelscriptContext Context;
+		Context->Prepare(HashFunction);
+		Context->SetObject(const_cast<void*>(Object));
+		Context->Execute();
+		return Context->GetReturnDWord();
+	}
+
 	FORCEINLINE_DEBUGGABLE int32 FindPairIndex(FScriptMap& Map, void* Key)
 	{
 		auto GetKeyHash = [this](const void* Ptr) -> uint32
 		{
-			return KeyType.GetHash(Ptr);
+			return HashKey(Ptr);
 		};
 
 		auto CompareKeys = [this](const void* A, const void* B) -> bool
@@ -117,7 +143,7 @@ struct FMapOperations
 	{
 		auto GetKeyHash = [this](const void* Ptr) -> uint32
 		{
-			return KeyType.GetHash(Ptr);
+			return HashKey(Ptr);
 		};
 
 		int32 Index = Map.AddUninitialized(Layout);
@@ -136,7 +162,7 @@ struct FMapOperations
 	{
 		auto GetKeyHash = [this](const void* Ptr) -> uint32
 		{
-			return KeyType.GetHash(Ptr);
+			return HashKey(Ptr);
 		};
 
 		auto KeyEqualityFn = [this](const void* A, const void* B) -> bool
@@ -1224,7 +1250,19 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 		return false;
 
 	Ops = new FMapOperations(KeyType, ValueType);
-	Ops->bValid = KeyType.CanConstruct() && KeyType.CanDestruct() && KeyType.CanCopy() && KeyType.CanCompare() && KeyType.CanHashValue()
+
+	bool bCanHash = KeyType.CanHashValue();
+	if (!bCanHash)
+	{
+		if (asITypeInfo* SubType = TemplateType->GetSubType(0))
+		{
+			const FString HashDecl = TEXT("uint32 Hash() const");
+			Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
+			bCanHash = Ops->HashFunction != nullptr;
+		}
+	}
+	
+	Ops->bValid = KeyType.CanConstruct() && KeyType.CanDestruct() && KeyType.CanCopy() && KeyType.CanCompare() && bCanHash
 		&& ValueType.CanConstruct() && ValueType.CanDestruct() && ValueType.CanCopy();
 
 	TemplateType->SetUserData(Ops);
