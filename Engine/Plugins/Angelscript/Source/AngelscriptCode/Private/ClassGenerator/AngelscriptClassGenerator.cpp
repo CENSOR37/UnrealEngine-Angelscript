@@ -4649,53 +4649,48 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			}
 
 			auto* ParentASClass = Cast<UASClass>(ParentClass);
-			auto* CppCDO = Cast<AActor>(ParentClass->GetDefaultObject());
-
-			if (ParentASClass != nullptr || CppCDO != nullptr)
+			if (ParentASClass)
 			{
-				if (ParentASClass)
-				{
-					EnsureClassFinalized(ParentASClass);
-				}
+				EnsureClassFinalized(ParentASClass);
+			}
 
-				for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
-				{
-					FProperty* Property = *It;
-					FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
+			for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+			{
+				FProperty* Property = *It;
+				FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
 
-					if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
+				if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
+				{
+					UClass* PropertyClass = ObjectProperty->PropertyClass;
+
+					if (PropertyClass && PropertyClass->HasAnyClassFlags(CLASS_Abstract))
 					{
-						UClass* PropertyClass = ObjectProperty->PropertyClass;
+						bool bFoundOverride = false;
 
-						if (PropertyClass && PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+						for (UASClass::FOverrideComponent& OverrideComponent : OverrideComponentsInHierarchy)
 						{
-							bool bFoundOverride = false;
-
-							for (UASClass::FOverrideComponent& OverrideComponent : OverrideComponentsInHierarchy)
+							if (Property->GetFName() == OverrideComponent.OverrideComponentName)
 							{
-								if (Property->GetFName() == OverrideComponent.OverrideComponentName)
-								{
-									bFoundOverride = true;
-									break;
-								}
+								bFoundOverride = true;
+								break;
 							}
+						}
 
-							if (!bFoundOverride)
-							{
-								FAngelscriptManager::Get().ScriptCompileError(
-									ModuleData.NewModule, ClassDesc->LineNumber,
-									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Needs an override of type %s"),
-									*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
-							}
+						if (!bFoundOverride)
+						{
+							FAngelscriptManager::Get().ScriptCompileError(
+								ModuleData.NewModule, ClassDesc->LineNumber,
+								FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Needs an override of type %s"),
+								*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
 						}
 					}
 				}
+			}
 
-				if (ParentASClass)
-				{
-					// add the override components from the parent AS class to the list for us to query as we go up the chain. 
-					OverrideComponentsInHierarchy.Append(ParentASClass->OverrideComponents);
-				}
+			if (ParentASClass)
+			{
+				// add the override components from the parent AS class to the list for us to query as we go up the chain. 
+				OverrideComponentsInHierarchy.Append(ParentASClass->OverrideComponents);
 			}
 
 			ParentClass = ParentClass->GetSuperClass();
