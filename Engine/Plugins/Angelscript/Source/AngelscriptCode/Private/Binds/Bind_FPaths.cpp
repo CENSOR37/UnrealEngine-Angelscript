@@ -24,7 +24,7 @@ FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
 	FAngelscriptBinds::BindGlobalFunction("FString ProjectUserDir()", &FPaths::ProjectUserDir);
 	FAngelscriptBinds::BindGlobalFunction("FString ProjectContentDir()", &FPaths::ProjectContentDir);
 	FAngelscriptBinds::BindGlobalFunction("FString ProjectConfigDir()", &FPaths::ProjectConfigDir);
-	FAngelscriptBinds::BindGlobalFunction("FString ProjectSavedDir()", &FPaths::ProjectSavedDir);
+	FAngelscriptBinds::BindGlobalFunction("const FString& ProjectSavedDir()", &FPaths::ProjectSavedDir);
 	FAngelscriptBinds::BindGlobalFunction("FString ProjectIntermediateDir()", &FPaths::ProjectIntermediateDir);
 
 	FAngelscriptBinds::BindGlobalFunction("FString ScreenShotDir()", &FPaths::ScreenShotDir);
