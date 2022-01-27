@@ -887,8 +887,10 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 	Type->size = -1;
 
 	Type->module = Module;
+
 	Module->classTypes.PushLast(Type);
 	Module->allLocalTypes.Add(Type);
+	Context.Engine->allScriptDeclaredTypes.Add(Type);
 
 	return Type;
 }
