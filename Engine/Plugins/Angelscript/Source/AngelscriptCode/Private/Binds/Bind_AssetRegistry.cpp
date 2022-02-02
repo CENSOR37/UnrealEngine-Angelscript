@@ -18,6 +18,13 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		FAngelscriptBinds::FNamespace ns("AssetRegistry");
 
 		FAngelscriptBinds::BindGlobalFunction(
+			"bool IsLoadingAssets()",
+			[]() -> bool {
+				return GetAssetRegistry().IsLoadingAssets();
+			}
+		);
+
+		FAngelscriptBinds::BindGlobalFunction(
 			"bool HasAssets(const FName PackagePath, const bool bRecursive = false)",
 			[](const FName PackagePath, const bool bRecursive = false) -> bool {
 				return GetAssetRegistry().HasAssets(PackagePath, bRecursive);
