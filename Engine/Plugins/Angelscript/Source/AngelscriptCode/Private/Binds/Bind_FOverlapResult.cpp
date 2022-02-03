@@ -6,11 +6,6 @@ FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FOverlapResult_ = FAngelscriptBinds::ExistingClass("FOverlapResult");
 
-	FOverlapResult_.Constructor("void f()", [](FOverlapResult* Address)
-	{
-		new(Address) FOverlapResult();
-	});
-
 	FOverlapResult_.Property("int ItemIndex", &FOverlapResult::ItemIndex);
 
 	FOverlapResult_.Method("void SetComponent(UPrimitiveComponent InComp)", [](FOverlapResult* OverlapResult, UPrimitiveComponent* Comp)
