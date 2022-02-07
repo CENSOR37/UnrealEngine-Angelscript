@@ -46,7 +46,7 @@ void UAngelscriptAbilitySystemComponent::OnAttributeSetRegistered(UObject* InObj
 	if (InnerDelegate.IsBound())
 	{
 		// We already have registered sets, so we need to call this right away to notify this registration!
-		for (UAttributeSet* AttributeSet : SpawnedAttributes)
+		for (UAttributeSet* AttributeSet : GetSpawnedAttributes())
 		{
 			UAngelscriptAttributeSet* AngelscriptAttributeSet = Cast<UAngelscriptAttributeSet>(AttributeSet);
 			if (AngelscriptAttributeSet)
@@ -61,7 +61,7 @@ void UAngelscriptAbilitySystemComponent::OnAttributeSetRegistered(UObject* InObj
 
 UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeSet(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass)
 {
-	for (UAttributeSet* AttributeSet : SpawnedAttributes)
+	for (UAttributeSet* AttributeSet : GetSpawnedAttributes())
 	{
 		if (AttributeSet->IsA(AttributeSetClass))
 		{
@@ -73,13 +73,37 @@ UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeS
 	UAngelscriptAttributeSet* NewAttributeSetSubObject = NewObject<UAngelscriptAttributeSet>(GetOwner(), AttributeSetClass);
 	if (NewAttributeSetSubObject)
 	{
-		SpawnedAttributes.Add(NewAttributeSetSubObject);
+		GetSpawnedAttributes_Mutable().Add(NewAttributeSetSubObject);
 		bIsNetDirty = true;
 	}
 	
 	OnAttributeSetRegisteredDelegate.Broadcast(NewAttributeSetSubObject);
 
 	return NewAttributeSetSubObject;
+}
+
+void UAngelscriptAbilitySystemComponent::RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData)
+{
+	const FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
+	if (ensureMsgf(Attribute.IsValid(), TEXT("Must provide valid attribute data"))
+		&& ensureMsgf(CallbackObject, TEXT("Must provide valid callback object"))
+		&& ensureMsgf(CallbackFunctionName_FOnAttributeChangeData != NAME_None, TEXT("Must provide valid callback method name")))
+	{
+		ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUFunction(CallbackObject, CallbackFunctionName_FOnAttributeChangeData);
+	}
+}
+
+void UAngelscriptAbilitySystemComponent::GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData, float& OutCurrentValue)
+{
+	const FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
+
+	if (ensureMsgf(Attribute.IsValid(), TEXT("Must provide valid attribute data"))
+		&& ensureMsgf(CallbackObject, TEXT("Must provide valid callback object"))
+		&& ensureMsgf(CallbackFunctionName_FOnAttributeChangeData != NAME_None, TEXT("Must provide valid callback method name")))
+	{
+		ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUFunction(CallbackObject, CallbackFunctionName_FOnAttributeChangeData);
+		OutCurrentValue = GetNumericAttribute(Attribute);
+	}
 }
 
 void UAngelscriptAbilitySystemComponent::RegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName)

@@ -9,7 +9,7 @@
 
 #include "AngelscriptAbilitySystemComponent.generated.h"
 
-// @TODO: Maybe setup binds for these instead of wrapping them?
+// @DEPRECATED
 USTRUCT(BlueprintType)
 struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
 {
@@ -29,7 +29,7 @@ public:
 	FAngelscriptModifiedAttribute(FName InName, float InOldValue, float InNewValue) : Name(InName), OldValue(InOldValue), NewValue(InNewValue) {}
 };
 
-// @TODO: Maybe setup binds for these instead of wrapping them?
+// It's a shame we have to wrap. But it's not a hot path, and it's better than doing an engine mod. Best would of course be if AS type binds were made aware to UHT so binding worked here.
 USTRUCT(BlueprintType)
 struct ANGELSCRIPTGAS_API FAngelscriptInputBindData
 {
@@ -92,8 +92,16 @@ public:
 	void OnAttributeSetRegistered(UObject* InObject, FName InFunctionName);
 
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	void RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData);
+
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
+	void GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData, float& OutCurrentValue);
+
+	UE_DEPRECATED(4.26, "Use RegisterAttributeChangedCallback instead")
+	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
 	void RegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName);
-	
+
+	UE_DEPRECATED(4.26, "Use RegisterAttributeChangedCallback instead")
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
 	void GetAndRegisterCallbackForAttribute(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutCurrentValue);
 	
