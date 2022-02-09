@@ -643,7 +643,10 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 			script = initScript;
 
 			// Add a line instruction with the position of the declaration
-			LineInstr(bc, declNode->tokenPos);
+			if (onlyDefaults)
+				bc->InstrPTR(asBC_JitEntry, 0);
+			else
+				LineInstr(bc, declNode->tokenPos);
 
 			// Compile the initialization
 			asQWORD constantValue;

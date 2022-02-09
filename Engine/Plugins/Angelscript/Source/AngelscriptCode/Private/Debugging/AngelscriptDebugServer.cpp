@@ -1728,7 +1728,13 @@ bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerSco
 			if (ThisPtr != nullptr)
 			{
 				auto Usage = FAngelscriptTypeUsage::FromTypeId(ThisTypeId);
-				return Usage.GetDebuggerScope(&ThisPtr, Scope);
+
+				bool bIsHandle = true;
+				if (Usage.ScriptClass != nullptr && (Usage.ScriptClass->GetFlags() & asOBJ_VALUE) != 0)
+					bIsHandle = false;
+
+				void* Address = bIsHandle ? &ThisPtr : ThisPtr;
+				return Usage.GetDebuggerScope(Address, Scope);
 			}
 		}
 
