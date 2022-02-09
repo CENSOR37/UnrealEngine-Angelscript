@@ -72,7 +72,7 @@ public:
 	UFUNCTION(ScriptCallable)
 	static bool AttemptCalculateCapturedAttributeMagnitude(const FGameplayEffectCustomExecutionParameters& CustomExecutionParameters, const FGameplayEffectAttributeCaptureDefinition& InCaptureDef, const FGameplayEffectExecutionParameters& InParams, float& OutMagnitude)
 	{
-		return CustomExecutionParameters.AttemptCalculateCapturedAttributeMagnitude(InCaptureDef, InParams.MakeNativeParams(), OutMagnitude);
+		return CustomExecutionParameters.AttemptCalculateCapturedAttributeMagnitude(InCaptureDef, InParams.WrappedParams, OutMagnitude);
 	}
 
 	/**
@@ -89,7 +89,7 @@ public:
 	UFUNCTION(ScriptCallable)
 	static bool AttemptCalculateCapturedAttributeMagnitudeWithBase(const FGameplayEffectCustomExecutionParameters& CustomExecutionParameters, const FGameplayEffectAttributeCaptureDefinition& InCaptureDef, const FGameplayEffectExecutionParameters& InParams, float InBaseValue, float& OutMagnitude)
 	{
-		return CustomExecutionParameters.AttemptCalculateCapturedAttributeMagnitudeWithBase(InCaptureDef, InParams.MakeNativeParams(), InBaseValue, OutMagnitude);
+		return CustomExecutionParameters.AttemptCalculateCapturedAttributeMagnitudeWithBase(InCaptureDef, InParams.WrappedParams, InBaseValue, OutMagnitude);
 	}
 
 	/**
@@ -120,6 +120,12 @@ public:
 	UFUNCTION(ScriptCallable)
 	static bool AttemptCalculateCapturedAttributeBonusMagnitude(const FGameplayEffectCustomExecutionParameters& CustomExecutionParameters, const FGameplayEffectAttributeCaptureDefinition& InCaptureDef, const FGameplayEffectExecutionParameters& InParams, float& OutBonusMagnitude)
 	{
-		return CustomExecutionParameters.AttemptCalculateCapturedAttributeBonusMagnitude(InCaptureDef, InParams.MakeNativeParams(), OutBonusMagnitude);
+		return CustomExecutionParameters.AttemptCalculateCapturedAttributeBonusMagnitude(InCaptureDef, InParams.WrappedParams, OutBonusMagnitude);
+	}
+	
+	UFUNCTION(ScriptCallable)
+	static void AttemptCalculateTransientAggregatorMagnitude(const FGameplayEffectCustomExecutionParameters& ExecutionParameters, const FGameplayTag& InAggregatorIdentifier, const FGameplayEffectExecutionParameters& InParams, float& OutMagnitude)
+	{
+		ExecutionParameters.AttemptCalculateTransientAggregatorMagnitude(InAggregatorIdentifier, InParams.WrappedParams, OutMagnitude);
 	}
 };

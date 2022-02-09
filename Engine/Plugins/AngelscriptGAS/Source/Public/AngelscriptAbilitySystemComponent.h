@@ -9,7 +9,7 @@
 
 #include "AngelscriptAbilitySystemComponent.generated.h"
 
-// @DEPRECATED
+// @DEPRECATED - Part of the deprecated RegisterCallbackForAttribute API. Can remove this after Epic merges the exposed FOnAttributeChanged USTRUCT decorators...
 USTRUCT(BlueprintType)
 struct ANGELSCRIPTGAS_API FAngelscriptModifiedAttribute
 {
@@ -67,6 +67,76 @@ public:
 	}
 };
 
+// The RegisterAttributeChangedCallback functions use this as their parameter, not the wrapped one!
+// Since no type checking occurs for delegates, this still works as the base offset of the wrapper and the wrapped are the same.
+USTRUCT(BlueprintType)
+struct ANGELSCRIPTGAS_API FAngelscriptAttributeChangedData
+{
+	GENERATED_BODY()
+
+public:
+	FOnAttributeChangeData WrappedData;
+};
+
+UCLASS(Meta = (ScriptMixin = "FAngelscriptAttributeChangedData"))
+class ANGELSCRIPTGAS_API UAngelscriptAttributeChangedDataMixinLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(ScriptCallable)
+	static FGameplayAttribute& GetGameplayAttribute(FAngelscriptAttributeChangedData& Data)
+	{
+		return Data.WrappedData.Attribute;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static float GetNewValue(FAngelscriptAttributeChangedData& Data)
+	{
+		return Data.WrappedData.NewValue;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static float GetOldValue(FAngelscriptAttributeChangedData& Data)
+	{
+		return Data.WrappedData.OldValue;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const FGameplayEffectSpec& GetEffectSpec(FAngelscriptAttributeChangedData& Data, bool& bIsValid)
+	{
+		if (Data.WrappedData.GEModData)
+		{
+			bIsValid = true;
+			return Data.WrappedData.GEModData->EffectSpec;
+		}
+
+		static FGameplayEffectSpec Dummy;
+		bIsValid = false;
+		return Dummy;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static const FGameplayModifierEvaluatedData& GetGameplayModifierEvaluatedData(FAngelscriptAttributeChangedData& Data, bool& bIsValid)
+	{
+		if (Data.WrappedData.GEModData)
+		{
+			bIsValid = true;
+			return Data.WrappedData.GEModData->EvaluatedData;
+		}
+
+		static FGameplayModifierEvaluatedData Dummy;
+		bIsValid = false;
+		return Dummy;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static UAbilitySystemComponent* GetTargetAbilitySystemComponent(FAngelscriptAttributeChangedData& Data)
+	{
+		return Data.WrappedData.GEModData ? &Data.WrappedData.GEModData->Target : nullptr;
+	}
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeChangedDelegate, const FAngelscriptModifiedAttribute&, AttributeChangeData);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeSetRegisteredDelegate, class UAngelscriptAttributeSet*, NewAttributeSet);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOwnedTagUpdatedDelegate, const FGameplayTag&, Tag, bool, TagExists);
@@ -91,11 +161,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
 	void OnAttributeSetRegistered(UObject* InObject, FName InFunctionName);
 
+	// Use these to register callbacks to individual attributes. As the CallbackFunctionName_FAngelscriptAttributeChangedData parameter name suggests, the callback function should take a single FAngelscriptAttributeChangedData as its parameter to bind correctly.
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
-	void RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData);
+	void RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FAngelscriptAttributeChangedData);
 
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")
-	void GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData, float& OutCurrentValue);
+	void GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FAngelscriptAttributeChangedData, float& OutCurrentValue);
 
 	UE_DEPRECATED(4.26, "Use RegisterAttributeChangedCallback instead")
 	UFUNCTION(BlueprintCallable, Category = "Attribute Callbacks")

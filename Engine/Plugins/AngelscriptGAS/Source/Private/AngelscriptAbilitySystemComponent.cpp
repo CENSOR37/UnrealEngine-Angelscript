@@ -82,26 +82,33 @@ UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeS
 	return NewAttributeSetSubObject;
 }
 
-void UAngelscriptAbilitySystemComponent::RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData)
+void UAngelscriptAbilitySystemComponent::RegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FAngelscriptAttributeChangedData)
 {
 	const FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
 	if (ensureMsgf(Attribute.IsValid(), TEXT("Must provide valid attribute data"))
 		&& ensureMsgf(CallbackObject, TEXT("Must provide valid callback object"))
-		&& ensureMsgf(CallbackFunctionName_FOnAttributeChangeData != NAME_None, TEXT("Must provide valid callback method name")))
+		&& ensureMsgf(CallbackFunctionName_FAngelscriptAttributeChangedData != NAME_None, TEXT("Must provide valid callback method name")))
 	{
-		ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUFunction(CallbackObject, CallbackFunctionName_FOnAttributeChangeData);
+		FOnGameplayAttributeValueChange& AttributeChangeDelegate = ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute);
+		if (!AttributeChangeDelegate.IsBoundToObject(CallbackObject))
+		{
+			AttributeChangeDelegate.AddUFunction(CallbackObject, CallbackFunctionName_FAngelscriptAttributeChangedData);
+		}
 	}
 }
 
-void UAngelscriptAbilitySystemComponent::GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FOnAttributeChangeData, float& OutCurrentValue)
+void UAngelscriptAbilitySystemComponent::GetAndRegisterAttributeChangedCallback(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, UObject* CallbackObject, FName CallbackFunctionName_FAngelscriptAttributeChangedData, float& OutCurrentValue)
 {
 	const FGameplayAttribute Attribute = UAngelscriptAttributeSet::GetGameplayAttribute(AttributeSetClass, AttributeName);
-
 	if (ensureMsgf(Attribute.IsValid(), TEXT("Must provide valid attribute data"))
 		&& ensureMsgf(CallbackObject, TEXT("Must provide valid callback object"))
-		&& ensureMsgf(CallbackFunctionName_FOnAttributeChangeData != NAME_None, TEXT("Must provide valid callback method name")))
+		&& ensureMsgf(CallbackFunctionName_FAngelscriptAttributeChangedData != NAME_None, TEXT("Must provide valid callback method name")))
 	{
-		ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute).AddUFunction(CallbackObject, CallbackFunctionName_FOnAttributeChangeData);
+		FOnGameplayAttributeValueChange& AttributeChangeDelegate = ActiveGameplayEffects.GetGameplayAttributeValueChangeDelegate(Attribute);
+		if (!AttributeChangeDelegate.IsBoundToObject(CallbackObject))
+		{
+			AttributeChangeDelegate.AddUFunction(CallbackObject, CallbackFunctionName_FAngelscriptAttributeChangedData);
+		}
 		OutCurrentValue = GetNumericAttribute(Attribute);
 	}
 }

@@ -3,65 +3,63 @@
 #include "CoreMinimal.h"
 
 #include "Runtime/Engine/Classes/Kismet/BlueprintFunctionLibrary.h"
-#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "GameplayAbilities/Public/GameplayEffectAggregator.h"
 #include "GameplayAbilities/Public/GameplayEffectExecutionCalculation.h"
+#include "GameplayAbilities/Public/GameplayEffectTypes.h"
 
 #include "AngelscriptGameplayEffectUtils.generated.h"
 
-// Wrapper type for FAggregatorEvaluateParameters
-// @TODO: This should become a bind...
 USTRUCT(BlueprintType)
-struct FGameplayEffectExecutionParameters
+struct ANGELSCRIPTGAS_API FGameplayEffectExecutionParameters
 {
 	GENERATED_BODY()
 
 public:
-	FGameplayEffectExecutionParameters()
-		: IncludePredictiveMods(false)
-		, Spec(nullptr)
+	FAggregatorEvaluateParameters WrappedParams;
+};
+
+UCLASS(Meta = (ScriptMixin = "FGameplayEffectExecutionParameters"))
+class ANGELSCRIPTGAS_API UGameplayEffectExecutionParametersMixinLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(ScriptCallable)
+	static TArray<FActiveGameplayEffectHandle>& GetIgnoreHandles(FGameplayEffectExecutionParameters& Data)
 	{
+		return Data.WrappedParams.IgnoreHandles;
 	}
 
-	FGameplayEffectExecutionParameters(FGameplayEffectSpec* InSpec)
-		: IncludePredictiveMods(false)
-		, Spec(InSpec)
+	UFUNCTION(ScriptCallable)
+	static FGameplayTagContainer& GetAppliedSourceTagFilter(FGameplayEffectExecutionParameters& Data)
 	{
+		return Data.WrappedParams.AppliedSourceTagFilter;
 	}
 
-	/** Any mods with one of these handles will be ignored during evaluation */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Params")
-	TArray<FActiveGameplayEffectHandle> IgnoreHandles;
-
-	/** If any tags are specified in the filter, a mod's owning active gameplay effect's source tags must match ALL of them in order for the mod to count during evaluation */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Params")
-	FGameplayTagContainer AppliedSourceTagFilter;
-
-	/** If any tags are specified in the filter, a mod's owning active gameplay effect's target tags must match ALL of them in order for the mod to count during evaluation */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Params")
-	FGameplayTagContainer AppliedTargetTagFilter;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Params")
-	bool IncludePredictiveMods;
-
-	FAggregatorEvaluateParameters MakeNativeParams() const
+	UFUNCTION(ScriptCallable)
+	static FGameplayTagContainer& GetAppliedTargetTagFilter(FGameplayEffectExecutionParameters& Data)
 	{
-		FAggregatorEvaluateParameters Params;
-		Params.IgnoreHandles = IgnoreHandles;
-		Params.AppliedSourceTagFilter = AppliedSourceTagFilter;
-		Params.AppliedTargetTagFilter = AppliedTargetTagFilter;
-		Params.IncludePredictiveMods = IncludePredictiveMods;
-
-		if (Spec)
-		{
-			Params.SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
-			Params.TargetTags = Spec->CapturedTargetTags.GetAggregatedTags();
-		}
-
-		return Params;
+		return Data.WrappedParams.AppliedTargetTagFilter;
 	}
 
-private:
-	FGameplayEffectSpec* Spec;
+	UFUNCTION(ScriptCallable)
+	static bool GetIncludePredictiveMods(const FGameplayEffectExecutionParameters& Data)
+	{
+		return Data.WrappedParams.IncludePredictiveMods;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void SetIncludePredictiveMods(FGameplayEffectExecutionParameters& Data, bool bShouldIncludePredictiveMods)
+	{
+		Data.WrappedParams.IncludePredictiveMods = bShouldIncludePredictiveMods;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void SetCapturedSourceTagsFromSpec(FGameplayEffectExecutionParameters& Data, FGameplayEffectSpec& Spec)
+	{
+		Data.WrappedParams.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
+		Data.WrappedParams.TargetTags = Spec.CapturedTargetTags.GetAggregatedTags();
+	}
 };
 
 UCLASS()
@@ -80,12 +78,6 @@ public:
 		}
 
 		return FGameplayEffectAttributeCaptureDefinition();
-	}
-
-	UFUNCTION(ScriptCallable, Category = "Angelscript|Gameplay Effect Helpers")
-	static FGameplayEffectExecutionParameters MakeAggregatorEvaluationParameters(FGameplayEffectSpec& Spec)
-	{
-		return FGameplayEffectExecutionParameters(&Spec);
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Angelscript|Gameplay Effect Helpers")
