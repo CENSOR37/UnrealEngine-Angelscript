@@ -142,18 +142,15 @@ void ConfigureUnitTestWorld(UWorld* World)
 {
 	// No map is ever loaded in unit tests, so set game state, game mode and game instance. These can be configured
 	// in .ini files in some cases, and if they're not configured we set empty modes.
-	UClass* GameInstanceClass = GetDefault<UAngelscriptTestSettings>()->UnitTestGameInstanceClass.TryLoadClass<UGameInstance>();
-	UGameInstance* GameInstance;
+	UClass* GameInstanceClass = GetDefault<UAngelscriptTestSettings>()->UnitTestGameInstanceClass.LoadSynchronous();
 	if (GameInstanceClass == nullptr)
 	{
-		GameInstance = NewObject<UGameInstance>();
+		GameInstanceClass = UGameInstance::StaticClass();
 	}
-	else
-	{
-		GameInstance = NewObject<UGameInstance>((UObject*)GetTransientPackage(), GameInstanceClass);
-	}
-	World->SetGameInstance(GameInstance);
+	UGameInstance* GameInstance = NewObject<UGameInstance>(GetTransientPackage(), GameInstanceClass);
 
+	World->SetGameInstance(GameInstance);
+	
 	UNavigationSystemV1* NavigationSystem = NewObject<UNavigationSystemV1>(World);
 	World->SetNavigationSystem(NavigationSystem);
 
