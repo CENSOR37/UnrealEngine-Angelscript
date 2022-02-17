@@ -913,11 +913,17 @@ struct FAngelscriptDelegateDesc
 	int32 LineNumber = 1;
 };
 
-// Stores either a IntegrationTest_ or ComplexIntegrationTest_ test case. IntegrationTest_ functions always generate exactly
-// one test case whereas ComplexIntegrationTest_ functions may generate more: in that case you will have multiple
+// Stores either a :
+// - UnitTest_
+// - ComplexUnitTest_
+// - IntegrationTest_
+// - ComplexIntegrationTest_
+// 
+// UnitTest_ and IntegrationTest_ functions always generate exactly one test case.
+// ComplexUnitTest_ and ComplexIntegrationTest_ functions may generate more, in that case you will have multiple
 // instances of this struct with different test case names and arguments, but pointing to the same function.
 // If bIsComplexTest is true it's a complex test, and in that case the ComplexTestParam should be passed to the function.
-struct FAngelscriptIntegrationTestDesc
+struct FAngelscriptTestDesc
 {
 	asIScriptFunction* Function;
 	bool bIsComplexTest;
@@ -966,11 +972,11 @@ struct FAngelscriptModuleDesc
 	bool bCompileError = false;
 	bool bLoadedPrecompiledCode = false;
 
-	/* All unit tests in this module. Maps function name -> function. */
-	TMap<FString, asIScriptFunction*> UnitTestFunctions;
+	/* All unit tests in this module. Maps function name -> function description struct. */
+	TMap<FString, FAngelscriptTestDesc> UnitTestFunctions;
 
 	/* All integration tests in this module. Maps function name -> function description struct. */
-	TMap<FString, FAngelscriptIntegrationTestDesc> IntegrationTestFunctions;
+	TMap<FString, FAngelscriptTestDesc> IntegrationTestFunctions;
 
 	// Find the class descriptor by name in this module
 	TSharedPtr<FAngelscriptClassDesc> GetClass(const FString& ClassName)
@@ -1012,17 +1018,17 @@ struct FAngelscriptModuleDesc
 
 	// TestFunctions are all functions in a module which match the signature 
 	// void Test_<name>(FUnitTest& t).
-	asIScriptFunction* GetUnitTestFunction(const FString& TestFunctionName) {
-		asIScriptFunction** Function = UnitTestFunctions.Find(TestFunctionName);
-		if (Function == nullptr) {
+	FAngelscriptTestDesc* GetUnitTestFunction(const FString& TestFunctionName) {
+		FAngelscriptTestDesc* FunctionDesc = UnitTestFunctions.Find(TestFunctionName);
+		if (FunctionDesc == nullptr) {
 			return nullptr;
 		}
-		return *Function;
+		return FunctionDesc;
 	}
 
-	FAngelscriptIntegrationTestDesc* GetIntegrationTestFunction(const FString& TestFunctionName)
+	FAngelscriptTestDesc* GetIntegrationTestFunction(const FString& TestFunctionName)
 	{
-		FAngelscriptIntegrationTestDesc* FunctionDesc = IntegrationTestFunctions.Find(TestFunctionName);
+		FAngelscriptTestDesc* FunctionDesc = IntegrationTestFunctions.Find(TestFunctionName);
 		if (FunctionDesc == nullptr) {
 			return nullptr;
 		}

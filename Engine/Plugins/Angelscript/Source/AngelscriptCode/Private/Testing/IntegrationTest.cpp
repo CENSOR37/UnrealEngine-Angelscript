@@ -126,7 +126,7 @@ private:
 class FAngelscriptIntegrationTest : public FAngelscriptTest, public TSharedFromThis<FAngelscriptIntegrationTest>
 {
 public:
-	FAngelscriptIntegrationTest(FAngelscriptModuleDesc* Module, FAngelscriptIntegrationTestDesc& TestFunctionDesc,
+	FAngelscriptIntegrationTest(FAngelscriptModuleDesc* Module, FAngelscriptTestDesc& TestFunctionDesc,
 		FAngelscriptManager* AngelscriptManager)
 		: FAngelscriptTest(Module, TestFunctionDesc.Function, AngelscriptManager), TestFunctionDesc(TestFunctionDesc)
 	{
@@ -160,7 +160,7 @@ public:
 		LatentCommands.Add(LatentCommand);
 	}
 
-	FAngelscriptIntegrationTestDesc TestFunctionDesc;
+	FAngelscriptTestDesc TestFunctionDesc;
 
 	// Drop all remembered commands from the root set so they can be garbage collected.
 	void ForgetLatentCommands()
@@ -430,7 +430,7 @@ void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
 	});
 }
 
-void BindGetParam(FAngelscriptBinds& T)
+void BindGetParamIntegrationTest(FAngelscriptBinds& T)
 {
 	T.Method("FString GetParam()",
 			[](FAngelscriptIntegrationTest& Self) {
@@ -450,7 +450,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::E
 	FAngelscriptTest::BindAsserts(T);
 
 	BindAddLatentAutomationCommand(T);
-	BindGetParam(T);
+	BindGetParamIntegrationTest(T);
 });
 
 FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {
@@ -480,7 +480,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(
 	FAngelscriptIntegrationTests, "Angelscript.IntegrationTests", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
 
 bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelscriptModuleDesc>* OutModule,
-	FAngelscriptIntegrationTestDesc* OutTestFuncDesc, FString* OutMapObjectPath)
+	FAngelscriptTestDesc* OutTestFuncDesc, FString* OutMapObjectPath)
 {
 	FString ModuleName;
 	FString TestFunctionName;
@@ -498,7 +498,7 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 		return false;
 	}
 
-	FAngelscriptIntegrationTestDesc* ModuleTestFuncDesc = (*OutModule)->GetIntegrationTestFunction(TestFunctionName);
+	FAngelscriptTestDesc* ModuleTestFuncDesc = (*OutModule)->GetIntegrationTestFunction(TestFunctionName);
 	if (ModuleTestFuncDesc == nullptr)
 	{
 		UE_LOG(Angelscript, Error, TEXT("Was asked to run test %s, but it does not exist"), *ModuleAndTestName);
@@ -583,7 +583,7 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 	}
 #endif // WITH_EDITOR
 
-	FAngelscriptIntegrationTestDesc TestFunctionDesc;
+	FAngelscriptTestDesc TestFunctionDesc;
 	TSharedPtr<struct FAngelscriptModuleDesc> Module;
 	FString MapObjectPath;
 	if (!LookupIntegrationTest(ModuleAndTestName, &Module, &TestFunctionDesc, &MapObjectPath))

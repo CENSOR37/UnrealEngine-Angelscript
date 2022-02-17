@@ -21,10 +21,22 @@
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
 
+class FAngelscriptUnitTest : public FAngelscriptTest, public TSharedFromThis<FAngelscriptUnitTest>
+{
+public:
+	FAngelscriptUnitTest(FAngelscriptModuleDesc* Module, FAngelscriptTestDesc& TestFunctionDesc,
+		FAngelscriptManager* AngelscriptManager)
+		: FAngelscriptTest(Module, TestFunctionDesc.Function, AngelscriptManager), TestFunctionDesc(TestFunctionDesc)
+	{
+	}
+
+	FAngelscriptTestDesc TestFunctionDesc;
+};
+
 void BindAdvanceTime(FAngelscriptBinds& T)
 {
 	T.Method("void AdvanceTime(float DeltaSecs)",
-		[](FAngelscriptTest& Self, float DeltaSecs)
+		[](FAngelscriptUnitTest& Self, float DeltaSecs)
 		{
 			if (!WithEditor())
 			{
@@ -56,7 +68,7 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 void BindAddExpectedError(FAngelscriptBinds& T)
 {
 	T.Method("void AddExpectedError(FString Regex, int Occurrences = 1)",
-		[](FAngelscriptTest& Self, const FString& Regex, int Occurrences) {
+		[](FAngelscriptUnitTest& Self, const FString& Regex, int Occurrences) {
 			// Only Contains is supported for now (need bindings for EAutomationExpectedErrorFlags?)
 			Self.AddExpectedError(Regex, EAutomationExpectedErrorFlags::MatchType::Contains, Occurrences);
 		});
@@ -65,7 +77,7 @@ void BindAddExpectedError(FAngelscriptBinds& T)
 void BindSetIsServer(FAngelscriptBinds& T)
 {
 	T.Method("void SetIsServer(bool bIsServer)",
-		[](FAngelscriptTest& Self, bool bIsServer) {
+		[](FAngelscriptUnitTest& Self, bool bIsServer) {
 			if (!WithEditor())
 			{
 				return;
@@ -80,6 +92,18 @@ void BindSetIsServer(FAngelscriptBinds& T)
 			UFakeNetDriver* FakeNetDriver = NewObject<UFakeNetDriver>(World);
 			FakeNetDriver->bIsServer = bIsServer;
 			World->SetNetDriver(FakeNetDriver);
+		});
+}
+
+void BindGetParamUnitTest(FAngelscriptBinds& T)
+{
+	T.Method("FString GetParam()",
+		[](FAngelscriptUnitTest& Self) {
+			if (!Self.TestFunctionDesc.bIsComplexTest)
+			{
+				Self.Fail("GetParam() is only allowed for complex unit tests");
+			}
+			return Self.TestFunctionDesc.ComplexTestParam;
 		});
 }
 
@@ -119,6 +143,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	BindAdvanceTime(T);
 	BindAddExpectedError(T);
 	BindSetIsServer(T);
+	BindGetParamUnitTest(T);
 });
 
 // Call once per running test.
@@ -297,8 +322,8 @@ bool RunAngelscriptUnitTests(
 	{
 		for (auto Element : Module->UnitTestFunctions)
 		{
-			asIScriptFunction* TestFunction = Element.Value;
-			FAngelscriptTest T(&(*Module), TestFunction, AngelscriptManager);
+			FAngelscriptTestDesc TestDesc = Element.Value;
+			FAngelscriptUnitTest T(&(*Module), TestDesc, AngelscriptManager);
 			bAllTestsPass &= RunOneUnitTestHotReload(T);
 		}
 	}
@@ -316,7 +341,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(
 
 // Finds one test. Fails if the module or test don't exist (in that case there
 // is a bug in DiscoverTests.cpp).
-bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelscriptModuleDesc>* OutModule, asIScriptFunction** OutTestFunction)
+bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelscriptModuleDesc>* OutModule, FAngelscriptTestDesc* OutTestFuncDesc)
 {
 	FString ModuleName;
 	FString TestFunctionName;
@@ -334,12 +359,13 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 		return false;
 	}
 
-	*OutTestFunction = (*OutModule)->GetUnitTestFunction(TestFunctionName);
-	if (*OutTestFunction == nullptr)
+	FAngelscriptTestDesc* ModuleTestFuncDesc = (*OutModule)->GetUnitTestFunction(TestFunctionName);
+	if (ModuleTestFuncDesc == nullptr)
 	{
 		UE_LOG(Angelscript, Error, TEXT("Was asked to run test %s, but it does not exist"), *ModuleAndTestName);
 		return false;
 	}
+	*OutTestFuncDesc = *ModuleTestFuncDesc;
 
 	FString NamingConventionRegex = GetDefault<UAngelscriptTestSettings>()->UnitTestNamingConventionRegex;
 	if (NamingConventionRegex.Len() > 0)
@@ -368,13 +394,13 @@ bool FAngelscriptUnitTests::RunTest(const FString& ModuleAndTestName)
 	}
 #endif
 
-	asIScriptFunction* TestFunction;
+	FAngelscriptTestDesc TestFunctionDesc;
 	TSharedPtr<struct FAngelscriptModuleDesc> Module;
-	if (!LookupUnitTest(ModuleAndTestName, &Module, &TestFunction))
+	if (!LookupUnitTest(ModuleAndTestName, &Module, &TestFunctionDesc))
 	{
 		return false;
 	}
-	FAngelscriptTest T(&(*Module), TestFunction, &FAngelscriptManager::Get());
+	FAngelscriptUnitTest T(&(*Module), TestFunctionDesc, &FAngelscriptManager::Get());
 	RunOneUnitTest(T);
 	return true;
 }

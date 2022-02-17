@@ -84,12 +84,12 @@ void DiscoverWithFilter(
 
 } // namespace
 
-void ComplexIntegrationTestScriptCompileError(
+void ComplexTestScriptCompileError(
 	const FAngelscriptModuleDesc &Module,
 	asIScriptFunction *TestFunction,
 	const FString& Message)
 {
-	asCScriptFunction* InternalFunction = (asCScriptFunction*) TestFunction;
+	asCScriptFunction* InternalFunction = (asCScriptFunction*)TestFunction;
 	FAngelscriptManager::FDiagnostic Diagnostic;
 	Diagnostic.Row = InternalFunction->scriptData->declaredAt & 0xFFFFF;
 	Diagnostic.Column = (InternalFunction->scriptData->declaredAt >> 20) & 0xFFF;
@@ -99,51 +99,37 @@ void ComplexIntegrationTestScriptCompileError(
 	FAngelscriptManager::Get().ScriptCompileError(Module.Code[0].AbsoluteFilename, Diagnostic);
 }
 
-void DiscoverUnitTests(
-	const FAngelscriptModuleDesc &Module,
-	TMap<FString, asIScriptFunction *> &UnitTestFunctions)
+void RegisterSimpleFunctions(
+	const TMap<FString, asIScriptFunction*> &SimpleTestFunctions,
+	TMap<FString, FAngelscriptTestDesc> &TestFunctions)
 {
-	OneArgFunctionFilter Filter = CreateOneArgFilter("Test_", "", "FUnitTest");
-	DiscoverWithFilter(Module, UnitTestFunctions, Filter);
-}
-
-void DiscoverIntegrationTests(
-	const FAngelscriptModuleDesc& Module,
-	TMap<FString,
-	FAngelscriptIntegrationTestDesc>& IntegrationTestFunctions)
-{
-	TMap<FString, asIScriptFunction*> IntegrationTestRunTestFunctions;
-	OneArgFunctionFilter Filter = CreateOneArgFilter("IntegrationTest_", "", "FIntegrationTest");
-	DiscoverWithFilter(Module, IntegrationTestRunTestFunctions, Filter);
-
-	for (auto Element : IntegrationTestRunTestFunctions)
+	for (auto Element : SimpleTestFunctions)
 	{
-		FAngelscriptIntegrationTestDesc TestDesc;
+		FAngelscriptTestDesc TestDesc;
 		TestDesc.Function = Element.Value;
 		TestDesc.ComplexTestParam = nullptr;
 		TestDesc.bIsComplexTest = false;
-		IntegrationTestFunctions.Add(Element.Key, TestDesc);
+		TestFunctions.Add(Element.Key, TestDesc);
 	}
+}
 
-	TMap<FString, asIScriptFunction*> ComplexIntegrationTestRunTestFunctions;
-	OneArgFunctionFilter ComplexFilter = CreateOneArgFilter("ComplexIntegrationTest_", "", "FIntegrationTest");
-	DiscoverWithFilter(Module, ComplexIntegrationTestRunTestFunctions, ComplexFilter);
-
-	TMap<FString, asIScriptFunction*> ComplexIntegrationTestGetTestFunctions;
-	ComplexFilter = CreateOneArgFilter("ComplexIntegrationTest_", "GetTests", "TArray");
-	DiscoverWithFilter(Module, ComplexIntegrationTestGetTestFunctions, ComplexFilter);
-
-	for (auto Element : ComplexIntegrationTestRunTestFunctions)
+void RegisterComplexFunctions(
+	const FAngelscriptModuleDesc &Module,
+	TMap<FString, asIScriptFunction*> &ComplexTestFunctions,
+	TMap<FString, asIScriptFunction*> &ComplexTestGetTestsFunctions,
+	TMap<FString, FAngelscriptTestDesc> &TestFunctions)
+{
+	for (auto Element : ComplexTestFunctions)
 	{
 		FString GetTestFunctionName = Element.Key + "_GetTests";
-		if (!ComplexIntegrationTestGetTestFunctions.Contains(GetTestFunctionName))
+		if (!ComplexTestGetTestsFunctions.Contains(GetTestFunctionName))
 		{
-			ComplexIntegrationTestScriptCompileError(Module, Element.Value,
+			ComplexTestScriptCompileError(Module, Element.Value,
 				FString::Printf(TEXT("During test discovery I found a function %s, but there is no corresponding function %s(TArray&)"),
 					*Element.Key, *GetTestFunctionName));
 			continue;
 		}
-		asIScriptFunction *GetTestFunction = ComplexIntegrationTestGetTestFunctions.FindAndRemoveChecked(GetTestFunctionName);
+		asIScriptFunction *GetTestFunction = ComplexTestGetTestsFunctions.FindAndRemoveChecked(GetTestFunctionName);
 		TArray<FString> OutTestCommands;
 		FAngelscriptContext AngelscriptContext;
 		AngelscriptContext->Prepare(GetTestFunction);
@@ -151,7 +137,7 @@ void DiscoverIntegrationTests(
 		AngelscriptContext->Execute();
 		if (OutTestCommands.Num() == 0)
 		{
-			ComplexIntegrationTestScriptCompileError(Module, GetTestFunction,
+			ComplexTestScriptCompileError(Module, GetTestFunction,
 				FString::Printf(TEXT("During test discovery I found a function %s which does not produce any output parameters!"),
 					*GetTestFunctionName));
 			continue;
@@ -160,17 +146,56 @@ void DiscoverIntegrationTests(
 		{
 			if (TestParam.IsEmpty())
 			{
-				ComplexIntegrationTestScriptCompileError(Module, GetTestFunction,
+				ComplexTestScriptCompileError(Module, GetTestFunction,
 					FString::Printf(TEXT("During test discovery I found a function %s which returns an empty string; the empty string is not a valid parameter!"),
 						*GetTestFunctionName));
 				break;
 			}
 
-			FAngelscriptIntegrationTestDesc TestDesc;
+			FAngelscriptTestDesc TestDesc;
 			TestDesc.Function = Element.Value;
 			TestDesc.ComplexTestParam = TestParam;
 			TestDesc.bIsComplexTest = true;
-			IntegrationTestFunctions.Add(Element.Key + "[" + TestParam + "]", TestDesc);
+			TestFunctions.Add(Element.Key + "[" + TestParam + "]", TestDesc);
 		}
 	}
+}
+
+void DiscoverUnitTests(
+	const FAngelscriptModuleDesc &Module,
+	TMap<FString, FAngelscriptTestDesc> &UnitTestFunctions)
+{
+	TMap<FString, asIScriptFunction*> UnitTestRunTestFunctions;
+	OneArgFunctionFilter Filter = CreateOneArgFilter("Test_", "", "FUnitTest");
+	DiscoverWithFilter(Module, UnitTestRunTestFunctions, Filter);
+	RegisterSimpleFunctions(UnitTestRunTestFunctions, UnitTestFunctions);
+
+	TMap<FString, asIScriptFunction*> ComplexUnitTestRunTestFunctions;
+	OneArgFunctionFilter ComplexFilter = CreateOneArgFilter("ComplexUnitTest_", "", "FUnitTest");
+	DiscoverWithFilter(Module, ComplexUnitTestRunTestFunctions, ComplexFilter);
+
+	TMap<FString, asIScriptFunction*> ComplexUnitTestGetTestFunctions;
+	ComplexFilter = CreateOneArgFilter("ComplexUnitTest_", "GetTests", "TArray");
+	DiscoverWithFilter(Module, ComplexUnitTestGetTestFunctions, ComplexFilter);
+	RegisterComplexFunctions(Module, ComplexUnitTestRunTestFunctions, ComplexUnitTestGetTestFunctions, UnitTestFunctions);
+}
+
+void DiscoverIntegrationTests(
+	const FAngelscriptModuleDesc& Module,
+	TMap<FString,
+	FAngelscriptTestDesc>& IntegrationTestFunctions)
+{
+	TMap<FString, asIScriptFunction*> IntegrationTestRunTestFunctions;
+	OneArgFunctionFilter Filter = CreateOneArgFilter("IntegrationTest_", "", "FIntegrationTest");
+	DiscoverWithFilter(Module, IntegrationTestRunTestFunctions, Filter);
+	RegisterSimpleFunctions(IntegrationTestRunTestFunctions, IntegrationTestFunctions);
+
+	TMap<FString, asIScriptFunction*> ComplexIntegrationTestRunTestFunctions;
+	OneArgFunctionFilter ComplexFilter = CreateOneArgFilter("ComplexIntegrationTest_", "", "FIntegrationTest");
+	DiscoverWithFilter(Module, ComplexIntegrationTestRunTestFunctions, ComplexFilter);
+
+	TMap<FString, asIScriptFunction*> ComplexIntegrationTestGetTestFunctions;
+	ComplexFilter = CreateOneArgFilter("ComplexIntegrationTest_", "GetTests", "TArray");
+	DiscoverWithFilter(Module, ComplexIntegrationTestGetTestFunctions, ComplexFilter);
+	RegisterComplexFunctions(Module, ComplexIntegrationTestRunTestFunctions, ComplexIntegrationTestGetTestFunctions, IntegrationTestFunctions);
 }
