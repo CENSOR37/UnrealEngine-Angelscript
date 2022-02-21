@@ -183,17 +183,25 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Attributes")
 	void ModAttributeUnsafe(FGameplayAttribute GameplayAttribute, TEnumAsByte<EGameplayModOp::Type> ModifierOp, float ModifierMagnitude);
 
-	// Use these functions when you know that the attribute you are attempting to manipulate exists
+	// Requires the attribute to actually exist
 	UFUNCTION(BlueprintCallable, Category = "Attributes")
 	void SetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue);
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
-	float GetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
+	float GetAttributeCurrentValueChecked(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
-	float GetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
+	float GetAttributeBaseValueChecked(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const;
 
-	// Use these functions when you are not sure if the attribute you are trying to manipulate will exist on the set.
+	// If attribute doesn't exist will return DefaultValue(which is by default 0.f)
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	float GetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float DefaultValue = 0.f) const;
+
+	// If attribute doesn't exist will return DefaultValue(which is by default 0.f)
+	UFUNCTION(BlueprintPure, Category = "Attributes")
+	float GetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float DefaultValue = 0.f) const;
+
+	// Use these functions when you are not sure if the attribute exists
 	UFUNCTION(BlueprintCallable, Category = "Attributes")
 	bool TrySetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue);
 

@@ -152,27 +152,45 @@ void UAngelscriptAbilitySystemComponent::ModAttributeUnsafe(FGameplayAttribute G
 
 void UAngelscriptAbilitySystemComponent::SetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue)
 {
-	ensureMsgf(TrySetAttributeBaseValue(AttributeSetClass, AttributeName, NewBaseValue), TEXT("Could not set attrbiute base value for attribute <%s>"), *AttributeName.ToString());
+	ensureMsgf(TrySetAttributeBaseValue(AttributeSetClass, AttributeName, NewBaseValue), TEXT("Could not set attribute base value for attribute <%s>"), *AttributeName.ToString());
 }
 
-float UAngelscriptAbilitySystemComponent::GetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const
+float UAngelscriptAbilitySystemComponent::GetAttributeCurrentValueChecked(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const
 {
 	float OutCurrentValue;
-	ensureMsgf(TryGetAttributeCurrentValue(AttributeSetClass, AttributeName, OutCurrentValue), TEXT("Could not set attrbiute base value for attribute <%s>"), *AttributeName.ToString());
+	ensureMsgf(TryGetAttributeCurrentValue(AttributeSetClass, AttributeName, OutCurrentValue), TEXT("Could not set attribute base value for attribute <%s>"), *AttributeName.ToString());
 	return OutCurrentValue;
 }
 
-float UAngelscriptAbilitySystemComponent::GetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const
+float UAngelscriptAbilitySystemComponent::GetAttributeBaseValueChecked(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName) const
 {
 	float OutBaseValue;
-	ensureMsgf(TryGetAttributeBaseValue(AttributeSetClass, AttributeName, OutBaseValue), TEXT("Could not set attrbiute base value for attribute <%s>"), *AttributeName.ToString());
+	ensureMsgf(TryGetAttributeBaseValue(AttributeSetClass, AttributeName, OutBaseValue), TEXT("Could not set attribute base value for attribute <%s>"), *AttributeName.ToString());
+	return OutBaseValue;
+}
+
+float UAngelscriptAbilitySystemComponent::GetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float DefaultValue) const
+{
+	float OutCurrentValue = DefaultValue;
+	TryGetAttributeCurrentValue(AttributeSetClass, AttributeName, OutCurrentValue);
+	return OutCurrentValue;
+}
+
+float UAngelscriptAbilitySystemComponent::GetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float DefaultValue) const
+{
+	float OutBaseValue = DefaultValue;
+	TryGetAttributeBaseValue(AttributeSetClass, AttributeName, OutBaseValue);
 	return OutBaseValue;
 }
 
 bool UAngelscriptAbilitySystemComponent::TrySetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float NewBaseValue)
 {
 	FGameplayAttribute Attribute;
-	if (UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute))
+	const UAttributeSet* AttributeSet = GetAttributeSubobject(AttributeSetClass);
+	if (AttributeSet && ensureMsgf(
+		UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute), 
+		TEXT("Attribute <%s> doesn't exist inside the attribute set <%s>"), *AttributeName.ToString(), *AttributeSetClass->GetName()
+	))
 	{
 		SetNumericAttributeBase(Attribute, NewBaseValue);
 		return true;
@@ -184,9 +202,13 @@ bool UAngelscriptAbilitySystemComponent::TrySetAttributeBaseValue(TSubclassOf<UA
 bool UAngelscriptAbilitySystemComponent::TryGetAttributeCurrentValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutCurrentValue) const
 {
 	FGameplayAttribute Attribute;
-	if (UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute))
+	const UAttributeSet* AttributeSet = GetAttributeSubobject(AttributeSetClass);
+	if (AttributeSet && ensureMsgf(
+		UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute),
+		TEXT("Attribute <%s> doesn't exist inside the attribute set <%s>"), *AttributeName.ToString(), *AttributeSetClass->GetName()
+	))
 	{
-		OutCurrentValue = GetNumericAttribute(Attribute);
+		OutCurrentValue = Attribute.GetNumericValue(AttributeSet);
 		return true;
 	}
 
@@ -196,7 +218,11 @@ bool UAngelscriptAbilitySystemComponent::TryGetAttributeCurrentValue(TSubclassOf
 bool UAngelscriptAbilitySystemComponent::TryGetAttributeBaseValue(TSubclassOf<UAngelscriptAttributeSet> AttributeSetClass, FName AttributeName, float& OutBaseValue) const
 {
 	FGameplayAttribute Attribute;
-	if (UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute))
+	const UAttributeSet* AttributeSet = GetAttributeSubobject(AttributeSetClass);
+	if (AttributeSet && ensureMsgf(
+		UAngelscriptAttributeSet::TryGetGameplayAttribute(AttributeSetClass, AttributeName, Attribute),
+		TEXT("Attribute <%s> doesn't exist inside the attribute set <%s>"), *AttributeName.ToString(), *AttributeSetClass->GetName()
+	))
 	{
 		OutBaseValue = GetNumericAttributeBase(Attribute);
 		return true;
