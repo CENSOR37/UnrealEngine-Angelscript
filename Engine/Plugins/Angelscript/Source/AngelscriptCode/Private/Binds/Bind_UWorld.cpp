@@ -51,6 +51,10 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return World->GetGameInstance();
 	});
+	UWorld_.Method("ALevelScriptActor GetLevelScriptActor() const", [](UWorld* World) -> ALevelScriptActor*
+	{
+		return World->GetLevelScriptActor();
+	});
 
 	UWorld_.Property("EWorldType WorldType", &UWorld::WorldType);
 
