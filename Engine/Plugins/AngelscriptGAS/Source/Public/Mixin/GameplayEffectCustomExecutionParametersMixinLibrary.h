@@ -122,7 +122,14 @@ public:
 	{
 		return CustomExecutionParameters.AttemptCalculateCapturedAttributeBonusMagnitude(InCaptureDef, InParams.WrappedParams, OutBonusMagnitude);
 	}
-	
+
+	/**
+	* Attempts to calculate the magnitude of a transient aggregator given the specified parameters.
+	*
+	* @param InAggregatorIdentifier	Tag identifying the transient aggregator to attempt to calculate the magnitude of
+	* @param InParams				Parameters to evaluate the aggregator under
+	* @param OutMagnitude			[OUT] Computed magnitude
+	*/
 	UFUNCTION(ScriptCallable)
 	static void AttemptCalculateTransientAggregatorMagnitude(const FGameplayEffectCustomExecutionParameters& ExecutionParameters, const FGameplayTag& InAggregatorIdentifier, const FGameplayEffectExecutionParameters& InParams, float& OutMagnitude)
 	{
