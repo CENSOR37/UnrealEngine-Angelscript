@@ -35,4 +35,18 @@ public:
 		}
 		return false;
 	}
+
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Level Utility")
+	static void DuplicateSelected(bool bOffsetLocations = false)
+	{
+		if (GEditor)
+		{
+			UWorld* World = GEditor->GetEditorWorldContext().World();
+			ULevel* CurrentLevel = World->GetCurrentLevel();
+			if (CurrentLevel)
+			{
+				GEditor->edactDuplicateSelected(CurrentLevel, bOffsetLocations);
+			}
+		}
+	}
 };
