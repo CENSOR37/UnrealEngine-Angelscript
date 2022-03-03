@@ -197,6 +197,14 @@ struct FEditorState
 	int WindowWidth;
 	int WindowHeight;
 
+	bool bEnableNetworkEmulation;
+	int InPacketsMinLatency;
+	int InPacketsMaxLatency;
+	int InPacketsPacketLossPercentage;
+	int OutPacketsMinLatency;
+	int OutPacketsMaxLatency;
+	int OutPacketsPacketLossPercentage;
+
 #if WITH_EDITOR
 	EPlayNetMode NetMode;
 	bool bAutoRecompileBlueprints;
@@ -234,6 +242,22 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 	// Replication and client/server diferences for actors are exercised in this way.
 	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Client);
 
+	OutOriginalState.bEnableNetworkEmulation = PlayInSettings->IsNetworkEmulationEnabled();
+	OutOriginalState.InPacketsMinLatency = PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency;
+	OutOriginalState.InPacketsMaxLatency = PlayInSettings->NetworkEmulationSettings.InPackets.MaxLatency;
+	OutOriginalState.InPacketsPacketLossPercentage = PlayInSettings->NetworkEmulationSettings.InPackets.PacketLossPercentage;
+	OutOriginalState.OutPacketsMinLatency = PlayInSettings->NetworkEmulationSettings.OutPackets.MinLatency;
+	OutOriginalState.OutPacketsMaxLatency = PlayInSettings->NetworkEmulationSettings.OutPackets.MaxLatency;
+	OutOriginalState.OutPacketsPacketLossPercentage = PlayInSettings->NetworkEmulationSettings.OutPackets.PacketLossPercentage;
+	const UAngelscriptTestSettings* TestSettings = GetDefault<UAngelscriptTestSettings>();
+	PlayInSettings->NetworkEmulationSettings.bIsNetworkEmulationEnabled = TestSettings->bEnableNetworkEmulation;
+	PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency = TestSettings->InPacketsMinLatency;
+	PlayInSettings->NetworkEmulationSettings.InPackets.MaxLatency = TestSettings->InPacketsMaxLatency;
+	PlayInSettings->NetworkEmulationSettings.InPackets.PacketLossPercentage = TestSettings->InPacketsPacketLossPercentage;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.MinLatency = TestSettings->OutPacketsMinLatency;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.MaxLatency = TestSettings->OutPacketsMaxLatency;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.PacketLossPercentage = TestSettings->OutPacketsPacketLossPercentage;
+
 	if (FParse::Param(FCommandLine::Get(), TEXT("NullRHI")))
 	{
 		// Don't try to save the windows that get launched for integration tests. This is only a
@@ -270,6 +294,13 @@ void RestoreEditorAfterTest(const FEditorState& OriginalState)
 	PlayInSettings->NewWindowWidth = OriginalState.WindowWidth;
 	PlayInSettings->NewWindowHeight = OriginalState.WindowHeight;
 	PlayInSettings->AutoRecompileBlueprints = OriginalState.bAutoRecompileBlueprints;
+	PlayInSettings->NetworkEmulationSettings.bIsNetworkEmulationEnabled = OriginalState.bEnableNetworkEmulation;
+	PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency = OriginalState.InPacketsMinLatency;
+	PlayInSettings->NetworkEmulationSettings.InPackets.MaxLatency = OriginalState.InPacketsMaxLatency;
+	PlayInSettings->NetworkEmulationSettings.InPackets.PacketLossPercentage = OriginalState.InPacketsPacketLossPercentage;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.MinLatency = OriginalState.OutPacketsMinLatency;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.MaxLatency = OriginalState.OutPacketsMaxLatency;
+	PlayInSettings->NetworkEmulationSettings.OutPackets.PacketLossPercentage = OriginalState.OutPacketsPacketLossPercentage;
 	AngelscriptEnableDebugBreaks();
 #endif // WITH_EDITOR
 }
@@ -339,6 +370,29 @@ DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCleanupTest, FTestInMemory*, Tes
 
 bool FCleanupTest::Update()
 {
+	// Wait for the test world to be cleaned up.
+	if (GetTestWorld() != nullptr)
+	{
+#if WITH_EDITOR
+		// Latency emulation will delay cleanup of a test world.
+		ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+		if (PlayInSettings->IsNetworkEmulationEnabled())
+		{
+			const double InPacketsWaitTimeSeconds = 
+				FMath::Max(PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency,
+						   PlayInSettings->NetworkEmulationSettings.InPackets.MaxLatency) / 1000.0;
+			const double OutPacketsWaitTimeSeconds =
+				FMath::Max(PlayInSettings->NetworkEmulationSettings.OutPackets.MinLatency,
+						   PlayInSettings->NetworkEmulationSettings.OutPackets.MaxLatency) / 1000.0;
+			const double CleanupWaitSeconds = InPacketsWaitTimeSeconds + OutPacketsWaitTimeSeconds;
+			if (FPlatformTime::Seconds() - StartTime < CleanupWaitSeconds)
+			{
+				return false;
+			}
+		}
+#endif
+	}
+
 	RestoreEditorAfterTest(*OriginalState);
 
 	TestInMemory->Test->ForgetLatentCommands();

@@ -51,4 +51,32 @@ public:
 	/** Module names containing UnitTests must match the following regex pattern */
 	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
 	FString UnitTestNamingConventionRegex;
+
+	/** Whether tests that use client/server should apply any network emulation. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	bool bEnableNetworkEmulation;
+
+	/** The minimum latency of incoming packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int InPacketsMinLatency;
+
+	/** The maximum latency of incoming packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int InPacketsMaxLatency;
+
+	/** The packet loss percentage of incoming packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int InPacketsPacketLossPercentage;
+	
+	/** The minimum latency of outgoing packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int OutPacketsMinLatency;
+
+	/** The maximum latency of outgoing packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int OutPacketsMaxLatency;
+
+	/** The packet loss percentage of outgoing packets. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	int OutPacketsPacketLossPercentage;
 };
