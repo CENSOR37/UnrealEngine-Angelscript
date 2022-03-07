@@ -40,6 +40,8 @@ class asIScriptObject;
 class asITypeInfo;
 class asCContext;
 
+class FHotReloadTestRunner;
+
 struct FAngelscriptCodeCoverage;
 
 enum class ECompileType : uint8
@@ -252,6 +254,9 @@ private:
 
 	volatile bool bWaitingForHotReloadResults = false;
 
+	/* Prepares and holds the execution status of unit tests on hot reload. */
+	FHotReloadTestRunner* HotReloadTestRunner;
+
 	/* Files that we tried to reload before, but failed to compile, that we should retry later. */
 	TArray<FString> PreviouslyFailedReloadFiles;
 
@@ -291,6 +296,8 @@ public:
 
 	bool bDidInitialCompileSucceed = true;
 	static bool bIsInitialCompileFinished;
+	
+	bool bCompletedAssetScan = false;
 
 	struct FAngelscriptDebugFrame
 	{

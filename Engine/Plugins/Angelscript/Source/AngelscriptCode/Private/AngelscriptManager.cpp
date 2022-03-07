@@ -38,6 +38,7 @@
 
 #include "Testing/DiscoverTests.h"
 #include "Testing/UnitTest.h"
+#include "Testing/AngelscriptTestSettings.h"
 
 #if WITH_AS_COVERAGE
 #include "CodeCoverage/AngelscriptCodeCoverage.h"
@@ -394,6 +395,8 @@ void FAngelscriptManager::Initialize_AnyThread()
 	{
 		FPlatformMisc::RequestExitWithStatus(false, 0);
 	}
+
+	HotReloadTestRunner = new FHotReloadTestRunner();
 
 	// Use the checker thread if we want to detect hot reloads,
 	// but we don't have access to the editor. In editor, the AngelscriptEditor
@@ -879,6 +882,7 @@ void FAngelscriptManager::InitialCompile()
 			AssetManager->CallOrRegister_OnCompletedInitialScan(
 				FSimpleMulticastDelegate::FDelegate::CreateLambda([&]() {
 					DiscoverTests();
+					bCompletedAssetScan = true;
 				})
 			);
 		}
@@ -1139,13 +1143,10 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 	// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
 	// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
-	if (GEngine)
+	// Asset Manager initial scan should be completed also to queue tests for executing after hot reload finishes.
+	if (GEngine && bCompletedAssetScan)
 	{
-		bool AllUnitTestsPass = RunAngelscriptUnitTests(Preprocessor.GetModulesToCompile(), this);
-		if (!AllUnitTestsPass)
-		{
-			EmitDiagnostics();
-		}
+		HotReloadTestRunner->PrepareTests(GetActiveModules(), Preprocessor.GetModulesToCompile(), FileList, FAngelscriptManager::bUseAutomaticImportMethod);
 	}
 
 	if(Result == ECompileResult::FullyHandled || Result == ECompileResult::PartiallyHandled)
@@ -1448,6 +1449,16 @@ void FAngelscriptManager::Tick(float DeltaTime)
 #if AS_CAN_HOTRELOAD
 	if (bScriptDevelopmentMode)
 	{
+		// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
+		// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
+		if (GEngine) {
+			bool AllUnitTestsPass = HotReloadTestRunner->RunTests(this);
+			if (!AllUnitTestsPass)
+			{
+				EmitDiagnostics();
+			}
+		}
+
 		// Only check for hot reloads periodically instead of every tick
 		if (bUseHotReloadCheckerThread)
 		{
@@ -2210,8 +2221,13 @@ void FAngelscriptManager::CompileModule_Globals_Stage4(ECompileType CompileType,
 
 	if (FAngelscriptManager::Get().bIsInitialCompileFinished)
 	{
-		DiscoverUnitTests(*Module, Module->UnitTestFunctions);
-		DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+		// Avoid discovering tests if Asset Manager has not finised scanning.
+		// Test discovery will be performed after initial scan is completed.
+		if (bCompletedAssetScan)
+		{
+			DiscoverUnitTests(*Module, Module->UnitTestFunctions);
+			DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+		}
 	}
 
 #if WITH_AS_COVERAGE

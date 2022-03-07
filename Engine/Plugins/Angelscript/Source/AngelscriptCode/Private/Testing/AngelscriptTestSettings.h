@@ -24,7 +24,20 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
 	bool bRunUnitTestsOnHotReload;
 
-	/** Force garbage collection every N tests. Set to 0 to disable. */
+	/** When hot reloading, all tests depending on the newly recompiled files will be executed.
+	 * Use this setting to limit the number of modules to be tested upon hot reload.
+	 * Set to 0 to disable limit. */
+	UPROPERTY(EditAnywhere, config, Category = UnitTests)
+	int LimitNModulesToTestOnHotReload;
+
+	/** Force garbage collection every N tests.
+	 * This will also perform test execution in batches when hot reloading.
+	 * All the tests of an AS module are added or not, so the number of test in a batch can
+	 * be greater that this. Understand this setting as a minimum number of tests per batch but
+	 * don't continue adding modules once this number has been reached.
+	 * This allows the editor to refresh between batches and prevents a lock because of PhysX issues.
+	 * Set to 0 to disable. 
+	*/
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
 	int GarbageCollectEveryNTests;
 

@@ -3,6 +3,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptSettings.h"
 #include "Binds/Bind_Debugging.h"
+#include "Preprocessor/AngelscriptPreprocessor.h"
 #include "Testing/AngelscriptTest.h"
 #include "Testing/AngelscriptTestSettings.h"
 #include "Testing/Network/FakeNetDriver.h"
@@ -20,6 +21,10 @@
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
 #include "EndAngelscriptHeaders.h"
+
+#if WITH_EDITOR
+#include "Misc/ScopedSlowTask.h"
+#endif
 
 class FAngelscriptUnitTest : public FAngelscriptTest, public TSharedFromThis<FAngelscriptUnitTest>
 {
@@ -309,7 +314,9 @@ bool RunOneUnitTestHotReload(FAngelscriptTest& T)
 // This is the entry point for running the scripts on hot reload.
 bool RunAngelscriptUnitTests(
 	const TArray<TSharedRef<FAngelscriptModuleDesc>>& ActiveModules,
-	FAngelscriptManager* AngelscriptManager)
+	FAngelscriptManager* AngelscriptManager,
+	int CurrentBatchOnHotReload,
+	int TotalBatchesOnHotReload)
 {
 	if (!GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload) {
 		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
@@ -318,6 +325,23 @@ bool RunAngelscriptUnitTests(
 
 	bool bAllTestsPass = true;
 #if WITH_EDITOR
+	FScopedSlowTask SlowTask(1.f, FText::FromString(FString::Printf(TEXT("Running Unit Tests on Hot Reload %d/%d"), CurrentBatchOnHotReload, TotalBatchesOnHotReload)));
+	SlowTask.MakeDialog();
+	SlowTask.EnterProgressFrame(0.0f);
+
+	int NumTests = 0;
+	for (const TSharedRef<FAngelscriptModuleDesc>& Module : ActiveModules)
+	{
+		NumTests += Module->UnitTestFunctions.Num();
+	}
+
+	if (NumTests == 0)
+	{
+		SlowTask.EnterProgressFrame(1.0f);
+		return true;
+	}
+
+	float ProgressStep = 1.0f / float(NumTests);
 	for (const TSharedRef<FAngelscriptModuleDesc> &Module : ActiveModules)
 	{
 		for (auto Element : Module->UnitTestFunctions)
@@ -325,10 +349,224 @@ bool RunAngelscriptUnitTests(
 			FAngelscriptTestDesc TestDesc = Element.Value;
 			FAngelscriptUnitTest T(&(*Module), TestDesc, AngelscriptManager);
 			bAllTestsPass &= RunOneUnitTestHotReload(T);
+			SlowTask.EnterProgressFrame(ProgressStep);
 		}
 	}
+
 #endif  // WITH_EDITOR
 	return bAllTestsPass;
+}
+
+FHotReloadTestRunner::FHotReloadTestRunner()
+	: TotalBatchesOnHotReload(0)
+	, CurrentBatchOnHotReload(0)
+{
+}
+
+void FHotReloadTestRunner::SortModulesForTestExecution(
+	const TArray<TSharedRef<FAngelscriptModuleDesc>>& ActiveModules,
+	const TArray<FString>& FileList,
+	TArray<FString>& ModulesOrdered)
+{
+	// We are ordering the modules in breadth first search order.
+	// This order will let tests that are closer, at dependency level, to be
+	// executed first.
+
+	// Build ModuleName to Module map
+	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> ModuleNameToModule;
+	ModuleNameToModule.Reserve(ActiveModules.Num());
+	for (auto& Module : ActiveModules)
+	{
+		ModuleNameToModule.Add((*Module).ModuleName, Module);
+	}
+
+	// Book-keeping over the modules which have been visited when
+	// traversing the module dependencies.
+	TSet<FAngelscriptModuleDesc*> VisitedModules;
+	VisitedModules.Reserve(ModuleNameToModule.Num());
+
+	// A job stack of modules which should be visited
+	TArray<FAngelscriptModuleDesc*> ModuleJobs;
+	ModuleJobs.Reserve(ModuleNameToModule.Num());
+
+	// Build a lookup table from relative file path -> module
+	TMap<FString, FAngelscriptModuleDesc*> RelativeFileToModule;
+	RelativeFileToModule.Reserve(ModuleNameToModule.Num() * 2);
+
+	TMap<asCModule*, FAngelscriptModuleDesc*> ScriptModuleToModule;
+	ScriptModuleToModule.Reserve(ModuleNameToModule.Num() * 2);
+
+	for (auto& Module : ModuleNameToModule)
+	{
+		auto ModulePtr = &(Module.Value.Get());
+		for (const auto& Section : ModulePtr->Code)
+			RelativeFileToModule.Add(Section.RelativeFilename, ModulePtr);
+
+		if (ModulePtr->ScriptModule != nullptr)
+			ScriptModuleToModule.Add((asCModule*)ModulePtr->ScriptModule, ModulePtr);
+	}
+
+	for (auto& File : FileList)
+	{
+		if (auto ModulePtr = RelativeFileToModule.Find(File))
+		{
+			ModuleJobs.AddUnique(*ModulePtr);
+			VisitedModules.Add(*ModulePtr);
+		}
+	}
+
+	// Build a reverse dependency map for module->dependent modules (non-recursive)
+	TMap<FAngelscriptModuleDesc*, TArray<FAngelscriptModuleDesc*>> ReverseDeps;
+	if (ModuleJobs.Num() > 0)
+	{
+		ReverseDeps.Reserve(ModuleNameToModule.Num());
+		for (auto& Module : ModuleNameToModule)
+		{
+			auto ModulePtr = &(Module.Value.Get());
+			for (const FString& ImportedModule : Module.Value->ImportedModules)
+			{
+				auto ImportedModulePtr = &(ModuleNameToModule.Find(ImportedModule)->Get());
+				ReverseDeps.FindOrAdd(ImportedModulePtr).Add(ModulePtr);
+			}
+		}
+	}
+
+	while (ModuleJobs.Num() > 0)
+	{
+		auto ModulePtr = ModuleJobs[0];
+		ModuleJobs.RemoveAt(0, 1, false);
+		ModulesOrdered.Add(ModulePtr->ModuleName);
+
+		if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
+		{
+			for (auto ModuleDepPtr : *DependentModulesPtr)
+			{
+				if (!VisitedModules.Contains(ModuleDepPtr))
+				{
+					VisitedModules.Add(ModuleDepPtr);
+					ModuleJobs.Push(ModuleDepPtr);
+				}
+			}
+		}
+	}
+}
+
+void FHotReloadTestRunner::PrepareTests(
+	const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ActiveModules,
+	const TArray<TSharedRef<FAngelscriptModuleDesc>>& ModulesToCompile,
+	const TArray<FString>& FileList,
+	bool AutomaticImport)
+{
+	if (!GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload) {
+		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
+		return;
+	}
+
+	// As we are executing tests after hot reload compilation finishes and we are allowing ticks between
+	// test execution, hot reload could be triggered while we are executing tests
+	if (TestAfterHotReload.Num() > 0)
+	{
+		TestAfterHotReload.Empty();
+		CurrentBatchOnHotReload = 0;
+		TotalBatchesOnHotReload = 0;
+	}
+
+	// Store modules with unit test to execute them after hot reload is done
+	int NModulesLimit = GetDefault<UAngelscriptTestSettings>()->LimitNModulesToTestOnHotReload;
+	if (!AutomaticImport && NModulesLimit > 0)
+	{
+		// Since we won't run all tests, prefer tests that are close in the dependency tree (walk dependency tree breadth first).
+		TArray<FString> ModulesOrdered;
+		ModulesOrdered.Reserve(ActiveModules.Num());
+		SortModulesForTestExecution(ActiveModules, FileList, ModulesOrdered);
+
+		TMap<FString, TSharedRef<FAngelscriptModuleDesc>> ModuleNameToModule;
+		for (const TSharedRef<FAngelscriptModuleDesc>& Module : ModulesToCompile)
+		{
+			ModuleNameToModule.Add(Module->ModuleName, Module);
+		}
+
+		for (const FString& ModuleName : ModulesOrdered)
+		{
+			TSharedRef<FAngelscriptModuleDesc>* Module = ModuleNameToModule.Find(ModuleName);
+			if ((*Module)->UnitTestFunctions.Num() > 0)
+			{
+				TestAfterHotReload.Add(*Module);
+			}
+			if (TestAfterHotReload.Num() >= NModulesLimit)
+			{
+				break;
+			}
+		}
+	}
+	else
+	{
+		// Run all the tests.
+		for (const TSharedRef<FAngelscriptModuleDesc>& Module : ModulesToCompile)
+		{
+			if (Module->UnitTestFunctions.Num() > 0)
+			{
+				TestAfterHotReload.Add(Module);
+			}
+		}
+	}
+}
+
+bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
+{
+	bool AllUnitTestsPass = true;
+
+	// We need to execute the tests in batches when hot reloading. If we don't do this, after an amount
+	// of test executions (between 450-500 tests) PHYSX causes the editor to stop responding:
+	//   PxScene::unlockRead() called without matching call to PxScene::lockRead(), behaviour will be undefined.
+	// So we need to tick between tests executions.
+	if (TestAfterHotReload.Num() > 0) {
+		int TestsPerBatch = GetDefault<UAngelscriptTestSettings>()->GarbageCollectEveryNTests;
+		if (TestsPerBatch == 0)
+		{
+			TestsPerBatch = INT_MAX;
+		}
+
+		// Plan batches execution
+		if (TotalBatchesOnHotReload == 0)
+		{
+			TotalBatchesOnHotReload = 1;
+			int TestsForBatch = 0;
+			for (const TSharedRef<FAngelscriptModuleDesc>& Module : TestAfterHotReload)
+			{
+				int TestsInModule = Module->UnitTestFunctions.Num();
+				TestsForBatch += TestsInModule;
+				if (TestsForBatch >= TestsPerBatch)
+				{
+					TestsForBatch = 0;
+					++TotalBatchesOnHotReload;
+				}
+			}
+
+			CurrentBatchOnHotReload = 1;
+		}
+
+		// Execute test batch
+		int TestsInBatch = 0;
+		TArray<TSharedRef<FAngelscriptModuleDesc>> TestBatch;
+		while (TestsInBatch <= TestsPerBatch && TestAfterHotReload.Num() > 0)
+		{
+			TSharedRef<FAngelscriptModuleDesc> Module = TestAfterHotReload.Pop(false);
+			TestBatch.Add(Module);
+			TestsInBatch += Module->UnitTestFunctions.Num();
+		}
+		AllUnitTestsPass = RunAngelscriptUnitTests(TestBatch, AngelscriptManager, CurrentBatchOnHotReload, TotalBatchesOnHotReload);
+		++CurrentBatchOnHotReload;
+
+		// Reset batches information
+		if (TestAfterHotReload.Num() == 0)
+		{
+			TotalBatchesOnHotReload = 0;
+			CurrentBatchOnHotReload = 0;
+		}
+	}
+
+	return AllUnitTestsPass;
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

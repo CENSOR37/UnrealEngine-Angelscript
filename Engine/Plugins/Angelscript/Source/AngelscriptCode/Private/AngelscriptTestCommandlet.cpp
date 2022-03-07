@@ -9,7 +9,7 @@ int32 UAngelscriptTestCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
-	if (!RunAngelscriptUnitTests(FAngelscriptManager::Get().GetActiveModules(), &FAngelscriptManager::Get()))
+	if (!RunAngelscriptUnitTests(FAngelscriptManager::Get().GetActiveModules(), &FAngelscriptManager::Get(), 0, 0))
 	{
 		return 2;
 	}
