@@ -1800,6 +1800,7 @@ static FName PP_NAME_EditFixedSize("EditFixedSize");
 static FName PP_NAME_NotReplicated("NotReplicated");
 static FName PP_NAME_Instanced("Instanced");
 static FName PP_NAME_SkipSerialization("SkipSerialization");
+static FName PP_NAME_SaveGame("SaveGame");
 
 static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
@@ -2016,6 +2017,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_SkipSerialization)
 		{
 			PropDesc->bSkipSerialization = true;
+		}
+		else if (Spec.Name == PP_NAME_SaveGame)
+		{
+			PropDesc->bSaveGame = true;
 		}
 		else if (Spec.Name == PP_NAME_AdvancedDisplay)
 		{

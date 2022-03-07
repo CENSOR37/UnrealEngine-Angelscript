@@ -2618,6 +2618,11 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				NewProperty->SetPropertyFlags(CPF_SkipSerialization);
 			}
 
+			if (PropDesc->bSaveGame)
+			{
+				NewProperty->SetPropertyFlags(CPF_SaveGame);
+			}
+
 			// Read property specifiers from descriptor
 			if ((PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable) && (!PropDesc->bIsPrivate || PropDesc->Meta.Find(NAME_AllowPrivateAccess)))
 			{

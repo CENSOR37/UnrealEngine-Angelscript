@@ -210,6 +210,7 @@ struct FAngelscriptPrecompiledProperty
 	int32 ReplicationCondition;
 	bool bSkipReplication;
 	bool bSkipSerialization;
+	bool bSaveGame;
 	bool bRepNotify;
 	bool bConfig;
 	bool bInterp;
@@ -238,6 +239,7 @@ struct FAngelscriptPrecompiledProperty
 			Ar << Data.bReplicated;
 			Ar << Data.bSkipReplication;
 			Ar << Data.bSkipSerialization;
+			Ar << Data.bSaveGame;
 			if (Data.bReplicated)
 			{
 				Ar << Data.ReplicationCondition;

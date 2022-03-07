@@ -553,6 +553,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether to skip during serialization. */
 	bool bSkipSerialization = false;
 
+	/* Whether property should be serialized for save games. */
+	bool bSaveGame = false;
+
 	/* Specified replication condition. */
 	TEnumAsByte<ELifetimeCondition> ReplicationCondition = COND_None;
 
@@ -599,6 +602,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.ReplicationCondition == ReplicationCondition
 			&& Other.bSkipReplication == bSkipReplication
 			&& Other.bSkipSerialization == bSkipSerialization
+			&& Other.bSaveGame == bSaveGame
 			&& Other.bRepNotify == bRepNotify
 			&& Other.bIsPrivate == bIsPrivate
 			&& Other.bIsProtected == bIsProtected
