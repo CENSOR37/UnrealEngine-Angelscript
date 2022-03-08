@@ -44,6 +44,11 @@ FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelscriptBinds::EOrder::E
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionShape_, "FCollisionShape");
 
 	FCollisionShape_.Property("ECollisionShape ShapeType", &FCollisionShape::ShapeType);
+});
+
+FAngelscriptBinds::FBind Bind_FCollisionShape_Late(FAngelscriptBinds::EOrder::Late, []
+{
+	auto FCollisionShape_ = FAngelscriptBinds::ExistingClass("FCollisionShape");
 
 	FCollisionShape_.Method("bool IsLine() const", METHOD_TRIVIAL(FCollisionShape, IsLine));
 	FCollisionShape_.Method("bool IsBox() const", METHOD_TRIVIAL(FCollisionShape, IsBox));
