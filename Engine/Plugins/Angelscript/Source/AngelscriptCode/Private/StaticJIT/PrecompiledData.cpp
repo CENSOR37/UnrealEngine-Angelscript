@@ -818,6 +818,8 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 			CodeSuperClass.Empty();
 
 		bAbstract = ClassDesc->bAbstract;
+		bTransient = ClassDesc->bTransient;
+		bHideDropdown = ClassDesc->bHideDropdown;
 		bDefaultToInstanced = ClassDesc->bDefaultToInstanced;
 		bEditInlineNew = ClassDesc->bEditInlineNew;
 		bIsDeprecatedClass = ClassDesc->bIsDeprecatedClass;
@@ -2728,6 +2730,8 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			}
 
 			ClassDesc->bAbstract = Class.bAbstract;
+			ClassDesc->bTransient = Class.bTransient;
+			ClassDesc->bHideDropdown = Class.bHideDropdown;
 			ClassDesc->bIsDeprecatedClass = Class.bIsDeprecatedClass;
 			ClassDesc->ConfigName = Class.ConfigName.UnrealString();
 			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;

@@ -280,6 +280,8 @@ struct FAngelscriptPrecompiledClass
 	bool bSuperIsCodeClass;
 	bool bIsStaticsClass;
 	bool bAbstract;
+	bool bTransient;
+	bool bHideDropdown;
 	bool bDefaultToInstanced;
 	bool bEditInlineNew;
 	bool bIsDeprecatedClass;
@@ -319,6 +321,8 @@ struct FAngelscriptPrecompiledClass
 			Ar << Data.CodeSuperClass;
 			Ar << Data.bSuperIsCodeClass;
 			Ar << Data.bAbstract;
+			Ar << Data.bTransient;
+			Ar << Data.bHideDropdown;
 			Ar << Data.bDefaultToInstanced;
 			Ar << Data.bEditInlineNew;
 			Ar << Data.bIsDeprecatedClass;

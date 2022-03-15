@@ -786,6 +786,12 @@ struct FAngelscriptClassDesc
 	/* Whether this class is abstract. */
 	bool bAbstract = false;
 
+	/* Whether all instances of this class should be transient. */
+	bool bTransient = false;
+
+	/* Whether this class is hidden from property combo boxes */
+	bool bHideDropdown = false;
+
 	/* Indicates that references to this class default to instanced. Used to be subclasses of UComponent, but now can be any UObject */
 	bool bDefaultToInstanced = false;
 

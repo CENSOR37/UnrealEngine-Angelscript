@@ -2997,6 +2997,12 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	if (ClassDesc->bAbstract)
 		NewClass->ClassFlags |= CLASS_Abstract;
 
+	if (ClassDesc->bTransient)
+		NewClass->ClassFlags |= CLASS_Transient;
+
+	if (ClassDesc->bHideDropdown)
+		NewClass->ClassFlags |= CLASS_HideDropDown;
+
 	if (ClassDesc->bDefaultToInstanced)
 		NewClass->ClassFlags |= CLASS_DefaultToInstanced;
 

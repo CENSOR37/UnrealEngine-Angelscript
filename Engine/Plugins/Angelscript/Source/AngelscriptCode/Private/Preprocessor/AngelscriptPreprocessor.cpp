@@ -1687,6 +1687,8 @@ static FName PP_NAME_NotPlaceable("NotPlaceable");
 static FName PP_NAME_NotBlueprintable("NotBlueprintable");
 static FName PP_NAME_Blueprintable("Blueprintable");
 static FName PP_NAME_Abstract("Abstract");
+static FName PP_NAME_Transient("Transient");
+static FName PP_NAME_HideDropdown("HideDropdown");
 static FName PP_NAME_Deprecated("Deprecated");
 static FName PP_NAME_Config("Config");
 static FName PP_NAME_DefaultConfig("DefaultConfig");
@@ -1724,6 +1726,14 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		else if (Spec.Name == PP_NAME_Abstract)
 		{
 			ClassDesc->bAbstract = true;
+		}
+		else if (Spec.Name == PP_NAME_Transient)
+		{
+			ClassDesc->bTransient = true;
+		}
+		else if (Spec.Name == PP_NAME_HideDropdown)
+		{
+			ClassDesc->bHideDropdown = true;
 		}
 		else if (Spec.Name == PP_NAME_DefaultToInstanced)
 		{
@@ -1792,7 +1802,6 @@ static FName PP_NAME_VisibleInstanceOnly("VisibleInstanceOnly");
 static FName PP_NAME_VisibleDefaultsOnly("VisibleDefaultsOnly");
 static FName PP_NAME_VisibleAnywhere("VisibleAnywhere");
 static FName PP_NAME_EditAnywhere("EditAnywhere");
-static FName PP_NAME_Transient("Transient");
 static FName PP_NAME_Replicated("Replicated");
 static FName PP_NAME_ReplicationCondition("ReplicationCondition");
 static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
