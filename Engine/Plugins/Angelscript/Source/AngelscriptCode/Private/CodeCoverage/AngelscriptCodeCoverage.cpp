@@ -189,15 +189,25 @@ bool FAngelscriptCodeCoverage::WriteCoverageSummaries(const FString& OutputDir) 
 	FCoverageNode Root;
 	for (const TPair<FString, FLineCoverage>& FileCoverage : FilesToCoverage)
 	{
-		if (FileCoverage.Key.EndsWith(TEXT("_Test.as")) || FileCoverage.Key.EndsWith(TEXT("_IntegrationTest.as")))
+		const FString& AsFilePath = FileCoverage.Key;
+		if (!IgnoredForCodeCoverage(AsFilePath))
 		{
-			// Coverage for tests isn't very interesting.
-			continue;
+			AddCoverageLeaf(Root, AsFilePath, FileCoverage.Value);
 		}
-
-		AddCoverageLeaf(Root, FileCoverage.Key, FileCoverage.Value);
 	}
-
 	ComputeCoverage(Root);
+
 	return WriteCoverageSummaryHtml(Root, OutputDir);
+}
+
+bool FAngelscriptCodeCoverage::IgnoredForCodeCoverage(const FString& AsFilePath) const
+{
+	for (const FString& IgnoredPattern : GetDefault<UAngelscriptTestSettings>()->CoverageExcludePatterns)
+	{
+		if (AsFilePath.MatchesWildcard(IgnoredPattern))
+		{
+			return true;
+		}
+	}
+	return false;
 }

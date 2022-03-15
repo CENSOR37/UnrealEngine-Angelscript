@@ -189,8 +189,8 @@ FString SummaryLineForNode(const FString& PathComponent, const FCoverageNode& No
 		Name = PathComponent;
 	}
 	const TCHAR* StyleClass = StyleClassForCoverage(Node.Counts);
-	return FString::Printf(TEXT("<tr class=\"%s\"><td><a class=\"%s\" href=\"%s\">%s</a></td><td>%s</td></tr>"),
-		StyleClass, StyleClass, *Link, *Name, *Node.Counts.ToString());
+	return FString::Printf(TEXT("<!-- %s --><tr class=\"%s\"><td><a class=\"%s\" href=\"%s\">%s</a></td><td>%s</td></tr>"),
+		*Name, StyleClass, StyleClass, *Link, *Name, *Node.Counts.ToString());
 }
 
 bool WriteCoverageSummaryHtml(FCoverageNode& Node, const FString& OutputDir)
@@ -210,7 +210,8 @@ bool WriteCoverageSummaryHtml(FCoverageNode& Node, const FString& OutputDir)
 		Lines.Add(SummaryLineForNode(Child.Key, *Child.Value));
 	}
 
-	// Put directories first.
+	// Put directories first. This assumes SummaryLineForNode puts the path early in the line so
+	// that lexical sort sorts on the dir (and not on e.g. the <td> class).
 	Lines.StableSort([](const FString& A, const FString& B) {
 		bool bAIsDir = A.Contains(TEXT("index.html"));
 		bool bBIsDir = B.Contains(TEXT("index.html"));

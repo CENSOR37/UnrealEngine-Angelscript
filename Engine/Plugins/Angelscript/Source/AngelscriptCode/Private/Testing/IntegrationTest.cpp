@@ -6,6 +6,7 @@
 #include "Binds/Bind_Debugging.h"
 
 #if WITH_EDITOR
+#include "AngelscriptSettings.h"
 #include "Editor/EditorPerformanceSettings.h"
 #include "FileHelpers.h"
 #include "IAutomationControllerModule.h"
@@ -25,7 +26,6 @@
 #include "Testing/IntegrationTestTerminator.h"
 #include "Testing/LatentAutomationCommand.h"
 #include "Tests/AutomationCommon.h"
-#include "Internationalization/Regex.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -208,7 +208,7 @@ struct FEditorState
 #if WITH_EDITOR
 	EPlayNetMode NetMode;
 	bool bAutoRecompileBlueprints;
-        float EditorMaximumScriptExecutionTime;
+	float EditorMaximumScriptExecutionTime;
 #endif // WITH_EDITOR
 };
 
@@ -560,15 +560,13 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 	}
 	*OutTestFuncDesc = *ModuleTestFuncDesc;
 
-	FString NamingConventionRegex = GetDefault<UAngelscriptTestSettings>()->IntegrationTestNamingConventionRegex;
-	if (NamingConventionRegex.Len() > 0)
+	FString NamingConvention = GetDefault<UAngelscriptTestSettings>()->IntegrationTestNamingConvention;
+	if (NamingConvention.Len() > 0)
 	{
-		FRegexPattern Pattern(NamingConventionRegex);
-		FRegexMatcher Matcher(Pattern, ModuleName);
-		if (!Matcher.FindNext())
+		if (!ModuleName.MatchesWildcard(NamingConvention))
 		{
-			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."), 
-				*TestFunctionName, *ModuleName, *NamingConventionRegex);
+			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."),
+				*TestFunctionName, *ModuleName, *NamingConvention);
 			return false;
 		}
 	}

@@ -457,11 +457,6 @@ void FHotReloadTestRunner::PrepareTests(
 	const TArray<FString>& FileList,
 	bool AutomaticImport)
 {
-	if (!GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload) {
-		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
-		return;
-	}
-
 	// As we are executing tests after hot reload compilation finishes and we are allowing ticks between
 	// test execution, hot reload could be triggered while we are executing tests
 	if (TestAfterHotReload.Num() > 0)
@@ -605,15 +600,13 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 	}
 	*OutTestFuncDesc = *ModuleTestFuncDesc;
 
-	FString NamingConventionRegex = GetDefault<UAngelscriptTestSettings>()->UnitTestNamingConventionRegex;
-	if (NamingConventionRegex.Len() > 0)
+	FString NamingConvention = GetDefault<UAngelscriptTestSettings>()->UnitTestNamingConvention;
+	if (NamingConvention.Len() > 0)
 	{
-		FRegexPattern Pattern(NamingConventionRegex);
-		FRegexMatcher Matcher(Pattern, ModuleName);
-		if (!Matcher.FindNext())
+		if (!ModuleName.MatchesWildcard(NamingConvention))
 		{
 			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."), 
-				*TestFunctionName, *ModuleName, *NamingConventionRegex);
+				*TestFunctionName, *ModuleName, *NamingConvention);
 			return false;
 		}
 	}

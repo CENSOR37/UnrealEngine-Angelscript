@@ -64,6 +64,8 @@ private:
 
 	void MapFunction(asCScriptFunction* F, TMap<int, int>& HitCounts);
 
+	bool IgnoredForCodeCoverage(const FString& AsFilePath) const;
+
 	// Map of relative filename to coverage info.
 	TMap<FString, FLineCoverage> FilesToCoverage;
 
