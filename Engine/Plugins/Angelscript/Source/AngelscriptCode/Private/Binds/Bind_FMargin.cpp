@@ -1,0 +1,59 @@
+#include "AngelscriptBinds.h"
+#include "Layout/Margin.h"
+
+FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
+{
+	auto FMargin_= FAngelscriptBinds::ExistingClass("FMargin");
+
+	FMargin_.Constructor("void f(float UniformMargin)",
+	[](FMargin* Address, float UniformMargin)
+	{
+		new(Address) FMargin(UniformMargin);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
+
+	FMargin_.Constructor("void f(float Horizontal, float Vertical)",
+	[](FMargin* Address, float Horizontal, float Vertical)
+	{
+		new(Address) FMargin(Horizontal, Vertical);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
+
+	FMargin_.Constructor("void f(const FVector2D& InVector)",
+	[](FMargin* Address, const FVector2D& InVector)
+	{
+		new(Address) FMargin(InVector);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
+
+	FMargin_.Constructor("void f(float InLeft, float InTop, float InRight, float InBottom)",
+	[](FMargin* Address, float InLeft, float InTop, float InRight, float InBottom)
+	{
+		new(Address) FMargin(InLeft, InTop, InRight, InBottom);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
+
+	FMargin_.Constructor("void f(const FVector4& InVector)",
+	[](FMargin* Address, const FVector4& InVector)
+	{
+		new(Address) FMargin(InVector);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
+
+	FMargin_.Method("FMargin opMul(float Scale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (float) const));
+	FMargin_.Method("FMargin opMul(const FMargin& InScale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (const FMargin&) const));
+	FMargin_.Method("FMargin opAdd(const FMargin& Other) const", METHODPR_TRIVIAL(FMargin, FMargin, operator+, (const FMargin&) const));
+	FMargin_.Method("FMargin opSub(const FMargin& Other) const", METHODPR_TRIVIAL(FMargin, FMargin, operator-, (const FMargin&) const));
+	FMargin_.Method("bool opEquals(const FMargin& Other) const", METHODPR_TRIVIAL(bool, FMargin, operator==, (const FMargin&) const));
+
+	FMargin_.Method("FVector2D GetTopLeft() const", METHOD_TRIVIAL(FMargin, GetTopLeft));
+	FMargin_.Method("FVector2D GetDesiredSize() const", METHOD_TRIVIAL(FMargin, GetDesiredSize));
+	FMargin_.Method("float GetTotalSpaceAlongHorizontal() const", [](const FMargin& Margin)
+	{
+		return Margin.GetTotalSpaceAlong<Orient_Horizontal>();
+	});
+	FMargin_.Method("float GetTotalSpaceAlongVertical() const", [](const FMargin& Margin)
+	{
+		return Margin.GetTotalSpaceAlong<Orient_Vertical>();
+	});
+});
