@@ -60,6 +60,13 @@ FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 	ETextIdenticalModeFlags_["DeepCompare"] = ETextIdenticalModeFlags::DeepCompare;
 	ETextIdenticalModeFlags_["LexicalCompareInvariants"] = ETextIdenticalModeFlags::LexicalCompareInvariants;
 
+	auto EDateTimeStyle_ = FAngelscriptBinds::Enum("EDateTimeStyle");
+	EDateTimeStyle_["Default"] = EDateTimeStyle::Default;
+	EDateTimeStyle_["Short"] = EDateTimeStyle::Short;
+	EDateTimeStyle_["Medium"] = EDateTimeStyle::Medium;
+	EDateTimeStyle_["Long"] = EDateTimeStyle::Long;
+	EDateTimeStyle_["Full"] = EDateTimeStyle::Full;
+
 	// Register text type
 	auto FText_ = FAngelscriptBinds::ValueClass<FText>("FText", FBindFlags());
 	FAngelscriptType::Register(MakeShared<FTextType>());
@@ -195,6 +202,15 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
 		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FFormatArgumentValue>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FFormatArgumentValue>&)));
 		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FText>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FText>&)));
+
+		FAngelscriptBinds::BindGlobalFunction("FText AsDate(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default)",
+			[](const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle) -> FText { return FText::AsDate(DateTime, DateStyle); });
+		FAngelscriptBinds::BindGlobalFunction("FText AsDateTime(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default)",
+			[](const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle, const EDateTimeStyle::Type TimeStyle) -> FText { return FText::AsDateTime(DateTime, DateStyle, TimeStyle); });
+		FAngelscriptBinds::BindGlobalFunction("FText AsTime(const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default)",
+			[](const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle) -> FText { return FText::AsTime(DateTime, TimeStyle); });
+		FAngelscriptBinds::BindGlobalFunction("FText AsTimespan(const FTimespan& Timespan)",
+			[](const FTimespan& Timespan) -> FText { return FText::AsTimespan(Timespan); });
 
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &Generic_TextFormat);
