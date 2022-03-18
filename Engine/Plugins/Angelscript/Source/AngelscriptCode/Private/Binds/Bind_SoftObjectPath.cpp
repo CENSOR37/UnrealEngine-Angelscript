@@ -33,6 +33,8 @@ FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [
 	SoftObjectPath_.Method("bool IsAsset() const", METHOD_TRIVIAL(FSoftObjectPath, IsAsset));
 	SoftObjectPath_.Method("bool IsSubobject() const", METHOD_TRIVIAL(FSoftObjectPath, IsSubobject));
 
+	SoftObjectPath_.Method("bool opEquals(const FSoftObjectPath& Other) const", METHOD_TRIVIAL(FSoftObjectPath, operator==));
+
 	SoftObjectPath_.Method("UObject TryLoad() const", [](FSoftObjectPath* Path) -> UObject* {
 		return Path->TryLoad();
 	});
