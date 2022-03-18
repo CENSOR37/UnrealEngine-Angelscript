@@ -171,6 +171,10 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	{
 		return Left == Right;
 	});
+	FString_.Method("int opCmp(const FString& Other) const", [](const FString& Left, const FString& Right) -> int
+	{
+		return Left.Compare(Right);
+	});
 	FString_.Method("FString opAdd(const FString& Other) const", [](const FString& Left, const FString& Right)
 	{
 		return Left + Right;
