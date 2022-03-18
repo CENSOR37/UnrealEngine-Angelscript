@@ -219,6 +219,9 @@ FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, 
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments)", &Named_TextFormat);
 		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments)", &Ordered_TextFormat);
+
+		FAngelscriptBinds::BindGlobalFunction("void GetFormatPatternParameters(const FText& Fmt, TArray<FString>&out ParameterNames)",
+			[](const FText& Fmt, TArray<FString>& ParameterNames) -> void { FText::GetFormatPatternParameters(Fmt, ParameterNames); });
 	}
 
 	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text)",
