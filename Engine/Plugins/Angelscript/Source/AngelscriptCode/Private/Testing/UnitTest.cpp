@@ -67,6 +67,8 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 			// Advance time and trigger timers in the active timer queue
 			GFrameCounter++;
 			World->GetTimerManager().Tick(DeltaSecs);
+
+			GEngine->ConditionalCollectGarbage();
 		});
 }
 
@@ -112,6 +114,23 @@ void BindGetParamUnitTest(FAngelscriptBinds& T)
 		});
 }
 
+void BindForceGarbageCollectionNow(FAngelscriptBinds& T)
+{
+	T.Method("void ForceGarbageCollectionNow()",
+		[](FAngelscriptUnitTest& Self) {
+			// Force garbage collection at the end of the frame (or whenever ConditionalCollectGarbage() is called next).
+			GEngine->ForceGarbageCollection(true);
+			// We set a random frame counter during garbage collection to ensure that garbage collection can run
+			// multiple times in a single frame if desired.
+			uint64 LastGFrameCounter = GFrameCounter;
+			do  { 
+				GFrameCounter = FMath::Rand();
+			} while (GFrameCounter == LastGFrameCounter);
+			GEngine->ConditionalCollectGarbage();
+			GFrameCounter = LastGFrameCounter;
+		});
+}
+
 // This class picks up Angelscript errors that aren't coming through ReportError in FAngelscriptTest.
 // Otherwise a test would fail in the Unreal test framework but not on hot reload if a test used, say, Error().
 // We only need this for hot reload: if we run tests through Unreal it has its own similar output device.
@@ -149,6 +168,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 	BindAddExpectedError(T);
 	BindSetIsServer(T);
 	BindGetParamUnitTest(T);
+	BindForceGarbageCollectionNow(T);
 });
 
 // Call once per running test.

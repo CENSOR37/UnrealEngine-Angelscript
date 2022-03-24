@@ -292,7 +292,16 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		UObject*& Object = Usage.ResolvePrimitive<UObject*>(Address);
 
 		if (Object == nullptr)
+		{
 			return false;
+		}
+
+		// Unit tests may force garbage collection in the middle of the tick so check if the object has been destroyed
+		// before accessing it.
+		if (Object->HasAnyFlags(RF_FinishDestroyed))
+		{
+			return false;
+		}
 
 		FillObjectDebuggerScope(Object, Scope);
 		return true;
