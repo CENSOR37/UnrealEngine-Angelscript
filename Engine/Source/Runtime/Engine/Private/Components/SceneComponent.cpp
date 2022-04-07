@@ -1168,7 +1168,9 @@ void USceneComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 						{
 #if WITH_EDITORONLY_DATA
 							// If we are in the middle of a transaction it isn't entirely unexpected that an AttachParent/AttachChildren pairing is wrong
-							if (!ensure(GIsTransacting))
+							// AS FIX(LV): Don't complain about wrong attachments for components whose owner is going to be destroyed anyway
+							if (!ensure(GIsTransacting || !IsValid(GetOwner()) || GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists)))
+							// END AS FIX
 #endif
 							{
 								// We've gotten in to a bad state where the Child's AttachParent doesn't jive with the AttachChildren array

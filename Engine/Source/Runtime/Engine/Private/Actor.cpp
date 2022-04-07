@@ -446,6 +446,21 @@ void AActor::ResetInheritedComponentAttachment()
 		};
 	} AttachmentFixer;
 
+	if (!HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) && RootComponent != nullptr)
+	{
+		auto* Archetype = Cast<AActor>(GetArchetype());
+		if (Archetype != nullptr)
+		{
+			auto* ArchetypeRoot = Archetype->GetRootComponent();
+			if (ArchetypeRoot != nullptr)
+			{
+				auto* InstanceOfArchetypeRoot = Cast<USceneComponent>(GetDefaultSubobjectByName(ArchetypeRoot->GetFName()));
+				if (InstanceOfArchetypeRoot != nullptr && RootComponent != InstanceOfArchetypeRoot)
+					RootComponent = InstanceOfArchetypeRoot;
+			}
+		}
+	}
+
 	// Fix root component attachment if we need to
 	if (auto* Root = GetRootComponent())
 	{
@@ -480,7 +495,7 @@ void AActor::ResetInheritedComponentAttachment()
 			continue;
 
 		UObject* Value = ObjProp->GetObjectPropertyValue_InContainer(this);
-		if (Value != nullptr && !Value->IsPendingKill())
+		if (IsValid(Value))
 			continue;
 
 		if (ObjProp->PropertyClass == nullptr)
@@ -1020,6 +1035,32 @@ void AActor::Serialize(FArchive& Ar)
 		}
 	}
 #endif
+
+// HAZE FIX(LV): Fix attachments not updating on reloads
+#if WITH_EDITOR
+	// If our root component is different from our archetype's root component we should update that now
+	if (Ar.IsLoading() && !(Ar.GetPortFlags() & PPF_Duplicate) && !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) && RootComponent != nullptr)
+	{
+		if (GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) || GetClass()->bIsScriptClass)
+		{
+			auto* Archetype = Cast<AActor>(GetArchetype());
+			if (Archetype != nullptr)
+			{
+				auto* ArchetypeRoot = Archetype->GetRootComponent();
+				if (ArchetypeRoot != nullptr)
+				{
+					auto* InstanceOfArchetypeRoot = Cast<USceneComponent>(GetDefaultSubobjectByName(ArchetypeRoot->GetFName()));
+					if (InstanceOfArchetypeRoot != nullptr && RootComponent != InstanceOfArchetypeRoot)
+					{
+						RootComponent = InstanceOfArchetypeRoot;
+						ResetInheritedComponentAttachment();
+					}
+				}
+			}
+		}
+	}
+#endif
+// END HAZE FIX
 }
 
 void AActor::PostLoad()

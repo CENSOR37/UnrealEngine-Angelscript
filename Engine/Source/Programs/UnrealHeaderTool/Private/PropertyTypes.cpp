@@ -621,6 +621,13 @@ struct FPropertyTypeTraitsByte : public FPropertyTypeTraitsNumericBase
 				}
 			}
 
+			// AS FIX(LV): Properly bind enum as byte propertys
+			if ((CPPExportFlags & CPPF_NativeDefinition) != 0 && PropDef.HasAnyPropertyFlags(CPF_ImplementationEnumAsByte))
+			{
+				return FString::Printf(TEXT("TEnumAsByte<%s>"), *FullyQualifiedEnumName);
+			}
+			// END AS FIX
+
 			if (bEnumClassForm || bRawParam || bConvertedCode)
 			{
 				return FullyQualifiedEnumName;

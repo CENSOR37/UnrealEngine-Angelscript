@@ -15789,13 +15789,19 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 	TMap<UObject*, UObject*> ReferenceReplacementMap;
 	ReferenceReplacementMap.Add(OldObject, NewObject);
 
+// AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
+	TSet<UObject*> AggressivelyReplacedCDOInstances;
+// AS HAZE FIX
+
 	// HAZE FIX(LV): Prevent borked archetype reference replacement
 	{
 		auto* OldObjectArchetype = OldObject->GetArchetype();
 		auto* NewObjectArchetype = NewObject->GetArchetype();
 
-		if(OldObjectArchetype->HasAnyFlags(RF_ClassDefaultObject) == NewObjectArchetype->HasAnyFlags(RF_ClassDefaultObject))
+		if (OldObjectArchetype->HasAnyFlags(RF_ClassDefaultObject) == NewObjectArchetype->HasAnyFlags(RF_ClassDefaultObject))
+		{
 			ReferenceReplacementMap.Add(OldObject->GetArchetype(), NewObject->GetArchetype());
+		}
 	}
 	// END HAZE FIX
 
@@ -15832,6 +15838,10 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 						if (CDOInst)
 						{
 							ReferenceReplacementMap.Add(CDOInst, NewInstance);
+// AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
+							AggressivelyReplacedCDOInstances.Add(CDOInst);
+// AS HAZE FIX
+
 #if WITH_EDITOR
 							if (Class->ClassGeneratedBy && Cast<UBlueprint>(Class->ClassGeneratedBy)->SkeletonGeneratedClass)
 							{
@@ -15839,6 +15849,10 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 								if (CDOInstS)
 								{
 									ReferenceReplacementMap.Add(CDOInstS, NewInstance);
+
+// AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
+									AggressivelyReplacedCDOInstances.Add(CDOInstS);
+// AS HAZE FIX
 								}
 
 							}
@@ -15917,11 +15931,10 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 		}
 
 		NewActor->ResetOwnedComponents();
-<<<<<<< HEAD
+
 // HAZE FIX(LV): Fix attachments not updating on reloads
 		NewActor->ResetInheritedComponentAttachment();
 // END HAZE FIX
-=======
 
 #if WITH_EDITOR
 		if (NewActorGuid.IsValid())
@@ -15929,7 +15942,6 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 			FSetActorGuid SetActorGuid(NewActor, NewActorGuid);
 		}
 #endif
->>>>>>> epicgames/release
 	}
 
 	bool bDumpProperties = CVarDumpCopyPropertiesForUnrelatedObjects.GetValueOnAnyThread() != 0;
@@ -15944,6 +15956,18 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 	// Now notify any tools that aren't already updated via the FArchiveReplaceObjectRef path
 	if (Params.bNotifyObjectReplacement && GEngine != nullptr)
 	{
+// AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
+		if (AggressivelyReplacedCDOInstances.Num() != 0)
+		{
+			ReferenceReplacementMap = ReferenceReplacementMap.FilterByPredicate([&](const TPair<UObject*,UObject*>& Element) -> bool
+			{
+				if (AggressivelyReplacedCDOInstances.Contains(Element.Key))
+					return false;
+				return true;
+			});
+		}
+// AS HAZE FIX
+
 		GEngine->NotifyToolsOfObjectReplacement(ReferenceReplacementMap);
 	}
 }

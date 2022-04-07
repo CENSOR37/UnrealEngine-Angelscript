@@ -1982,10 +1982,6 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 			Function->RuntimeCallEvent(this, Parms);
 		}
 
-#if DO_BLUEPRINT_GUARD
-		BlueprintContextTracker.ExitScriptContext();
-#endif
-
 		return;
 	}
 // END AS FIX

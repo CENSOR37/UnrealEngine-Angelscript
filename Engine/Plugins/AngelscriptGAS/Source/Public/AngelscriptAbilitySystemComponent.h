@@ -233,9 +233,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void CancelAbilityByHandle(const FGameplayAbilitySpecHandle& AbilityHandle);
 
-	UFUNCTION(BlueprintCallable, Category = "Abilities")
-	void ClearAbility(const FGameplayAbilitySpecHandle& Handle);
-
 	UFUNCTION(BlueprintPure, Category = "Abilities")
 	bool IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass);
 	

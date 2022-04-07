@@ -233,11 +233,6 @@ bool UAngelscriptAbilitySystemComponent::TryGetAttributeBaseValue(TSubclassOf<UA
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void UAngelscriptAbilitySystemComponent::ClearAbility(const FGameplayAbilitySpecHandle& Handle)
-{
-	ClearAbility_Internal(Handle);
-}
-
 void UAngelscriptAbilitySystemComponent::ClearAbility_Internal(const FGameplayAbilitySpecHandle& AbilitySpecHandle)
 {
 	Super::ClearAbility(AbilitySpecHandle);

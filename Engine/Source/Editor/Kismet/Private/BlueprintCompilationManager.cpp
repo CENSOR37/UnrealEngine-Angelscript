@@ -238,7 +238,9 @@ void FBlueprintCompilationManagerImpl::CompileSynchronouslyImpl(const FBPCompile
 	const bool bSkipSaving					= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipSave					) != EBlueprintCompileOptions::None;
 
 	ensure(!bIsRegeneratingOnLoad); // unexpected code path, compile on load handled with different function call
-	ensure(!bSkipReinstancing); // This is an internal option, should not go through CompileSynchronouslyImpl
+// HAZE FIX(LV): Obey SkipReinstancing here
+	//ensure(!bSkipReinstancing); // This is an internal option, should not go through CompileSynchronouslyImpl
+// END HAZE FIX
 	ensure(QueuedRequests.Num() == 0);
 
 	// Wipe the PreCompile log, any generated messages are now irrelevant
@@ -264,7 +266,11 @@ void FBlueprintCompilationManagerImpl::CompileSynchronouslyImpl(const FBPCompile
 	TArray<UBlueprint*> CompiledBlueprints;
 	TArray<UBlueprint*> SkeletonCompiledBlueprints;
 	FlushCompilationQueueImpl(bSuppressBroadcastCompiled, &CompiledBlueprints, &SkeletonCompiledBlueprints, nullptr);
+// HAZE FIX(LV): Obey SkipReinstancing here
+	if (bSkipReinstancing)
+		ClassesToReinstance.Empty();
 	FlushReinstancingQueueImpl();
+// END HAZE FIX
 	
 	if( Request.UserData.ClientResultsLog && Request.UserData.ClientResultsLog->bLogDetailedResults)
 	{
@@ -2228,7 +2234,9 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 						// But in a Control Rig BP, multiple CDO can be in a package because custom UClasses are used to describe 
 						// the layout of RigVM Memory Storage. These UClasses and their CDO are serialzed with the package as well.
 						// Thus, we have to ensure that the export is not just a CDO, but also a CDO with the matching name
-						if ((ThisExport.ObjectFlags & RF_ClassDefaultObject) && (ThisExport.ObjectName == CurrentBP->GeneratedClass->ClassDefaultObject->GetFName()))
+// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
+						if ((ThisExport.ObjectFlags & RF_ClassDefaultObject) && (ThisExport.ObjectName == OldCDO->GetFName()))
+// END AS FIX
 						{
 							OldCDOIndex = i;
 							break;

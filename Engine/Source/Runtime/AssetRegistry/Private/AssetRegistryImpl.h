@@ -338,6 +338,11 @@ private:
 #endif
 
 	friend struct Impl::FClassInheritanceContext;
+
+// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
+public:
+	void Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage);
+// END AS FIX
 };
 
 namespace Impl
