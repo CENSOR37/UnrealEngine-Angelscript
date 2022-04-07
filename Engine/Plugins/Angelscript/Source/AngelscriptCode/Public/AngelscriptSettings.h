@@ -75,6 +75,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bMarkNonUpropertyPropertiesAsTransient = false;
 
+	/* Strips the 'BlueprintLibrary' suffix from namespaced binds entirely. For example: `WidgetBlueprint::IsDragDropping()` becomes `Widget::IsDragDropping()` */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bStripBlueprintLibraryNamespaceSuffix = true;
+
 	/**
 	 * Only in editor:
 	 * If a script function takes longer than this time to execute, kill it with an exception.

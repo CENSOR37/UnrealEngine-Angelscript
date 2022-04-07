@@ -65,6 +65,7 @@ bool FAngelscriptManager::bForcePreprocessEditorCode = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
 bool FAngelscriptManager::bUseAutomaticImportMethod = false;
 bool FAngelscriptManager::bStaticJITTranspiledCodeLoaded = false;
+bool FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix = true;
 
 UObject* FAngelscriptManager::CurrentWorldContext = nullptr;
 class asCThreadLocalData* FAngelscriptManager::GameThreadTLD = nullptr;
@@ -175,7 +176,10 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	asSetAllocScriptObjectFunction(&UASClass::AllocScriptObject, &UASClass::FinishConstructObject);
 	asIScriptObject::OffsetToClass = offsetof(UObject, ClassPrivate);
 	asIScriptObject::OffsetToScriptType = offsetof(UClass, ScriptTypePtr);
-	FAngelscriptManager::bUseAutomaticImportMethod = GetDefault<UAngelscriptSettings>()->bAutomaticImports;
+
+	ConfigSettings = GetMutableDefault<UAngelscriptSettings>();
+	FAngelscriptManager::bUseAutomaticImportMethod = ConfigSettings->bAutomaticImports;
+	FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix = ConfigSettings->bStripBlueprintLibraryNamespaceSuffix;
 
 #if WITH_EDITOR && ENGINE_MAJOR_VERSION >= 5
 	// In editor, we need to be able to resolve object pointers to make

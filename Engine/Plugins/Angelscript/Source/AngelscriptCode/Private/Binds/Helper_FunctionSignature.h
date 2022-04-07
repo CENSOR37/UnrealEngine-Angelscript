@@ -177,7 +177,17 @@ struct FAngelscriptFunctionSignature
 			}
 			else if (Namespace.EndsWith(TEXT("Library")))
 			{
-				if (Namespace.EndsWith(TEXT("FunctionLibrary")))
+				if (Namespace.EndsWith(TEXT("BlueprintLibrary")) && FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix)
+				{
+					if (Namespace.StartsWith(TEXT("U")))
+						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 16);
+				}
+				else if (Namespace.EndsWith(TEXT("BlueprintFunctionLibrary")) && FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix)
+				{
+					if (Namespace.StartsWith(TEXT("U")))
+						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 24);
+				}
+				else if (Namespace.EndsWith(TEXT("FunctionLibrary")))
 				{
 					if (Namespace.StartsWith(TEXT("UKismet")))
 						Namespace = Namespace.Mid(7, Namespace.Len() - 7 - 15);

@@ -74,6 +74,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bForcePreprocessEditorCode;
 	static bool bGeneratePrecompiledData;
 	static bool bStaticJITTranspiledCodeLoaded;
+	static bool bStripBlueprintLibraryNamespaceSuffix;
 
 	void Initialize();
 
@@ -357,6 +358,8 @@ public:
 
 	void StartHotReloadThread();
 	bool bHotReloadThreadStarted = false;
+
+	class UAngelscriptSettings* ConfigSettings = nullptr;
 
 	static void HandleExceptionFromJIT(const ANSICHAR* ExceptionString);
 	asCContext* CreateContext();
