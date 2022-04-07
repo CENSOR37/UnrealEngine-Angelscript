@@ -5,6 +5,8 @@
 #include "AngelscriptCode/Private/Binds/Helper_ToString.h"
 
 #include "GameplayTagContainer.h"
+#include "GameplayTagsManager.h"
+#include "GameplayTagsSettings.h"
 
 FAngelscriptBinds::FBind Bind_FGameplayTagQuery(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayTagQuery_ = FAngelscriptBinds::ExistingClass("FGameplayTagQuery");
@@ -34,4 +36,45 @@ FAngelscriptBinds::FBind Bind_FGameplayTag(FAngelscriptBinds::EOrder::Late, [] {
 	FToStringHelper::Register(TEXT("FGameplayTag"), [](void *Ptr, FString &Str) {
 		Str += ((FGameplayTag *)Ptr)->ToString();
 	});
+
+	const UGameplayTagsSettings* GameplayTagsSettings = GetDefault<UGameplayTagsSettings>();
+	if (GameplayTagsSettings != nullptr && GameplayTagsSettings->ImportTagsFromConfig)
+	{
+		const TArray<FGameplayTagTableRow>& GameplayTagList = GameplayTagsSettings->GameplayTagList;
+
+		// We must bind to permanent memory, hence this static TSet
+		static TSet<FGameplayTag> AngelscriptGameplayTags;
+		for (const auto& RowTag : GameplayTagList)
+		{
+			const FGameplayTag Tag = UGameplayTagsManager::Get().RequestGameplayTag(RowTag.Tag);
+
+			if (Tag.IsValid())
+			{
+				AngelscriptGameplayTags.Add(Tag);
+				for (auto& ParentTag : Tag.GetGameplayTagParents())
+				{
+					AngelscriptGameplayTags.Add(ParentTag);
+				}
+			}
+		}
+
+		FAngelscriptBinds::FNamespace ns("GameplayTags");
+
+		for (const FGameplayTag& GameplayTag : AngelscriptGameplayTags)
+		{
+			FString TagAsString = GameplayTag.ToString();
+
+			// Exchange dots in the tag for underscores
+			for (int32 Index = TagAsString.Len() - 1; Index >= 0; --Index)
+			{
+				if (TagAsString[Index] == '.')
+				{
+					TagAsString[Index] = '_';
+				}
+			}
+
+			const FString Declaration = TEXT("const FGameplayTag ") + TagAsString;
+			FAngelscriptBinds::BindGlobalVariable(TCHAR_TO_ANSI(*Declaration), &GameplayTag);
+		}
+	}
 });
