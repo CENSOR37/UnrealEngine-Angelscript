@@ -2386,13 +2386,12 @@ void FNativeClassHeaderGenerator::ExportFunction(FOutputDevice& Out, FReferenceG
 	Out.Log(CurrentFunctionText);
 }
 
-<<<<<<< HEAD
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-FString GetOriginalCppDeclaration(FProperty* Property)
+FString GetOriginalCppDeclaration(FUnrealPropertyDefinitionInfo* Property)
 {
-	if (Property->ArrayDim != 1)
+	if (Property->IsStaticArray())
 		return FString();
-	if (CastField<const FInterfaceProperty>(Property) != nullptr)
+	if (Property->GetPropertyBase().IsInterfaceOrInterfaceStaticArray())
 		return FString();
 
 	FString ExtendedTypeText;
@@ -2412,10 +2411,7 @@ FString GetOriginalCppDeclaration(FProperty* Property)
 }
 // END HAZE FIX
 
-void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FClass* Class)
-=======
 void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClassDefinitionInfo& ClassDef)
->>>>>>> epicgames/release
 {
 	const FString ClassCPPName = ClassDef.GetAlternateNameCPP();
 	const FString TypeName = ClassDef.GetAlternateNameCPP(ClassDef.HasAnyClassFlags(CLASS_Interface));
@@ -2451,26 +2447,20 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 			Out.Logf(TEXT("\t\tUClass* Class = %s::StaticClass();\r\n"), *ClassCPPName);
 			Out.Log(TEXT("\t\tstatic const FNameNativePtrPair Funcs[] = {\r\n"));
 
-<<<<<<< HEAD
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-			for (const TTuple<UFunction*, FString>& Func : NamedFunctionsToExport)
-=======
 			for (const TTuple<FUnrealFunctionDefinitionInfo*, FString>& Func : NamedFunctionsToExport)
->>>>>>> epicgames/release
 			{
 				FUnrealFunctionDefinitionInfo* FunctionDef = Func.Get<0>();
 
 				EditorOnly(FunctionDef->HasAnyFunctionFlags(FUNC_EditorOnly));
 
-<<<<<<< HEAD
 				bool bBindMethodPtr = true;
 
 				FString GenericPtrStr;
 
 				FString ReturnStr;
-				if (FProperty* Return = Function->GetReturnProperty())
+				if (FUnrealPropertyDefinitionInfo* ReturnProp = FunctionDef->GetReturn())
 				{
-					ReturnStr = GetOriginalCppDeclaration(Return);
+					ReturnStr = GetOriginalCppDeclaration(ReturnProp);
 					if (ReturnStr.Len() == 0)
 						bBindMethodPtr = false;
 				}
@@ -2479,11 +2469,17 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 					ReturnStr = TEXT("void");
 				}
 
-				int32 ParmCount=0;
+				int32 ParmCount = 0;
 				FString ParamStr = TEXT("(");
-				for (FProperty* Property : TFieldRange<FProperty>(Function))
+
+				for (TSharedRef<FUnrealPropertyDefinitionInfo> PropDef : FunctionDef->GetProperties())
 				{
-					if ((Property->PropertyFlags & (CPF_Parm | CPF_ReturnParm)) != CPF_Parm)
+					FPropertyBase& PropertyBase = PropDef->GetPropertyBase();
+					if (!PropDef->HasAnyPropertyFlags(CPF_Parm))
+					{
+						continue;
+					}
+					if (PropDef->HasAnyPropertyFlags(CPF_ReturnParm))
 					{
 						continue;
 					}
@@ -2491,7 +2487,7 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 					if( ParmCount++ )
 						ParamStr += TEXT(", ");
 
-					FString ParamType = GetOriginalCppDeclaration(Property);
+					FString ParamType = GetOriginalCppDeclaration(&PropDef.Get());
 					if (ParamType.Len() == 0)
 						bBindMethodPtr = false;
 					else
@@ -2499,16 +2495,14 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 				}
 
 				ParamStr += TEXT(")");
-
-				if (Function->HasMetaData(NAME_Generate_NativeConst))
+				if (FunctionDef->HasMetaData(NAME_Generate_NativeConst))
 					ParamStr += TEXT("const");
 
-				FFunctionData* CompilerInfo = FFunctionData::FindForFunction(Function);
-				const FFuncInfo& FunctionData = CompilerInfo->GetFunctionData();
+				const FFuncInfo& FunctionData = FunctionDef->GetFunctionData();
 
 				FString FunctionImpl = FunctionData.CppImplName;
 
-				if (Function->HasAnyFunctionFlags(FUNC_Static))
+				if (FunctionDef->HasAnyFunctionFlags(FUNC_Static))
 				{
 					// Static methods should be exposed as function pointers directly
 					GenericPtrStr = FString::Printf(
@@ -2535,7 +2529,7 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 						TEXT("\t\t\t{ %s, &%s::exec%s, %s },\r\n"),
 						*Func.Get<1>(),
 						*TypeName,
-						*Function->GetName(),
+						*FunctionDef->GetName(),
 						*GenericPtrStr
 					);
 				}
@@ -2545,19 +2539,11 @@ void FNativeClassHeaderGenerator::ExportNatives(FOutputDevice& Out, FUnrealClass
 						TEXT("\t\t\t{ %s, &%s::exec%s, ERASE_NO_FUNCTION()},\r\n"),
 						*Func.Get<1>(),
 						*TypeName,
-						*Function->GetName()
+						*FunctionDef->GetName()
 					);
 				}
-=======
-				Out.Logf(
-					TEXT("\t\t\t{ %s, &%s::exec%s },\r\n"),
-					*Func.Get<1>(),
-					*TypeName,
-					*FunctionDef->GetName()
-				);
->>>>>>> epicgames/release
 			}
-// END HAZE FIX
+			// END HAZE FIX
 
 
 			EditorOnly(bAllEditorOnly);

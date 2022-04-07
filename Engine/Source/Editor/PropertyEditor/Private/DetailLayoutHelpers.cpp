@@ -140,25 +140,12 @@ namespace DetailLayoutHelpers
 						ensure(PropertyNodeMap.ParentProperty == CurObjectNode);
 					}
 
-					checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
+					// HAZE FIX(LV): This check is invalid, specifically if you have
+					// multiple structs of the same type expanded into different categories
+					//checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
 
-<<<<<<< HEAD
-						if (!PropertyNodeMap.ParentProperty)
-						{
-							PropertyNodeMap.ParentProperty = CurObjectNode;
-						}
-						else
-						{
-							ensure(PropertyNodeMap.ParentProperty == CurObjectNode);
-						}
-
-						// HAZE FIX(LV): This check is invalid, specifically if you have
-						// multiple structs of the same type expanded into different categories
-						//checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
-=======
 					PropertyNodeMap.Add(Property->GetFName(), ChildNodePtr);
 				}
->>>>>>> epicgames/release
 
 				if (bVisibleByDefault && bIsUserVisible && !bPushOutStructProps)
 				{

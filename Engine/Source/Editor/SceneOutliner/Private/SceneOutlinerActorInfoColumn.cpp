@@ -179,18 +179,17 @@ TSharedPtr<SWidget> FTypeInfoColumn::ConstructClassHyperlink( ISceneOutlinerTree
 					}
 				}
 
-<<<<<<< HEAD
-					// HAZE FIX(LV): allow script classes here
-					if (bIsBlueprintClass || bIsGameClass || ActorClass->bIsScriptClass)
-					// END HAZE FIX
-					{
-						return FEditorClassUtils::GetSourceLink(ActorClass, Actor);
-					}
-=======
-				if (bIsBlueprintClass || bIsGameClass)
+				// HAZE FIX(LV): allow script classes here
+				if (bIsBlueprintClass || bIsGameClass || ActorClass->bIsScriptClass)
+				// END HAZE FIX
 				{
+					// HAZE FIX(LV): Meta tag for not showing a link
+					static const FName NAME_NoSourceLink("NoSourceLink");
+					if (ActorClass->HasMetaData(NAME_NoSourceLink))
+						return nullptr;
+					// END HAZE FIX
+
 					return FEditorClassUtils::GetSourceLink(ActorClass, Actor);
->>>>>>> epicgames/release
 				}
 			}
 		}

@@ -65,13 +65,11 @@ namespace EPropertyNodeFlags
 
 	const Type	IsSparseClassData				= 1 << 24;	/** true if the property on this node is part of a sparse class data structure */
 
-<<<<<<< HEAD
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	const Type	NoCacheAddress					= 1 << 25;
-// END HAZE FIX
-=======
 	const Type	ShouldShowInViewport			= 1 << 25; /** true if the property should be shown in the viewport context menu */
->>>>>>> epicgames/release
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	const Type	NoCacheAddress					= 1 << 26;
+// END HAZE FIX
 
 	const Type 	NoFlags							= 0;
 

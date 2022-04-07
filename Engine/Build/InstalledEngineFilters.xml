@@ -38,41 +38,10 @@
 
 	<!-- List of project to build Feature packs -->
 	<Property Name="ProjectsToFeaturePack">
-<<<<<<< HEAD
-=======
-		TP_HandheldARBP
-		TP_ThirdPerson
-		TP_ThirdPersonBP
-		TP_FirstPerson
-		TP_FirstPersonBP
-		TP_TopDown
-		TP_TopDownBP
-		TP_VehicleAdvBP
-		TP_VirtualRealityBP
->>>>>>> epicgames/release
 	</Property>
 
 	<!-- List of projects to build DDC for -->
 	<Property Name="ProjectsToBuildDDC">
-<<<<<<< HEAD
-=======
-		Templates/TP_AEC_ArchvisBP/TP_AEC_ArchvisBP.uproject
-		Templates/TP_AEC_BlankBP/TP_AEC_BlankBP.uproject
-		Templates/TP_AEC_CollabBP/TP_AEC_CollabBP.uproject
-		Templates/TP_AEC_ProdConfigBP/TP_AEC_ProdConfigBP.uproject
-		Templates/TP_FirstPersonBP/TP_FirstPersonBP.uproject
-		Templates/TP_HandheldARBP/TP_HandheldARBP.uproject
-		Templates/TP_AEC_HandheldARBP/TP_AEC_HandheldARBP.uproject
-		Templates/TP_MFG_HandheldARBP/TP_MFG_HandheldARBP.uproject
-		Templates/TP_MFG_CollabBP/TP_MFG_CollabBP.uproject
-		Templates/TP_MFG_ProdConfigBP/TP_MFG_ProdConfigBP.uproject
-		Templates/TP_PhotoStudioBP/TP_PhotoStudioBP.uproject
-		Templates/TP_ThirdPersonBP/TP_ThirdPersonBP.uproject
-		Templates/TP_TopDownBP/TP_TopDownBP.uproject
-		Templates/TP_VehicleAdvBP/TP_VehicleAdvBP.uproject
-		Templates/TP_VirtualRealityBP/TP_VirtualRealityBP.uproject
-		Samples/StarterContent/StarterContent.uproject
->>>>>>> epicgames/release
 	</Property>
 	<!-- Win64 specific DDC -->
 	<Property Name="ProjectsToBuildDDCWin64" Value="$(ProjectsToBuildDDC)">

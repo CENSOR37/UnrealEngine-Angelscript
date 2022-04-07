@@ -22,13 +22,10 @@
 #include "BlueprintEditorModule.h"
 #include "BlutilityMenuExtensions.h"
 
-<<<<<<< HEAD
 // HAZE FIX(LV): Check non-blueprint action utility classes
 #include "Engine/BlueprintGeneratedClass.h"
 // END HAZE FIX
-=======
 #include "IBlutilityModule.h"
->>>>>>> epicgames/release
 
 #define LOCTEXT_NAMESPACE "BlutilityContentBrowserExtensions"
 
@@ -130,38 +127,7 @@ public:
 			}
 		}
 
-<<<<<<< HEAD
-		// HAZE FIX(LV): Check non-blueprint action utility classes
-		for (UClass* Class : TObjectRange<UClass>())
-		{
-			if (!Class->IsChildOf(UAssetActionUtility::StaticClass()))
-				continue;
-			if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists))
-				continue;
-			auto* DefaultObject = Class->GetDefaultObject<UAssetActionUtility>();
-			auto* SupportedClass = DefaultObject->GetSupportedClass();
-
-			auto* BPClass = Cast<UBlueprintGeneratedClass>(Class);
-			if (BPClass != nullptr)
-			{
-				// Only collect Blueprint or Angelscript-generated classes (skip internally-generated "SKEL_" classes etc.)
-				UBlueprint* BP = Cast<UBlueprint>(BPClass->ClassGeneratedBy);
-				if (BP == nullptr || BP->GeneratedClass != Class)
-					continue;
-			}
-
-			for (const FAssetData& Asset : SelectedAssets)
-			{
-				if (SupportedClass == nullptr || Asset.GetClass()->IsChildOf(SupportedClass))
-					SupportedUtils.AddUnique(DefaultObject);
-			}
-		}
-		// END HAZE FIX
-
-		if (SupportedUtils.Num() > 0)
-=======
 		if (UtilityAndSelectionIndices.Num() > 0)
->>>>>>> epicgames/release
 		{
 			// Add asset actions extender
 			Extender->AddMenuExtension(

@@ -26,10 +26,6 @@
 
 #include "UObject/NoExportTypes.h"
 
-// AS FIX (PG): Allow shift-click editing Angelscript Blutility classes
-#include "SourceCodeNavigation.h"
-// END AS FIX
-
 #define LOCTEXT_NAMESPACE "BlutilityMenuExtensions"
 
 /** Dialog widget used to display function properties */
@@ -255,20 +251,10 @@ void FBlutilityMenuExtensions::OpenEditorForUtility(const FFunctionAndUtil& Func
 	}
 }
 
-<<<<<<< HEAD
-		UFunction* Function;
-		IEditorUtilityExtension* Util;
-	};
-
-	// HAZE FIX(LV): Scripted action categories
-=======
 void FBlutilityMenuExtensions::ExtractFunctions(TMap<class IEditorUtilityExtension*, TSet<int32>>& Utils, TMap<FString, TArray<FFunctionAndUtil>>& OutCategoryFunctions)
 {
->>>>>>> epicgames/release
 	TSet<UClass*> ProcessedClasses;
 	const static FName NAME_CallInEditor(TEXT("CallInEditor"));
-
-	TMap<FString, TArray<FFunctionAndUtil>> FunctionsByCategory;
 
 	// Find the exposed functions available in each class, making sure to not list shared functions from a parent class more than once
 	for (TPair< IEditorUtilityExtension*, TSet<int32>> UtilitySelectionPair : Utils)
@@ -292,134 +278,17 @@ void FBlutilityMenuExtensions::ExtractFunctions(TMap<class IEditorUtilityExtensi
 			{
 				if (Func->HasMetaData(NAME_CallInEditor) && Func->GetReturnProperty() == nullptr)
 				{
-<<<<<<< HEAD
-					FString Category = Func->GetMetaData(TEXT("Category"));
-					FunctionsByCategory.FindOrAdd(Category).AddUnique(FFunctionAndUtil(Func, Util));
-=======
 					const static FName NAME_Category(TEXT("Category"));
 
 					const FString& FunctionCategory = Func->GetMetaData(NAME_Category);
 					TArray<FFunctionAndUtil>& Functions = OutCategoryFunctions.FindOrAdd(FunctionCategory);
 
 					Functions.AddUnique(FFunctionAndUtil(Func, Util, UtilitySelectionPair.Value));
->>>>>>> epicgames/release
 				}
 			}
 		}
 	}
 
-<<<<<<< HEAD
-	// Sort the functions by name
-	for (auto& FunctionCategory : FunctionsByCategory)
-	{
-		auto& FunctionsToList = FunctionCategory.Value;
-		FunctionsToList.Sort([](const FFunctionAndUtil& A, const FFunctionAndUtil& B) { return A.Function->GetName() < B.Function->GetName(); });
-
-		// Add a menu item for each function
-		if (FunctionsToList.Num() > 0)
-		{
-			MenuBuilder.AddSubMenu(
-				FunctionCategory.Key.Len() == 0
-					? LOCTEXT("ScriptedActorActions", "Scripted Actions")
-					: FText::FromString(FunctionCategory.Key)
-				, LOCTEXT("ScriptedActorActionsTooltip", "Scripted actions available for the selected actors"),
-				FNewMenuDelegate::CreateLambda([FunctionsToList](FMenuBuilder& InMenuBuilder)
-			{
-				for (const FFunctionAndUtil& FunctionAndUtil : FunctionsToList)
-				{
-					const FText TooltipText = FText::Format(LOCTEXT("AssetUtilTooltipFormat", "{0}\n(Shift-click to edit script)"), FunctionAndUtil.Function->GetToolTipText());
-
-					InMenuBuilder.AddMenuEntry(
-						FunctionAndUtil.Function->GetDisplayNameText(),
-						TooltipText,
-						FSlateIcon("EditorStyle", "GraphEditor.Event_16x"),
-						FExecuteAction::CreateLambda([FunctionAndUtil]
-					{
-						if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
-						{
-							// Edit the script if we have shift held down
-							if (UBlueprint* Blueprint = Cast<UBlueprint>(Cast<UObject>(FunctionAndUtil.Util)->GetClass()->ClassGeneratedBy))
-							{
-								if (IAssetEditorInstance* AssetEditor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(Blueprint, true))
-								{
-									check(AssetEditor->GetEditorName() == TEXT("BlueprintEditor"));
-									IBlueprintEditor* BlueprintEditor = static_cast<IBlueprintEditor*>(AssetEditor);
-									BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
-								}
-								else
-								{
-									FBlueprintEditorModule& BlueprintEditorModule = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
-									TSharedRef<IBlueprintEditor> BlueprintEditor = BlueprintEditorModule.CreateBlueprintEditor(EToolkitMode::Standalone, TSharedPtr<IToolkitHost>(), Blueprint, false);
-									BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
-								}
-							}
-							// AS FIX (PG): Allow shift-click editing Angelscript Blutility classes
-							else if (UClass* UtilClass = Cast<UObject>(FunctionAndUtil.Util)->GetClass())
-							{
-								if (UtilClass->bIsScriptClass)
-								{
-									FSourceCodeNavigation::NavigateToClass(UtilClass);
-								}
-							}
-							// END AS FIX
-						}
-						else
-						{
-							// We dont run this on the CDO, as bad things could occur!
-							UObject* TempObject = NewObject<UObject>(GetTransientPackage(), Cast<UObject>(FunctionAndUtil.Util)->GetClass());
-							TempObject->AddToRoot(); // Some Blutility actions might run GC so the TempObject needs to be rooted to avoid getting destroyed
-
-							if (FunctionAndUtil.Function->NumParms > 0)
-							{
-								// Create a parameter struct and fill in defaults
-								TSharedRef<FStructOnScope> FuncParams = MakeShared<FStructOnScope>(FunctionAndUtil.Function);
-								for (TFieldIterator<FProperty> It(FunctionAndUtil.Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
-								{
-									FString Defaults;
-									if (UEdGraphSchema_K2::FindFunctionParameterDefaultValue(FunctionAndUtil.Function, *It, Defaults))
-									{
-										It->ImportText(*Defaults, It->ContainerPtrToValuePtr<uint8>(FuncParams->GetStructMemory()), PPF_None, nullptr);
-									}
-								}
-
-								// pop up a dialog to input params to the function
-								TSharedRef<SWindow> Window = SNew(SWindow)
-									.Title(FunctionAndUtil.Function->GetDisplayNameText())
-									.ClientSize(FVector2D(400, 200))
-									.SupportsMinimize(false)
-									.SupportsMaximize(false);
-
-								TSharedPtr<SFunctionParamDialog> Dialog;
-								Window->SetContent(
-									SAssignNew(Dialog, SFunctionParamDialog, Window, FuncParams)
-									.OkButtonText(LOCTEXT("OKButton", "OK"))
-									.OkButtonTooltipText(FunctionAndUtil.Function->GetToolTipText()));
-
-								GEditor->EditorAddModalWindow(Window);
-
-								if (Dialog->bOKPressed)
-								{
-									FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action"));
-									FEditorScriptExecutionGuard ScriptGuard;
-									TempObject->ProcessEvent(FunctionAndUtil.Function, FuncParams->GetStructMemory());
-								}
-							}
-							else
-							{
-								FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "BlutilityAction", "Blutility Action"));
-								FEditorScriptExecutionGuard ScriptGuard;
-								TempObject->ProcessEvent(FunctionAndUtil.Function, nullptr);
-							}
-
-							TempObject->RemoveFromRoot();
-						}
-					}));
-				}
-			}),
-				false,
-				FSlateIcon("EditorStyle", "GraphEditor.Event_16x"));
-		}
-=======
 	for (TPair<FString, TArray<FFunctionAndUtil>>& CategoryFunctionPair : OutCategoryFunctions)
 	{
 		// Sort the functions by name
@@ -576,9 +445,7 @@ void FBlutilityMenuExtensions::CreateBlutilityActionsMenu(FMenuBuilder& MenuBuil
 			false,
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), IconName)
 		);
->>>>>>> epicgames/release
 	}
-	// END HAZE FIX
 }
 
 

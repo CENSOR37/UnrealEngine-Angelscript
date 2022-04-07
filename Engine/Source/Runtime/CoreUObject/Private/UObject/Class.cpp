@@ -3917,13 +3917,6 @@ UObject* UClass::CreateDefaultObject()
 				// the CDO as RF_ArchetypeObject in order to propagate that flag to any default sub objects.
 				ClassDefaultObject = StaticAllocateObject(this, GetOuter(), NAME_None, EObjectFlags(RF_Public|RF_ClassDefaultObject|RF_ArchetypeObject));
 				check(ClassDefaultObject);
-<<<<<<< HEAD
-				// Blueprint CDOs have their properties always initialized.
-// AS FIX(LV): Don't initialize properties on script CDOs from parent
-				const bool bShouldInitializeProperties = !HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) && !bIsScriptClass;
-// AS HAZE FIX
-=======
->>>>>>> epicgames/release
 				// Register the offsets of any sparse delegates this class introduces with the sparse delegate storage
 				for (TFieldIterator<FMulticastSparseDelegateProperty> SparseDelegateIt(this, EFieldIteratorFlags::ExcludeSuper, EFieldIteratorFlags::ExcludeDeprecated); SparseDelegateIt; ++SparseDelegateIt)
 				{
@@ -3932,7 +3925,9 @@ UObject* UClass::CreateDefaultObject()
 					FSparseDelegateStorage::RegisterDelegateOffset(ClassDefaultObject, SparseDelegateFunction->DelegateName, (size_t)&SparseDelegate - (size_t)ClassDefaultObject);
 				}
 				EObjectInitializerOptions InitOptions = EObjectInitializerOptions::None;
-				if (!HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic))
+// AS FIX(LV): Don't initialize properties on script CDOs from parent
+				if (!HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) && !bIsScriptClass)
+// AS HAZE FIX
 				{
 					// Blueprint CDOs have their properties always initialized.
 					InitOptions |= EObjectInitializerOptions::InitializeProperties;
@@ -6259,6 +6254,30 @@ UScriptStruct* TBaseStructure<FGuid>::Get()
 	return ScriptStruct;
 }
 
+//////////////////////////////////////////////////////////////////////////
+// HAZE-FIX (SW) More base structs
+
+UScriptStruct* TBaseStructure<FBox>::Get()
+{
+	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("Box"));
+	return ScriptStruct;
+}
+
+UScriptStruct* TBaseStructure<FIntVector>::Get()
+{
+	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("IntVector"));
+	return ScriptStruct;
+}
+
+UScriptStruct* TBaseStructure<FBoxSphereBounds>::Get()
+{
+	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("BoxSphereBounds"));
+	return ScriptStruct;
+}
+
+// END HAZE-FIX
+//////////////////////////////////////////////////////////////////////////
+
 UScriptStruct* TBaseStructure<FFallbackStruct>::Get()
 {
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("FallbackStruct"));
@@ -6289,35 +6308,7 @@ UScriptStruct* TBaseStructure<FInterpCurvePointQuat>::Get()
 	return ScriptStruct;
 }
 
-<<<<<<< HEAD
-//////////////////////////////////////////////////////////////////////////
-// HAZE-FIX (SW) Unreal bound FBox2D but not FBOX :S 
-
-UScriptStruct* TBaseStructure<FBox>::Get()
-{
-	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("Box"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FIntVector>::Get()
-{
-	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("IntVector"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FBoxSphereBounds>::Get()
-{
-	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("BoxSphereBounds"));
-	return ScriptStruct;
-}
-
-// END HAZE-FIX
-//////////////////////////////////////////////////////////////////////////
-
-UScriptStruct* TBaseStructure<FFallbackStruct>::Get()
-=======
 UScriptStruct* TBaseStructure<FInterpCurvePointTwoVectors>::Get()
->>>>>>> epicgames/release
 {
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("InterpCurvePointTwoVectors"));
 	return ScriptStruct;

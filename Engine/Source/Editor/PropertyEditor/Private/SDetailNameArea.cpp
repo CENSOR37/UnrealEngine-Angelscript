@@ -207,59 +207,7 @@ void SDetailNameArea::BuildObjectNameAreaSelectionLabel( TSharedRef< SHorizontal
 {
 	check( NumSelectedObjects > 1 || ObjectWeakPtr.IsValid() );
 
-<<<<<<< HEAD
-	if( NumSelectedObjects == 1 )
-	{
-		UClass* ObjectClass = ObjectWeakPtr.Get()->GetClass();
-		if( ObjectClass != nullptr )
-		{
-			SelectionLabelBox->AddSlot()
-				.AutoWidth()
-				.VAlign( VAlign_Center )
-				.HAlign( HAlign_Left )
-				.Padding( 1.0f, 1.0f, 0.0f, 0.0f )
-				[
-					FEditorClassUtils::GetDocumentationLinkWidget(ObjectClass)
-				];
-
-
-			if( ObjectClass && ObjectClass->ClassGeneratedBy == nullptr && ObjectClass->GetOutermost() )
-			{
-				const FString ModuleName = FPackageName::GetShortName(ObjectClass->GetOutermost()->GetFName());
-
-				// HAZE FIX(LV): allow script classes here
-				bool bShowLink = false;
-				FModuleStatus PackageModuleStatus;
-				if (FModuleManager::Get().QueryModule(*ModuleName, PackageModuleStatus))
-				{
-					if (PackageModuleStatus.bIsGameModule)
-						bShowLink = true;
-				}
-
-				if (ObjectClass->bIsScriptClass)
-					bShowLink = true;
-
-				if(bShowLink)
-				{
-					SelectionLabelBox->AddSlot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					.HAlign(HAlign_Left)
-					.Padding(6.0f, 1.0f, 0.0f, 0.0f)
-					[
-						FEditorClassUtils::GetSourceLink(ObjectClass, ObjectWeakPtr)
-					];
-				}
-
-				// END HAZE FIX
-			}
-		
-		}
-	}
-	else
-=======
 	if (NumSelectedObjects > 1)
->>>>>>> epicgames/release
 	{
 		const FText SelectionText = FText::Format( LOCTEXT("MultipleObjectsSelectedFmt", "{0} objects"), FText::AsNumber(NumSelectedObjects) );
 		SelectionLabelBox->AddSlot()

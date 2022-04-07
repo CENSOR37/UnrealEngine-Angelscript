@@ -275,56 +275,11 @@ private:
 	/** The delegate to execute while loading files to update progress */
 	FFileLoadProgressUpdatedEvent FileLoadProgressUpdatedEvent;
 
-<<<<<<< HEAD
-	/** The start time of the full asset search */
-	double FullSearchStartTime;
-	double AmortizeStartTime;
-	double TotalAmortizeTime;
-
-	/** Flag to enable/disable dependency gathering */
-	bool bGatherDependsData;
-
-	/** Flag to indicate if the initial background search has completed */
-	bool bInitialSearchCompleted;
-
-	/** Enables extra check to make sure path still mounted before adding. Removing mount point can happen between scan (background thread + multiple ticks and the add). */
-	bool bVerifyMountPointAfterGather;
-
-	/** A set used to ignore repeated requests to synchronously scan the same folder or file multiple times */
-	TSet<FString> SynchronouslyScannedPathsAndFiles;
-
-	/** List of all class names derived from Blueprint (including Blueprint itself) */
-	mutable TSet<FName> ClassGeneratorNames;
-
-	/** Handles to all registered OnDirectoryChanged delegates */
-	TMap<FString, FDelegateHandle> OnDirectoryChangedDelegateHandles;
-
-	struct FAssetRegistryPackageRedirect
-	{
-	public:
-		FAssetRegistryPackageRedirect(const FString& InSourcePackageName, const FString& InDestPackageName) : SourcePackageName(InSourcePackageName), DestPackageName(InDestPackageName) { }
-		FString SourcePackageName;
-		FString DestPackageName;
-	};
-	TArray<FAssetRegistryPackageRedirect> PackageRedirects;
-
-#if WITH_EDITOR
-	/** List of loaded objects that need to be processed */
-	TArray<TWeakObjectPtr<UObject>> LoadedAssetsToProcess;
-
-	/** Objects that couldn't be processed because the asset data didn't exist, reprocess these after more directories are scanned */
-	TArray<TWeakObjectPtr<UObject>> LoadedAssetsThatDidNotHaveCachedData;
-
-	/** The set of object paths that have had their disk cache updated from the in memory version */
-	TSet<FName> AssetDataObjectPathsUpdatedOnLoad;
-#endif
+	UE::AssetRegistry::Impl::FEventContext DeferredEvents;
 
 // AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
 public:
 	void Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage);
 // END AS FIX
-=======
-	UE::AssetRegistry::Impl::FEventContext DeferredEvents;
->>>>>>> epicgames/release
 };
 PRAGMA_ENABLE_DEPRECATION_WARNINGS

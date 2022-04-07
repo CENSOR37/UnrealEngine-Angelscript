@@ -194,17 +194,13 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 			(MyProperty->HasMetaData(Name_EditInline) || (bIsInsideContainer && OwnerProperty->HasMetaData(Name_EditInline)));
 		bShowInnerObjectProperties = bIsObjectOrInterface && MyProperty->HasMetaData(Name_ShowInnerProperties);
 
-<<<<<<< HEAD
 		// HAZE FIX(LV): Implement EditInlineDefaults
 		static const FName Name_EditInlineDefaults("EditInlineDefaults");
 		bIsEditInlineNew |= InitParams.bCreateDisableEditOnInstanceNodes && bIsObjectOrInterface && GotReadAddresses && MyProperty->HasMetaData(Name_EditInlineDefaults);
 		// END HAZE FIX
 
 
-		if(bIsEditInlineNew)
-=======
 		if (bIsEditInlineNew)
->>>>>>> epicgames/release
 		{
 			SetNodeFlags(EPropertyNodeFlags::EditInlineNew, true);
 		}
@@ -260,15 +256,11 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 
 	InitExpansionFlags();
 
-<<<<<<< HEAD
 // HAZE FIX(LV): Runtime generated classes (angelscript)
 	SetNodeFlags( EPropertyNodeFlags::NoCacheAddress, MyProperty && MyProperty->HasAnyPropertyFlags(CPF_RuntimeGenerated) );
 // END HAZE FIX
 
-	if ( InitParams.bAllowChildren )
-=======
 	if (InitParams.bAllowChildren)
->>>>>>> epicgames/release
 	{
 		RebuildChildren();
 	}

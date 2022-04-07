@@ -461,13 +461,14 @@ namespace
 				}
 				break;
 
-// HAZE FIX(LV): Add ScriptCallable Specifier
+				// HAZE FIX(LV): Add ScriptCallable Specifier
 				case EFunctionSpecifier::ScriptCallable:
 				{
 					MetaData.Add(TEXT("ScriptCallable"));
 				}
 				break;
-// END HAZE FIX
+				// END HAZE FIX
+
 
 				case EFunctionSpecifier::BlueprintGetter:
 				{
@@ -3044,20 +3045,6 @@ void FHeaderParser::GetVarType(
 				}
 				break;
 
-// HAZE FIX(LV): Script-only access specifiers
-				case EVariableSpecifier::ScriptReadOnly:
-				{
-					MetaDataFromNewStyle.Add(TEXT("ScriptReadOnly"));
-				}
-				break;
-
-				case EVariableSpecifier::ScriptReadWrite:
-				{
-					MetaDataFromNewStyle.Add(TEXT("ScriptReadWrite"));
-				}
-				break;
-// END HAZE FIX
-
 				case EVariableSpecifier::BlueprintGetter:
 				{
 					if (OwnerScriptStructDef != nullptr)
@@ -3072,6 +3059,27 @@ void FHeaderParser::GetVarType(
 					bSeenBlueprintGetterSpecifier = true;
 				}
 				break;
+
+				// HAZE FIX(LV): Script-only access specifiers
+				case EVariableSpecifier::ScriptReadOnly:
+				{
+					MetaDataFromNewStyle.Add(TEXT("ScriptReadOnly"));
+				}
+				break;
+
+				case EVariableSpecifier::ScriptReadWrite:
+				{
+					MetaDataFromNewStyle.Add(TEXT("ScriptReadWrite"));
+				}
+				break;
+
+				case EVariableSpecifier::ScriptEditOnly:
+				{
+					MetaDataFromNewStyle.Add(TEXT("ScriptEditOnly"));
+				}
+				break;
+				// END HAZE FIX
+
 
 				case EVariableSpecifier::Config:
 				{
@@ -3580,17 +3588,11 @@ void FHeaderParser::GetVarType(
 			bNativeConstTemplateArg = true;
 		}
 
-<<<<<<< HEAD
-		EPropertyFlags OriginalVarTypeFlags = CPF_None;
-		OriginalVarTypeFlags |= VarProperty.PropertyFlags & (CPF_ContainsInstancedReference | CPF_InstancedReference); // propagate these to the array, we will fix them later
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		OriginalVarTypeFlags |= VarProperty.PropertyFlags & (CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface);
-		if (VarProperty.PropertyClass != nullptr && VarProperty.PropertyClass->HasAnyClassFlags(CLASS_Const))
-			OriginalVarTypeFlags &= ~CPF_ConstParm;
-// END HAZE FIX
-		VarType.PropertyFlags = OriginalVarTypeFlags;
-=======
->>>>>>> epicgames/release
+		// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		VarProperty.PropertyFlags |= VarProperty.PropertyFlags & (CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface);
+		VarProperty.PropertyFlags &= ~CPF_ConstParm;
+		// END HAZE FIX
+
 		VarProperty.ArrayType = EArrayType::Dynamic;
 
 		FToken CloseTemplateToken;
@@ -3810,10 +3812,10 @@ void FHeaderParser::GetVarType(
 					// We record here that we encountered a const reference, because we need to remove that information from flags for code generation purposes.
 					VarProperty.RefQualifier = ERefQualifier::ConstRef;
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					Flags |= CPF_ImplementationNonConstRef;
+					// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 					Flags |= CPF_ImplementationConstRef;
-// END HAZE FIX
+					Flags |= CPF_ImplementationNonConstRef;
+					// END HAZE FIX
 				}
 				else
 				{
@@ -3823,9 +3825,9 @@ void FHeaderParser::GetVarType(
 					// And we record here that we encountered a non-const reference here too.
 					VarProperty.RefQualifier = ERefQualifier::NonConstRef;
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 					Flags |= CPF_ImplementationNonConstRef;
-// END HAZE FIX
+					// END HAZE FIX
 				}
 			}
 		}
@@ -3842,9 +3844,9 @@ void FHeaderParser::GetVarType(
 	{
 		RequireSymbol(TEXT('<'), VarType.Value);
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 		Flags |= CPF_ImplementationEnumAsByte;
-// END HAZE FIX
+		// END HAZE FIX
 
 		// Eat the forward declaration enum text if present
 		MatchIdentifier(TEXT("enum"), ESearchCase::CaseSensitive);
@@ -4024,15 +4026,7 @@ void FHeaderParser::GetVarType(
 
 			if (DelegateFuncDef)
 			{
-<<<<<<< HEAD
-				TempClass = UInterface::StaticClass();
-				Flags |= CPF_UObjectWrapper;
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-				Flags |= CPF_ImplementationFScriptInterface;
-// END HAZE FIX
-=======
 				SetDelegateType(*DelegateFuncDef, IdentifierStripped);
->>>>>>> epicgames/release
 			}
 			else
 			{
@@ -4052,6 +4046,9 @@ void FHeaderParser::GetVarType(
 				{
 					TempClassDef = GUInterfaceDef;
 					Flags |= CPF_UObjectWrapper;
+					// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					Flags |= CPF_ImplementationFScriptInterface;
+					// END HAZE FIX
 				}
 				else if (VarType.IsValue(TEXT("TSoftClassPtr"), ESearchCase::CaseSensitive))
 				{
@@ -4222,24 +4219,17 @@ void FHeaderParser::GetVarType(
 					{
 						if (!EnumHasAnyFlags(Options, EGetVarTypeOptions::NoAutoConst))
 						{
-							Flags |= CPF_ConstParm;
+							// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+												// Don't do this for arrays
+							if (VarProperty.ArrayType == EArrayType::None)
+								Flags |= CPF_ConstParm;
+							// END HAZE FIX
 						}
 					}
 
-<<<<<<< HEAD
-				// Imply const if it's a parameter that is a pointer to a const class
-				if (VariableCategory != EVariableCategory::Member && (TempClass != NULL) && (TempClass->HasAnyClassFlags(CLASS_Const)))
-				{
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					// Don't do this for arrays
-					if(VarProperty.ArrayType == EArrayType::None)
-// END HAZE FIX
-					Flags |= CPF_ConstParm;
-=======
 					// Class keyword in front of a class is legal, we 'consume' it
 					bUnconsumedClassKeyword = false;
 					bUnconsumedConstKeyword = false;
->>>>>>> epicgames/release
 				}
 			}
 
@@ -4358,6 +4348,10 @@ void FHeaderParser::GetVarType(
 			}
 			break;
 		}
+
+		// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		Flags |= CPF_ImplementationNonConstRef;
+		// END HAZE FIX
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 		Flags |= CPF_ImplementationNonConstRef;
@@ -6132,18 +6126,13 @@ void FHeaderParser::ParseParameterList(FUnrealFunctionDefinitionInfo& FunctionDe
 				}
 			}
 
-			// allow exec functions to be added to the metaData, this is so we can have default params for them.
-<<<<<<< HEAD
 			// HAZE FIX(LV): Support for ScriptCallable
+			// allow exec functions to be added to the metaData, this is so we can have default params for them.
 			static const FName NAME_Func_ScriptCallable("ScriptCallable");
-			const bool bStoreCppDefaultValueInMetaData = Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_Exec)
+			const bool bStoreCppDefaultValueInMetaData = FunctionDef.HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_Exec)
 				|| MetaData->Contains(NAME_Func_ScriptCallable);
 			// END HAZE FIX
-
-=======
-			const bool bStoreCppDefaultValueInMetaData = FunctionDef.HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_Exec);
 				
->>>>>>> epicgames/release
 			if((EndPos > -1) && bStoreCppDefaultValueInMetaData) 
 			{
 				FString DefaultArgText(EndPos - StartPos, Input + StartPos);
@@ -6733,20 +6722,19 @@ FUnrealFunctionDefinitionInfo& FHeaderParser::CompileFunctionDeclaration()
 		FUnrealPropertyDefinitionInfo& PropDef = GetVarNameAndDim(FuncDef, ReturnType, EVariableCategory::Return);
 	}
 
-// HAZE FIX(LV): Flag for worldcontext arguments so we can send them nicely
+	// HAZE FIX(LV): Flag for worldcontext arguments so we can send them nicely
 	FString* WorldContextArg = MetaData.Find(TEXT("WorldContext"));
 	if (WorldContextArg != nullptr)
 	{
-		for (TFieldIterator<FProperty> It(TopFunction); It; ++It)
+		for (TSharedRef<FUnrealPropertyDefinitionInfo> PropertyDef : FuncDef.GetProperties())
 		{
-			FProperty* Param = *It;
-			if (Param->GetName() == *WorldContextArg)
+			if (PropertyDef->GetName() == *WorldContextArg)
 			{
-				Param->PropertyFlags |= CPF_WorldContext;
+				PropertyDef->SetPropertyFlags(CPF_WorldContext);
 			}
 		}
 	}
-// END HAZE FIX
+	// END HAZE FIX
 
 	// determine if there are any outputs for this function
 	bool bHasAnyOutputs = bHasReturnValue;

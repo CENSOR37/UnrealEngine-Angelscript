@@ -248,7 +248,6 @@ public:
 			// If these match, replace the reference
 			if (T* const* ReplaceWith = (T* const*)((const TMap<UObject*, UObject*>*)&ReplacementMap)->Find(Obj))
 			{
-<<<<<<< HEAD
 // HAZE FIX(LV): Null out references if we're replacing something with an instance
 // that cannot be placed in this property (base class changed).
 				T* ReplaceObject = *ReplaceWith;
@@ -269,14 +268,10 @@ public:
 				}
 
 				Obj = ReplaceObject;
-				ReplacedReferences.FindOrAdd(Obj).AddUnique(Property);
-=======
-				Obj = *ReplaceWith;
 				if (bTrackReplacedReferences)
 				{
 					ReplacedReferences.FindOrAdd(SerializingObject).AddUnique(GetSerializedProperty());
 				}
->>>>>>> epicgames/release
 				Count++;
 // END HAZE FIX
 			}

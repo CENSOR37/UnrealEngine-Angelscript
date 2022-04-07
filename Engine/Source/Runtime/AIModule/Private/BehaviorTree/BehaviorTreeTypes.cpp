@@ -620,18 +620,14 @@ FString UBehaviorTreeTypes::DescribeNodeHelper(const UBTNode* Node)
 
 FString UBehaviorTreeTypes::GetShortTypeName(const UObject* Ob)
 {
-<<<<<<< HEAD
-	// AS FIX (PG): Display Angelscript class nodes with pretty names
-	if (Ob->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !Ob->GetClass()->bIsScriptClass)
-	// END AS FIX
-=======
 	if ((Ob == nullptr) || (Ob->GetClass() == nullptr))
 	{
 		return TEXT("None");
 	}
 
-	if (Ob->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
->>>>>>> epicgames/release
+	// AS FIX (PG): Display Angelscript class nodes with pretty names
+	if (Ob->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !Ob->GetClass()->bIsScriptClass)
+	// END AS FIX
 	{
 		return Ob->GetClass()->GetName().LeftChop(2);
 	}

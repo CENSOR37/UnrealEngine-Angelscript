@@ -746,15 +746,11 @@ public:
 	UPROPERTY(transient, duplicatetransient)
 	TSet<TWeakObjectPtr<UBlueprint>> CachedDependencies;
 
-<<<<<<< HEAD
 // HAZE FIX(LV): runtime generated classes (angelscript)
 	TSet<TWeakObjectPtr<UClass>> CachedRuntimeClassDependencies;
 // END HAZE FIX
 
-	/** 
-=======
 	/**
->>>>>>> epicgames/release
 	 * Transient cache of dependent blueprints - i.e. blueprints that call
 	 * functions declared in this blueprint. Used to speed up compilation checks
 	 *

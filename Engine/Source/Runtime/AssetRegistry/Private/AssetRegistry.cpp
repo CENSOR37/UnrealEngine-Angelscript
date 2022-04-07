@@ -904,22 +904,6 @@ void FAssetRegistryImpl::CollectCodeGeneratorClasses()
 	GetDerivedClasses(BlueprintCoreClass, BlueprintCoreDerivedClasses);
 	for (UClass* BPCoreClass : BlueprintCoreDerivedClasses)
 	{
-<<<<<<< HEAD
-	// Work around the fact we don't reference Engine module directly
-	UClass* BlueprintCoreClass = Cast<UClass>(StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("BlueprintCore")));
-	if (BlueprintCoreClass)
-	{
-		ClassGeneratorNames.Add(BlueprintCoreClass->GetFName());
-
-		TArray<UClass*> BlueprintCoreDerivedClasses;
-		GetDerivedClasses(BlueprintCoreClass, BlueprintCoreDerivedClasses);
-		for (UClass* BPCoreClass : BlueprintCoreDerivedClasses)
-		{
-			ClassGeneratorNames.Add(BPCoreClass->GetFName());
-		}
-	}
-		ClassGeneratorNamesRegisteredClassesVersionNumber = GetRegisteredClassesVersionNumber();
-=======
 		bool bAlreadyRecorded;
 		FName BPCoreClassName = BPCoreClass->GetFName();
 		ClassGeneratorNames.Add(BPCoreClassName, &bAlreadyRecorded);
@@ -950,7 +934,6 @@ void FAssetRegistryImpl::CollectCodeGeneratorClasses()
 				}
 			}
 		}
->>>>>>> epicgames/release
 	}
 }
 
@@ -1798,14 +1781,9 @@ static void ConvertAssetIdentifiersToPackageNames(const TArray<FAssetIdentifier>
 	// add all PackageNames :
 	OutPackageNames.Reserve(OutPackageNames.Num() + AssetIdentifiers.Num());
 	for (const FAssetIdentifier& AssetId : AssetIdentifiers)
+	{
+		if (AssetId.PackageName != NAME_None)
 		{
-<<<<<<< HEAD
-			if (AssetId.PackageName != NAME_None)
-			{
-			OutPackageNames.AddUnique(AssetId.PackageName);
-			}
-		}
-=======
 			OutPackageNames.Add(AssetId.PackageName);
 		}
 	}
@@ -1815,7 +1793,6 @@ static void ConvertAssetIdentifiersToPackageNames(const TArray<FAssetIdentifier>
 
 	int UniqueNum = Algo::Unique( OutPackageNames );
 	OutPackageNames.SetNum(UniqueNum,false);
->>>>>>> epicgames/release
 }
 
 bool UAssetRegistryImpl::GetDependencies(FName PackageName, TArray<FName>& OutDependencies, EAssetRegistryDependencyType::Type InDependencyType) const
@@ -2249,125 +2226,95 @@ bool RunAssetThroughFilter(const FAssetData& AssetData, const FARCompiledFilter&
 
 bool RunAssetThroughFilter_Unchecked(const FAssetData& AssetData, const FARCompiledFilter& Filter, const bool bPassFilterValue)
 {
-			// Package Names
-			if (Filter.PackageNames.Num() > 0)
-			{
+	// Package Names
+	if (Filter.PackageNames.Num() > 0)
+	{
 		const bool bPassesPackageNames = Filter.PackageNames.Contains(AssetData.PackageName);
 		if (bPassesPackageNames != bPassFilterValue)
-				{
+		{
 			return !bPassFilterValue;
-				}
-			}
+		}
+	}
 
-			// Package Paths
-			if (Filter.PackagePaths.Num() > 0)
-			{
+	// Package Paths
+	if (Filter.PackagePaths.Num() > 0)
+	{
 		const bool bPassesPackagePaths = Filter.PackagePaths.Contains(AssetData.PackagePath);
 		if (bPassesPackagePaths != bPassFilterValue)
-				{
+		{
 			return !bPassFilterValue;
-				}
-			}
+		}
+	}
 
-			// ObjectPaths
-			if (Filter.ObjectPaths.Num() > 0)
-			{
+	// ObjectPaths
+	if (Filter.ObjectPaths.Num() > 0)
+	{
 		const bool bPassesObjectPaths = Filter.ObjectPaths.Contains(AssetData.ObjectPath);
 		if (bPassesObjectPaths != bPassFilterValue)
-				{
+		{
 			return !bPassFilterValue;
-				}
-			}
+		}
+	}
 
-			// Classes
-			if (Filter.ClassNames.Num() > 0)
-			{
+	// Classes
+	if (Filter.ClassNames.Num() > 0)
+	{
 		const bool bPassesClasses = Filter.ClassNames.Contains(AssetData.AssetClass);
 		if (bPassesClasses != bPassFilterValue)
-					{
+		{
 			return !bPassFilterValue;
-						}
-					}
+		}
+	}
 
 	// Tags and values
 	if (Filter.TagsAndValues.Num() > 0)
-				{
+	{
 		bool bPassesTags = false;
 		for (const auto& TagsAndValuePair : Filter.TagsAndValues)
-					{
+		{
 			bPassesTags |= TagsAndValuePair.Value.IsSet()
 				? AssetData.TagsAndValues.ContainsKeyValue(TagsAndValuePair.Key, TagsAndValuePair.Value.GetValue())
 				: AssetData.TagsAndValues.Contains(TagsAndValuePair.Key);
 			if (bPassesTags)
-						{
-							break;
-						}
-					}
+			{
+				break;
+			}
+		}
 		if (bPassesTags != bPassFilterValue)
 		{
 			return !bPassFilterValue;
 		}
-				}
+	}
 
 	return bPassFilterValue;
 }
 
 void RunAssetsThroughFilter(TArray<FAssetData>& AssetDataList, const FARCompiledFilter& CompiledFilter, const EFilterMode FilterMode)
 {
-<<<<<<< HEAD
-	if (Filter.IsEmpty())
-				{
-		return;
-				}
-
-	FARCompiledFilter CompiledFilter;
-	CompileFilter(Filter, CompiledFilter);
-	if (!FAssetRegistryState::IsFilterValid(CompiledFilter))
-=======
 	if (!IsFilterValid(CompiledFilter))
->>>>>>> epicgames/release
 	{
 		return;
-			}
+	}
 
 	const int32 OriginalArrayCount = AssetDataList.Num();
 	const bool bPassFilterValue = FilterMode == EFilterMode::Inclusive;
 
 	// Spin the array backwards to minimize the number of elements that are repeatedly moved down
 	for (int32 AssetDataIndex = AssetDataList.Num() - 1; AssetDataIndex >= 0; --AssetDataIndex)
-<<<<<<< HEAD
-			{
-		const bool bFilterResult = RunAssetThroughFilterImpl_Unchecked(AssetDataList[AssetDataIndex], CompiledFilter, bPassFilterValue);
-=======
 	{
 		const bool bFilterResult = RunAssetThroughFilter_Unchecked(AssetDataList[AssetDataIndex], CompiledFilter, bPassFilterValue);
->>>>>>> epicgames/release
 		if (bFilterResult != bPassFilterValue)
-				{
+		{
 			AssetDataList.RemoveAt(AssetDataIndex, 1, /*bAllowShrinking*/false);
 			continue;
 		}
-					}
+	}
 	if (OriginalArrayCount > AssetDataList.Num())
-					{
+	{
 		AssetDataList.Shrink();
-					}
+	}
 }
 
-<<<<<<< HEAD
-void UAssetRegistryImpl::AddSubContentBlacklist(const FString& InMount)
-{
-	for (const FString& SubContentPath : BlacklistContentSubPaths)
-					{
-		BlacklistScanFilters.AddUnique(InMount / SubContentPath);
-				}
-
-	if (BackgroundAssetSearch.IsValid())
-				{
-		BackgroundAssetSearch->SetBlacklistScanFilters(BlacklistScanFilters);
-	}
-=======
->>>>>>> epicgames/release
 }
 
 void UAssetRegistryImpl::ExpandRecursiveFilter(const FARFilter& InFilter, FARFilter& ExpandedFilter) const
@@ -2596,12 +2543,8 @@ bool UAssetRegistryImpl::AddPath(const FString& PathToAdd)
 	UE::AssetRegistry::Impl::FEventContext EventContext;
 	bool bResult;
 	{
-<<<<<<< HEAD
-	return AddAssetPath(FName(*PathToAdd));
-=======
 		FWriteScopeLock InterfaceScopeLock(InterfaceLock);
 		bResult = GuardedData.AddPath(EventContext, PathToAdd);
->>>>>>> epicgames/release
 	}
 	Broadcast(EventContext);
 	return bResult;
@@ -3817,24 +3760,19 @@ void FAssetRegistryImpl::DependencyDataGathered(const double TickStartTime, TRin
 					const FNameBuilder PackageName(Identifier.PackageName);
 
 					if (FPackageName::IsScriptPackage(PackageName))
-<<<<<<< HEAD
-		{
-						// Get the guid off the script package, this is updated when script is changed
-=======
 					{
 						// Get the guid off the script package, it is updated when script is changed so we need to refresh it every run
->>>>>>> epicgames/release
 						UPackage* Package = FindPackage(nullptr, *PackageName);
 
 						if (Package)
-			{
+						{
 							FAssetPackageData* ScriptPackageData = State.CreateOrGetAssetPackageData(Identifier.PackageName);
 							PRAGMA_DISABLE_DEPRECATION_WARNINGS
 							ScriptPackageData->PackageGuid = Package->GetGuid();
 							PRAGMA_ENABLE_DEPRECATION_WARNINGS
 						}
 					}
-			}
+				}
 
 				Node->AddPackageDependencySet(DependsNode, NewDependsIt.Value);
 				DependsNode->AddReferencer(Node);
@@ -3918,18 +3856,6 @@ void FAssetRegistryImpl::CookedPackageNamesWithoutAssetDataGathered(Impl::FEvent
 	// Add the found assets
 	if (ShouldProcessCookedPackages.bShouldProcess)
 	{
-<<<<<<< HEAD
-	while (CookedPackageNamesWithoutAssetDataResults.Num() > 0)
-	{
-		// If this data is cooked and it we couldn't find any asset in its export table then try to load the entire package 
-		// Loading the entire package will make all of its assets searchable through the in-memory scanning performed by GetAsseets
-		const FString& BackgroundResult = CookedPackageNamesWithoutAssetDataResults.Pop();
-		LoadPackage(nullptr, *BackgroundResult, 0);
-
-		// Check to see if we have run out of time in this tick
-		if (!bFlushFullBuffer && (FPlatformTime::Seconds() - TickStartTime) > MaxSecondsPerFrame)
-		{
-=======
 		while (CookedPackageNamesWithoutAssetDataResults.Num() > 0)
 		{
 			// If this data is cooked and it we couldn't find any asset in its export table then try to load the entire package 
@@ -3940,10 +3866,8 @@ void FAssetRegistryImpl::CookedPackageNamesWithoutAssetDataGathered(Impl::FEvent
 		{
 			// If the tick is time-limited, signal an interruption now to process the loads before proceeding with any other tick steps
 			bOutInterrupted = true;
->>>>>>> epicgames/release
 			return;
 		}
-	}
 	}
 	else
 	{
@@ -4952,22 +4876,10 @@ void FClassInheritanceContext::ConditionalUpdate()
 		return;
 	}
 
-<<<<<<< HEAD
-	// Add non-native classes to reverse map
-	for (const TPair<FName, FName>& Kvp : CachedBPInheritanceMap)
-		{
-		const FName& ParentClassName = Kvp.Value;
-			if (ParentClassName != NAME_None)
-			{
-			TSet<FName>& ChildClasses = TempReverseInheritanceMap.FindOrAdd(ParentClassName);
-			ChildClasses.Add(Kvp.Key);
-		}
-=======
 	if (!bCodeGeneratorClassesUpToDate)
 	{
 		AssetRegistryImpl->CollectCodeGeneratorClasses();
 		bCodeGeneratorClassesUpToDate = true;
->>>>>>> epicgames/release
 	}
 	AssetRegistryImpl->UpdateInheritanceBuffer(*Buffer);
 	bInheritanceMapUpToDate = true;
@@ -5016,7 +4928,35 @@ void FAssetRegistryImpl::GetSubClasses_Recursive(Impl::FClassInheritanceContext&
 	}
 }
 
+// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
+void FAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
+{
+	FAssetIdentifier ReferencerId(ReferencerPackage);
+	FAssetIdentifier DependencyId(DependencyPackage);
+
+	FDependsNode* ReferencerNode = State.FindDependsNode(ReferencerId);
+	FDependsNode* DependencyNode = State.FindDependsNode(DependencyId);
+
+	if (ReferencerNode != nullptr && DependencyNode != nullptr)
+	{
+		DependencyNode->AddReferencer(ReferencerNode);
+		ReferencerNode->AddDependency(DependencyNode, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyProperty::Hard);
+	}
 }
+}
+
+ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage)
+{
+	UAssetRegistryImpl& Impl = (UAssetRegistryImpl&)AssetRegistry;
+	Impl.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
+}
+
+void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
+{
+	FWriteScopeLock InterfaceScopeLock(InterfaceLock);
+	GuardedData.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
+}
+// END AS FIX
 
 #if WITH_EDITOR
 static FString GAssetRegistryManagementPathsPackageDebugName;
@@ -5051,34 +4991,6 @@ void PrintAssetRegistryManagementPathsPackageDebugInfo(FDependsNode* Node, const
 }
 #endif // WITH_EDITOR
 
-<<<<<<< HEAD
-// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
-ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage)
-{
-	UAssetRegistryImpl& Impl = (UAssetRegistryImpl&)AssetRegistry;
-	Impl.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
-}
-
-void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
-{
-	using namespace UE::AssetRegistry;
-
-	FAssetIdentifier ReferencerId(ReferencerPackage);
-	FAssetIdentifier DependencyId(DependencyPackage);
-
-	FDependsNode* ReferencerNode = State.FindDependsNode(ReferencerId);
-	FDependsNode* DependencyNode = State.FindDependsNode(DependencyId);
-
-	if (ReferencerNode != nullptr && DependencyNode != nullptr)
-	{
-		DependencyNode->AddReferencer(ReferencerNode);
-		ReferencerNode->AddDependency(DependencyNode, EDependencyCategory::SearchableName, EDependencyProperty::Hard);
-	}
-}
-// END AS FIX
-
-void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap, bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes, ShouldSetManagerPredicate ShouldSetManager)
-=======
 void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,
 	bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes,
 	ShouldSetManagerPredicate ShouldSetManager)
@@ -5090,7 +5002,6 @@ void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, F
 }
 
 namespace UE::AssetRegistry
->>>>>>> epicgames/release
 {
 
 void FAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,

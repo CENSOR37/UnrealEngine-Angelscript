@@ -446,7 +446,6 @@ struct COREUOBJECT_API FGCReferenceTokenStream
 		return CurrentIndex >= (uint32)Tokens.Num();
 	}
 
-<<<<<<< HEAD
 // HAZE FIX(LV): runtime generated classes (angelscript)
 	void PopEOS()
 	{
@@ -461,14 +460,11 @@ struct COREUOBJECT_API FGCReferenceTokenStream
 	}
 // END HAZE FIX
 
-#if ENABLE_GC_OBJECT_CHECKS
-=======
 	/**
 	 * Returns extended information about a token, including its name (if available)
 	 *
 	 * @param TokenIndex Index of a token to return extended information for
 	 */
->>>>>>> epicgames/release
 	FTokenInfo GetTokenInfo(int32 TokenIndex) const;
 
 	/** Sets the maximum stack size required by all token streams */

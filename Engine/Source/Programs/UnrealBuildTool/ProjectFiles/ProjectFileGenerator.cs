@@ -1415,18 +1415,15 @@ namespace UnrealBuildTool
 						}
 					}
 
-<<<<<<< HEAD
 // HAZE FIX(LV): Add script files into visual studio project
-					foreach (DirectoryReference GameScriptDirectory in UnrealBuildTool.GetExtensionDirs(GameProjectDirectory, "Script"))
+					DirectoryReference GameScriptDirectory = DirectoryReference.Combine(GameProjectDirectory, "Script");
+					if (DirectoryReference.Exists(GameScriptDirectory))
 					{
 						GameProject.AddFilesToProject(SourceFileSearch.FindFiles(GameScriptDirectory), GameProjectDirectory);
 					}
 // END HAZE FIX
 
-					foreach (DirectoryReference GameShaderDirectory in UnrealBuildTool.GetExtensionDirs(GameProjectDirectory, "Shaders"))
-=======
 					foreach (DirectoryReference GameShaderDirectory in Unreal.GetExtensionDirs(GameProjectDirectory, "Shaders"))
->>>>>>> epicgames/release
 					{
 						GameProject.AddFilesToProject(SourceFileSearch.FindFiles(GameShaderDirectory), GameProjectDirectory);
 					}
@@ -1479,21 +1476,12 @@ namespace UnrealBuildTool
 			// not sure of a good filtering method here
 			foreach (DirectoryReference ExtensionDir in Unreal.GetExtensionDirs(Unreal.EngineDirectory))
 			{
-<<<<<<< HEAD
-				if (ExtensionDir != UnrealBuildTool.EngineDirectory)
-			{
-				List<string> SubdirectoryNamesToExclude = new List<string>();
-				SubdirectoryNamesToExclude.Add("AutomationTool"); //automation files are added separately to the AutomationTool project
-				SubdirectoryNamesToExclude.Add("Binaries");
-				SubdirectoryNamesToExclude.Add("Content");
-=======
 				if (ExtensionDir != Unreal.EngineDirectory)
 				{
 					List<string> SubdirectoryNamesToExclude = new List<string>();
 					SubdirectoryNamesToExclude.Add("AutomationTool"); //automation files are added separately to the AutomationTool project
 					SubdirectoryNamesToExclude.Add("Binaries");
 					SubdirectoryNamesToExclude.Add("Content");
->>>>>>> epicgames/release
 
 					EngineProject.AddFilesToProject(SourceFileSearch.FindFiles(ExtensionDir, SubdirectoryNamesToExclude), Unreal.EngineDirectory);
 				}
@@ -2277,17 +2265,10 @@ namespace UnrealBuildTool
 				foreach (DirectoryReference ExtensionDir in Unreal.GetExtensionDirs(Unreal.EngineDirectory))
 				{
 					if (Path == ExtensionDir)
-<<<<<<< HEAD
-				{
-					BaseFolder = UnrealBuildTool.EngineDirectory;
-					return FindOrAddProjectHelper(EngineProjectFileNameBase, BaseFolder);
-				}
-=======
 					{
 						BaseFolder = Unreal.EngineDirectory;
 						return FindOrAddProjectHelper(EngineProjectFileNameBase, BaseFolder);
 					}
->>>>>>> epicgames/release
 				}
 
 				// no match found, lets search the parent directory

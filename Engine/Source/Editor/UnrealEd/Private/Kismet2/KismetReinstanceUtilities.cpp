@@ -1588,7 +1588,7 @@ void FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass(TMap<UClass*, UC
 	}
 
 // AS FIX(LV): Don't put duplicates and old classes into this list
-	ReplaceInstancesOfClass_Inner(InOldToNewClassMap, nullptr, Options.ObjectsThatShouldUseOldStuff, false /*bClassObjectReplaced*/, true /*bPreserveRootComponent*/, Options.bArchetypesAreUpToDate, Options.InstancesThatShouldUseOldClass, Options.bReplaceReferencesToOldClasses, Options.bReplaceClassReferences);
+	ReplaceInstancesOfClass_Inner(InOldToNewClassMap, nullptr, Options.ObjectsThatShouldUseOldStuff, false /*bClassObjectReplaced*/, true /*bPreserveRootComponent*/, Options.bArchetypesAreUpToDate, Options.InstancesThatShouldUseOldClass, Options.bReplaceClassReferences, Options.bReplaceReferencesToOldClasses);
 // END AS FIX
 }
 
@@ -1975,7 +1975,10 @@ static void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*&
 			}
 			else
 			{
-				Component->RegisterComponent();
+				// AS FIX(LV): If the component belongs to an actor that is about to be replaced, don't register it
+				if (!OwningActor->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
+					Component->RegisterComponent();
+				// END AS FIX
 			}
 		}
 	}
@@ -2107,14 +2110,29 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 
 	// reset properties/streams
 	NewActor->ResetPropertiesForConstruction();
-<<<<<<< HEAD
 // HAZE FIX(LV): Fix attachments not updating on reloads
 	NewActor->ResetInheritedComponentAttachment();
+
+	// Instance components that have been copied by CPFUO need to have their attachments updated as well
+	for (auto* InstanceComp : NewActor->GetInstanceComponents())
+	{
+		if (auto* InstanceSceneComp = Cast<USceneComponent>(InstanceComp))
+		{
+			auto* Attach = InstanceSceneComp->GetAttachParent();
+			if (UObject** ReplacedAttach = OldToNewInstanceMap.Find(Attach))
+				Attach = Cast<USceneComponent>(*ReplacedAttach);
+
+			if (Attach != nullptr && Attach->GetOwner() != NewActor)
+			{
+				auto* NewAttach = Cast<USceneComponent>(NewActor->GetDefaultSubobjectByName(Attach->GetFName()));
+				if (NewAttach != nullptr)
+				{
+					InstanceSceneComp->SetupAttachment(NewAttach, InstanceSceneComp->GetAttachSocketName());
+				}
+			}
+		}
+	}
 // END HAZE FIX
-	// register native components
-	NewActor->RegisterAllComponents();
-=======
->>>>>>> epicgames/release
 
 	// Only register the components if the world is already initialized
 	if (World->bIsWorldInitialized)
@@ -2147,7 +2165,7 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 }
 
 // AS FIX(LV): Don't put duplicates and old classes into this list
-void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, UClass*>& InOldToNewClassMap, UObject* InOriginalCDO, TSet<UObject*>* ObjectsThatShouldUseOldStuff, bool bClassObjectReplaced, bool bPreserveRootComponent, bool bArchetypesAreUpToDate, const TSet<UObject*>* InstancesThatShouldUseOldClass, bool bReplaceReferencesToOldClasses, bool bReplaceClassReferences )
+void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, UClass*>& InOldToNewClassMap, UObject* InOriginalCDO, TSet<UObject*>* ObjectsThatShouldUseOldStuff, bool bClassObjectReplaced, bool bPreserveRootComponent, bool bArchetypesAreUpToDate, const TSet<UObject*>* InstancesThatShouldUseOldClass, bool bReplaceClassReferences, bool bReplaceReferencesToOldClasses)
 // END AS FIX
 {
 	// If there is an original CDO, we are only reinstancing a single class
@@ -2221,20 +2239,13 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 		TMap<UObject*, UObject*> ReplacedObjects;
 	} ObjectRemappingHelper;
 
-<<<<<<< HEAD
 	FDelegateHandle OnObjectsReplacedHandle = FDelegateHandle();
-	if(GEditor)
-	{
 // AS FIX(LV): Allow class references to be replaced too
-		if (bReplaceClassReferences)
-			OnObjectsReplacedHandle = GEditor->OnObjectsReplaced().AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced_AllowClasses);
-		else
-			OnObjectsReplacedHandle = GEditor->OnObjectsReplaced().AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced);
+	if (bReplaceClassReferences)
+		OnObjectsReplacedHandle = FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced_AllowClasses);
+	else
+		OnObjectsReplacedHandle = FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced);
 // END AS FIX
-	}
-=======
-	FDelegateHandle OnObjectsReplacedHandle = FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced);
->>>>>>> epicgames/release
 
 	auto UpdateObjectBeingDebugged = [](UObject* InOldObject, UObject* InNewObject)
 	{
@@ -2436,6 +2447,28 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 				}
 			}) : FDelegateHandle();
 
+
+// AS FIX(LV): Store actor attachment data _before_ replacing, so we don't break attachments between different actor types
+		TMap<UObject*, FActorAttachmentData> ActorAttachmentData;
+		for (FClassInstances& ClassInstances : AllClassInstances)
+		{
+			for (int32 OldObjIndex = 0; OldObjIndex < ClassInstances.OldInstances.Num(); ++OldObjIndex)
+			{
+				UObject* OldObject = ClassInstances.OldInstances[OldObjIndex];
+				if (!IsValid(OldObject) ||
+					(InstancesThatShouldUseOldClass && InstancesThatShouldUseOldClass->Contains(OldObject)))
+				{
+					continue;
+				}
+
+				if (AActor* OldActor = Cast<AActor>(OldObject))
+				{
+					ActorAttachmentData.Add(OldObject, FActorAttachmentData(OldActor));
+				}
+			}
+		}
+// END AS FIX
+
 		// WARNING: for (TPair<UClass*, UClass*> OldToNewClass : InOldToNewClassMap) duplicated above 
 		// this loop only handles actors - which need to be reconstructed *after* their owned components 
 		// have been reinstanced:
@@ -2447,7 +2480,8 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 
 			{
 				// store old attachment data before we mess with components, etc:
-				TMap<UObject*, FActorAttachmentData> ActorAttachmentData;
+// AS FIX(LV): Store actor attachment data _before_ replacing, so we don't break attachments between different actor types
+				/*TMap<UObject*, FActorAttachmentData> ActorAttachmentData;
 				for (int32 OldObjIndex = 0; OldObjIndex < ClassInstances.OldInstances.Num(); ++OldObjIndex)
 				{
 					UObject* OldObject = ClassInstances.OldInstances[OldObjIndex];
@@ -2461,7 +2495,8 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 					{
 						ActorAttachmentData.Add(OldObject, FActorAttachmentData(OldActor));
 					}
-				}
+				}*/
+// END AS FIX
 
 				// Then fix 'real' (non archetype) instances of the class
 				for (int32 OldObjIndex = 0; OldObjIndex < ClassInstances.OldInstances.Num(); ++OldObjIndex)
@@ -2520,11 +2555,6 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 		}
 	}
 
-<<<<<<< HEAD
-=======
-	FCoreUObjectDelegates::OnObjectsReplaced.Remove(OnObjectsReplacedHandle);
-
->>>>>>> epicgames/release
 	// Now replace any pointers to the old archetypes/instances with pointers to the new one
 	TArray<UObject*> SourceObjects;
 	OldToNewInstanceMap.GenerateKeyArray(SourceObjects);
@@ -2599,6 +2629,10 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 		OldToNewInstanceMap.Append(ObjectRemappingHelper.ReplacedObjects);
 	}
 
+// AS FIX(LV): Don't unbind the replace handler until we're done finalizing actors, otherwise we won't detect component replacements correctly
+	FCoreUObjectDelegates::OnObjectsReplaced.Remove(OnObjectsReplacedHandle);
+// END AS FIX
+
 	if(bReplaceReferencesToOldClasses)
 	{
 		check(ObjectsThatShouldUseOldStuff);
@@ -2615,13 +2649,6 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 			SourceObjects.Add(OldToNew.Key);
 		}
 	}
-
-// AS FIX(LV): Don't unbind the replace handler until we're done finalizing actors, otherwise we won't detect component replacements correctly
-	if(GEditor)
-	{
-		GEditor->OnObjectsReplaced().Remove(OnObjectsReplacedHandle);
-	}
-// END AS FIX
 
 	FReplaceReferenceHelper::FindAndReplaceReferences(SourceObjects, ObjectsThatShouldUseOldStuff, ObjectsReplaced, OldToNewInstanceMap, ReinstancedObjectsWeakReferenceMap);
 	
@@ -2813,11 +2840,10 @@ void FBlueprintCompileReinstancer::CopyPropertiesForUnrelatedObjects(UObject* Ol
 
 	UEngine::FCopyPropertiesForUnrelatedObjectsParams Params;
 	Params.bAggressiveDefaultSubobjectReplacement = false;
-	// During a blueprint reparent, delta serialization must be enabled to correctly copy all properties
-// HAZE FIX(LV): Do delta copy for this always
+	// HAZE FIX(LV): Do delta copy for this always
 	Params.bDoDelta = true;
 	//Params.bDoDelta = bForceDeltaSerialization || !OldObject->HasAnyFlags(RF_ClassDefaultObject);
-// END HAZE FIX
+	// END HAZE FIX
 	Params.bCopyDeprecatedProperties = true;
 	Params.bSkipCompilerGeneratedDefaults = true;
 	Params.bClearReferences = bClearExternalReferences;

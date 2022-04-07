@@ -32,14 +32,11 @@
 #include "UObject/FieldPath.h"
 #include "UObject/PropertyTag.h"
 
-<<<<<<< HEAD
 // HAZE FIX(LV): Angelscript
 #include <type_traits>
 // END HAZE FIX
 
-=======
 struct FBlake3Hash;
->>>>>>> epicgames/release
 struct FCustomPropertyListNode;
 struct FFrame;
 struct FNetDeltaSerializeInfo;
@@ -2813,8 +2810,8 @@ public:
 #if WITH_EDITORONLY_DATA
 	/** This is the blueprint that caused the generation of this class, or null if it is a native compiled-in class */
 	UObject* ClassGeneratedBy;
+#endif
 
-<<<<<<< HEAD
 // AS FIX(LV): Runtime generated classes (angelscript)
 	TMap<FName, TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>> GenericFuncPtrMap;
 	void* ScriptTypePtr = nullptr;
@@ -2822,8 +2819,6 @@ public:
 // END AS FIX
 
 #if WITH_EDITORONLY_DATA
-=======
->>>>>>> epicgames/release
 	/** Linked list of properties to be destroyed when this class is destroyed that couldn't be destroyed in PurgeClass **/
 	FField* PropertiesPendingDestruction;
 
@@ -3939,6 +3934,27 @@ template<> struct TBaseStructure<FGuid>
 	COREUOBJECT_API static UScriptStruct* Get();
 };
 
+//////////////////////////////////////////////////////////////////////////
+// HAZE-FIX (SW) More base structs
+
+template<> struct TBaseStructure<FBox>
+{
+	COREUOBJECT_API static UScriptStruct* Get();
+};	
+
+template<> struct TBaseStructure<FIntVector>
+{
+	COREUOBJECT_API static UScriptStruct* Get();
+};	
+
+template<> struct TBaseStructure<FBoxSphereBounds>
+{
+	COREUOBJECT_API static UScriptStruct* Get();
+};
+
+// END HAZE-FIX
+//////////////////////////////////////////////////////////////////////////
+
 template<> struct TBaseStructure<FFallbackStruct>
 {
 	COREUOBJECT_API static UScriptStruct* Get();
@@ -3969,37 +3985,7 @@ template<> struct TBaseStructure<FInterpCurvePointTwoVectors>
 	COREUOBJECT_API static UScriptStruct* Get();
 };
 
-<<<<<<< HEAD
-template<> struct TBaseStructure<FBox2D>
-{
-	COREUOBJECT_API static UScriptStruct* Get();
-};	
-
-//////////////////////////////////////////////////////////////////////////
-// HAZE-FIX (SW) Unreal bound FBox2D but not FBOX :S 
-
-template<> struct TBaseStructure<FBox>
-{
-	COREUOBJECT_API static UScriptStruct* Get();
-};	
-
-template<> struct TBaseStructure<FIntVector>
-{
-	COREUOBJECT_API static UScriptStruct* Get();
-};	
-
-template<> struct TBaseStructure<FBoxSphereBounds>
-{
-	COREUOBJECT_API static UScriptStruct* Get();
-};
-
-// END HAZE-FIX
-//////////////////////////////////////////////////////////////////////////
-
-template<> struct TBaseStructure<FFallbackStruct>
-=======
 template<> struct TBaseStructure<FInterpCurvePointLinearColor>
->>>>>>> epicgames/release
 {
 	COREUOBJECT_API static UScriptStruct* Get();
 };
