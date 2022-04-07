@@ -13,7 +13,7 @@ class UAccessSpecifierExample
 
 	// This would be equivalent to `private`
 	access:Internal
-	float PrivateFloatValue = 0.f;
+	float PrivateFloatValue = 0.0;
 
 
 
@@ -23,7 +23,7 @@ class UAccessSpecifierExample
 
 	// This can be accessed as private, or by etiher of the two classes specified above
 	access:InternalWithCapability
-	float AccessibleFloatValue = 1.f;
+	float AccessibleFloatValue = 1.0;
 
 	// Functions can also use access specifiers
 	access:InternalWithCapability
@@ -45,7 +45,7 @@ class UAccessSpecifierExample
 
 	// This can be read from UAccessSpecifierCapability, but not changed
 	access:SpecifierCapabilityCanOnlyRead
-	float CapabilityReadOnlyValue = 0.f;
+	float CapabilityReadOnlyValue = 0.0;
 
 
 
@@ -55,7 +55,7 @@ class UAccessSpecifierExample
 
 	// This value is private, but can be read (not written) from capabilities only
 	access:ReadableInAnySceneComponent
-	float CanBeReadBySceneComponents = 10.f;
+	float CanBeReadBySceneComponents = 10.0;
 
 
 

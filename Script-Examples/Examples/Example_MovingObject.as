@@ -18,7 +18,7 @@ class AExampleMovingObject : AActor
 	/* The 'default' keyword is used to set properties on subobjects or
 	   parent classes. This is equivalent to setting them in the constructor in C++. */
 	// Default value for property on component:
-	default Mesh.RelativeLocation = FVector(0.f, 0.f, 0.f);
+	default Mesh.RelativeLocation = FVector(0.0, 0.0, 0.0);
 	// Default value for property on parent class:
 	default bReplicates = true;
 
@@ -30,7 +30,7 @@ class AExampleMovingObject : AActor
 	default Billboard.SetHiddenInGame(false);
 
 	UPROPERTY()
-	float MovementPerSecond = 100.f;
+	float MovementPerSecond = 100.0;
 
 	/* Properties can be edited on the instance by default unless NotEditable is specified. */
 	UPROPERTY(NotEditable, BlueprintReadOnly)

@@ -10,13 +10,13 @@ struct FExampleStruct
 {
 	/* Properties with UPROPERTY() in a struct will be accessible in blueprint. */
 	UPROPERTY()
-	float ExampleNumber = 4.f;
+	float ExampleNumber = 4.0;
 
 	UPROPERTY()
 	FString ExampleString = "Example String";
 
 	/* Properties without UPROPERTY() will still be in the struct, but cannot be seen by blueprint. */
-	float ExampleHiddenNumber = 3.f;
+	float ExampleHiddenNumber = 3.0;
 };
 
 /* Structs can be used as properties in classes, or as arguments to functions. */

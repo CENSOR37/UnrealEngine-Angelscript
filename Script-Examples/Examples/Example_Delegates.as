@@ -17,10 +17,10 @@ void ExecuteExampleDelegate(FExampleDelegateSignature InDelegate)
 	}
 
 	// To call a delegate, use either .Execute (errors out when unbound),
-	InDelegate.Execute(nullptr, 5.4f);
+	InDelegate.Execute(nullptr, 5.4);
 
 	// or .ExecuteIfBound, which does nothing if the delegate isn't boundd.
-	InDelegate.ExecuteIfBound(nullptr, 1.f);
+	InDelegate.ExecuteIfBound(nullptr, 1.0);
 }
 
 /*
@@ -48,7 +48,7 @@ class AExampleEventActor : AActor
 		// by using its .Broadcast() function. Broadcast never errors,
 		// even if nothing is bound to the event, so you do not need
 		// to check .IsBound() first.
-		ExampleEvent.Broadcast(nullptr, 100.f);
+		ExampleEvent.Broadcast(nullptr, 100.0);
 	}
 
 	/*
@@ -70,7 +70,7 @@ class AExampleEventActor : AActor
 
 		// Execute the example event. This will call both functions bound above
 		// as well as any blueprint nodes binding to the event.
-		ExampleEvent.Broadcast(nullptr, 12.5f);
+		ExampleEvent.Broadcast(nullptr, 12.5);
 
 		// Create a new delegate with the previously declared signature.
 		FExampleDelegateSignature ExampleLocalDelegate;

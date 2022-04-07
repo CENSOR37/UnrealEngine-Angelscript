@@ -38,7 +38,7 @@ class AExampleInputCharacter : ACharacter
     UFUNCTION()
     void OnJumpPressed(FKey Key)
     {
-        Print("Jump was pressed!", Duration=5.f);
+        Print("Jump was pressed!", Duration=5.0);
 
         Jump();
     }
@@ -46,7 +46,7 @@ class AExampleInputCharacter : ACharacter
     UFUNCTION()
     void OnJumpReleased(FKey Key)
     {
-        Print("Jump was released!", Duration=5.f);
+        Print("Jump was released!", Duration=5.0);
 
         StopJumping();
     }
@@ -54,7 +54,7 @@ class AExampleInputCharacter : ACharacter
     UFUNCTION()
     void OnMoveForwardAxisChanged(float32 AxisValue)
     {
-        Print("Move Forward Axis Value: "+AxisValue, Duration=0.f);
+        Print("Move Forward Axis Value: "+AxisValue, Duration=0.0);
 
         AddMovementInput(ControlRotation.ForwardVector, AxisValue);
     }
@@ -62,7 +62,7 @@ class AExampleInputCharacter : ACharacter
     UFUNCTION()
     void OnMoveRightAxisChanged(float32 AxisValue)
     {
-        Print("Move Right Axis Value: "+AxisValue, Duration=0.f);
+        Print("Move Right Axis Value: "+AxisValue, Duration=0.0);
 
         AddMovementInput(ControlRotation.RightVector, AxisValue);
     }
@@ -70,12 +70,12 @@ class AExampleInputCharacter : ACharacter
     UFUNCTION()
     void OnShiftPressed(FKey Key)
     {
-        Print("Shift key pressed!", Duration=5.f);
+        Print("Shift key pressed!", Duration=5.0);
     }
 
     UFUNCTION()
     void OnKeyPressed(FKey Key)
     {
-        Print("Key Pressed: " + Key.KeyName, Duration=5.f);
+        Print("Key Pressed: " + Key.KeyName, Duration=5.0);
     }
 };

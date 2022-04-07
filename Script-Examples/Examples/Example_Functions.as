@@ -55,5 +55,5 @@ class AExampleFunctionActorType : AActor
 UFUNCTION(Category = "Example Functions")
 void ExampleFunctionWithOutputParameter(FVector&out OutPosition)
 {
-	OutPosition = FVector(1.f, 1.f, 0.f);
+	OutPosition = FVector(1.0, 1.0, 0.0);
 }

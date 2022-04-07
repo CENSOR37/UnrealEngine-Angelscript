@@ -15,5 +15,5 @@ mixin void ExampleMixinActorMethod(AActor Self, FVector Location)
 void Example_MixinMethod()
 {
     AActor ActorReference;
-    ActorReference.ExampleMixinActorMethod(FVector(0.f, 0.f, 100.f));
+    ActorReference.ExampleMixinActorMethod(FVector(0.0, 0.0, 100.0));
 }

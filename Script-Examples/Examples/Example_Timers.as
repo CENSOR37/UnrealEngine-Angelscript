@@ -9,13 +9,13 @@ class AExampleTimerActor : AActor
     void BeginPlay()
     {
         // Set a timer for 3 seconds after BeginPlay, that does not loop
-        System::SetTimer(this, n"FunctionCalledByTimer", 3.f, bLooping=false);
+        System::SetTimer(this, n"FunctionCalledByTimer", 3.0, bLooping=false);
 
         // SetTimer returns an FTimerHandle, which can be used to pause or stop
         // the specified timer.
         // NB: Functions can only have one timer at a time, using the same function to SetTimer
         //     twice will override the first timer.
-        FTimerHandle SecondTimer = System::SetTimer(this, n"FunctionCalledBySecondTimer", 3.f, bLooping=false);
+        FTimerHandle SecondTimer = System::SetTimer(this, n"FunctionCalledBySecondTimer", 3.0, bLooping=false);
 
         // This branch toggles whether the timer is paused
         if (System::IsTimerPausedHandle(SecondTimer)) // Will always return true here

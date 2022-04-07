@@ -39,7 +39,7 @@ class AExamplePropertySpecifierActor : AActor
      * Using | allows you to add sub categories
      */
     UPROPERTY(Category = "Main Category|Sub Category")
-    float CategorizedFloat = 1337.f;
+    float CategorizedFloat = 1337.0;
 
     // NotEditable hides the property from the details panel
     UPROPERTY(NotEditable)
@@ -74,9 +74,9 @@ class AExamplePropertySpecifierActor : AActor
     UPROPERTY()
 	EExampleEnum ShowType = EExampleEnum::A;
     UPROPERTY(meta = (EditCondition="ShowType == EExampleEnum::A"))
-    float ShownOnA = 1.0f;
+    float ShownOnA = 1.0;
 	 UPROPERTY(meta = (EditCondition="ShowType == EExampleEnum::B", EditConditionHides))
-    float ShownOnB = 1.0f;
+    float ShownOnB = 1.0;
 
 	// This will clamp the values in the editor window
 	UPROPERTY(meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))

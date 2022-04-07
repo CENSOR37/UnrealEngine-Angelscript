@@ -7,7 +7,7 @@
  */
 class UExampleWidget : UUserWidget
 {
-    float TimePassed = 0.f;
+    float TimePassed = 0.0;
 
     // This function is specified as a BlueprintEvent,
     // you can override this function from the widget blueprint

@@ -34,7 +34,7 @@ class UBTService_ExampleService : UBTService_BlueprintBase
 
 	// Some value we want to expose to the graph
 	UPROPERTY(Category=ExampleService)
-	float SomeValue = 50.f;
+	float SomeValue = 50.0;
 
 
 	// Called whenever this Service is activated by the Behavior Tree
@@ -61,7 +61,7 @@ class UBTTask_ExampleTask : UBTTask_BlueprintBase
 
 	// Some value we want to expose to the graph
 	UPROPERTY(Category=ExampleTask)
-	float SomeValue = 50.f;
+	float SomeValue = 50.0;
 
 
 	// Called whenever this Task is first executed by the Behavior Tree
