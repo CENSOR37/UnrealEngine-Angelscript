@@ -61,7 +61,7 @@ class asCContext;
 // TODO: import: Remove this when import is removed
 struct sBindInfo;
 
-class ANGELSCRIPTCODE_API asCScriptEngine : public asIScriptEngine
+class ANGELSCRIPTCODE_API asCScriptEngine final : public asIScriptEngine
 {
 //=============================================================
 // From asIScriptEngine
@@ -520,6 +520,9 @@ public:
 		asUINT maxNestedCalls;
 		asUINT genericCallMode;
 		bool   typeCheckSwitchEnums;
+		bool   allowDoubleType;
+		bool   floatIsFloat64;
+		bool   warnOnFloatConstantsForDoubles;
 	} ep;
 
 	// Callbacks

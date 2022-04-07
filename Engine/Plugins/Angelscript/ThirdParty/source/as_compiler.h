@@ -101,6 +101,7 @@ struct asCExprValue
 	bool  isExplicitHandle : 1;
 	bool  isRefToLocal : 1; // The reference may be to a local variable
 	bool  isRefSafe : 1; // the life-time of the ref is guaranteed for the duration of the access
+	bool  isAppBindProperty : 1; // whether this is a property bound from a C++ bind that we're accessing
 	short dummy : 9;
 	short stackOffset;
 
@@ -192,25 +193,31 @@ enum EImplicitConv
 {
 	asIC_IMPLICIT_CONV,
 	asIC_EXPLICIT_REF_CAST,
-	asIC_EXPLICIT_VAL_CAST
+	asIC_EXPLICIT_VAL_CAST,
+	asIC_IMPLICIT_CONV_ALLOW_NARROWING,
 };
 
 enum EConvCost
 {
-	asCC_NO_CONV               = 0,
-	asCC_CONST_CONV            = 1,
-	//asCC_ENUM_SAME_SIZE_CONV   = 2,
-	//asCC_ENUM_DIFF_SIZE_CONV   = 3,
-	asCC_PRIMITIVE_SIZE_CONV   = 4,
-	asCC_SIGNED_CONV           = 5,
-	asCC_INT_FLOAT_CONV        = 6,
-	asCC_SHADOW_CONV           = 7,
-	asCC_REF_CONV              = 8,
-	asCC_OBJ_TO_PRIMITIVE_CONV = 9,
-	asCC_TO_OBJECT_CONV        = 10,
-	asCC_VARIABLE_CONV         = 11,
-	asCC_ENUM_SAME_SIZE_CONV   = 12,
-	asCC_ENUM_DIFF_SIZE_CONV   = 13,
+	asCC_NO_CONV,
+	asCC_CONST_CONV,
+	asCC_FLOAT_CONSTANT_WIDEN_CONV,
+	asCC_FLOAT_CONSTANT_NARROW_CONV,
+	asCC_INT_TO_DOUBLE_CONV,
+	asCC_FLOAT_WIDEN_TO_DOUBLE_CONV,
+	asCC_INT_TO_FLOAT_CONV,
+	asCC_PRIMITIVE_SIZE_CONV,
+	asCC_SIGNED_CONV,
+	asCC_SHADOW_CONV,
+	asCC_DOUBLE_NARROW_TO_FLOAT_CONV,
+	asCC_REF_CONV,
+	asCC_FLOAT_TO_INT_CONV,
+	asCC_DOUBLE_TO_INT_CONV,
+	asCC_OBJ_TO_PRIMITIVE_CONV,
+	asCC_TO_OBJECT_CONV,
+	asCC_VARIABLE_CONV,
+	asCC_ENUM_SAME_SIZE_CONV,
+	asCC_ENUM_DIFF_SIZE_CONV,
 };
 
 class asCCompiler
@@ -278,6 +285,7 @@ protected:
 	asUINT MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext*> &args, asCScriptNode *node, const char *name, asCArray<asSNamedArgument> *namedArgs = NULL, asCObjectType *objectType = NULL, bool isConstMethod = false, bool silent = false, bool allowObjectConstruct = true, const asCString &scope = "");
 	int  CompileVariableAccess(const asCString &name, const asCString &scope, asCExprContext *ctx, asCScriptNode *errNode, bool isOptional = false, bool noFunction = false, bool noGlobal = false, asCObjectType *objType = 0);
 	void CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults);
+	void CompileDefaultStatements(asCByteCode *bc);
 	bool CompileAutoType(asCDataType &autoType, asCExprContext &compiledCtx, asCScriptNode *exprNode, asCScriptNode *errNode, bool bAllowRef = false);
 	bool CompileInitialization(asCScriptNode *node, asCByteCode *bc, const asCDataType &type, asCScriptNode *errNode, int offset, asQWORD *constantValue, int isVarGlobOrMem, asCExprContext *preCompiled = 0, bool bCanAssumeZeroed = true);
 	void CompileInitAsCopy(asCDataType &type, int offset, asCByteCode *bc, asCExprContext *arg, asCScriptNode *node, bool derefDestination);
@@ -291,7 +299,7 @@ protected:
 	int  FindPropertyAccessor(const asCString &name, asCExprContext *ctx, asCExprContext *arg, asCScriptNode *node, asSNameSpace *ns, bool isThisAccess = false);
 	void PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *ctx, bool forceOnHeap = false);
 	void PrepareOperand(asCExprContext *ctx, asCScriptNode *node);
-	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
+	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0, bool allowNarrowing = false);
 	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
 	bool IsVariableInitialized(asCExprValue *type, asCScriptNode *node);
 	void Dereference(asCExprContext *ctx, bool generateCode);
@@ -304,8 +312,8 @@ protected:
 	void PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
 	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
 	void ProcessDeferredParams(asCExprContext *ctx);
-	int  PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction = false, int refType = 0, bool isMakingCopy = false);
-	void PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCDataType *paramType, bool isFunction = false, int refType = 0, bool isMakingCopy = false);
+	int  PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction = false, int refType = 0, bool isMakingCopy = false, bool allowNarrowing = false);
+	void PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCDataType *paramType, bool isFunction = false, int refType = 0, bool isMakingCopy = false, bool allowNarrowing = false);
 	bool IsLValue(asCExprValue &type);
 	int  DoAssignment(asCExprContext *out, asCExprContext *lctx, asCExprContext *rctx, asCScriptNode *lexpr, asCScriptNode *rexpr, eTokenType op, asCScriptNode *opNode);
 	void MergeExprBytecode(asCExprContext *before, asCExprContext *after);
@@ -362,6 +370,7 @@ protected:
 	asCScriptFunction *outFunc;
 
 	bool                        m_isConstructor;
+	bool                        m_isInitDefaults;
 	bool                        m_isDestructor;
 	bool                        m_isConstructorCalled;
 	sClassDeclaration          *m_classDecl;
@@ -408,8 +417,8 @@ protected:
 	bool isCompilingDefaultArg;
 	bool isProcessingDeferredParams;
 	int  noCodeOutput;
-	bool isProcessingInitDefault;
-
+	bool allowEditPropertyAccess;
+	int compilingMemberInitializationOffset = -1;
 
 	bool bDelayTempVariableDeallocs = false;
 	asCArray<int> DelayedTempVariableDeallocs;

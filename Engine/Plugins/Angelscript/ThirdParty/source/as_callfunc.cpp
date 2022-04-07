@@ -326,13 +326,13 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 	{
 		internal->hostReturnInMemory = false;
 		internal->hostReturnSize     = 2;
-		internal->hostReturnFloat    = func->returnType.IsEqualExceptConst(asCDataType::CreatePrimitive(ttDouble, true));
+		internal->hostReturnFloat    = func->returnType.IsEqualExceptConst(asCDataType::CreatePrimitive(ttFloat64, true));
 	}
 	else if( func->returnType.GetSizeInMemoryDWords() == 1 )
 	{
 		internal->hostReturnInMemory = false;
 		internal->hostReturnSize     = 1;
-		internal->hostReturnFloat    = func->returnType.IsEqualExceptConst(asCDataType::CreatePrimitive(ttFloat, true));
+		internal->hostReturnFloat    = func->returnType.IsEqualExceptConst(asCDataType::CreatePrimitive(ttFloat32, true));
 	}
 	else
 	{

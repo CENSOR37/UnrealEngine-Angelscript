@@ -316,7 +316,7 @@ struct FAngelscriptFunctionSignature
 	{
 		if (WorldContextArgument != -1)
 		{
-			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
+			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
 			{
 				ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
@@ -326,7 +326,7 @@ struct FAngelscriptFunctionSignature
 		
 		if (bNotAngelscriptProperty)
 		{
-			auto* ScriptFunction = (asCScriptFunction*) FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
+			auto* ScriptFunction = (asCScriptFunction*) FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
 			{
 				ScriptFunction->SetProperty(false);

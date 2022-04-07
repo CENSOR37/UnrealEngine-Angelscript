@@ -278,8 +278,16 @@ static FString GetReturnInit(const FString& ReturnType)
 		InitMap.Add(TEXT("uint16"), TEXT(" = 0"));
 		InitMap.Add(TEXT("uint32"), TEXT(" = 0"));
 		InitMap.Add(TEXT("uint64"), TEXT(" = 0"));
-		InitMap.Add(TEXT("float"), TEXT(" = 0.f"));
+		InitMap.Add(TEXT("float32"), TEXT(" = 0.f"));
+		InitMap.Add(TEXT("float64"), TEXT(" = 0.0"));
 		InitMap.Add(TEXT("double"), TEXT(" = 0.0"));
+
+		auto* ConfigSettings = GetMutableDefault<UAngelscriptSettings>();
+		if (ConfigSettings->bScriptFloatIsFloat64)
+			InitMap.Add(TEXT("float"), TEXT(" = 0.0"));
+		else
+			InitMap.Add(TEXT("float"), TEXT(" = 0.f"));
+
 		bHaveInitMap = true;
 	}
 
@@ -325,7 +333,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 		while (
 			(Chunk.Content[NameStart] >= 'a' && Chunk.Content[NameStart] <= 'z')
 			|| (Chunk.Content[NameStart] >= 'A' && Chunk.Content[NameStart] <= 'Z')
-			|| (Chunk.Content[NameStart] >= '9' && Chunk.Content[NameStart] <= '9')
+			|| (Chunk.Content[NameStart] >= '0' && Chunk.Content[NameStart] <= '9')
 			|| Chunk.Content[NameStart] == '_')
 		{
 			NameStart -= 1;
@@ -787,7 +795,6 @@ void FAngelscriptPreprocessor::ProcessDefaults(FFile& File, FChunk& Chunk)
 	ProcessReplacements(File, Chunk);
 
 	FString GeneratedDefaults;
-	GeneratedDefaults += TEXT("void __InitDefaults() {");
 	
 	int32 PlacementStart = -1;
 	int32 PlacementEnd = -1;
@@ -801,22 +808,9 @@ void FAngelscriptPreprocessor::ProcessDefaults(FFile& File, FChunk& Chunk)
 		FString DefaultsLine = Chunk.Content.Mid(Code.StartPos + 8, EndPos - Code.StartPos - 8).TrimStartAndEnd();
 		StripCommentsFromLine(DefaultsLine);
 		GeneratedDefaults += DefaultsLine;
-
-		if (PlacementStart == -1)
-		{
-			PlacementStart = Code.StartPos;
-			PlacementEnd = EndPos;
-		}
-		else
-		{
-			ReplaceWithBlank(Chunk, Code.StartPos, EndPos);
-		}
 	}
 
-	GeneratedDefaults += TEXT("}");
 	Chunk.ClassDesc->DefaultsCode = GeneratedDefaults;
-
-	ReplaceInChunk(Chunk, PlacementStart, PlacementEnd, GeneratedDefaults);
 }
 
 
@@ -2148,6 +2142,13 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 	// Blank out the actual macro from the code angelscript reads
 	ReplaceWithBlank(Chunk, Macro.MacroStartPos, Macro.MacroEndPos);
+
+	// Error handling based on property combinations
+	if (bHadShowOnActor && !PropDesc->bInstancedReference && !PropDesc->bPersistentInstance)
+	{
+		MacroError(File, Macro, TEXT("ShowOnActor can only be used on default components in actors"));
+		bHasError = true;
+	}
 }
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetClassDescFor(const FString& ClassName)

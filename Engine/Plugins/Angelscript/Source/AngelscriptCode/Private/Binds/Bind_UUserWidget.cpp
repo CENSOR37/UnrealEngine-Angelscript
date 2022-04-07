@@ -173,7 +173,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 		}
 	});
 
-	FPaintContext_.Method("void DrawLine(const FVector2D& PositionA, const FVector2D& PositionB, const FLinearColor& Color, float Thickness = 1.f, bool bAntiAlias = true)",
+	FPaintContext_.Method("void DrawLine(const FVector2D& PositionA, const FVector2D& PositionB, const FLinearColor& Color, float32 Thickness = 1.f, bool bAntiAlias = true)",
 	[](FPaintContext& PaintContext, const FVector2D& PositionA, const FVector2D& PositionB, const FLinearColor& Color, float Thickness, bool bAntiAlias)
 	{
 		PaintContext.MaxLayer++;
@@ -193,7 +193,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 			Thickness);
 	});
 
-	FPaintContext_.Method("void DrawLines(const TArray<FVector2D>& Points, const FLinearColor& Color, float Thickness = 1.f, bool bAntiAlias = true)",
+	FPaintContext_.Method("void DrawLines(const TArray<FVector2D>& Points, const FLinearColor& Color, float32 Thickness = 1.f, bool bAntiAlias = true)",
 	[](FPaintContext& PaintContext, const TArray<FVector2D>& Points, const FLinearColor& Color, float Thickness, bool bAntiAlias)
 	{
 		PaintContext.MaxLayer++;

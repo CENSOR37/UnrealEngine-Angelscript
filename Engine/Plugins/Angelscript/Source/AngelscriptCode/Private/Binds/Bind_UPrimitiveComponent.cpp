@@ -30,7 +30,7 @@ FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
 		return Component->Bounds.BoxExtent;
 	});
 
-	UPrimitiveComponent_.Method("float GetBoundsRadius() const", [](const UPrimitiveComponent* Component)->float
+	UPrimitiveComponent_.Method("float64 GetBoundsRadius() const", [](const UPrimitiveComponent* Component)->double
 	{
 		return Component->Bounds.SphereRadius;
 	});

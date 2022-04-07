@@ -604,7 +604,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	{		
 		argsCnt++;
 
-		if (descr->parameterTypes[n].IsFloatType() && !descr->parameterTypes[n].IsReference())
+		if (descr->parameterTypes[n].IsFloat32Type() && !descr->parameterTypes[n].IsReference())
 		{
 			*pCurArgType++ = ppcFLOATARG;
 
@@ -613,7 +613,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			pCurFixedArgValue += 4;
 			pCurStackArgValue += 4;
 		}
-		else if (descr->parameterTypes[n].IsDoubleType() && !descr->parameterTypes[n].IsReference())
+		else if (descr->parameterTypes[n].IsFloat64Type() && !descr->parameterTypes[n].IsReference())
 		{
 			*pCurArgType++ = ppcDOUBLEARG;
 

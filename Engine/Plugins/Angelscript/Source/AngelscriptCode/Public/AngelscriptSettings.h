@@ -45,7 +45,7 @@ public:
 
 	/* Whether to allow Asset() references to be used within script. (Requires editor restart) */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
-	bool bAllowScriptAssetReferences = true;
+	bool bAllowScriptAssetReferences = false;
 
 	/* Whether to use the new automatic import system (explicit import statements no longer used) */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
@@ -86,6 +86,18 @@ public:
 	 */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	float EditorMaximumScriptExecutionTime = 1.f;
+
+	/* In order to avoid confusion with blueprints, make the 'float' type in script resolve to 'float64'. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bScriptFloatIsFloat64 = true;
+
+	/* Deprecate usage of the 'double' type in script, in favor of 'float64' or just 'float' when bScriptFloatIsFloat64. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bDeprecateDoubleType = false;
+
+	/* Emit a warning when using a float constant (eg `0.f`) to initialize a double value. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bWarnOnFloatConstantsForDoubleValues = false;
 
 	static UAngelscriptSettings& Get()
 	{

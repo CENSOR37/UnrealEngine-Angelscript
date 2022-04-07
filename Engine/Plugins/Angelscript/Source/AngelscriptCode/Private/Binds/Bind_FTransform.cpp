@@ -29,6 +29,7 @@ FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
+	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FTransform_ = FAngelscriptBinds::ValueClass<FTransform>("FTransform", Flags);
 	FAngelscriptType::Register(MakeShared<FTransformType>());
@@ -99,10 +100,27 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
+	FTransform_.Constructor("void f(const FTransform3f& Transform)", [](FTransform* Address, const FTransform3f& Transform)
+	{
+		new(Address) FTransform(Transform);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
+
 	FTransform_.Method("FTransform& opAssign(const FTransform& Other)", METHODPR_TRIVIAL(FTransform&, FTransform, operator=, (const FTransform&)));
 	FTransform_.Method("FTransform Inverse() const", METHOD_TRIVIAL(FTransform, Inverse));
-	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float Alpha)", METHOD_TRIVIAL(FTransform, Blend));
-	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float Alpha)", METHOD_TRIVIAL(FTransform, BlendWith));
+
+	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float64 Alpha)", [](FTransform& Transform, const FTransform& Atom1, const FTransform& Atom2, double Alpha)
+	{
+		return Transform.Blend(Atom1, Atom2, (float)Alpha);
+	});
+
+	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float64 Alpha)", [](FTransform& Transform, const FTransform& OtherAtom, double Alpha)
+	{
+		return Transform.BlendWith(OtherAtom, Alpha);
+	});
+
+	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform, Blend, (const FTransform&,const FTransform&,float)));
+	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform, BlendWith, (const FTransform&, float)));
 
 	FTransform_.Method("FTransform opMul(const FTransform& Other) const", METHODPR_TRIVIAL(FTransform, FTransform, operator*, (const FTransform&)const));
 	FTransform_.Method("FTransform opMul(const FQuat& Other) const", METHODPR_TRIVIAL(FTransform, FTransform, operator*, (const FQuat&)const));
@@ -111,8 +129,8 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("void opMulAssign(const FQuat& Other)", METHODPR_TRIVIAL(void, FTransform, operator*=, (const FQuat&)));
 
 	FTransform_.Method("void ScaleTranslation(const FVector& InScale3D)", METHODPR_TRIVIAL(void, FTransform, ScaleTranslation, (const FVector&)));
-	FTransform_.Method("void ScaleTranslation(const float& Scale)", METHODPR_TRIVIAL(void, FTransform, ScaleTranslation, (const float&)));
-	FTransform_.Method("void RemoveScaling(float Tolerance=SMALL_NUMBER)", METHOD_TRIVIAL(FTransform, RemoveScaling));
+	FTransform_.Method("void ScaleTranslation(const float64& Scale)", METHODPR_TRIVIAL(void, FTransform, ScaleTranslation, (const double&)));
+	FTransform_.Method("void RemoveScaling(float64 Tolerance=SMALL_NUMBER)", METHODPR_TRIVIAL(void, FTransform, RemoveScaling, (double)));
 
 	FTransform_.Method("void SetToRelativeTransform(const FTransform& Other)", METHOD_TRIVIAL(FTransform, SetToRelativeTransform));
 	
@@ -125,8 +143,8 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
     "@param SourceAtom The other transform to accumulate into this one"
      );
 
-	FTransform_.Method("float GetMaximumAxisScale() const", METHOD_TRIVIAL(FTransform, GetMaximumAxisScale));
-	FTransform_.Method("float GetMinimumAxisScale() const", METHOD_TRIVIAL(FTransform, GetMinimumAxisScale));
+	FTransform_.Method("float32 GetMaximumAxisScale() const", METHODPR_TRIVIAL(float, FTransform, GetMaximumAxisScale, () const));
+	FTransform_.Method("float32 GetMinimumAxisScale() const", METHODPR_TRIVIAL(float, FTransform, GetMinimumAxisScale, () const));
 
 	FTransform_.Method("FTransform GetRelativeTransform(const FTransform& Other) const", METHOD_TRIVIAL(FTransform, GetRelativeTransform));
 	FTransform_.Method("FTransform GetRelativeTransformReverse(const FTransform& Other) const", METHOD_TRIVIAL(FTransform, GetRelativeTransformReverse));
@@ -158,18 +176,18 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 
 	FTransform_.Method("bool IsRotationNormalized() const", METHOD_TRIVIAL(FTransform, IsRotationNormalized));
 
-	FTransform_.Method("bool TranslationEquals(const FTransform& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FTransform, TranslationEquals));
+	FTransform_.Method("bool TranslationEquals(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, TranslationEquals, (const FTransform&, double) const));
 
-	FTransform_.Method("bool EqualsNoScale(const FTransform& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FTransform, EqualsNoScale));
+	FTransform_.Method("bool EqualsNoScale(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, EqualsNoScale, (const FTransform&, double) const));
 
-	FTransform_.Method("bool Equals(const FTransform& Other, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FTransform, EqualsNoScale));
+	FTransform_.Method("bool Equals(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, EqualsNoScale, (const FTransform&, double) const));
 
 	FTransform_.Method("FVector GetLocation() const", METHOD_TRIVIAL(FTransform, GetLocation));
 
 	FTransform_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FTransform, ContainsNaN));
 	FTransform_.Method("bool IsValid() const", METHOD_TRIVIAL(FTransform, IsValid));
 
-	FTransform_.Method("float GetDeterminant() const", METHOD_TRIVIAL(FTransform, GetDeterminant));
+	FTransform_.Method("float64 GetDeterminant() const", METHODPR_TRIVIAL(double, FTransform, GetDeterminant, () const));
 	FTransform_.Method("FRotator Rotator() const", METHOD_TRIVIAL(FTransform, Rotator));
 
 	FTransform_.Method("FVector GetTranslation() const", METHOD_TRIVIAL(FTransform, GetTranslation));

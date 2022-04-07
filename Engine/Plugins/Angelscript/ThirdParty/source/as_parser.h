@@ -54,8 +54,8 @@ public:
 	~asCParser();
 
 	int ParseFunctionDefinition(asCScriptCode *script, bool expectListPattern);
-	int ParsePropertyDeclaration(asCScriptCode *script);
-	int ParseDataType(asCScriptCode *script, bool isReturnType);
+	int ParsePropertyDeclaration(asCScriptCode *script, bool isAppInterface);
+	int ParseDataType(asCScriptCode *script, bool isReturnType, bool isAppInterface);
 	int ParseTemplateDecl(asCScriptCode *script);
 
 #ifndef AS_NO_COMPILER
@@ -63,6 +63,7 @@ public:
 
 	// Called from compiler
 	int ParseStatementBlock(asCScriptCode *script, asCScriptNode *block);
+	int ParseStatement(asCScriptCode *script, asCScriptNode *block);
 	int ParseVarInit(asCScriptCode *script, asCScriptNode *init);
 	int ParseExpression(asCScriptCode *script);
 #endif
@@ -87,6 +88,8 @@ protected:
 	asCScriptNode *ParseType(bool allowConst, bool allowVariableType = false, bool allowAuto = false);
 	asCScriptNode *ParseTypeMod(bool isParam);
 	void           ParseOptionalScope(asCScriptNode *node);
+
+	void ResolveFloatTypeWidth(asCScriptNode* node, sToken* token);
 	asCScriptNode *ParseRealType();
 	asCScriptNode *ParseDataType(bool allowVariableType = false, bool allowAuto = false);
 	asCScriptNode *ParseIdentifier();
@@ -102,6 +105,7 @@ protected:
 #ifndef AS_NO_COMPILER
 	// Statements
 	asCScriptNode *SuperficiallyParseStatementBlock();
+	asCScriptNode *SuperficiallyParseStatement();
 	asCScriptNode *SuperficiallyParseVarInit();
 	asCScriptNode *ParseStatementBlock();
 	asCScriptNode *ParseStatement();
@@ -141,6 +145,9 @@ protected:
 
 	bool IsAccessDecl();
 	asCScriptNode *ParseAccessDecl();
+
+	bool IsClassDefaultStatement();
+	asCScriptNode *ParseClassDefaultStatement();
 
 	// Expressions
 	asCScriptNode *ParseAssignment();

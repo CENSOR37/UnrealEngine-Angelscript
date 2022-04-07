@@ -7,6 +7,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptSettings.h"
 
@@ -21,6 +22,11 @@
 #if WITH_EDITOR
 #include "UObject/MetaData.h"
 #endif
+
+#include "StartAngelscriptHeaders.h"
+#include "as_scriptengine.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
 
 /**
  * Binds default methods that all UObjects have
@@ -105,7 +111,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 			return;
 
 		auto& Manager = FAngelscriptManager::Get();
-		asITypeInfo* ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+		asCObjectType* ScriptType = (asCObjectType*)Manager.Engine->GetTypeInfoById(TypeId);
 
 		// Structs cannot be cast to uobjects
 		if (ScriptType->GetFlags() & asOBJ_VALUE)
@@ -134,12 +140,46 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	FToStringHelper::Register(TEXT("UObject"), [](void* Ptr, FString& Str)
 	{
 		UObject* Object = (UObject*)Ptr;
-		if(Object == nullptr)
+		if (Object == nullptr)
+		{
 			Str += TEXT("{ nullptr }");
+		}
 		else
-			Str += FString::Printf(TEXT("{ %s (%s) at 0x%x }"),
-				*Object->GetName(), *Object->GetClass()->GetName(), Object);
+		{
+			UClass* ObjClass = Object->GetClass();
+
+			FString Suffix;
+			auto& Delegate = FAngelscriptCodeModule::GetDebugObjectSuffix();
+			if (Delegate.IsBound())
+			{
+				Delegate.Execute(Object, Suffix);
+			}
+
+#if WITH_EDITOR
+			if (AActor* Actor = Cast<AActor>(Object))
+			{
+				Str += FString::Printf(TEXT("{ %s %s(%s%s) (ID: %s) }"),
+					*Actor->GetActorLabel(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName(),
+					*Object->GetName());
+			}
+			else
+#endif
+			{
+
+				Str += FString::Printf(TEXT("{ %s %s(%s%s) }"),
+					*Object->GetName(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName());
+			}
+		}
 	}, /*bImplicitConversion = */false, /*bIsHandleType = */true);
+
+	FAngelscriptBinds::BindGlobalFunction("bool IsValid(const UObject Object)", FUNCPR_TRIVIAL(bool, ::IsValid, (UObject*)));
+	SCRIPT_BIND_DOCUMENTATION("Returns true if the object is usable: non-null and not pending kill");
 });
 
 /**
@@ -284,6 +324,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		if (bTransient)
 			Flags |= RF_Transient;
 
+		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
 		return NewObject<UObject>(Outer, Class, Name, Flags);
 	});
 
@@ -291,6 +332,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
   	  "UObject LoadObject(UObject Outer, const FString& Name)",
 	[](UObject* Outer, const FString& Name) -> UObject*
 	{
+		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
 		return LoadObject<UObject>(Outer, *Name);
 	});
 
@@ -343,15 +385,15 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				RF_Public | RF_Standalone | RF_MarkAsRootSet);
 
 #if WITH_EDITOR
-			if (ScriptPackage->MetaData != nullptr)
+			if (ScriptPackage->HasMetaData())
 			{
 				FString Filename;
 				int LineNumber;
 
 				FAngelscriptManager::GetAngelscriptExecutionFileAndLine(Filename, LineNumber);
 
-				ScriptPackage->MetaData->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
-				ScriptPackage->MetaData->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
+				ScriptPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
+				ScriptPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
 			}
 #endif
 		}
@@ -606,7 +648,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 				return;
 
 			auto& Manager = FAngelscriptManager::Get();
-			asITypeInfo* ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+			asCObjectType* ScriptType = (asCObjectType*)Manager.Engine->GetTypeInfoById(TypeId);
 
 			// Structs cannot be cast to uobjects
 			if (ScriptType->GetFlags() & asOBJ_VALUE)

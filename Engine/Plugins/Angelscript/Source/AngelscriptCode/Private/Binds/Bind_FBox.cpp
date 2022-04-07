@@ -24,6 +24,7 @@ FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
+	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FBox_ = FAngelscriptBinds::ValueClass<FBox>("FBox", Flags);
 	FAngelscriptType::Register(MakeShared<FBoxType>());
@@ -52,6 +53,12 @@ FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 	FBox_.Constructor("void f(const FVector& InMin, const FVector& InMax)", [](FBox* Address, const FVector& InMin, const FVector& InMax)
 	{
 		new(Address) FBox(InMin, InMax);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
+
+	FBox_.Constructor("void f(const FBox3f& Box)", [](FBox* Address, const FBox3f& Box)
+	{
+		new(Address) FBox(Box);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
 

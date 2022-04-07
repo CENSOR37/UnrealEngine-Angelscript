@@ -30,5 +30,7 @@ public:
 	UASStruct(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	void UpdateScriptType();
+
+	void PrepareCppStructOps() override;
 	ICppStructOps* CreateCppStructOps();
 };

@@ -80,11 +80,11 @@ struct TAngelscriptPODType : FAngelscriptType
 };
 
 template<typename PropertyType>
-struct TAngelscriptPODPropertyType : TAngelscriptPODType<typename PropertyType::TCppType>
+struct TAngelscriptPODPropertyType : public TAngelscriptPODType<typename PropertyType::TCppType>
 {
 	typedef typename PropertyType::TCppType NativeType;
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}

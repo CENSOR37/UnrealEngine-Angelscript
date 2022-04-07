@@ -1324,8 +1324,8 @@ struct FCallScriptFunction
 				FString VMType;
 				switch (DataType.GetSizeInMemoryDWords())
 				{
-				case 1: VMType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
-				case 2: VMType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+				case 1: VMType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
+				case 2: VMType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
 				default: check(false); break;
 				}
 
@@ -1411,8 +1411,8 @@ struct FCallScriptFunction
 					{
 					case 1: LiteralType = TEXT("asBYTE"); break;
 					case 2: LiteralType = TEXT("asWORD"); break;
-					case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
-					case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+					case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
+					case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
 					default: check(false); break;
 					}
 				}

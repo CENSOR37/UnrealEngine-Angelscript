@@ -8,10 +8,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override;
 	FString GetAngelscriptTypeName() const override;
 	virtual bool CanQueryPropertyType() const;
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override;
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override;
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override;
 	FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override;
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const;
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const;
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override;
 	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override;
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override;
@@ -41,6 +41,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 struct ANGELSCRIPTCODE_API FArrayOperations
 {
 	int32 NumBytesPerElement;
+	int32 Alignment;
 	bool bValid = false;
 	FAngelscriptTypeUsage Type;
 	asIScriptFunction* CompareFunction = nullptr;

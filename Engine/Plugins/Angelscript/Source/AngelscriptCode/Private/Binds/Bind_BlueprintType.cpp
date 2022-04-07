@@ -3,6 +3,7 @@
 #include "AngelscriptType.h"
 #include "AngelscriptCodeModule.h"
 #include "ClassGenerator/ASClass.h"
+#include "GameFramework/Actor.h"
 
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
@@ -25,6 +26,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
+#include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -61,6 +63,27 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 	virtual class asITypeInfo* GetAngelscriptTypeInfo(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return ClassScriptType;
+	}
+
+	bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const override
+	{
+		// C++ classes have individual type instances, so we don't need to check this
+		if (Class != nullptr)
+			return true;
+
+		// If the scriptclass is identical we don't need to check it
+		if (Usage.ScriptClass == Other.ScriptClass)
+			return true;
+
+		// Shouldn't happen, safety check
+		if (Usage.ScriptClass == nullptr || Other.ScriptClass == nullptr)
+			return false;
+
+		// Compare script classes by name, because we are likely comparing for changes during a compile
+		if (((asCObjectType*)Usage.ScriptClass)->name == ((asCObjectType*)Other.ScriptClass)->name)
+			return true;
+
+		return false;
 	}
 
 	virtual FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
@@ -111,7 +134,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		FObjectProperty* ObjectProp = CastField<FObjectProperty>(Property);
 		if (ObjectProp == nullptr)
@@ -153,9 +176,9 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	bool IsObjectPointer() const override { return true; }
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* GeneratedClass, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		GeneratedClass->EmitObjectReference(AtOffset, NAME_None, GCRT_Object);
+		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -274,12 +297,28 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 				Delegate.Execute(Object, Suffix);
 			}
 
-			auto* ObjClass = Object->GetClass();
-			Value.Value = FString::Printf(TEXT("{ %s %s(%s%s) }"),
-				*Object->GetName(),
-				*Suffix,
-				(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
-				*ObjClass->GetName());
+			UClass* ObjClass = Object->GetClass();
+
+#if WITH_EDITOR
+			if (AActor* Actor = Cast<AActor>(Object))
+			{
+				Value.Value = FString::Printf(TEXT("{ %s %s(%s%s) (ID: %s) }"),
+					*Actor->GetActorLabel(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName(),
+					*Object->GetName());
+			}
+			else
+#endif
+			{
+
+				Value.Value = FString::Printf(TEXT("{ %s %s(%s%s) }"),
+					*Object->GetName(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName());
+			}
 
 
 			auto* ScriptType = (asITypeInfo*)ObjClass->ScriptTypePtr;
@@ -996,7 +1035,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				}
 				else
 				{
-					AccessorType = FString::Printf(TEXT("const %s&"), *Usage.GetAngelscriptDeclaration());
+					AccessorType = FString::Printf(TEXT("const %s&"), *Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionReturnValue));
 				}
 			}
 
@@ -1288,7 +1327,7 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 		return Property;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		FClassProperty* ClassProp = CastField<FClassProperty>(Property);
 		if (ClassProp == nullptr)
@@ -1335,9 +1374,9 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 	}
 
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* GeneratedClass, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		GeneratedClass->EmitObjectReference(AtOffset, NAME_None, GCRT_Object);
+		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -1710,7 +1749,7 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 		return Property;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
 		if (ObjectPtrProp == nullptr)
@@ -1757,9 +1796,9 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 	}
 
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* GeneratedClass, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		GeneratedClass->EmitObjectReference(AtOffset, NAME_None, GCRT_Object);
+		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }

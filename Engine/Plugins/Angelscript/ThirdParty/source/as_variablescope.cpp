@@ -91,6 +91,7 @@ int asCVariableScope::DeclareVariable(const char *name, const asCDataType &type,
 	var->type           = type;
 	var->stackOffset    = stackOffset;
 	var->isInitialized  = false;
+	var->pendingInitialization = false;
 	var->isPureConstant = false;
 	var->onHeap         = onHeap;
 

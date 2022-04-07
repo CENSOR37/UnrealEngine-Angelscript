@@ -12,6 +12,7 @@
 #include "AngelscriptBinds.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -322,6 +323,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 					FActorSpawnParameters Params;
 					Params.Name = Name;
+					Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 
 					if (Level != nullptr)
 						Params.OverrideLevel = Level;
@@ -491,6 +493,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 		FActorSpawnParameters Params;
 		Params.Name = Name;
+		Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 		Params.bDeferConstruction = bDeferredSpawn;
 
 		if (Level != nullptr)
@@ -550,6 +553,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 		FActorSpawnParameters Params;
 		Params.Name = Name;
+		Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 		Params.bDeferConstruction = bDeferredSpawn;
 
 		return World->SpawnActor(Class, &Location, &Rotation, Params);

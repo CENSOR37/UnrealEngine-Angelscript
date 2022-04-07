@@ -105,6 +105,12 @@ void FAngelscriptType::Register(TSharedRef<FAngelscriptType> Type)
 	}
 }
 
+void FAngelscriptType::RegisterAlias(const FString& Alias, TSharedRef<FAngelscriptType> Type)
+{
+	auto& Database = FAngelscriptTypeDatabase::Get();
+	Database.TypesByAngelscriptName.Add(Alias, Type);
+}
+
 void FAngelscriptType::RegisterTypeFinder(FTypeFinder Finder)
 {
 	auto& Database = FAngelscriptTypeDatabase::Get();
@@ -157,7 +163,7 @@ TSharedPtr<FAngelscriptType> FAngelscriptType::GetByProperty(FProperty* Property
 	// types that implement properties.
 	for (auto& CheckType : Database.TypesImplementingProperties)
 	{
-		if (CheckType->ImplementsProperty(FAngelscriptTypeUsage::DefaultUsage, Property))
+		if (CheckType->MatchesProperty(FAngelscriptTypeUsage::DefaultUsage, Property, FAngelscriptType::EPropertyMatchType::TypeFinder))
 			return CheckType;
 	}
 
@@ -175,7 +181,12 @@ FString FAngelscriptType::GetAngelscriptDeclaration(const FAngelscriptTypeUsage&
 		{
 			if (i != 0)
 				Decl += TEXT(", ");
-			Decl += Usage.SubTypes[i].GetAngelscriptDeclaration();
+
+			EAngelscriptDeclarationMode InnerMode = Mode;
+			if (Mode == EAngelscriptDeclarationMode::MemberVariable)
+				InnerMode = EAngelscriptDeclarationMode::MemberVariable_InContainer;
+
+			Decl += Usage.SubTypes[i].GetAngelscriptDeclaration(InnerMode);
 		}
 		Decl += TEXT(">");
 	}
@@ -304,8 +315,8 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromTypeId(int32 TypeId)
 	case asTYPEID_UINT16: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("uint16")); break;
 	case asTYPEID_UINT32: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("uint")); break;
 	case asTYPEID_UINT64: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("uint64")); break;
-	case asTYPEID_FLOAT: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("float")); break;
-	case asTYPEID_DOUBLE: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("double")); break;
+	case asTYPEID_FLOAT32: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("float32")); break;
+	case asTYPEID_FLOAT64: Usage.Type = FAngelscriptType::GetByAngelscriptTypeName(TEXT("float64")); break;
 	}
 
 	// Look up other script types
@@ -393,7 +404,8 @@ bool FAngelscriptTypeUsage::operator==(const FAngelscriptTypeUsage& Other) const
 	return bIsReference == Other.bIsReference
 		&& Type == Other.Type
 		&& SubTypes == Other.SubTypes
-		&& bIsConst == Other.bIsConst;
+		&& bIsConst == Other.bIsConst
+		&& (ScriptClass == Other.ScriptClass || !Type.IsValid() || Type->IsTypeEquivalent(*this, Other));
 }
 
 bool FAngelscriptTypeUsage::EqualsUnqualified(const FAngelscriptTypeUsage& Other) const
@@ -411,7 +423,8 @@ bool FAngelscriptTypeUsage::EqualsUnqualified(const FAngelscriptTypeUsage& Other
 		}
 	}
 
-	return Type == Other.Type;
+	return Type == Other.Type
+		&& (ScriptClass == Other.ScriptClass || !Type.IsValid() || Type->IsTypeEquivalent(*this, Other));
 }
 
 FString FAngelscriptTypeUsage::GetFriendlyTypeName() const
@@ -497,6 +510,18 @@ TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptFloatType()
 	return Type;
 }
 
+TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptDoubleType()
+{
+	static TSharedPtr<FAngelscriptType> Type;
+	return Type;
+}
+
+TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptFloatParamExtendedToDoubleType()
+{
+	static TSharedPtr<FAngelscriptType> Type;
+	return Type;
+}
+
 TSharedPtr<FAngelscriptType>& FAngelscriptType::ScriptBoolType()
 {
 	static TSharedPtr<FAngelscriptType> Type;
@@ -508,7 +533,7 @@ FString FAngelscriptType::BuildFunctionDeclaration(const FAngelscriptTypeUsage& 
 	// Create the angelscript function declaration
 	FString Declaration;
 	if (ReturnType.IsValid())
-		Declaration = ReturnType.GetAngelscriptDeclaration();
+		Declaration = ReturnType.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionReturnValue);
 	else
 		Declaration = TEXT("void");
 	Declaration += TEXT(" ");
@@ -551,7 +576,7 @@ FString FAngelscriptType::BuildFunctionDeclaration(const FAngelscriptTypeUsage& 
 		if (i != 0)
 			Declaration += TEXT(",");
 
-		Declaration += ArgumentTypes[i].GetAngelscriptDeclaration();
+		Declaration += ArgumentTypes[i].GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionArgument);
 		Declaration += TEXT(" ");
 		Declaration += ArgumentNames[i];
 

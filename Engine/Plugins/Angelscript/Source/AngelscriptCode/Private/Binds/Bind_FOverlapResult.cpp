@@ -20,7 +20,11 @@ FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
 
 	FOverlapResult_.Method("void SetActor(AActor InActor)", [](FOverlapResult* OverlapResult, AActor* Actor)
 	{
+#if ENGINE_MAJOR_VERSION >= 5
+		OverlapResult->OverlapObjectHandle = FActorInstanceHandle(Actor);
+#else
 		OverlapResult->Actor = Actor;
+#endif
 	});
 
 	FOverlapResult_.Method("AActor GetActor() const", [](FOverlapResult* OverlapResult)->AActor*

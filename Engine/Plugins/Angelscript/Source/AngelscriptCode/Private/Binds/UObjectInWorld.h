@@ -22,6 +22,6 @@ public:
 	UFUNCTION(ScriptCallable)
 	void DestroyObject()
 	{
-		MarkPendingKill();
+		MarkAsGarbage();
 	}
 };

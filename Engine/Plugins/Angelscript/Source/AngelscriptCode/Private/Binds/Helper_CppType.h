@@ -172,7 +172,7 @@ struct TAngelscriptCppPropertyType : public TAngelscriptCppType<typename Propert
 		}
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}

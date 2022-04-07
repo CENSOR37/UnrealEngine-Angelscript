@@ -1,11 +1,17 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptCodeModule.h"
 
 #include "Containers/UnrealString.h"
 
 #include "Helper_CppType.h"
 #include "Helper_GetTypeInfo.h"
 #include "Helper_ToString.h"
+
+#include "StartAngelscriptHeaders.h"
+#include "as_scriptengine.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
 
 struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
 {
@@ -90,8 +96,8 @@ static bool AddFormatOrderedArgument(FStringFormatOrderedArguments& OutFormatOrd
 	case asTYPEID_UINT16:	return AddPrimitiveFormatOrderedArgument<uint32, uint16>(OutFormatOrderedArguments, Ptr);
 	case asTYPEID_UINT32:	return AddPrimitiveFormatOrderedArgument<uint32, uint32>(OutFormatOrderedArguments, Ptr);
 	case asTYPEID_UINT64:	return AddPrimitiveFormatOrderedArgument<uint64, uint64>(OutFormatOrderedArguments, Ptr);
-	case asTYPEID_FLOAT:	return AddPrimitiveFormatOrderedArgument<double, float>(OutFormatOrderedArguments, Ptr);
-	case asTYPEID_DOUBLE:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT32:	return AddPrimitiveFormatOrderedArgument<double, float>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT64:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
 	}
 
 	// custom types
@@ -187,7 +193,8 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 	FString_.Method("FString& AppendChar(int16 Character)", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
 
 	// Manipulation as array
-	FString_.Method("void Empty(int Slack = 0)", METHOD_TRIVIAL(FString, Empty));
+	FString_.Method("void Empty()", METHODPR_TRIVIAL(void, FString, Empty, ()));
+	FString_.Method("void Empty(int Slack)", METHODPR_TRIVIAL(void, FString, Empty, (int32)));
 	FString_.Method("bool IsEmpty() const", METHOD_TRIVIAL(FString, IsEmpty));
 	FString_.Method("void Reset(int NewReservedSize = 0)", METHOD_TRIVIAL(FString, Reset));
 	FString_.Method("void Reserve(int Count)", METHOD_TRIVIAL(FString, Reserve));
@@ -374,9 +381,41 @@ void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, 
 	{
 		UObject* Object = *(UObject**)ValuePtr;
 		if (Object == nullptr)
+		{
 			AppendTo += TEXT("nullptr");
+		}
 		else
-			AppendTo += FString::Printf(TEXT("%s (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		{
+			UClass* ObjClass = Object->GetClass();
+
+			FString Suffix;
+			auto& Delegate = FAngelscriptCodeModule::GetDebugObjectSuffix();
+			if (Delegate.IsBound())
+			{
+				Delegate.Execute(Object, Suffix);
+			}
+
+#if WITH_EDITOR
+			if (AActor* Actor = Cast<AActor>(Object))
+			{
+				AppendTo += FString::Printf(TEXT("{ %s %s(%s%s) (ID: %s) }"),
+					*Actor->GetActorLabel(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName(),
+					*Object->GetName());
+			}
+			else
+#endif
+			{
+
+				AppendTo += FString::Printf(TEXT("{ %s %s(%s%s) }"),
+					*Object->GetName(),
+					*Suffix,
+					(ObjClass->HasAnyClassFlags(CLASS_Native) || ObjClass->bIsScriptClass) ? ObjClass->GetPrefixCPP() : TEXT(""),
+					*ObjClass->GetName());
+			}
+		}
 		return;
 	}
 
@@ -1133,8 +1172,8 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int8 Value, const FString& Specifier)", &ApplyFormatInteger<int8, false, uint8>);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint8 Value, const FString& Specifier)", &ApplyFormatInteger<uint8, true, uint8>);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(bool Value, const FString& Specifier)", &ApplyFormatBool);
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float Value, const FString& Specifier)", &ApplyFormatFloat<float>);
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(double Value, const FString& Specifier)", &ApplyFormatFloat<double>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float32 Value, const FString& Specifier)", &ApplyFormatFloat<float>);
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float64 Value, const FString& Specifier)", &ApplyFormatFloat<double>);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const FString& Value, const FString& Specifier)", &ApplyFormatString);
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const ?& Value, const FString& Specifier)", &ApplyFormat);
 	}

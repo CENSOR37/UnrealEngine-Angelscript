@@ -5,21 +5,21 @@ FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EOrder::Normal, []
 {
 	auto FAnchors_= FAngelscriptBinds::ExistingClass("FAnchors");
 
-	FAnchors_.Constructor("void f(float UnifromAnchors)",
+	FAnchors_.Constructor("void f(float32 UnifromAnchors)",
 	[](FAnchors* Address, float UnifromAnchors)
 	{
 		new(Address) FAnchors(UnifromAnchors);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FAnchors_, "FAnchors");
 
-	FAnchors_.Constructor("void f(float Horizontal, float Vertical)",
+	FAnchors_.Constructor("void f(float32 Horizontal, float32 Vertical)",
 	[](FAnchors* Address, float Horizontal, float Vertical)
 	{
 		new(Address) FAnchors(Horizontal, Vertical);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FAnchors_, "FAnchors");
 
-	FAnchors_.Constructor("void f(float MinX, float MinY, float MaxX, float MaxY)",
+	FAnchors_.Constructor("void f(float32 MinX, float32 MinY, float32 MaxX, float32 MaxY)",
 	[](FAnchors* Address, float MinX, float MinY, float MaxX, float MaxY)
 	{
 		new(Address) FAnchors(MinX, MinY, MaxX, MaxY);

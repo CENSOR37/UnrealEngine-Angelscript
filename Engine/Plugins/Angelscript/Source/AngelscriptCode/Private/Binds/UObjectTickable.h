@@ -26,7 +26,7 @@ public:
 	UFUNCTION(ScriptCallable)
 	void DestroyObject()
 	{
-		MarkPendingKill();
+		MarkAsGarbage();
 	}
 
 	UFUNCTION(BlueprintImplementableEvent)

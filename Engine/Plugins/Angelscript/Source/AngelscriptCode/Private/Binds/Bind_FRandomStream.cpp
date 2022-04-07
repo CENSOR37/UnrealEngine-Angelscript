@@ -42,11 +42,11 @@ FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
 	FRandomStream_.Method("void Reset() const", METHOD_TRIVIAL(FRandomStream, Reset));
 	FRandomStream_.Method("int GetInitialSeed() const", METHOD_TRIVIAL(FRandomStream, GetInitialSeed));
 	FRandomStream_.Method("void GenerateNewSeed()", METHOD_TRIVIAL(FRandomStream, GenerateNewSeed));
-	FRandomStream_.Method("float GetFraction() const", METHOD_TRIVIAL(FRandomStream, GetFraction));
+	FRandomStream_.Method("float32 GetFraction() const", METHOD_TRIVIAL(FRandomStream, GetFraction));
 	FRandomStream_.Method("uint32 GetUnsignedInt() const", METHOD_TRIVIAL(FRandomStream, GetUnsignedInt));
 	FRandomStream_.Method("int32 GetCurrentSeed() const", METHOD_TRIVIAL(FRandomStream, GetCurrentSeed));
-	FRandomStream_.Method("int32 RandRange(int32 Min, int32 Max) const", METHOD_TRIVIAL(FRandomStream, RandRange));
-	FRandomStream_.Method("float RandRange(float Min, float Max) const", METHOD_TRIVIAL(FRandomStream, FRandRange));
+	FRandomStream_.Method("int32 RandRange(int32 Min, int32 Max) const", METHODPR_TRIVIAL(int32, FRandomStream, RandRange, (int32, int32) const));
+	FRandomStream_.Method("float64 RandRange(float64 Min, float64 Max) const", METHODPR_TRIVIAL(double, FRandomStream, FRandRange, (double, double) const));
 
 	FToStringHelper::Register(TEXT("FRandomStream"), [](void* Ptr, FString& Str)
 	{
@@ -63,11 +63,11 @@ FAngelscriptBinds::FBind Bind_FRandomStream_Late(FAngelscriptBinds::EOrder::Late
 	FRandomStream_.Method("FVector GetUnitVector() const", METHOD_TRIVIAL(FRandomStream, GetUnitVector));
 	FRandomStream_.Method("FVector VRand() const", METHOD_TRIVIAL(FRandomStream, VRand));
 
-	FRandomStream_.Method("FVector VRandCone(const FVector& Dir, float ConeHalfAngleRad) const",
+	FRandomStream_.Method("FVector VRandCone(const FVector& Dir, float32 ConeHalfAngleRad) const",
 		METHODPR_TRIVIAL(FVector, FRandomStream, VRandCone, (FVector const&, float) const)
 	);
 
-	FRandomStream_.Method("FVector VRandCone(const FVector& Dir, float HorizontalConeHalfAngleRad, float VerticalConeHalfAngleRad) const",
+	FRandomStream_.Method("FVector VRandCone(const FVector& Dir, float32 HorizontalConeHalfAngleRad, float32 VerticalConeHalfAngleRad) const",
 		METHODPR_TRIVIAL(FVector, FRandomStream, VRandCone, (FVector const&, float, float) const)
 	);
 });

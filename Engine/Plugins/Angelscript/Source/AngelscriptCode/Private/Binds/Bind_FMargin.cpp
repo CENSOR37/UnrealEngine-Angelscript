@@ -5,14 +5,14 @@ FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
 {
 	auto FMargin_= FAngelscriptBinds::ExistingClass("FMargin");
 
-	FMargin_.Constructor("void f(float UniformMargin)",
+	FMargin_.Constructor("void f(float32 UniformMargin)",
 	[](FMargin* Address, float UniformMargin)
 	{
 		new(Address) FMargin(UniformMargin);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
-	FMargin_.Constructor("void f(float Horizontal, float Vertical)",
+	FMargin_.Constructor("void f(float32 Horizontal, float32 Vertical)",
 	[](FMargin* Address, float Horizontal, float Vertical)
 	{
 		new(Address) FMargin(Horizontal, Vertical);
@@ -26,7 +26,7 @@ FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
-	FMargin_.Constructor("void f(float InLeft, float InTop, float InRight, float InBottom)",
+	FMargin_.Constructor("void f(float32 InLeft, float32 InTop, float32 InRight, float32 InBottom)",
 	[](FMargin* Address, float InLeft, float InTop, float InRight, float InBottom)
 	{
 		new(Address) FMargin(InLeft, InTop, InRight, InBottom);
@@ -40,7 +40,7 @@ FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
-	FMargin_.Method("FMargin opMul(float Scale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (float) const));
+	FMargin_.Method("FMargin opMul(float32 Scale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (float) const));
 	FMargin_.Method("FMargin opMul(const FMargin& InScale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (const FMargin&) const));
 	FMargin_.Method("FMargin opAdd(const FMargin& Other) const", METHODPR_TRIVIAL(FMargin, FMargin, operator+, (const FMargin&) const));
 	FMargin_.Method("FMargin opSub(const FMargin& Other) const", METHODPR_TRIVIAL(FMargin, FMargin, operator-, (const FMargin&) const));
@@ -48,11 +48,11 @@ FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
 
 	FMargin_.Method("FVector2D GetTopLeft() const", METHOD_TRIVIAL(FMargin, GetTopLeft));
 	FMargin_.Method("FVector2D GetDesiredSize() const", METHOD_TRIVIAL(FMargin, GetDesiredSize));
-	FMargin_.Method("float GetTotalSpaceAlongHorizontal() const", [](const FMargin& Margin)
+	FMargin_.Method("float32 GetTotalSpaceAlongHorizontal() const", [](const FMargin& Margin) -> float
 	{
 		return Margin.GetTotalSpaceAlong<Orient_Horizontal>();
 	});
-	FMargin_.Method("float GetTotalSpaceAlongVertical() const", [](const FMargin& Margin)
+	FMargin_.Method("float32 GetTotalSpaceAlongVertical() const", [](const FMargin& Margin) -> float
 	{
 		return Margin.GetTotalSpaceAlong<Orient_Vertical>();
 	});

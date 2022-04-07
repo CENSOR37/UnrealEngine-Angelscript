@@ -92,6 +92,7 @@ enum eScriptNode
 	snNamedArgument,
 	snScope,
 	snAccessDeclaration,
+	snClassDefaultStatement,
 };
 
 struct sToken

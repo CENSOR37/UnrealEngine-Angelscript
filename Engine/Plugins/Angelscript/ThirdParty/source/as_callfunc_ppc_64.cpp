@@ -639,15 +639,15 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	{
 		// get the base type
 		argsType[argIndex] = ppcINTARG;
-		if( descr->parameterTypes[a].IsFloatType() && !descr->parameterTypes[a].IsReference() )
+		if( descr->parameterTypes[a].IsFloat32Type() && !descr->parameterTypes[a].IsReference() )
 		{
 			argsType[argIndex] = ppcFLOATARG;
 		}
-		if( descr->parameterTypes[a].IsDoubleType() && !descr->parameterTypes[a].IsReference() )
+		if( descr->parameterTypes[a].IsFloat64Type() && !descr->parameterTypes[a].IsReference() )
 		{
 			argsType[argIndex] = ppcDOUBLEARG;
 		}
-		if( descr->parameterTypes[a].GetSizeOnStackDWords() == 2 && !descr->parameterTypes[a].IsDoubleType() && !descr->parameterTypes[a].IsReference() )
+		if( descr->parameterTypes[a].GetSizeOnStackDWords() == 2 && !descr->parameterTypes[a].IsFloat64Type() && !descr->parameterTypes[a].IsReference() )
 		{
 			argsType[argIndex] = ppcLONGARG;
 		}

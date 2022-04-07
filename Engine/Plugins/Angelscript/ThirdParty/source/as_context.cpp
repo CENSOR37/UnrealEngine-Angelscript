@@ -2425,7 +2425,7 @@ void asCContext::ExecuteNext()
 			}
 		}
 
-		if (++m_loopDetectionCounter > 10000)
+		if (++m_loopDetectionCounter > 100000)
 		{
 			if (m_loopDetectionCallback)
 			{

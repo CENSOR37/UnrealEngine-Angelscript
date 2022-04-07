@@ -5,6 +5,7 @@
 #include "AngelscriptBinds.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -138,7 +139,7 @@ FAngelscriptBinds::FBind Bind_UDataTable(FAngelscriptBinds::EOrder::Late, []
 				const int32 Index = OutArray.Num();
 				const int32 StructureSize = SubClass->GetStructureSize();
 
-				OutArray.Insert(Index, RowMap.Num(), SubClass->GetStructureSize());
+				OutArray.Insert(Index, RowMap.Num(), SubClass->GetStructureSize(), SubClass->GetMinAlignment());
 
 				auto StructType = static_cast<const UScriptStruct*>(SubClass);
 				auto Data = static_cast<uint8*>(OutArray.GetData()) + (Index * StructureSize);
@@ -219,7 +220,7 @@ FAngelscriptBinds::FBind Bind_UDataTable(FAngelscriptBinds::EOrder::Late, []
 
 				ForEachMatchingProperty(CategoryHandle, [&Matches](FConstDataTableIter Iter) { Matches.Add(Iter.Value()); });
 
-				OutArray.Insert(Index, RowMap.Num(), SubClass->GetStructureSize());
+				OutArray.Insert(Index, RowMap.Num(), SubClass->GetStructureSize(), SubClass->GetMinAlignment());
 
 				auto StructType = static_cast<const UScriptStruct*>(SubClass);
 				auto Data = static_cast<uint8*>(OutArray.GetData()) + (Index * StructureSize);

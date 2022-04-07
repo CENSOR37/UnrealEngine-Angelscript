@@ -302,12 +302,14 @@ struct FAngelscriptFindAssets : FDebugMessage
 struct FAngelscriptDebugDatabaseSettings : FDebugMessage
 {
 	bool bAutomaticImports = false;
+	bool bFloatIsFloat64 = false;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDebugDatabaseSettings& Msg)
 	{
-		int32 Version = 1;
+		int32 Version = 2;
 		Ar << Version;
 		Ar << Msg.bAutomaticImports;
+		Ar << Msg.bFloatIsFloat64;
 		return Ar;
 	}
 };

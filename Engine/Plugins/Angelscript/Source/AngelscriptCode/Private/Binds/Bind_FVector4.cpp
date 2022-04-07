@@ -30,12 +30,12 @@ struct FVector4Type : TAngelscriptBaseStructType<FVector4>
 FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 	Flags.bPOD = true;
+	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FVector4_ = FAngelscriptBinds::ValueClass<FVector4>("FVector4", Flags);
 
-	FVector4_.Constructor("void f(float InX, float InY, float InZ, float InW)", [](FVector4* Address, float X, float Y, float Z, float W)
+	FVector4_.Constructor("void f(float64 InX, float64 InY, float64 InZ, float64 InW)", [](FVector4* Address, double X, double Y, double Z, double W)
 	{
 		new(Address) FVector4(X, Y, Z, W);
 	});
@@ -53,23 +53,23 @@ FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 
-	FVector4_.Property("float X", &FVector4::X);
-	FVector4_.Property("float Y", &FVector4::Y);
-	FVector4_.Property("float Z", &FVector4::Z);
-	FVector4_.Property("float W", &FVector4::W);
+	FVector4_.Property("float64 X", &FVector4::X);
+	FVector4_.Property("float64 Y", &FVector4::Y);
+	FVector4_.Property("float64 Z", &FVector4::Z);
+	FVector4_.Property("float64 W", &FVector4::W);
 
 	FVector4_.Method("FVector4& opAssign(const FVector4& Other)", METHODPR_TRIVIAL(FVector4&, FVector4, operator=, (const FVector4&)));
 
 	FVector4_.Method("FVector4 opAdd(const FVector4& Other) const", METHODPR_TRIVIAL(FVector4, FVector4, operator+, (const FVector4&) const));
 	FVector4_.Method("FVector4 opSub(const FVector4& Other) const", METHODPR_TRIVIAL(FVector4, FVector4, operator-, (const FVector4&) const));
 
-	FVector4_.Method("FVector4 opMul(float Scale) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*, (float) const));
-	FVector4_.Method("FVector4 opDiv(float Divisor) const", METHODPR_TRIVIAL(FVector4, FVector4, operator/, (float) const));
+	FVector4_.Method("FVector4 opMul(float64 Scale) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*, (double) const));
+	FVector4_.Method("FVector4 opDiv(float64 Divisor) const", METHODPR_TRIVIAL(FVector4, FVector4, operator/, (double) const));
 
-	FVector4_.Method("FVector4 opMulAssign(float S) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*=, (float)));
-//	FVector4_.Method("FVector4& opDivAssign(float Scale) const", METHODPR_TRIVIAL(FVector4&, FVector4, operator/=, (float)));
+	FVector4_.Method("FVector4 opMulAssign(float64 S) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*=, (double)));
+//	FVector4_.Method("FVector4& opDivAssign(float64 Scale) const", METHODPR_TRIVIAL(FVector4&, FVector4, operator/=, (double)));
 
-	FVector4_.Method("const float& opIndex(int32 Index)", METHODPR_TRIVIAL(float&, FVector4, operator[], (int32)));
+	FVector4_.Method("const float64& opIndex(int32 Index)", METHODPR_TRIVIAL(double&, FVector4, operator[], (int32)));
 
 	FVector4_.Method("bool opEquals(const FVector4& Other) const", METHODPR_TRIVIAL(bool, FVector4, operator==, (const FVector4&) const));
 
@@ -85,9 +85,15 @@ FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
 FAngelscriptBinds::FBind Bind_FVector4_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector4_ = FAngelscriptBinds::ExistingClass("FVector4");
-	FVector4_.Constructor("void f(FVector InVector, float InW)", [](FVector4* Address, FVector InVector, float InW) 
+	FVector4_.Constructor("void f(FVector InVector, float64 InW)", [](FVector4* Address, FVector InVector, double InW) 
 	{
 		new(Address) FVector4(InVector, InW);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
+
+	FVector4_.Constructor("void f(const FVector4f& Other)", [](FVector4* Address, const FVector4f& Other)
+	{
+		new(Address) FVector4(Other);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 });

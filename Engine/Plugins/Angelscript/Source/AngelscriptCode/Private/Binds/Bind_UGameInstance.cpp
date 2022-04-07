@@ -6,6 +6,7 @@
 FAngelscriptBinds::FBind Bind_UGameInstance(FAngelscriptBinds::EOrder::Late, [] {
 	auto UGameInstance_ = FAngelscriptBinds::ExistingClass("UGameInstance");
 
+#if !WITH_ANGELSCRIPT_HAZE
 	UGameInstance_.Method("ULocalPlayer CreateInitialPlayer(FString& OutError)", METHOD_TRIVIAL(UGameInstance, CreateInitialPlayer));
 
 	UGameInstance_.Method("ULocalPlayer CreateLocalPlayer(int32 ControllerId, FString& OutError, bool bSpawnPlayerController)", METHOD_TRIVIAL(UGameInstance, CreateLocalPlayer));
@@ -21,4 +22,5 @@ FAngelscriptBinds::FBind Bind_UGameInstance(FAngelscriptBinds::EOrder::Late, [] 
 	UGameInstance_.Method("ULocalPlayer FindLocalPlayerFromUniqueNetId(const FUniqueNetIdRepl& UniqueNetId) const",
 		[](const UGameInstance* GameInstance, const FUniqueNetIdRepl& UniqueNetId) -> ULocalPlayer* { return GameInstance->FindLocalPlayerFromUniqueNetId(*UniqueNetId); });
 	UGameInstance_.Method("ULocalPlayer GetFirstGamePlayer() const", METHOD_TRIVIAL(UGameInstance, GetFirstGamePlayer));
+#endif
 });

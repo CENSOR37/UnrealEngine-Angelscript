@@ -17,7 +17,12 @@ FAngelscriptBinds::FBind Bind_FPlane(FAngelscriptBinds::EOrder::Late, []
 	    new(Address) FPlane(PointA, PointB, PointC);
 	});
 
-	FPlane_.Method("float PlaneDot(const FVector& Location) const", METHOD_TRIVIAL(FPlane, PlaneDot));
+	FPlane_.Constructor("void f(const FPlane4f& Plane)", [](FPlane* Address, const FPlane4f& Plane)
+	{
+	    new(Address) FPlane(Plane);
+	});
+
+	FPlane_.Method("float64 PlaneDot(const FVector& Location) const", METHODPR_TRIVIAL(double, FPlane, PlaneDot, (const FVector&)));
 	FPlane_.Method("FVector GetOrigin() const", METHOD_TRIVIAL(FPlane, GetOrigin));
 	FPlane_.Method("FVector GetNormal() const", METHOD_TRIVIAL(FPlane, GetNormal));
 

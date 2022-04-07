@@ -727,6 +727,11 @@ void asCBuilder::ParseScripts()
 					node->DisconnectParent();
 					RegisterAccessSpecifier(node, decl->script, CastToObjectType(decl->typeInfo));
 				}
+				else if( node->nodeType == snClassDefaultStatement )
+				{
+					node->DisconnectParent();
+					decl->defaultStatements.PushLast(node);
+				}
 
 				node = next;
 			}
@@ -762,6 +767,10 @@ void asCBuilder::ParseScripts()
 					}
 				}
 			}
+
+			// Add an initDefaults function if we have default statements
+			if (decl->defaultStatements.GetLength() != 0)
+				AddInitDefaultsFunction(ot, decl->script);
 		}
 
 		// Find other global nodes
@@ -971,7 +980,7 @@ void asCBuilder::CompileFunctions()
 
 		// Find the class declaration for constructors
 		sClassDeclaration *classDecl = 0;
-		if( current->objType && (current->name == current->objType->name || current->name[0] == '~') )
+		if( current->objType && (current->name == current->objType->name || current->name[0] == '~' || current->name == "__InitDefaults"))
 		{
 			for( asUINT c = 0; c < classDeclarations.GetLength(); c++ )
 			{
@@ -1035,6 +1044,23 @@ void asCBuilder::CompileFunctions()
 
 			engine->preMessage.isSet = false;
 		}
+		else if( current->objType && current->name == "__InitDefaults" )
+		{
+			asCScriptNode *node = classDecl->node;
+
+			int r = 0, c = 0;
+			if( node )
+				current->script->ConvertPosToRowCol(node->tokenPos, &r, &c);
+
+			asCString str = func->GetDeclarationStr(true, false, false, true);
+			str.Format(TXT_COMPILING_s, str.AddressOf());
+			WriteInfo(current->script->name, str, r, c, true);
+
+			// When compiling a constructor need to pass the class declaration for member initializations
+			compiler.CompileFunction(this, current->script, current->paramNames, node, func, classDecl);
+
+			engine->preMessage.isSet = false;
+		}
 		else
 		{
 			asASSERT( false );
@@ -1044,7 +1070,7 @@ void asCBuilder::CompileFunctions()
 #endif
 
 // Called from module and engine
-int asCBuilder::ParseDataType(const char *datatype, asCDataType *result, asSNameSpace *implicitNamespace, bool isReturnType)
+int asCBuilder::ParseDataType(const char *datatype, asCDataType *result, asSNameSpace *implicitNamespace, bool isReturnType, bool isAppInterface)
 {
 	Reset();
 
@@ -1052,7 +1078,7 @@ int asCBuilder::ParseDataType(const char *datatype, asCDataType *result, asSName
 	source.SetCode("", datatype, true);
 
 	asCParser parser(this);
-	int r = parser.ParseDataType(&source, isReturnType);
+	int r = parser.ParseDataType(&source, isReturnType, isAppInterface);
 	if( r < 0 )
 		return asINVALID_TYPE;
 
@@ -1119,7 +1145,7 @@ int asCBuilder::VerifyProperty(asCDataType *dt, const char *decl, asCString &nam
 	source.SetCode(TXT_PROPERTY, decl, true);
 
 	asCParser parser(this);
-	int r = parser.ParsePropertyDeclaration(&source);
+	int r = parser.ParsePropertyDeclaration(&source, true);
 	if( r < 0 )
 		return asINVALID_DECLARATION;
 
@@ -1488,7 +1514,7 @@ int asCBuilder::ParseVariableDeclaration(const char *decl, asSNameSpace *implici
 
 	asCParser parser(this);
 
-	int r = parser.ParsePropertyDeclaration(&source);
+	int r = parser.ParsePropertyDeclaration(&source, false);
 	if( r < 0 )
 		return asINVALID_DECLARATION;
 
@@ -4082,6 +4108,45 @@ void asCBuilder::AddDefaultConstructor(asCObjectType *objType, asCScriptCode *fi
 	// If the object is shared, then the factory must also be marked as shared
 	if( objType->flags & asOBJ_SHARED )
 		engine->scriptFunctions[funcId]->SetShared(true);
+}
+
+void asCBuilder::AddInitDefaultsFunction(asCObjectType *objType, asCScriptCode *file)
+{
+	int funcId = engine->GetNextScriptFunctionId();
+
+	asCDataType returnType = asCDataType::CreatePrimitive(ttVoid, false);
+	asCArray<asCDataType> parameterTypes;
+	asCArray<asETypeModifiers> inOutFlags;
+	asCArray<asCString *> defaultArgs;
+	asCArray<asCString> parameterNames;
+
+	// Add the script function
+	// TODO: declaredAt should be set to where the class has been declared
+	module->AddScriptFunction(file->idx, 0, funcId, "__InitDefaults", returnType, parameterTypes, parameterNames, inOutFlags, defaultArgs, false, objType, false, asSFunctionTraits(), objType->nameSpace);
+	engine->scriptFunctions[funcId]->AddRefInternal();
+
+	// The bytecode for the default constructor will be generated
+	// only after the potential inheritance has been established
+	sFunctionDescription *func = asNEW(sFunctionDescription);
+	if( func == 0 )
+	{
+		// Out of memory
+		return;
+	}
+
+	functions.PushLast(func);
+
+	func->script            = file;
+	func->node              = 0;
+	func->name              = "__InitDefaults";
+	func->objType           = objType;
+	func->funcId            = funcId;
+	func->isExistingShared  = false;
+
+	objType->methods.PushLast(funcId);
+
+	asCScriptFunction *f = engine->scriptFunctions[funcId];
+	objType->methodTable.Add(f);
 }
 
 void asCBuilder::AddDefaultDestructor(asCObjectType *objType, asCScriptCode *file)

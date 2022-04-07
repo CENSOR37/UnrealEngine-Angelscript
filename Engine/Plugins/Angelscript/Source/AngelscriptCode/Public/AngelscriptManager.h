@@ -176,7 +176,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	FString RootPath;
 
 	/* Internal script data. */
-	asIScriptEngine* Engine = nullptr;
+	class asCScriptEngine* Engine = nullptr;
+
+	asIScriptEngine* GetScriptEngine() const
+	{
+		return (asIScriptEngine*)Engine;
+	}
 
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModule(const FString& ModuleName)
 	{
@@ -498,6 +503,23 @@ struct FAngelscriptGameThreadContext : public FAngelscriptPooledContextBase
 	}
 private:
 	UObject* PreviousWorldContext;
+};
+
+/**
+ * Anything running within this scope is excluded from the angelscript loop detection timeout in editor.
+ */
+struct ANGELSCRIPTCODE_API FAngelscriptExcludeScopeFromLoopTimeout
+{
+#if WITH_EDITOR
+	class asCContext* Context;
+	double StartTime;
+
+	FAngelscriptExcludeScopeFromLoopTimeout();
+	~FAngelscriptExcludeScopeFromLoopTimeout();
+#else
+	FORCEINLINE FAngelscriptExcludeScopeFromLoopTimeout() {}
+	FORCEINLINE ~FAngelscriptExcludeScopeFromLoopTimeout() {}
+#endif
 };
 
 /**

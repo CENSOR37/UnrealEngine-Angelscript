@@ -57,8 +57,8 @@ enum eTokenType
 	// Atoms
 	ttIdentifier,                  // abc123
 	ttIntConstant,                 // 1234
-	ttFloatConstant,               // 12.34e56f
-	ttDoubleConstant,              // 12.34e56
+	ttFloat32Constant,               // 12.34e56f
+	ttFloat64Constant,              // 12.34e56
 	ttStringConstant,              // "123"
 	ttMultilineStringConstant,     //
 	ttHeredocStringConstant,       // """text"""
@@ -146,6 +146,8 @@ enum eTokenType
 	ttUInt16,              // uint16
 	ttUInt64,              // uint64
 	ttFloat,               // float
+	ttFloat32,             // float32
+	ttFloat64,             // float64
 	ttVoid,                // void
 	ttTrue,                // true
 	ttFalse,               // false
@@ -259,15 +261,13 @@ sTokenWord const tokenWords[] =
 	asTokenDef("continue"  , ttContinue),
 	asTokenDef("default"   , ttDefault),
 	asTokenDef("do"        , ttDo),
-#ifdef  AS_USE_DOUBLE_AS_FLOAT
-	asTokenDef("double"    , ttFloat),
-#else
 	asTokenDef("double"    , ttDouble),
-#endif
 	asTokenDef("else"      , ttElse),
 	asTokenDef("enum"      , ttEnum),
 	asTokenDef("false"     , ttFalse),
 	asTokenDef("float"     , ttFloat),
+	asTokenDef("float32"   , ttFloat32),
+	asTokenDef("float64"   , ttFloat64),
 	asTokenDef("for"       , ttFor),
 	//asTokenDef("funcdef"   , ttFuncDef),
 	asTokenDef("if"        , ttIf),

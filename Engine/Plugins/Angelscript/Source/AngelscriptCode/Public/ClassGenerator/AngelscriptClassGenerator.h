@@ -158,8 +158,6 @@ private:
 
 	UClass* ResolveCodeSuperForProperty(const FAngelscriptTypeUsage& Usage);
 
-	void EnsureClassObjectsFullyConstructed(FModuleData& Module, FClassData& Class);
-
 	void EnsureReloaded(FModuleData& Module, FClassData& Class);
 	void EnsureReloaded(UASClass* Class);
 	void EnsureReloaded(int TypeId);

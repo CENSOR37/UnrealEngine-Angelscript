@@ -59,7 +59,7 @@ struct FEnumType : FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* EnumProp = CastField<FEnumProperty>(Property);
 		UEnum* PropertyEnum = nullptr;

@@ -125,28 +125,28 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	});
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void Print(const FString& Text, float Duration = 5.f, FLinearColor Color = FLinearColor::LucBlue)",
+	"void Print(const FString& Text, float32 Duration = 5.f, FLinearColor Color = FLinearColor::LucBlue)",
 		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, /*bPrintToLog=*/ (Duration > 0.f), Color, Duration);
 	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void PrintFromObject(UObject WorldContextObject, const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
+	"void PrintFromObject(UObject WorldContextObject, const FString& Text, float32 Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
 		[](UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(WorldContextObject, Text, true, true, Color, Duration);
 	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void PrintToScreen(const FString& Text, float Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
+	"void PrintToScreen(const FString& Text, float32 Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
 		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, false, Color, Duration);
 	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void PrintWarning(const FString& Text, float Duration = 8.f, FLinearColor Color = FLinearColor::Yellow)",
+	"void PrintWarning(const FString& Text, float32 Duration = 8.f, FLinearColor Color = FLinearColor::Yellow)",
 		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		const FString& WarningText = FString::Printf(TEXT("[Warning] ")) + Text;
@@ -154,7 +154,7 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void PrintError(const FString& Text, float Duration = 8.f, FLinearColor Color = FLinearColor::Red)",
+	"void PrintError(const FString& Text, float32 Duration = 8.f, FLinearColor Color = FLinearColor::Red)",
 		[](const FString& Text, float Duration, FLinearColor Color)
 	{
 		const FString& ErrorText = FString::Printf(TEXT("[Error] ")) + Text;

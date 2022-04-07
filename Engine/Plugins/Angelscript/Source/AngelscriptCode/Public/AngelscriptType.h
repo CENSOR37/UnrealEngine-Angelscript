@@ -56,12 +56,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	static class asITypeInfo* ArrayTemplateTypeInfo;
 
 	static TSharedPtr<FAngelscriptType>& ScriptFloatType();
+	static TSharedPtr<FAngelscriptType>& ScriptDoubleType();
+	static TSharedPtr<FAngelscriptType>& ScriptFloatParamExtendedToDoubleType();
 	static TSharedPtr<FAngelscriptType>& ScriptBoolType();
 
 	static const TArray<TSharedRef<FAngelscriptType>>& GetTypes();
 
 	// Register a new type to be usable by the system
 	static void Register(TSharedRef<FAngelscriptType> Type);
+
+	// Register an alias for a specific type
+	static void RegisterAlias(const FString& Alias, TSharedRef<FAngelscriptType> Type);
 
 	// Register a 'type finder' function that can find FAngelscriptTypes for UProperties.
 	typedef TFunction<bool(FProperty*,FAngelscriptTypeUsage&)> FTypeFinder;
@@ -98,6 +103,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		Generic,
 		MemberVariable,
 		PreResolvedObject,
+		FunctionReturnValue,
+		FunctionArgument,
+		MemberVariable_InContainer,
 	};
 
 	// Get the declaration for this type based on a type usage
@@ -120,8 +128,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Whether this type can be queried for a FProperty implementation.
 	virtual bool CanQueryPropertyType() const { return true; }
 
+	enum EPropertyMatchType
+	{
+		TypeFinder,
+		OverrideArgument,
+		OverrideReturnValue,
+		InContainer,
+	};
+
 	// Whether this type implements the specified FProperty
-	virtual bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const { return false; }
+	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const { return false; }
 
 	// Whether this supports created a FProperty for the type
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
@@ -143,7 +159,15 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	virtual bool HasReferences(const FAngelscriptTypeUsage& Usage) const { return false; }
 
 	// Add reference to be collected for this type into the class
-	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const {}
+	struct FGCReferenceParams
+	{
+		TArray<FName, TInlineAllocator<2>> Names;
+		class UASClass* Class = nullptr;
+		SIZE_T AtOffset;
+		class FGCStackSizeHelper* StackSizeHelper;
+	};
+
+	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const {}
 
 	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
@@ -298,6 +322,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Order compare for two values
 	virtual int32 CompareOrder(const FAngelscriptTypeUsage& Usage, void* Value, void* OtherValue) const { return 0; }
 
+	// Check whether the given type usage is equivalent to ours or not. Already guaranteed to be the same base type.
+	virtual bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const { return true; }
+
 	virtual ~FAngelscriptType() {}
 };
 
@@ -392,13 +419,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	FORCEINLINE FProperty* CreateProperty(const FAngelscriptType::FPropertyParams& Params) const { return Type->CreateProperty(*this, Params); }
 
 	// Whether this type implements the specified FProperty
-	FORCEINLINE bool ImplementsProperty(FProperty* Property) const { return Type.IsValid() && Type->ImplementsProperty(*this, Property); }
+	FORCEINLINE bool MatchesProperty(FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const { return Type.IsValid() && Type->MatchesProperty(*this, Property, MatchType); }
 
 	// Whether we need to emit any reference info
 	FORCEINLINE bool HasReferences() const { return Type.IsValid() && Type->HasReferences(*this); }
 
 	// Add reference to be collected for this type into the class
-	FORCEINLINE void EmitReferenceInfo(class UASClass* Class, SIZE_T AtOffset) const { Type->EmitReferenceInfo(*this, Class, AtOffset); }
+	FORCEINLINE void EmitReferenceInfo(FAngelscriptType::FGCReferenceParams& Params) const { Type->EmitReferenceInfo(*this, Params); }
 
 	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	FORCEINLINE bool RequiresProperty() const { return Type.IsValid() && Type->RequiresProperty(*this); }

@@ -55,6 +55,7 @@ struct sVariable
 	asCDataType type;
 	int         stackOffset;
 	bool        isInitialized;
+	bool        pendingInitialization;
 	bool        isPureConstant;
 	asQWORD     constantValue;
 	bool        onHeap;

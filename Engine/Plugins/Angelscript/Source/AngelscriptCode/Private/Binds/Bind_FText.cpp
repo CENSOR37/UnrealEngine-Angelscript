@@ -11,6 +11,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_objecttype.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
@@ -128,8 +129,8 @@ static bool AddFormatOrderedArgument(FFormatOrderedArguments& OutFormatOrderedAr
 	case asTYPEID_UINT16:	return AddPrimitiveFormatOrderedArgument<uint32, uint16>(OutFormatOrderedArguments, Ptr);
 	case asTYPEID_UINT32:	return AddPrimitiveFormatOrderedArgument<uint32, uint32>(OutFormatOrderedArguments, Ptr);
 	case asTYPEID_UINT64:	return AddPrimitiveFormatOrderedArgument<uint64, uint64>(OutFormatOrderedArguments, Ptr);
-	case asTYPEID_FLOAT:	return AddPrimitiveFormatOrderedArgument<float, float>(OutFormatOrderedArguments, Ptr);
-	case asTYPEID_DOUBLE:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT32:	return AddPrimitiveFormatOrderedArgument<float, float>(OutFormatOrderedArguments, Ptr);
+	case asTYPEID_FLOAT64:	return AddPrimitiveFormatOrderedArgument<double, double>(OutFormatOrderedArguments, Ptr);
 	}
 
 	// custom types

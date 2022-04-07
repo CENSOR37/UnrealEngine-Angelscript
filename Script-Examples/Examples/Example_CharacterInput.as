@@ -52,7 +52,7 @@ class AExampleInputCharacter : ACharacter
     }
 
     UFUNCTION()
-    void OnMoveForwardAxisChanged(float AxisValue)
+    void OnMoveForwardAxisChanged(float32 AxisValue)
     {
         Print("Move Forward Axis Value: "+AxisValue, Duration=0.f);
 
@@ -60,7 +60,7 @@ class AExampleInputCharacter : ACharacter
     }
 
     UFUNCTION()
-    void OnMoveRightAxisChanged(float AxisValue)
+    void OnMoveRightAxisChanged(float32 AxisValue)
     {
         Print("Move Right Axis Value: "+AxisValue, Duration=0.f);
 

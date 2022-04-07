@@ -45,6 +45,7 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 		return nullptr;
 	}
 
+	FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
 	UActorComponent* Component = NewObject<UActorComponent>(InActor, ComponentClass, WithName);
 
 	if (!ensure(Component))
@@ -213,6 +214,9 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 	{
 		ASGetAllComponents(Actor, ComponentClass, OutComponents);
 	});
+
+	FAngelscriptBinds FComponentReference_ = FAngelscriptBinds::ExistingClass("FComponentReference");
+	FComponentReference_.Method("UActorComponent GetComponent(AActor OwningActor) const", &FComponentReference::GetComponent);
 });
 
 FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late + 150, []

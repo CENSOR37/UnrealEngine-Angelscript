@@ -8,6 +8,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_objecttype.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 

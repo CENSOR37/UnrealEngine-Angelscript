@@ -82,8 +82,8 @@ FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::EOrder::Early, []
 
 	FIntVector_.Method("bool opEquals(const FIntVector& Other) const", METHODPR_TRIVIAL(bool, FIntVector, operator==, (const FIntVector&) const));
 
-	FIntVector_.Method("float GetMax() const", METHOD_TRIVIAL(FIntVector, GetMax));
-	FIntVector_.Method("float GetMin() const", METHOD_TRIVIAL(FIntVector, GetMin));
+	FIntVector_.Method("int32 GetMax() const", METHOD_TRIVIAL(FIntVector, GetMax));
+	FIntVector_.Method("int32 GetMin() const", METHOD_TRIVIAL(FIntVector, GetMin));
 	FIntVector_.Method("int32 Size() const", METHOD_TRIVIAL(FIntVector, Size));
 
 	FIntVector_.Method("bool IsZero() const", METHOD_TRIVIAL(FIntVector, IsZero));

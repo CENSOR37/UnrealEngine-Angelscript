@@ -7,17 +7,17 @@
 
 #include "Helper_CppType.h"
 
-template<typename NativeType>
-struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
+template<typename NativeType, typename StructureType>
+struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 {
 	UStruct* GetUnrealStruct(const FAngelscriptTypeUsage& Usage) const override
 	{
-		return TBaseStructure<NativeType>::Get();
+		return StructureType::Get();
 	}
 
 	FORCEINLINE UScriptStruct* GetStruct(const FAngelscriptTypeUsage& Usage) const
 	{
-		return TBaseStructure<NativeType>::Get();
+		return StructureType::Get();
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
@@ -70,7 +70,7 @@ struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 		}
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
@@ -150,7 +150,7 @@ struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 				return true;
 		}
 
-		auto* ScriptType = FAngelscriptManager::Get().Engine->GetTypeInfoByName(
+		auto* ScriptType = FAngelscriptManager::Get().GetScriptEngine()->GetTypeInfoByName(
 			TCHAR_TO_ANSI(*this->GetAngelscriptTypeName(Usage))
 		);
 		if (ScriptType != nullptr)
@@ -169,4 +169,14 @@ struct TAngelscriptBaseStructType : public TAngelscriptCppType<NativeType>
 
 		return false;
 	}
+};
+
+template<typename NativeType>
+struct TAngelscriptBaseStructType : public TAngelscriptCoreStructType<NativeType, TBaseStructure<NativeType>>
+{
+};
+
+template<typename NativeType>
+struct TAngelscriptVariantStructType : public TAngelscriptCoreStructType<NativeType, TVariantStructure<NativeType>>
+{
 };

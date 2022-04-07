@@ -155,7 +155,7 @@ asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *des
 
 				// Double arguments are moved to a separate buffer in order to be placed in the XMM registers,
 				// though this is only done for first 4 arguments, the rest are placed on the stack
-				if( paramSize < 4 && dt.IsDoubleType() )
+				if( paramSize < 4 && dt.IsFloat64Type() )
 					floatArgBuffer[dpos] = *(asQWORD*)&args[spos];
 
 				dpos++;
@@ -167,7 +167,7 @@ asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *des
 
 				// Float arguments are moved to a separate buffer in order to be placed in the XMM registers,
 				// though this is only done for first 4 arguments, the rest are placed on the stack
-				if( paramSize < 4 && dt.IsFloatType() )
+				if( paramSize < 4 && dt.IsFloat32Type() )
 					floatArgBuffer[dpos] = args[spos];
 				
 				dpos++;

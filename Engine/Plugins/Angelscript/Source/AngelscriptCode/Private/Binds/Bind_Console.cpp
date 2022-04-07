@@ -47,7 +47,7 @@ FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder:
 		new(Memory) FScriptConsoleVariable<int32>(Name, DefaultValue, Help);
 	});
 
-	FConsoleVariable_.Constructor("void f(const FString& Name, float DefaultValue, const FString& Help = \"\")",
+	FConsoleVariable_.Constructor("void f(const FString& Name, float32 DefaultValue, const FString& Help = \"\")",
 	[](void* Memory, const FString& Name, float DefaultValue, const FString& Help)
 	{
 		new(Memory) FScriptConsoleVariable<float>(Name, DefaultValue, Help);
@@ -60,7 +60,7 @@ FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder:
 	});
 
 
-	FConsoleVariable_.Method("float GetFloat() const", &FScriptConsoleVariable<float>::GetFloat);
+	FConsoleVariable_.Method("float32 GetFloat() const", &FScriptConsoleVariable<float>::GetFloat);
 	FConsoleVariable_.Method("int GetInt() const", &FScriptConsoleVariable<int>::GetInt);
 });
 
@@ -84,7 +84,15 @@ struct FScriptConsoleCommand
 		auto* CallFunction = Module->GetFunctionByDecl(TCHAR_TO_ANSI(*Decl));
 		if (CallFunction == nullptr)
 		{
-			FAngelscriptManager::Throw("Could not find global function to bind as console command.");
+			auto* NamedFunction = Module->GetFunctionByName(TCHAR_TO_ANSI(*FunctionName));
+
+			FString Message;
+			if (NamedFunction == nullptr)
+				Message = FString::Printf(TEXT("Could not find global function '%s' to bind as console command."), *FunctionName);
+			else
+				Message = FString::Printf(TEXT("Global function for console command must have signature `void %s(TArray<FString> Arguments)`"), *FunctionName);
+
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 			return;
 		}
 

@@ -49,11 +49,11 @@ FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
 	FTimespan_.Method("FTimespan opSub(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator-, (const FTimespan&) const));
 	FTimespan_.Method("FTimespan& opSubAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator-=, (const FTimespan&)));
 
-	FTimespan_.Method("FTimespan opMul(double Scalar) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator*, (double) const));
-	FTimespan_.Method("FTimespan& opMulAssign(double Scalar)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator*=, (double)));
+	FTimespan_.Method("FTimespan opMul(float64 Scalar) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator*, (double) const));
+	FTimespan_.Method("FTimespan& opMulAssign(float64 Scalar)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator*=, (double)));
 
-	FTimespan_.Method("FTimespan opDiv(double Scalar) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator/, (double) const));
-	FTimespan_.Method("FTimespan& opDivAssign(double Scalar)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator/=, (double)));
+	FTimespan_.Method("FTimespan opDiv(float64 Scalar) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator/, (double) const));
+	FTimespan_.Method("FTimespan& opDivAssign(float64 Scalar)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator/=, (double)));
 
 	FTimespan_.Method("FTimespan opMod(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator%, (const FTimespan&) const));
 	FTimespan_.Method("FTimespan& opModAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator%=, (const FTimespan&)));
@@ -73,30 +73,30 @@ FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
 	FTimespan_.Method("int32 GetSeconds() const", METHODPR_TRIVIAL(int32, FTimespan, GetSeconds, () const));
 	FTimespan_.Method("int64 GetTicks() const",   METHODPR_TRIVIAL(int64, FTimespan, GetTicks,   () const));
 
-	FTimespan_.Method("double GetTotalDays() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalDays, () const));
-	FTimespan_.Method("double GetTotalHours() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalHours, () const));
-	FTimespan_.Method("double GetTotalMicroseconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMicroseconds, () const));
-	FTimespan_.Method("double GetTotalMilliseconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMilliseconds, () const));
-	FTimespan_.Method("double GetTotalMinutes() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMinutes, () const));
-	FTimespan_.Method("double GetTotalSeconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalSeconds, () const));
+	FTimespan_.Method("float64 GetTotalDays() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalDays, () const));
+	FTimespan_.Method("float64 GetTotalHours() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalHours, () const));
+	FTimespan_.Method("float64 GetTotalMicroseconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMicroseconds, () const));
+	FTimespan_.Method("float64 GetTotalMilliseconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMilliseconds, () const));
+	FTimespan_.Method("float64 GetTotalMinutes() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalMinutes, () const));
+	FTimespan_.Method("float64 GetTotalSeconds() const", METHODPR_TRIVIAL(double, FTimespan, GetTotalSeconds, () const));
 
 	FTimespan_.Method("bool IsZero() const", METHODPR_TRIVIAL(bool, FTimespan, IsZero, () const));
 
 	FAngelscriptBinds::FNamespace ns("FTimespan");
 	{
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromDays(double Days)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromDays, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromHours(double Hours)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromHours, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMicroseconds(double Microseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMicroseconds, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMilliseconds(double Milliseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMilliseconds, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMinutes(double Minutes)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMinutes, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromSeconds(double Seconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromSeconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromDays(float64 Days)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromDays, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromHours(float64 Hours)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromHours, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMicroseconds(float64 Microseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMicroseconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMilliseconds(float64 Milliseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMilliseconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMinutes(float64 Minutes)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMinutes, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromSeconds(float64 Seconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromSeconds, (double)));
 
 		FAngelscriptBinds::BindGlobalFunction("FTimespan MaxValue()", FUNCPR_TRIVIAL(FTimespan, FTimespan::MaxValue, ()));
 		FAngelscriptBinds::BindGlobalFunction("FTimespan MinValue()", FUNCPR_TRIVIAL(FTimespan, FTimespan::MinValue, ()));
 
 		FAngelscriptBinds::BindGlobalFunction("FTimespan Zero()", FUNCPR_TRIVIAL(FTimespan, FTimespan::Zero, ()));
 
-		FAngelscriptBinds::BindGlobalFunction("double Ratio(FTimespan Dividend, FTimespan Divisor)", FUNCPR_TRIVIAL(double, FTimespan::Ratio, (FTimespan, FTimespan)));
+		FAngelscriptBinds::BindGlobalFunction("float64 Ratio(FTimespan Dividend, FTimespan Divisor)", FUNCPR_TRIVIAL(double, FTimespan::Ratio, (FTimespan, FTimespan)));
 	}
 });
 

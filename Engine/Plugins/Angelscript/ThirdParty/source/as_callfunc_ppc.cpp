@@ -543,11 +543,11 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	{
 		for( s = 0, a = 0; s < (int)descr->parameterTypes.GetLength(); s++, a++ )
 		{
-			if( descr->parameterTypes[s].IsFloatType() && !descr->parameterTypes[s].IsReference() )
+			if( descr->parameterTypes[s].IsFloat32Type() && !descr->parameterTypes[s].IsReference() )
 			{
 				argsType[a] = ppcFLOATARG;
 			}
-			else if( descr->parameterTypes[s].IsDoubleType() && !descr->parameterTypes[s].IsReference() )
+			else if( descr->parameterTypes[s].IsFloat64Type() && !descr->parameterTypes[s].IsReference() )
 			{
 				argsType[a] = ppcDOUBLEARG;
 			}
@@ -603,16 +603,16 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			{
 				// Copy the value directly
 				paramBuffer[dpos++] = args[spos++];
-				if( descr->parameterTypes[n].IsFloatType() && !descr->parameterTypes[n].IsReference() )
+				if( descr->parameterTypes[n].IsFloat32Type() && !descr->parameterTypes[n].IsReference() )
 					argsType[a++] = ppcFLOATARG;
-				else if( descr->parameterTypes[n].IsDoubleType() && !descr->parameterTypes[n].IsReference() )
+				else if( descr->parameterTypes[n].IsFloat64Type() && !descr->parameterTypes[n].IsReference() )
 					argsType[a++] = ppcDOUBLEARG;
 				else
 					argsType[a++] = ppcINTARG;
 				if( descr->parameterTypes[n].GetSizeOnStackDWords() > 1 )
 				{
 					paramBuffer[dpos++] = args[spos++];
-					if( !descr->parameterTypes[n].IsDoubleType() ) // Double already knows it is 2 dwords
+					if( !descr->parameterTypes[n].IsFloat64Type() ) // Double already knows it is 2 dwords
 						argsType[a++] = ppcINTARG;
 				}
 				paramSize += descr->parameterTypes[n].GetSizeOnStackDWords();

@@ -45,25 +45,29 @@ bool FAngelscriptArrayType::HasReferences(const FAngelscriptTypeUsage& Usage) co
 	return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].HasReferences();
 }
 
-void FAngelscriptArrayType::EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const 
+void FAngelscriptArrayType::EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const 
 {
 	check(HasReferences(Usage));
 
 	if (Usage.SubTypes[0].Type->IsObjectPointer())
 	{
-		Class->EmitObjectReference(AtOffset, NAME_None, GCRT_ArrayObject);
+		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayObject);
 	}
 	else
 	{
-		Class->EmitObjectReference(AtOffset, NAME_None, GCRT_ArrayStruct);
+		FGCStackSizeHelperScope StackScope(*Params.StackSizeHelper, nullptr);
 
-		Class->ReferenceTokenStream.EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
-		const uint32 SkipIndexIndex = Class->ReferenceTokenStream.EmitSkipIndexPlaceholder();
+		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayStruct);
 
-		Usage.SubTypes[0].EmitReferenceInfo(Class, 0);
+		Params.Class->ReferenceTokenStream.EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
+		const uint32 SkipIndexIndex = Params.Class->ReferenceTokenStream.EmitSkipIndexPlaceholder();
 
-		const uint32 SkipIndex = Class->ReferenceTokenStream.EmitReturn();
-		Class->ReferenceTokenStream.UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
+		FGCReferenceParams InnerParams = Params;
+		InnerParams.AtOffset = 0;
+		Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+
+		const uint32 SkipIndex = Params.Class->ReferenceTokenStream.EmitReturn();
+		Params.Class->ReferenceTokenStream.UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
 	}
 }
 
@@ -86,7 +90,7 @@ FProperty* FAngelscriptArrayType::CreateProperty(const FAngelscriptTypeUsage& Us
 	return ArrayProp;
 }
 
-bool FAngelscriptArrayType::ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const
+bool FAngelscriptArrayType::MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const
 {
 	if (Usage.SubTypes.Num() != 1)
 		return false;
@@ -95,7 +99,7 @@ bool FAngelscriptArrayType::ImplementsProperty(const FAngelscriptTypeUsage& Usag
 	if (ArrayProp == nullptr)
 		return false;
 
-	return Usage.SubTypes[0].ImplementsProperty(ArrayProp->Inner);
+	return Usage.SubTypes[0].MatchesProperty(ArrayProp->Inner, FAngelscriptType::EPropertyMatchType::InContainer);
 }
 
 bool FAngelscriptArrayType::CanCopy(const FAngelscriptTypeUsage& Usage) const 
@@ -110,6 +114,7 @@ void FAngelscriptArrayType::CopyValue(const FAngelscriptTypeUsage& Usage, void* 
 	FScriptArray& SourceArray = *(FScriptArray*)SourcePtr;
 	FScriptArray& DestinationArray = *(FScriptArray*)DestinationPtr;
 	int32 ElementSize = Usage.SubTypes[0].GetValueSize();
+	int32 ElementAlignment = Usage.SubTypes[0].GetValueAlignment();
 
 	int32 SourceNum = SourceArray.Num();
 	int32 DestNum = DestinationArray.Num();
@@ -118,16 +123,16 @@ void FAngelscriptArrayType::CopyValue(const FAngelscriptTypeUsage& Usage, void* 
 	{
 		// Totally POD-typed, so just do a direct copy instead of shenanigans
 		if (SourceNum > DestNum)
-			DestinationArray.Add(SourceNum - DestNum, ElementSize);
+			DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
 		else if(DestNum > SourceNum)
-			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize);
+			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
 		FMemory::Memcpy(DestinationArray.GetData(), SourceArray.GetData(), SourceNum * ElementSize);
 		return;
 	}
 
 	if (SourceNum > DestNum)
 	{
-		DestinationArray.Add(SourceNum - DestNum, ElementSize);
+		DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
 
 		if (SubType.NeedConstruct())
 		{
@@ -143,7 +148,7 @@ void FAngelscriptArrayType::CopyValue(const FAngelscriptTypeUsage& Usage, void* 
 				SubType.DestructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
 		}
 
-		DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize);
+		DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
 	}
 
 	for (int32 i = 0; i < SourceNum; ++i)
@@ -630,22 +635,23 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		auto* Ops = GetOperations();
 
 		int32 ElementSize = Ops->NumBytesPerElement;
+		int32 ElementAlignment = Ops->Alignment;
 		int32 SourceNum = SourceArray.Num();
 		int32 DestNum = DestinationArray.Num();
 		if (!Ops->bNeedCopy)
 		{
 			// Totally POD-typed, so just do a direct copy instead of shenanigans
 			if (SourceNum > DestNum)
-				DestinationArray.Add(SourceNum - DestNum, ElementSize);
+				DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
 			else if(DestNum > SourceNum)
-				DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize);
+				DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
 			FMemory::Memcpy(DestinationArray.GetData(), SourceArray.GetData(), SourceNum * ElementSize);
 			return DestinationArray;
 		}
 
 		if (SourceNum > DestNum)
 		{
-			DestinationArray.Add(SourceNum - DestNum, ElementSize);
+			DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
 
 			if (Ops->bNeedConstruct)
 			{
@@ -661,7 +667,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 					Ops->Type.DestructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
 			}
 
-			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize);
+			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
 		}
 
 		for (int32 i = 0; i < SourceNum; ++i)
@@ -704,7 +710,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 
-		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement);
+		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 		void* DestinationAddr = Ops->Get(Arr, AddIndex);
 		if (Ops->bNeedConstruct)
 			Ops->Type.ConstructValue(DestinationAddr);
@@ -728,7 +734,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		int32 SourceNum = SourceArray.Num();
 		int32 DestNum = DestinationArray.Num();
 
-		DestinationArray.Add(SourceNum, ElementSize);
+		DestinationArray.Add(SourceNum, ElementSize, Ops->Alignment);
 
 		if (!Ops->bNeedCopy)
 		{
@@ -810,7 +816,8 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			return;
 		}
 
-		Arr.MoveAssign(OtherArray, GetOperations()->NumBytesPerElement);
+		auto* Ops = GetOperations();
+		Arr.MoveAssign(OtherArray, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 	SCRIPT_BIND_DOCUMENTATION(
 		"Perform a move-assign from the passed in array into this array.\n"
@@ -864,7 +871,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 		const int32 ElementSize = Ops->NumBytesPerElement;
-		Arr.Insert(Index, 1, ElementSize);
+		Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
 
 
 		void* DestinationAddr = Ops->Get(Arr, Index);
@@ -894,7 +901,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			}
 		}
 
-		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement);
+		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 		void* DestinationAddr = Ops->Get(Arr, AddIndex);
 		if (Ops->bNeedConstruct)
 			Ops->Type.ConstructValue(DestinationAddr);
@@ -923,7 +930,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 				Ops->Type.DestructValue(Ops->Get(Arr, i));
 		}
-		Arr.Empty(ReservedSize, Ops->NumBytesPerElement);
+		Arr.Empty(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
 	TArray_.Method("void Reset(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
@@ -939,7 +946,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 				Ops->Type.DestructValue(Ops->Get(Arr, i));
 		}
-		Arr.Empty(FMath::Max(Arr.GetSlack() + Arr.Num(), ReservedSize), Ops->NumBytesPerElement);
+		Arr.Empty(FMath::Max(Arr.GetSlack() + Arr.Num(), ReservedSize), Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
 	TArray_.Method("void Reserve(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
@@ -953,7 +960,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			ReservedSize = Arr.Num();
 
 		auto* Ops = GetOperations();
-		Arr.ResizeTo(ReservedSize, Ops->NumBytesPerElement);
+		Arr.ResizeTo(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
 	TArray_.Method("void SetNum(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
@@ -973,7 +980,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 
 		int32 PrevNum = Arr.Num();
-		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement);
+		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
 		Arr.ArrayNum = NewNum;
 
 		// Default construct values we added
@@ -1047,7 +1054,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 
 		int32 PrevNum = Arr.Num();
-		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement);
+		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
 		Arr.ArrayNum = NewNum;
 
 		if(NewNum > PrevNum)
@@ -1102,7 +1109,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
 			{
 				Ops->Type.DestructValue(Ops->Get(Arr, i));
-				Arr.Remove(i, 1, Ops->NumBytesPerElement);
+				Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
 				return 1;
 			}
 		}
@@ -1126,7 +1133,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
 			{
 				Ops->Type.DestructValue(Ops->Get(Arr, i));
-				Arr.Remove(i, 1, Ops->NumBytesPerElement);
+				Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
 				NumRemoved++;
 			}
 		}
@@ -1153,7 +1160,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 				int32 SwapWith = Arr.Num() - 1;
 				if (SwapWith != i)
 					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement);
+				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
 				return 1;
 			}
 		}
@@ -1181,7 +1188,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 				int32 SwapWith = Arr.Num() - 1;
 				if (SwapWith != i)
 					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement);
+				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
 
 				Num--;
 				i--;
@@ -1209,7 +1216,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			Ops->Type.DestructValue(Ops->Get(Arr, Index));
 		}
 
-		Arr.Remove(Index, 1, Ops->NumBytesPerElement);
+		Arr.Remove(Index, 1, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
 	TArray_.Method("void RemoveAtSwap(int32 Index)", [](FScriptArray& Arr, int32 Index)
@@ -1234,7 +1241,7 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		int32 SwapWith = Arr.Num() - 1;
 		if (SwapWith != Index)
 			FMemory::Memcpy(Ops->Get(Arr, Index), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-		Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement);
+		Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
 	TArray_.Method("void Sort(bool bDescendingOrder = false)",
@@ -1417,15 +1424,21 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });
 
-asIScriptFunction* GetCompareFunction(const asITypeInfo& Type, bool bIsObjectPointer)
+asIScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 {
+	auto* ObjectType = CastToObjectType(Type);
+	if (ObjectType == nullptr)
+		return nullptr;
+	if (ObjectType->GetFirstMethod("opCmp") == nullptr)
+		return nullptr;
+
 	const FString MutableParam = TEXT("{0}");
 	const FString ConstRefParam = TEXT("const {0}&");
 
 	const FString ParamType = bIsObjectPointer ? MutableParam : ConstRefParam;
-	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type.GetName()) });
+	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type->GetName()) });
 	const FString CmpDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
-	return Type.GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);	
+	return ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
 }
 
 FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
@@ -1459,6 +1472,7 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	}
 	
 	Ops->NumBytesPerElement = Type.GetValueSize();
+	Ops->Alignment = Type.GetValueAlignment();
 	Ops->Type = Type;
 	Ops->bNeedConstruct = Type.NeedConstruct();
 	Ops->bIsObjectPointer = Type.IsObjectPointer();
@@ -1474,7 +1488,7 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	
 	if (asITypeInfo* SubType = TemplateType->GetSubType())
 	{
-		Ops->CompareFunction = GetCompareFunction(*SubType, Type.IsObjectPointer());
+		Ops->CompareFunction = GetCompareFunction((asCTypeInfo*)SubType, Type.IsObjectPointer());
 	}
 	
 	return Ops;

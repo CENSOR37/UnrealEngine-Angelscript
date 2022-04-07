@@ -1844,7 +1844,7 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceTypeId(in
 {
 	if (TypeId == 0)
 		return FAngelscriptPrecompiledReference{ 0 };
-	if (TypeId <= asTYPEID_DOUBLE)
+	if (TypeId <= asTYPEID_LAST_PRIMITIVE)
 		return FAngelscriptPrecompiledReference{ TypeId };
 
 	asITypeInfo* TypeInfo = Engine->GetTypeInfoById(TypeId);
@@ -1858,7 +1858,7 @@ int FAngelscriptPrecompiledData::GetTypeId(const FAngelscriptPrecompiledReferenc
 {
 	if (Reference.OldReference == 0)
 		return 0;
-	if (Reference.OldReference <= asTYPEID_DOUBLE)
+	if (Reference.OldReference <= asTYPEID_LAST_PRIMITIVE)
 		return (int)Reference.OldReference;
 
 	asDWORD Flags = ((asDWORD)Reference.OldReference) & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);

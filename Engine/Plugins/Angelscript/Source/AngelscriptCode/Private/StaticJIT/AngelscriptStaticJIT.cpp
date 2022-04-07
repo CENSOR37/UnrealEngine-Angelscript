@@ -340,6 +340,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 	FString VMEntryOutArgs;
 	FString VMEntryFooter;
 	FString ParmsEntryOutArgs;
+	FString ParmsEntryHeader;
 	FString ParmsEntryFooter;
 	FString CppEntryInArgs;
 
@@ -414,6 +415,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 				ParmAlign = ScriptFunction->parameterTypes[i].GetTypeInfo()->alignment;
 				ParmSize = ScriptFunction->parameterTypes[i].GetTypeInfo()->size;
 			}
+		}
+		else if (ScriptFunction->parameterTypes[i].IsFloatExtendedToDouble())
+		{
+			ParmAlign = alignof(float);
+			ParmSize = sizeof(float);
 		}
 		else
 		{
@@ -490,13 +496,22 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *Param.LiteralType, -Offset);
 		}
+		else if (DataType.IsFloatExtendedToDouble())
+		{
+			Param.LiteralType = TEXT("double");
+			Param.bIsValue = true;
+
+			CppEntryInArgs += FString::Printf(TEXT(", double %s"), *Param.LocalName);
+			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(double*)(l_fp + %d)"), -Offset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(double)*(float*)((SIZE_T)Parms + %d)"), ParmsOffset);
+		}
 		else
 		{
 			FString VMType;
 			switch (DataType.GetSizeInMemoryDWords())
 			{
-			case 1: VMType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
-			case 2: VMType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+			case 1: VMType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
+			case 2: VMType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
 			default: check(false); break;
 			}
 
@@ -543,6 +558,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 				ParmAlign = ScriptFunction->returnType.GetTypeInfo()->alignment;
 				ParmSize = ScriptFunction->returnType.GetTypeInfo()->size;
 			}
+		}
+		else if (ScriptFunction->returnType.IsFloatExtendedToDouble())
+		{
+			ParmAlign = alignof(float);
+			ParmSize = sizeof(float);
 		}
 		else
 		{
@@ -619,6 +639,18 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 
 			LiteralType += TEXT("*");
 		}
+		else if (ScriptFunction->returnType.IsFloatExtendedToDouble())
+		{
+			CppEntryInArgs = TEXT(", double& l_ReturnValue") + CppEntryInArgs;
+			VMEntryOutArgs = TEXT(",\n\t\t*(double*)l_outValue") + VMEntryOutArgs;
+			ParmsEntryOutArgs = TEXT(",\n\t\tReturnValue") + ParmsEntryOutArgs;
+
+			ParmsEntryHeader += TEXT("\tdouble ReturnValue = 0.0;\n");
+			ParmsEntryFooter += FString::Printf(TEXT("\t*(float*)((SIZE_T)Parms + %d) = (float)ReturnValue;\n"), ParmsOffset);
+
+			bReturnIsValue = true;
+			LiteralType = TEXT("double");
+		}
 		else
 		{
 			if (LiteralType.Len() == 0)
@@ -627,8 +659,8 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 				{
 				case 1: LiteralType = TEXT("asBYTE"); break;
 				case 2: LiteralType = TEXT("asWORD"); break;
-				case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
-				case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+				case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
+				case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
 				default: check(false); break;
 				}
 			}
@@ -802,8 +834,8 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 			}
 			else switch (DataType.GetSizeInMemoryDWords())
 			{
-			case 1: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat ? TEXT("float") : TEXT("asDWORD"); break;
-			case 2: LocalVar.LiteralType = DataType.GetTokenType() == ttDouble ? TEXT("double") : TEXT("asQWORD"); break;
+			case 1: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
+			case 2: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
 			default: check(false); break;
 			}
 
@@ -890,6 +922,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 	if (bParmsEntryValid)
 	{
 		FunctionFoot += FString::Printf(TEXT("static void %s_ParmsEntry(FScriptExecution& Execution, void* Object, void* Parms)\n{\n"), *FunctionName);
+		FunctionFoot += ParmsEntryHeader;
 		FunctionFoot += FString::Printf(TEXT("\t%s(Execution%s);\n"), *FunctionName, *ParmsEntryOutArgs);
 		FunctionFoot += ParmsEntryFooter;
 		FunctionFoot += TEXT("}\n");
@@ -1139,7 +1172,7 @@ FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
 
 FString FStaticJITContext::ReferenceTypeId(asDWORD TypeId)
 {
-	if (TypeId <= asTYPEID_DOUBLE)
+	if (TypeId <= asTYPEID_LAST_PRIMITIVE)
 		return FString::Printf(TEXT("0x%x"), TypeId);
 
 	auto* TypeInfo = GetEngine()->GetTypeInfoById(TypeId);

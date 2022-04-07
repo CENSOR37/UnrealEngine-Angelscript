@@ -145,6 +145,9 @@ enum asEEngineProp
 	asEP_GENERIC_CALL_MODE                  = 28,
 	asEP_AUTOMATIC_IMPORTS                  = 29,
 	asEP_TYPECHECK_SWITCH_ENUMS             = 30,
+	asEP_ALLOW_DOUBLE_TYPE             = 31,
+	asEP_FLOAT_IS_FLOAT64             = 32,
+	asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES  = 33,
 
 	asEP_LAST_PROPERTY
 };
@@ -202,7 +205,7 @@ enum asEObjTypeFlags
 	asOBJ_NOCOUNT                    = (1<<18),
 	asOBJ_APP_CLASS_ALIGN8           = (1<<19),
 	asOBJ_IMPLICIT_HANDLE            = (1<<20),
-	asOBJ_APP_CLASS_PASSMEM          = (1<<21),
+	asOBJ_BASICMATHTYPE              = (1<<21),
 	asOBJ_MASK_VALID_FLAGS           = 0x3FFFFF,
 	// Internal flags
 	asOBJ_SCRIPT_OBJECT              = (1<<22),
@@ -301,8 +304,11 @@ enum asETypeIdFlags
 	asTYPEID_UINT16         = 7,
 	asTYPEID_UINT32         = 8,
 	asTYPEID_UINT64         = 9,
-	asTYPEID_FLOAT          = 10,
-	asTYPEID_DOUBLE         = 11,
+	asTYPEID_FLOAT32          = 10,
+	asTYPEID_FLOAT64         = 11,
+
+	asTYPEID_LAST_PRIMITIVE  = asTYPEID_FLOAT64,
+
 	asTYPEID_OBJHANDLE      = 0x40000000,
 	asTYPEID_HANDLETOCONST  = 0x20000000,
 	asTYPEID_MASK_OBJECT    = 0x1C000000,

@@ -36,7 +36,7 @@ struct alignas(FScriptArray) FScriptOptional
 		return bIsPrimitive ? &Storage.StackStorage.Data : GetScriptArray().GetData();
 	}
 
-	void PrepareSet(bool bIsPrimitive, float TypeSize)
+	void PrepareSet(bool bIsPrimitive, int32 TypeSize, int32 Alignment)
 	{
 		if (IsSet(bIsPrimitive))
 		{
@@ -49,12 +49,12 @@ struct alignas(FScriptArray) FScriptOptional
 		}
 		else
 		{
-			GetScriptArray().ResizeTo(1, TypeSize);
-			GetScriptArray().Add(1, TypeSize);
+			GetScriptArray().ResizeTo(1, TypeSize, Alignment);
+			GetScriptArray().Add(1, TypeSize, Alignment);
 		}
 	}
 
-	void FinishReset(bool bIsPrimitive, float TypeSize)
+	void FinishReset(bool bIsPrimitive, int32 TypeSize, int32 Alignment)
 	{
 		if (bIsPrimitive)
 		{
@@ -62,7 +62,7 @@ struct alignas(FScriptArray) FScriptOptional
 		}
 		else
 		{
-			GetScriptArray().Empty(1, TypeSize);
+			GetScriptArray().Empty(1, TypeSize, Alignment);
 		}
 	}
 
@@ -102,6 +102,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 		bNeedDestruct = Usage.NeedDestruct();
 		bNeedCopy = Usage.NeedCopy();
 		TypeSize = Usage.GetValueSize();
+		Alignment = Usage.GetValueAlignment();
 	}
 
 	static FOptionalOperations* ValidateOptionalOperations(asITypeInfo* TemplateType)
@@ -144,7 +145,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 		const bool bIsSet = Optional.IsSet(IsPrimitive());
 
 		// Initialize the optional's memory and set it to "Set"
-		Optional.PrepareSet(IsPrimitive(), TypeSize);
+		Optional.PrepareSet(IsPrimitive(), TypeSize, Alignment);
 
 		void* DestinationPtr = Optional.GetData(IsPrimitive());
 
@@ -190,7 +191,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 			Type.DestructValue(Data);
 		}
 
-		Optional.FinishReset(IsPrimitive(), TypeSize);
+		Optional.FinishReset(IsPrimitive(), TypeSize, Alignment);
 	}
 
 	FORCEINLINE_DEBUGGABLE const FAngelscriptTypeUsage& GetType() const
@@ -217,6 +218,7 @@ private:
 	bool bNeedConstruct = false;
 	bool bNeedCopy = false;
 	int32 TypeSize = 0;
+	int32 Alignment = 0;
 	mutable TOptional<bool> bIsPrimitive;
 
 	bool bValid = false;
@@ -247,32 +249,36 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	virtual bool CanBeTemplateSubType() const override { return false; }
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
-	virtual bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override { return false; }
+	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override { return false; }
 
 	virtual bool HasReferences(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].HasReferences();
 	}
 
-	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const 
 	{
 		check(HasReferences(Usage));
 
 		if (Usage.SubTypes[0].Type->IsObjectPointer())
 		{
-			Class->EmitObjectReference(AtOffset, NAME_None, GCRT_ArrayObject);
+			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayObject);
 		}
 		else
 		{
-			Class->EmitObjectReference(AtOffset, NAME_None, GCRT_ArrayStruct);
+			FGCStackSizeHelperScope StackScope(*Params.StackSizeHelper, nullptr);
 
-			Class->ReferenceTokenStream.EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
-			const uint32 SkipIndexIndex = Class->ReferenceTokenStream.EmitSkipIndexPlaceholder();
+			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayStruct);
 
-			Usage.SubTypes[0].EmitReferenceInfo(Class, 0);
+			Params.Class->ReferenceTokenStream.EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
+			const uint32 SkipIndexIndex = Params.Class->ReferenceTokenStream.EmitSkipIndexPlaceholder();
 
-			const uint32 SkipIndex = Class->ReferenceTokenStream.EmitReturn();
-			Class->ReferenceTokenStream.UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
+			FGCReferenceParams InnerParams = Params;
+			InnerParams.AtOffset = 0;
+			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+
+			const uint32 SkipIndex = Params.Class->ReferenceTokenStream.EmitReturn();
+			Params.Class->ReferenceTokenStream.UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
 		}
 	}
 

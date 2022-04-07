@@ -303,7 +303,7 @@ asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *des
 	for( int a = 0; a < argumentCount; ++a ) 
 	{
 		const asCDataType &parmType = descr->parameterTypes[a];
-		if( parmType.IsFloatType() && !parmType.IsReference() ) 
+		if( parmType.IsFloat32Type() && !parmType.IsReference() ) 
 		{
 			if (floatArgsUsed < MAX_CALL_SSE_REGISTERS)
 			{
@@ -321,7 +321,7 @@ asQWORD CallSystemFunctionNative(asCScriptEngine *engine, asCScriptFunction *des
 
 			stack_pointer++;
 		}
-		else if( parmType.IsDoubleType() && !parmType.IsReference() ) 
+		else if( parmType.IsFloat64Type() && !parmType.IsReference() ) 
 		{
 			if (floatArgsUsed < MAX_CALL_SSE_REGISTERS)
 			{

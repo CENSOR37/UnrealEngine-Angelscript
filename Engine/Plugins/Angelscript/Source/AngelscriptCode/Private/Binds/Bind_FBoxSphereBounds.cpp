@@ -24,6 +24,7 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptBinds::EOrder::Early,
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
+	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FBoxSphereBounds_ = FAngelscriptBinds::ValueClass<FBoxSphereBounds>("FBoxSphereBounds", Flags);
 	FAngelscriptType::Register(MakeShared<FBoxSphereBoundsType>());
@@ -47,7 +48,7 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::L
 {
 	auto FBoxSphereBounds_ = FAngelscriptBinds::ExistingClass("FBoxSphereBounds");
 
-	FBoxSphereBounds_.Constructor("void f(const FVector& InOrigin, const FVector& InBoxExtent, float InSphereRadius)", [](FBoxSphereBounds* Address, const FVector& InOrigin, const FVector& InBoxExtent, float InSphereRadius)
+	FBoxSphereBounds_.Constructor("void f(const FVector& InOrigin, const FVector& InBoxExtent, float64 InSphereRadius)", [](FBoxSphereBounds* Address, const FVector& InOrigin, const FVector& InBoxExtent, double InSphereRadius)
 	{
 		new(Address) FBoxSphereBounds(InOrigin, InBoxExtent, InSphereRadius);
 	});
@@ -56,6 +57,12 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::L
 	FBoxSphereBounds_.Constructor("void f(const FBox& Box, const FSphere& Sphere)", [](FBoxSphereBounds* Address, const FBox& Box, const FSphere& Sphere)
 	{
 		new(Address) FBoxSphereBounds(Box, Sphere);
+	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
+
+	FBoxSphereBounds_.Constructor("void f(const FBoxSphereBounds3f& Bounds)", [](FBoxSphereBounds* Address, const FBoxSphereBounds3f& Bounds)
+	{
+		new(Address) FBoxSphereBounds(Bounds);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds_, "FBoxSphereBounds");
 
@@ -78,18 +85,18 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::L
 
 	FBoxSphereBounds_.Property("FVector Origin", &FBoxSphereBounds::Origin);
 	FBoxSphereBounds_.Property("FVector BoxExtent", &FBoxSphereBounds::BoxExtent);
-	FBoxSphereBounds_.Property("float SphereRadius", &FBoxSphereBounds::SphereRadius);
+	FBoxSphereBounds_.Property("float64 SphereRadius", &FBoxSphereBounds::SphereRadius);
 
-	FBoxSphereBounds_.Method("float ComputeSquaredDistanceFromBoxToPoint( const FVector& Point ) const", METHODPR_TRIVIAL(float, FBoxSphereBounds, ComputeSquaredDistanceFromBoxToPoint, (const FVector&) const));
+	FBoxSphereBounds_.Method("float64 ComputeSquaredDistanceFromBoxToPoint( const FVector& Point ) const", METHODPR_TRIVIAL(double, FBoxSphereBounds, ComputeSquaredDistanceFromBoxToPoint, (const FVector&) const));
 	FBoxSphereBounds_.Method("FBox GetBox() const", METHOD_TRIVIAL(FBoxSphereBounds, GetBox));
 	FBoxSphereBounds_.Method("FVector GetBoxExtrema( uint32 Extrema ) const", METHODPR_TRIVIAL(FVector, FBoxSphereBounds, GetBoxExtrema, (uint32) const));
 	FBoxSphereBounds_.Method("FSphere GetSphere() const", METHOD_TRIVIAL(FBoxSphereBounds, GetSphere));
-	FBoxSphereBounds_.Method("FBoxSphereBounds ExpandBy( float ExpandAmount ) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, ExpandBy, (float) const));
+	FBoxSphereBounds_.Method("FBoxSphereBounds ExpandBy( float64 ExpandAmount ) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, ExpandBy, (double) const));
 	FBoxSphereBounds_.Method("FBoxSphereBounds TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBoxSphereBounds, FBoxSphereBounds, TransformBy, (const FTransform&) const));
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBoxSphereBounds");
-		FAngelscriptBinds::BindGlobalFunction("bool SpheresIntersect(const FBoxSphereBounds& A, const FBoxSphereBounds& B, float Tolerance = KINDA_SMALL_NUMBER)", FUNC_TRIVIAL(FBoxSphereBounds::SpheresIntersect));
+		FAngelscriptBinds::BindGlobalFunction("bool SpheresIntersect(const FBoxSphereBounds& A, const FBoxSphereBounds& B, float64 Tolerance = KINDA_SMALL_NUMBER)", FUNC_TRIVIAL(FBoxSphereBounds::SpheresIntersect));
 		FAngelscriptBinds::BindGlobalFunction("bool BoxesIntersect(const FBoxSphereBounds& A, const FBoxSphereBounds& B)", FUNC_TRIVIAL(FBoxSphereBounds::BoxesIntersect));
 	}
 });

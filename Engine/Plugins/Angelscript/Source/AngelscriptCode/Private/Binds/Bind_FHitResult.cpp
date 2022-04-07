@@ -13,11 +13,16 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 		new(Address) FHitResult(InActor, InComponent, HitLoc, HitNorm);
 	});
 
+	FHitResult_.Constructor("void f(const FVector& TraceStart, const FVector& TraceEnd)", [](FHitResult* Address, FVector const& TraceStart, FVector const& TraceEnd)
+	{
+		new(Address) FHitResult(TraceStart, TraceEnd);
+	});
+
 	FHitResult_.Property("int FaceIndex", &FHitResult::FaceIndex);
 
-	FHitResult_.Property("float PenetrationDepth", &FHitResult::PenetrationDepth);
-	FHitResult_.Property("float Distance", &FHitResult::Distance);
-	FHitResult_.Property("float Time", &FHitResult::Time);
+	FHitResult_.Property("float32 PenetrationDepth", &FHitResult::PenetrationDepth);
+	FHitResult_.Property("float32 Distance", &FHitResult::Distance);
+	FHitResult_.Property("float32 Time", &FHitResult::Time);
 
 	FHitResult_.Property("FVector TraceStart", &FHitResult::TraceStart);
 	FHitResult_.Property("FVector TraceEnd", &FHitResult::TraceEnd);

@@ -27,9 +27,6 @@
 #define AS_ENSURE devEnsure
 #endif
 
-int32 AngelScriptOptimizeEditorCDOConstruction = 0;
-static FAutoConsoleVariableRef CVarAngelScriptOptimizeEditorCDOConstruction(TEXT("as.OptimizeEditorCDOConstruction"), AngelScriptOptimizeEditorCDOConstruction, TEXT("0 - Always run AngelScript constructors. 1 - Skip running certain AngelScript constructors when in the editor to speed up editor loading."), ECVF_ReadOnly);
-
 UObject* UASClass::OverrideConstructingObject = nullptr;
 
 UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
@@ -129,6 +126,15 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			auto& Arg = ASFunction->Arguments[i];
 			switch (Arg.SizeOfVMValue)
 			{
+				case -4:
+				{
+					float Value = 0;
+					Stack.StepCompiledIn<FProperty>(&Value);
+
+					*(double*)VMArgs = (double)Value;
+					VMArgs += 2;
+				}
+				break;
 				case -3:
 				{
 					void* Ptr = nullptr;
@@ -211,6 +217,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 
 		switch (ASFunction->ReturnArgument.SizeOfVMValue)
 		{
+		case -4:
+			*(float*)RESULT_PARAM = (float)(double&)OutValue;
+		break;
 		case -3:
 		break;
 		case -2:
@@ -390,6 +399,10 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		case 8:
 			Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
 		break;
+		case -4:
+			// -4 Indicates an unreal float upgraded to a double in script
+			Context->SetArgDouble(i, (double)*(float*)ValuePtr);
+		break;
 		default:
 			UE_ASSUME(false);
 		break;
@@ -477,6 +490,10 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		break;
 		case 8:
 			*(uint64*)RetPtr = Context->GetReturnQWord();
+		break;
+		case -4:
+			// -4 Indicates an unreal float upgraded to a double in script
+			*(float*)RetPtr = (float)Context->GetReturnDouble();
 		break;
 		default:
 			UE_ASSUME(false);
@@ -607,12 +624,22 @@ void UASFunction::FinalizeArguments()
 		{
 			check(Arg.Type.IsPrimitive());
 
-			Arg.SizeOfParmValue = Arg.Type.GetValueSize();
-
-			if (Arg.Type.GetValueSize() > 4)
-				Arg.SizeOfVMValue = 2;
+			// Special case: a float property that is represented by a double argument should
+			// be converted as part of the call thunk.
+			if (Arg.Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+			{
+				Arg.SizeOfParmValue = -4;
+				Arg.SizeOfVMValue = -4;
+			}
 			else
-				Arg.SizeOfVMValue = 1;
+			{
+				Arg.SizeOfParmValue = Arg.Type.GetValueSize();
+
+				if (Arg.Type.GetValueSize() > 4)
+					Arg.SizeOfVMValue = 2;
+				else
+					Arg.SizeOfVMValue = 1;
+			}
 		}
 
 		if (Arg.Type.CanDestruct() && Arg.Type.NeedDestruct())
@@ -640,8 +667,16 @@ void UASFunction::FinalizeArguments()
 		}
 		else if (ReturnArgument.Type.IsPrimitive())
 		{
-			ReturnArgument.SizeOfParmValue = ReturnArgument.Type.GetValueSize();
-			ReturnArgument.SizeOfVMValue = ReturnArgument.Type.GetValueSize();
+			if (ReturnArgument.Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+			{
+				ReturnArgument.SizeOfParmValue = -4;
+				ReturnArgument.SizeOfVMValue = -4;
+			}
+			else
+			{
+				ReturnArgument.SizeOfParmValue = ReturnArgument.Type.GetValueSize();
+				ReturnArgument.SizeOfVMValue = ReturnArgument.Type.GetValueSize();
+			}
 		}
 		else
 		{
@@ -714,10 +749,6 @@ void UASClass::RuntimeDestroyObject(UObject* Object)
 
 	if (ScriptTypePtr == nullptr)
 		return;
-#if WITH_EDITOR
-	if (Object->HasAnyFlags(RF_CreateNoDefaults))
-		return;
-#endif // WITH_EDITOR
 
 	auto* ScriptObject = (asCScriptObject*)(Object);
 	ScriptObject->CallDestructor((asCObjectType*)ScriptTypePtr);
@@ -730,6 +761,7 @@ bool UASClass::IsFunctionImplementedInScript(FName InFunctionName) const
 }
 
 static TArray<FObjectInitializer> CurrentObjectInitializers;
+bool GConstructASObjectWithoutDefaults = false;
 
 UObject* UASClass::GetConstructingASObject()
 {
@@ -787,7 +819,7 @@ void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 	auto* InClass = Class;
 	auto* InOuter = GetDefaultConstructorOuter();
 	auto InName = NAME_None;
-	auto InFlags = RF_SkipRuntimeConstruct;
+	EObjectFlags InFlags = RF_NoFlags;
 	auto InternalSetFlags = EInternalObjectFlags::None;
 	UObject* InTemplate = nullptr;
 	bool bCopyTransientsFromClassDefaults = false;
@@ -815,7 +847,7 @@ void* UASClass::AllocScriptObject(class asITypeInfo* ScriptType, size_t Size)
 	// We delay destroying the initializer until we know our constructor has been called,
 	// since it's script calling the constructor instead of our ClassConstructor static function.
 	FObjectInitializer& Initializer = CurrentObjectInitializers.Emplace_GetRef(
-		Result, nullptr, false, true, nullptr
+		Result, nullptr, EObjectInitializerOptions::InitializeProperties, nullptr
 	);
 
 	(*Class->ClassConstructor)( Initializer );
@@ -872,8 +904,9 @@ static FORCEINLINE_DEBUGGABLE void ExecuteConstructFunction(UObject* Object, UAS
 void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class asITypeInfo* ScriptType)
 {
 	UObject* Object = FAngelscriptManager::AngelscriptToUObject(ScriptObject);
+	const bool bIsScriptAllocation = CurrentObjectInitializers.Num() != 0 && CurrentObjectInitializers.Last().GetObj() == Object;
 
-	if (Object->HasAnyFlags(RF_SkipRuntimeConstruct))
+	if (bIsScriptAllocation)
 	{
 		UASClass* TopClass = UASClass::GetFirstASClass(Object);
 
@@ -892,7 +925,6 @@ void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class 
 
 		if (!bIsInTree)
 		{
-			Object->ClearFlags(RF_SkipRuntimeConstruct);
 			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
 			return;
 		}
@@ -903,107 +935,8 @@ void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class 
 			CurrentObjectInitializers.RemoveAt(CurrentObjectInitializers.Num() - 1, 1, false);
 
 			// Run the defaults function now that we've finished constructing the childmost script class
-			if (!Object->HasAnyFlags(RF_CreateNoDefaults))
-				ExecuteDefaultsFunctions(Object, TopClass);
+			ExecuteDefaultsFunctions(Object, TopClass);
 		}
-	}
-}
-
-void UASClass::EnsureObjectFullyConstructed(UObject* Object)
-{
-#if WITH_EDITOR
-	if (!Object->HasAnyFlags(RF_CreateNoDefaults))
-		return;
-
-	if (auto* SuperClass = Object->GetClass()->GetSuperClass())
-		UASClass::EnsureObjectFullyConstructed(SuperClass->GetDefaultObject());
-
-	if (auto* ScriptClass = Cast<UASClass>(Object->GetClass()))
-	{
-		// Make sure all the default subobjects we create in script are also initialized
-		TArray<UObject*> AllSubObjects;
-		GetObjectsWithOuter(Object, AllSubObjects);
-
-		for (UObject* SubObject : AllSubObjects)
-			UASClass::EnsureObjectFullyConstructed(SubObject);
-
-		// Fully initialize this object
-		TGuardValue<UObject*> ScopedConstructingObject(UASClass::OverrideConstructingObject, Object);
-
-		ExecuteConstructFunction(Object, ScriptClass);
-		ExecuteDefaultsFunctions(Object, ScriptClass);
-	}
-	else
-		ensure(false);
-
-	Object->ClearFlags(RF_CreateNoDefaults);
-#endif
-}
-
-static FName META_NAME_SkipConstructorOptimization("SkipConstructorOptimization");
-
-static FORCEINLINE_DEBUGGABLE void DefaultConstructFunction(UObject* Object, UASClass* Class, const FObjectInitializer& Initializer)
-{
-#if WITH_EDITOR
-	if(AngelScriptOptimizeEditorCDOConstruction == 1)
-	{
-		/* 
-			The stuff below is a pretty weird hack for improving editor startup performance.
-
-			Essentially, we're keeping CDOs for script types in an uninitialized state to prevent them
-			from loading stuff until we create an instance that actually inherits from them.
-
-			This is not a problem in cooked because CDOs are not allowed to load anything there,
-			but in editor we need to load assets as they are used, so this will allow us to avoid
-			loading a bunch of assets we won't necessarily need.
-		*/
-
-		bool bCreatingCDO = false;
-
-		const bool bForceInit = Object->GetClass()->HasMetaData(META_NAME_SkipConstructorOptimization);
-		const bool bRequiresInit = bForceInit || (Object->GetClass()->HasAnyClassFlags(CLASS_Config) && !Object->IsA<AActor>() && !Object->IsA<UActorComponent>());
-
-		const bool bIsCDO = Object->HasAnyFlags(RF_ClassDefaultObject);
-		const bool bIsArchetype = Object->HasAnyFlags(RF_ArchetypeObject);
-		const bool bIsASClass = Object->GetClass()->bIsScriptClass;
-		if (bIsASClass && bIsCDO)
-		{
-			// CDOs for script classes
-			bCreatingCDO = true;
-		}
-		else if (bIsASClass && bIsArchetype)
-		{
-			// Archetypes of components inside CDOs for script actor classes
-			UObject* OuterObject = Object->GetOuter();
-			if (OuterObject != nullptr && OuterObject->GetClass()->bIsScriptClass && OuterObject->HasAnyFlags(RF_ClassDefaultObject))
-				bCreatingCDO = true;
-		}
-
-		if (bCreatingCDO && !bRequiresInit && !FAngelscriptManager::Get().bIsInitialCompileFinished && Class->bAllowIncompleteInstances)
-		{
-			// Don't execute the defaults function of CDOs or archetypes inside
-			// script objects, we don't want to load the assets until we need them.
-			Object->SetFlags(RF_CreateNoDefaults);
-			return;
-		}
-		else
-		{
-			// We're creating something that may be using CDOs or archetypes
-			// that do not have any defaults created, so make sure we initialize
-			// their defaults right now before we apply our own.
-			UASClass::EnsureObjectFullyConstructed(Class->GetDefaultObject());
-			if(auto* Archetype = Initializer.GetArchetype())
-				UASClass::EnsureObjectFullyConstructed(Archetype);
-		}
-	}
-#endif
-
-	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct))
-	{
-		ExecuteConstructFunction(Object, Class);
-
-		if (!Object->HasAnyFlags(RF_CreateNoDefaults))
-			ExecuteDefaultsFunctions(Object, Class);
 	}
 }
 
@@ -1160,6 +1093,13 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	asCObjectType* ScriptType = (asCObjectType*)Class->ScriptTypePtr;
 	AActor* Actor = (AActor*)Object;
 
+#if AS_CAN_HOTRELOAD
+	const bool bApplyDefaults = !GConstructASObjectWithoutDefaults;
+	GConstructASObjectWithoutDefaults = false;
+#else
+	const bool bApplyDefaults = true;
+#endif
+
 	// Apply override components
 	ApplyOverrideComponents(Initializer, Actor, Class);
 
@@ -1169,7 +1109,9 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	Actor->PrimaryActorTick.bStartWithTickEnabled = Class->bStartWithTickEnabled;
 
 	// Construct the C++ part of the angelscript scriptobject
-	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && ScriptType != nullptr)
+	const bool bIsScriptAllocation = CurrentObjectInitializers.Num() != 0 && CurrentObjectInitializers.Last().GetObj() == Object;
+
+	if (!bIsScriptAllocation && ScriptType != nullptr)
 		new(Object) asCScriptObject(ScriptType);
 
 #if WITH_AS_DEBUGVALUES
@@ -1181,7 +1123,12 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	CreateDefaultComponents(Initializer, Actor, Class);
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class, Initializer);
+	if (!bIsScriptAllocation)
+		ExecuteConstructFunction(Object, Class);
+
+	// Apply any default statements to the object
+	if (bApplyDefaults)
+		ExecuteDefaultsFunctions(Object, Class);
 }
 
 void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
@@ -1191,13 +1138,22 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 	asCObjectType* ScriptType = (asCObjectType*)Class->ScriptTypePtr;
 	UActorComponent* Component = (UActorComponent*)Object;
 
+#if AS_CAN_HOTRELOAD
+	const bool bApplyDefaults = !GConstructASObjectWithoutDefaults;
+	GConstructASObjectWithoutDefaults = false;
+#else
+	const bool bApplyDefaults = true;
+#endif
+
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);
 	Component->PrimaryComponentTick.bCanEverTick = Class->bCanEverTick;
 	Component->PrimaryComponentTick.bStartWithTickEnabled = Class->bStartWithTickEnabled;
 
 	// Construct the C++ part of the angelscript scriptobject
-	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && ScriptType != nullptr)
+	const bool bIsScriptAllocation = CurrentObjectInitializers.Num() != 0 && CurrentObjectInitializers.Last().GetObj() == Object;
+
+	if (!bIsScriptAllocation && ScriptType != nullptr)
 		new(Object) asCScriptObject(ScriptType);
 
 #if WITH_AS_DEBUGVALUES
@@ -1206,7 +1162,12 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 #endif
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class, Initializer);
+	if (!bIsScriptAllocation)
+		ExecuteConstructFunction(Object, Class);
+
+	// Apply any default statements to the object
+	if (bApplyDefaults)
+		ExecuteDefaultsFunctions(Object, Class);
 }
 
 void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
@@ -1215,6 +1176,13 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 	UASClass* Class = GetFirstASClass(Object);
 	asCObjectType* ScriptType = (asCObjectType*)Class->ScriptTypePtr;
 
+#if AS_CAN_HOTRELOAD
+	const bool bApplyDefaults = !GConstructASObjectWithoutDefaults;
+	GConstructASObjectWithoutDefaults = false;
+#else
+	const bool bApplyDefaults = true;
+#endif
+
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);
 
@@ -1224,11 +1192,18 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 #endif
 
 	// Construct the C++ part of the angelscript scriptobject
-	if (!Object->HasAnyFlags(RF_SkipRuntimeConstruct) && ScriptType != nullptr)
+	const bool bIsScriptAllocation = CurrentObjectInitializers.Num() != 0 && CurrentObjectInitializers.Last().GetObj() == Object;
+
+	if (!bIsScriptAllocation && ScriptType != nullptr)
 		new(Object) asCScriptObject(ScriptType);
 
 	// Call the script constructor function
-	DefaultConstructFunction(Object, Class, Initializer);
+	if (!bIsScriptAllocation)
+		ExecuteConstructFunction(Object, Class);
+
+	// Apply any default statements to the object
+	if (bApplyDefaults)
+		ExecuteDefaultsFunctions(Object, Class);
 }
 
 FString UASClass::GetSourceFilePath() const
@@ -1292,6 +1267,11 @@ int UASFunction::GetSourceLineNumber() const
 
 uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 {
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return 0;
+#endif
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1320,6 +1300,11 @@ uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 
 void UASFunction::OptimizedCall_FloatArg(UObject* Object, float Argument)
 {
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1342,8 +1327,42 @@ void UASFunction::OptimizedCall_FloatArg(UObject* Object, float Argument)
 	}
 }
 
+void UASFunction::OptimizedCall_DoubleArg(UObject* Object, double Argument)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		MakeRawJITCall_Arg<double>(Object, RealFunction, Argument);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 8);
+
+		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (asQWORD&)Argument;
+
+		Context->Execute();
+	}
+}
+
 void UASFunction::OptimizedCall(UObject* Object)
 {
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1361,6 +1380,11 @@ void UASFunction::OptimizedCall(UObject* Object)
 
 uint8 UASFunction::OptimizedCall_RefArg_ByteReturn(UObject* Object, void* Argument)
 {
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return 0;
+#endif
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1385,6 +1409,11 @@ uint8 UASFunction::OptimizedCall_RefArg_ByteReturn(UObject* Object, void* Argume
 
 void UASFunction::OptimizedCall_RefArg(UObject* Object, void* Argument)
 {
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
@@ -1436,8 +1465,17 @@ UASFunction* UASFunction::AllocateFunctionFor(UClass* InClass, FName ObjectName,
 			{
 				if (FunctionDesc->Arguments[0].Type.Type == FAngelscriptType::ScriptFloatType())
 					return NewObject<UASFunction_FloatArg>(InClass, ObjectName, RF_Public);
+				else if (FunctionDesc->Arguments[0].Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+					return NewObject<UASFunction_FloatExtendedToDoubleArg>(InClass, ObjectName, RF_Public);
 				else
 					return NewObject<UASFunction_DWordArg>(InClass, ObjectName, RF_Public);
+			}
+			else if (ArgSize == 8)
+			{
+				if (FunctionDesc->Arguments[0].Type.Type == FAngelscriptType::ScriptDoubleType())
+					return NewObject<UASFunction_DoubleArg>(InClass, ObjectName, RF_Public);
+				else
+					return NewObject<UASFunction_QWordArg>(InClass, ObjectName, RF_Public);
 			}
 		}
 
@@ -1464,6 +1502,8 @@ UASFunction* UASFunction::AllocateFunctionFor(UClass* InClass, FName ObjectName,
 			{
 				if (FunctionDesc->ReturnType.Type == FAngelscriptType::ScriptFloatType())
 					return NewObject<UASFunction_FloatReturn>(InClass, ObjectName, RF_Public);
+				else if (FunctionDesc->ReturnType.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+					return NewObject<UASFunction_FloatExtendedToDoubleReturn>(InClass, ObjectName, RF_Public);
 				else
 					return NewObject<UASFunction_DWordReturn>(InClass, ObjectName, RF_Public);
 			}
@@ -1693,6 +1733,213 @@ void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		check(Arguments[0].SizeOfParmValue == 4);
 
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asDWORD*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_DoubleArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		double ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<double>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		asQWORD ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_DoubleArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		double ArgumentValue = *(double*)Parms;
+		MakeRawJITCall_Arg<double>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 8);
+
+		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asQWORD*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_FloatExtendedToDoubleArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		float ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<double>(Object, RealFunction, (double)ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		float ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+		*(double*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (double)ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_FloatExtendedToDoubleArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		float ArgumentValue = *(float*)Parms;
+		MakeRawJITCall_Arg<double>(Object, RealFunction, (double)ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == -4);
+
+		*(double*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (double)*(float*)Parms;
+
+		Context->Execute();
+	}
+}
+
+void UASFunction_QWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		asQWORD ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+
+		P_FINISH;
+
+		MakeRawJITCall_Arg<asQWORD>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+
+		asQWORD ArgumentValue;
+		Stack.StepCompiledIn<FProperty>(&ArgumentValue);
+		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = ArgumentValue;
+
+		P_FINISH;
+		Context->Execute();
+	}
+}
+
+void UASFunction_QWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+		return;
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		asQWORD ArgumentValue = *(asQWORD*)Parms;
+		MakeRawJITCall_Arg<asQWORD>(Object, RealFunction, ArgumentValue);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		check(Context->m_returnValueSize == 0);
+		check(Arguments[0].PosInParmStruct == 0);
+		check(Arguments[0].SizeOfParmValue == 8);
+
+		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asQWORD*)Parms;
 
 		Context->Execute();
 	}
@@ -1946,6 +2193,81 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 			*(asDWORD*)Parms = 0;
 		else
 			*(asDWORD*)Parms = Context->GetReturnDWord();
+	}
+}
+
+void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(float*)RESULT_PARAM = 0.f;
+		return;
+	}
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		P_FINISH;
+
+		*(float*)RESULT_PARAM = (float)MakeRawJITCall_ReturnValue<double>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+
+		P_FINISH;
+		Context->Execute();
+
+
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(float*)RESULT_PARAM = 0;
+		else
+			*(float*)RESULT_PARAM = (float)Context->GetReturnDouble();
+	}
+}
+
+void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallEvent(UObject* Object, void* Parms)
+{
+#if AS_CAN_HOTRELOAD
+	if (ScriptFunction == nullptr)
+	{
+		*(float*)Parms = 0.f;
+		return;
+	}
+#endif
+
+	CheckGameThreadExecution(this);
+
+	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
+	if (RealFunction->jitFunction_Raw != nullptr)
+	{
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == -4);
+
+		*(float*)Parms = (float)MakeRawJITCall_ReturnValue<double>(Object, RealFunction);
+	}
+	else
+	{
+		AS_LLM_SCOPE
+		FAngelscriptGameThreadContext Context(Object);
+		Context->Prepare(RealFunction);
+		Context->SetObject(Object);
+		Context->Execute();
+
+		check(ReturnArgument.PosInParmStruct == 0);
+		check(ReturnArgument.SizeOfParmValue == -4);
+
+		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
+			*(float*)Parms = 0.f;
+		else
+			*(float*)Parms = (float)Context->GetReturnDouble();
 	}
 }
 

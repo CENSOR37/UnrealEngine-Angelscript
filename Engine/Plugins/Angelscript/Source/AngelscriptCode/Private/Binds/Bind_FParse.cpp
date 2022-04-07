@@ -11,7 +11,7 @@ FAngelscriptBinds::FBind Bind_FParse(FAngelscriptBinds::EOrder::Late, []
 		return FParse::Value(*Stream, *Match, Value);
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("bool Value(const FString& Stream, const FString& Match, float& Value)", [](const FString& Stream, const FString& Match, float& Value)
+	FAngelscriptBinds::BindGlobalFunction("bool Value(const FString& Stream, const FString& Match, float32& Value)", [](const FString& Stream, const FString& Match, float& Value)
 	{
 		return FParse::Value(*Stream, *Match, Value);
 	});

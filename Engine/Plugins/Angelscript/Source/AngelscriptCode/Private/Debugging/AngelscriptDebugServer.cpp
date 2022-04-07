@@ -18,6 +18,7 @@
 #include "as_objecttype.h"
 #include "as_module.h"
 #include "as_context.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
@@ -206,6 +207,11 @@ void FAngelscriptDebugServer::PauseExecution(FStoppedMessage* StopMessage)
 		SendMessageToAll(EDebugMessageType::HasStopped, StopMsg);
 	}
 
+	// Reset loop detection on context so we don't trigger timeouts during breakpoints
+	auto* Context = (asCContext*)asGetActiveContext();
+	Context->m_loopDetectionTimer = -1.0;
+
+	// Wait for the debugger to unpause
 	while (bIsPaused)
 	{
 		ProcessMessages();
@@ -214,6 +220,7 @@ void FAngelscriptDebugServer::PauseExecution(FStoppedMessage* StopMessage)
 
 	FEmptyMessage ContinueMsg;
 	SendMessageToAll(EDebugMessageType::HasContinued, ContinueMsg);
+
 }
 
 void FAngelscriptDebugServer::SleepForCommunicate(float Duration)
@@ -811,6 +818,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 	FAngelscriptDebugDatabaseSettings DebugSettings;
 	DebugSettings.bAutomaticImports = FAngelscriptManager::bUseAutomaticImportMethod;
+	DebugSettings.bFloatIsFloat64 = GetDefault<UAngelscriptSettings>()->bScriptFloatIsFloat64;
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
 
 	auto Root = MakeShared<FJsonObject>();
@@ -875,6 +883,37 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			FuncDesc->SetStringField(TEXT("doc"), Doc);
 
 		bool bParamsValid = true;
+		bool bIsBlueprintEvent = false;
+
+		UFunction* UnrealFunction = FAngelscriptDocs::LookupAngelscriptFunction(ScriptFunction->GetId());
+		if (UnrealFunction != nullptr)
+		{
+			if (UnrealFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent))
+			{
+				FuncDesc->SetBoolField(TEXT("event"), true);
+				bIsBlueprintEvent = true;
+			}
+
+#if WITH_EDITOR
+			const FString& Keywords = UnrealFunction->GetMetaData(NAME_ScriptKeywords);
+			if (Keywords.Len() != 0)
+				FuncDesc->SetStringField(TEXT("keywords"), Keywords);
+
+			TSharedPtr<FJsonObject> MetaObject;
+			for (FName MetaTag : NAMES_InformedMeta)
+			{
+				const FString& MetaValue = UnrealFunction->GetMetaData(MetaTag);
+				if (!MetaValue.IsEmpty())
+				{
+					if (!MetaObject.IsValid())
+						MetaObject = MakeShared<FJsonObject>();
+					MetaObject->SetStringField(MetaTag.ToString(), MetaValue);
+				}
+			}
+
+			FuncDesc->SetObjectField(TEXT("meta"), MetaObject);
+#endif
+		}
 
 		TArray<TSharedPtr<FJsonValue>> ArgDesc;
 		for (int32 ArgIndex = 0; ArgIndex < ArgCount; ++ArgIndex)
@@ -931,6 +970,14 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			if ((ParamFlags & asTM_INOUTREF) == asTM_INREF && ObjType != nullptr && ObjType->templateSubTypes.GetLength() == 0)
 				Decl += TEXT("&in");
 
+			if (bIsBlueprintEvent)
+			{
+				// Even if float is float64, we still want float32s expressed as 'float' in blueprint events,
+				// the calling code will automatically extend unreal's float32 to a float64.
+				if (ParamType == asTYPEID_FLOAT32 && (ParamFlags & asTM_INOUTREF) == 0)
+					Decl = TEXT("float");
+			}
+
 			ParamDesc->SetStringField(TEXT("type"), Decl);
 
 			ArgDesc.Add(MakeShared<FJsonValueObject>(ParamDesc));
@@ -940,35 +987,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		if (!ScriptFunction->IsProperty())
 			FuncDesc->SetBoolField(TEXT("isProperty"), false);
-
-		UFunction* UnrealFunction = FAngelscriptDocs::LookupAngelscriptFunction(ScriptFunction->GetId());
-		if (UnrealFunction != nullptr)
-		{
-			if (UnrealFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent))
-			{
-				FuncDesc->SetBoolField(TEXT("event"), true);
-			}
-
-#if WITH_EDITOR
-			const FString& Keywords = UnrealFunction->GetMetaData(NAME_ScriptKeywords);
-			if (Keywords.Len() != 0)
-				FuncDesc->SetStringField(TEXT("keywords"), Keywords);
-
-			TSharedPtr<FJsonObject> MetaObject;
-			for (FName MetaTag : NAMES_InformedMeta)
-			{
-				const FString& MetaValue = UnrealFunction->GetMetaData(MetaTag);
-				if (!MetaValue.IsEmpty())
-				{
-					if (!MetaObject.IsValid())
-						MetaObject = MakeShared<FJsonObject>();
-					MetaObject->SetStringField(MetaTag.ToString(), MetaValue);
-				}
-			}
-
-			FuncDesc->SetObjectField(TEXT("meta"), MetaObject);
-#endif
-		}
 
 		if (!bParamsValid)
 			return nullptr;

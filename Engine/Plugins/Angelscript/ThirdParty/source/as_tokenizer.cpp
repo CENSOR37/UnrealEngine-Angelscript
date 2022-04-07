@@ -108,8 +108,8 @@ const char *asCTokenizer::GetDefinition(int tokenType)
 	if( tokenType == ttMultilineComment				) return "<multiple lines comment>";
 	if( tokenType == ttIdentifier					) return "<identifier>";
 	if( tokenType == ttIntConstant					) return "<integer constant>";
-	if( tokenType == ttFloatConstant				) return "<float constant>";
-	if( tokenType == ttDoubleConstant				) return "<double constant>";
+	if( tokenType == ttFloat32Constant				) return "<float constant>";
+	if( tokenType == ttFloat64Constant				) return "<double constant>";
 	if( tokenType == ttStringConstant				) return "<string constant>";
 	if( tokenType == ttMultilineStringConstant      ) return "<multiline string constant>";
 	if( tokenType == ttNonTerminatedStringConstant	) return "<nonterminated string constant>";
@@ -314,15 +314,15 @@ bool asCTokenizer::IsConstant(const char *source, size_t sourceLength, size_t &t
 
 			if( n < sourceLength && (source[n] == 'f' || source[n] == 'F') )
 			{
-				tokenType   = ttFloatConstant;
+				tokenType   = ttFloat32Constant;
 				tokenLength = n + 1;
 			}
 			else
 			{
 #ifdef AS_USE_DOUBLE_AS_FLOAT
-				tokenType   = ttFloatConstant;
+				tokenType   = ttFloat32Constant;
 #else
-				tokenType   = ttDoubleConstant;
+				tokenType   = ttFloat64Constant;
 #endif
 				tokenLength = n;
 			}

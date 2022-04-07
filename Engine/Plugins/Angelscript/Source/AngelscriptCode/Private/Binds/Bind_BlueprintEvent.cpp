@@ -218,6 +218,51 @@ FORCEINLINE FScriptCall& CurrentCall_NoCheck()
 	return *GCurrentCall;
 }
 
+void BindPushArgument(FAngelscriptManager& Manager, const FString& PushTypeName, TSharedPtr<FAngelscriptType> Type)
+{
+	Manager.BoundBlueprintEventArgumentSpecializations.Add(PushTypeName);
+
+	// Create a 'push argument' function
+	TSharedPtr<FAngelscriptType>* TypePtr = new TSharedPtr<FAngelscriptType>(Type);
+	FString Decl = FString::Printf(TEXT("void __Evt_PushArgument__%s(const %s& Value)"),
+		*PushTypeName,
+		*Type->GetAngelscriptDeclaration(FAngelscriptTypeUsage::DefaultUsage, FAngelscriptType::FunctionArgument));
+
+	FAngelscriptBinds::BindGlobalFunction(Decl, [](void* ArgumentRef)
+	{
+		FAngelscriptTypeUsage Type;
+		Type.Type = *FAngelscriptManager::GetCurrentFunctionUserData<TSharedPtr<FAngelscriptType>>();
+
+		CurrentCall().PushArgument(Type, ArgumentRef);
+	}, TypePtr);
+	SCRIPT_NATIVE_PUSH_ARG();
+
+	// Create a 'push argument ref' function
+	Decl = FString::Printf(TEXT("void __Evt_PushArgumentRef__%s(const %s& Value)"),
+		*PushTypeName,
+		*Type->GetAngelscriptDeclaration(FAngelscriptTypeUsage::DefaultUsage, FAngelscriptType::FunctionArgument));
+
+	FAngelscriptBinds::BindGlobalFunction(Decl, [](void* ArgumentRef)
+	{
+		FAngelscriptTypeUsage Type;
+		Type.Type = *FAngelscriptManager::GetCurrentFunctionUserData<TSharedPtr<FAngelscriptType>>();
+		Type.bIsReference = true;
+		Type.bIsConst = false;
+
+		CurrentCall().PushArgument(Type, &ArgumentRef);
+	}, TypePtr);
+	SCRIPT_NATIVE_PUSH_ARG_REF();
+}
+
+void BindAliasedPushArgument(FAngelscriptManager& Manager, const FString& Alias, const FString& RealType)
+{
+	if (Manager.BoundBlueprintEventArgumentSpecializations.Contains(Alias))
+		return;
+
+	auto Type = FAngelscriptType::GetByAngelscriptTypeName(RealType);
+	BindPushArgument(Manager, Alias, Type);
+}
+
 FAngelscriptBinds::FBind Bind_BlueprintEvents(FAngelscriptBinds::EOrder::Late, []
 {
 	auto& Manager = FAngelscriptManager::Get();
@@ -236,39 +281,14 @@ FAngelscriptBinds::FBind Bind_BlueprintEvents(FAngelscriptBinds::EOrder::Late, [
 			continue;
 
 		FString PushTypeName = Type->GetAngelscriptTypeName();
-		Manager.BoundBlueprintEventArgumentSpecializations.Add(PushTypeName);
-
-		// Create a 'push argument' function
-		TSharedPtr<FAngelscriptType>* TypePtr = new TSharedPtr<FAngelscriptType>(Type);
-		FString Decl = FString::Printf(TEXT("void __Evt_PushArgument__%s(const %s& Value)"),
-			*PushTypeName,
-			*Type->GetAngelscriptDeclaration(FAngelscriptTypeUsage::DefaultUsage));
-
-		FAngelscriptBinds::BindGlobalFunction(Decl, [](void* ArgumentRef)
-		{
-			FAngelscriptTypeUsage Type;
-			Type.Type = *FAngelscriptManager::GetCurrentFunctionUserData<TSharedPtr<FAngelscriptType>>();
-
-			CurrentCall().PushArgument(Type, ArgumentRef);
-		}, TypePtr);
-		SCRIPT_NATIVE_PUSH_ARG();
-
-		// Create a 'push argument ref' function
-		Decl = FString::Printf(TEXT("void __Evt_PushArgumentRef__%s(const %s& Value)"),
-			*PushTypeName,
-			*Type->GetAngelscriptDeclaration(FAngelscriptTypeUsage::DefaultUsage));
-
-		FAngelscriptBinds::BindGlobalFunction(Decl, [](void* ArgumentRef)
-		{
-			FAngelscriptTypeUsage Type;
-			Type.Type = *FAngelscriptManager::GetCurrentFunctionUserData<TSharedPtr<FAngelscriptType>>();
-			Type.bIsReference = true;
-			Type.bIsConst = false;
-
-			CurrentCall().PushArgument(Type, &ArgumentRef);
-		}, TypePtr);
-		SCRIPT_NATIVE_PUSH_ARG_REF();
+		BindPushArgument(Manager, PushTypeName, Type);
 	}
+
+	// Make sure aliased arguments are bound
+	BindAliasedPushArgument(Manager, TEXT("int32"), TEXT("int32"));
+	BindAliasedPushArgument(Manager, TEXT("uint32"), TEXT("uint32"));
+	BindAliasedPushArgument(Manager, TEXT("float32"), TEXT("float32"));
+	BindAliasedPushArgument(Manager, TEXT("float64"), TEXT("float64"));
 
 	// Bind a generic 'push argument' function that does a runtime type lookup
 	FAngelscriptBinds::BindGlobalFunction("void __Evt_PushArgument(const ?& Value)", [](void* ArgumentRef, int ArgumentType)

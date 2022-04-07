@@ -13,6 +13,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
+#include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
 
@@ -43,6 +44,27 @@ struct FUStructType : FAngelscriptType
 	UStruct* GetUnrealStruct(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return GetStruct(Usage);
+	}
+
+	bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const override
+	{
+		// C++ structs have individual type instances, so we don't need to check this
+		if (Struct != nullptr)
+			return true;
+
+		// If the scriptclass is identical we don't need to check it
+		if (Usage.ScriptClass == Other.ScriptClass)
+			return true;
+
+		// Shouldn't happen, safety check
+		if (Usage.ScriptClass == nullptr || Other.ScriptClass == nullptr)
+			return false;
+
+		// Compare script structs by name, because we are likely comparing for changes during a compile
+		if (((asCObjectType*)Usage.ScriptClass)->name == ((asCObjectType*)Other.ScriptClass)->name)
+			return true;
+
+		return false;
 	}
 
 	FORCEINLINE UScriptStruct* GetStruct(const FAngelscriptTypeUsage& Usage) const
@@ -116,7 +138,7 @@ struct FUStructType : FAngelscriptType
 		return false;
 	}
 
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
 		UScriptStruct* UsedStruct = GetStruct(Usage);
 		check(UsedStruct);
@@ -129,10 +151,10 @@ struct FUStructType : FAngelscriptType
 			UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps();
 			check(CppStructOps); // else should not have STRUCT_AddStructReferencedObjects
 
-			Class->EmitObjectReference(AtOffset, NAME_None, GCRT_AddStructReferencedObjects);
+			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_AddStructReferencedObjects);
 
 			void *FunctionPtr = (void*)CppStructOps->AddStructReferencedObjects();
-			Class->ReferenceTokenStream.EmitPointer(FunctionPtr);
+			Params.Class->ReferenceTokenStream.EmitPointer(FunctionPtr);
 
 			return;
 		}
@@ -142,7 +164,10 @@ struct FUStructType : FAngelscriptType
 		FProperty* Property = UsedStruct->PropertyLink;
 		while( Property )
 		{
-			Property->EmitReferenceInfo(*Class, AtOffset, EncounteredStructProps);
+			Params.StackSizeHelper->Push(Property);
+			Property->EmitReferenceInfo(*Params.Class, Params.AtOffset, EncounteredStructProps, *Params.StackSizeHelper);
+			Params.StackSizeHelper->Pop();
+
 			Property = Property->PropertyLinkNext;
 		}
 	}
@@ -167,7 +192,7 @@ struct FUStructType : FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
@@ -358,8 +383,12 @@ struct FUStructType : FAngelscriptType
 				Context->SetObject(NativeValue);
 				Context->Execute();
 
-				Value.Value = *(FString*)Context->GetReturnObject();
-				bHasToString = true;
+				FString* ReturnString = (FString*)Context->GetReturnObject();
+				if (ReturnString != nullptr)
+				{
+					Value.Value = *ReturnString;
+					bHasToString = true;
+				}
 			}
 		}
 
@@ -750,13 +779,6 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 			continue;
 
 		FBindFlags BindFlags;
-		if (DBBind.bPassAsInt)
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_ALLINTS;
-		else if (DBBind.bPassAsFloat)
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_ALLFLOATS;
-		else if (DBBind.bPassAsMemory)
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_PASSMEM;
-
 		DBBind.ResolvedStruct = Struct;
 		BindStructType(DBBind.TypeName, Struct, BindFlags);
 	}
@@ -807,14 +829,22 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 });
 #else // if !AS_USE_BIND_DB
 
-static const FName NAME_Meta_PassAsInt("PassAsInt");
-static const FName NAME_Meta_PassAsFloat("PassAsFloat");
-static const FName NAME_Meta_PassAsMemory("PassAsMemory");
 static const FName NAME_Meta_ForceAngelscriptBind("ForceAngelscriptBind");
 
 static const FName NAME_STRUCT_BlueprintType("BlueprintType");
 static const FName NAME_STRUCT_NotBlueprintType("NotBlueprintType");
 static const FName NAME_STRUCT_NoAutoAngelscriptBind("NoAutoAngelscriptBind");
+
+struct FGetBoxSphereBounds3f
+{
+	static UScriptStruct* Get();
+};
+
+struct FGetBox3f
+{
+	static UScriptStruct* Get();
+};
+
 bool ShouldBindEngineType(UScriptStruct* Struct)
 {
 	if (Struct == nullptr)
@@ -829,25 +859,41 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 	{
 		if (Struct == TBaseStructure<FVector>::Get())
 			return false;
+		if (Struct == TVariantStructure<FVector3f>::Get())
+			return false;
 		if (Struct == TBaseStructure<FQuat>::Get())
+			return false;
+		if (Struct == TVariantStructure<FQuat4f>::Get())
 			return false;
 		if (Struct == TBaseStructure<FTransform>::Get())
 			return false;
+		if (Struct == TVariantStructure<FTransform3f>::Get())
+			return false;
 		if (Struct == TBaseStructure<FRotator>::Get())
 			return false;
+		if (Struct == TVariantStructure<FRotator3f>::Get())
+			return false;
 		if (Struct == TBaseStructure<FBox>::Get())
+			return false;
+		if (Struct == FGetBox3f::Get())
 			return false;
 		if (Struct == TBaseStructure<FLinearColor>::Get())
 			return false;
 		if (Struct == TBaseStructure<FVector2D>::Get())
 			return false;
+		if (Struct == TVariantStructure<FVector2f>::Get())
+			return false;
 		if (Struct == TBaseStructure<FVector4>::Get())
+			return false;
+		if (Struct == TVariantStructure<FVector4f>::Get())
 			return false;
 		if (Struct == TBaseStructure<FIntVector>::Get())
 			return false;
 		if (Struct == TBaseStructure<FRandomStream>::Get())
 			return false;
 		if (Struct == TBaseStructure<FBoxSphereBounds>::Get())
+			return false;
+		if (Struct == FGetBoxSphereBounds3f::Get())
 			return false;
 	}
 	
@@ -894,13 +940,6 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 
 		// Bind into angelscript engine
 		FBindFlags BindFlags;
-		if (Struct->HasMetaData(NAME_Meta_PassAsInt))
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_ALLINTS;
-		else if (Struct->HasMetaData(NAME_Meta_PassAsFloat))
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_ALLFLOATS;
-		else if (Struct->HasMetaData(NAME_Meta_PassAsMemory))
-			BindFlags.ExtraFlags |= asOBJ_APP_CLASS_PASSMEM;
-
 		BindStructType(TypeName, Struct, BindFlags);
 	}
 
@@ -936,9 +975,6 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 		FAngelscriptStructBind DBBind;
 		DBBind.TypeName = TypeName;
 		DBBind.UnrealPath = Struct->GetPathName();
-		DBBind.bPassAsInt = ScriptFlags & asOBJ_APP_CLASS_ALLINTS;
-		DBBind.bPassAsFloat = ScriptFlags & asOBJ_APP_CLASS_ALLFLOATS;
-		DBBind.bPassAsMemory = ScriptFlags & asOBJ_APP_CLASS_PASSMEM;
 
 		// Bind actual properties
 		for (TFieldIterator<FProperty> It(Struct); It; ++It)
@@ -1003,71 +1039,11 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 void HardCodeCallingMetaForUnrealStructs()
 {
-	auto PassAsFloat = [](const TCHAR* Path)
-	{
-		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
-			Struct->SetMetaData(NAME_Meta_PassAsFloat, TEXT(""));
-	};
-
-	auto PassAsInt = [](const TCHAR* Path)
-	{
-		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
-			Struct->SetMetaData(NAME_Meta_PassAsInt, TEXT(""));
-	};
-
-	auto PassAsMemory = [](const TCHAR* Path)
-	{
-		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
-			Struct->SetMetaData(NAME_Meta_PassAsMemory, TEXT(""));
-	};
-	
 	auto ForceBind = [](const TCHAR* Path)
 	{
 		if (auto* Struct = FindObject<UStruct>(nullptr, Path))
 			Struct->SetMetaData(NAME_Meta_ForceAngelscriptBind, TEXT(""));
 	};
-
-	PassAsInt(TEXT("/Script/GameplayTags.GameplayTag"));
-	PassAsInt(TEXT("/Script/Engine.SourceEffectChainEntry"));
-	PassAsInt(TEXT("/Script/Engine.TimerHandle"));
-	PassAsInt(TEXT("/Script/Engine.CollisionProfileName"));
-	PassAsInt(TEXT("/Script/UMG.SlateChildSize"));
-	PassAsInt(TEXT("/Script/MeshDescription.PolygonID"));
-	PassAsInt(TEXT("/Script/MeshDescription.EdgeID"));
-	PassAsInt(TEXT("/Script/MeshDescription.VertexID"));
-	PassAsInt(TEXT("/Script/MeshDescription.PolygonGroupID"));
-	PassAsInt(TEXT("/Script/MeshDescription.VertexInstanceID"));
-	PassAsInt(TEXT("/Script/MeshDescription.TriangleID"));
-	PassAsInt(TEXT("/Script/Paper2D.PaperTileInfo"));
-	PassAsInt(TEXT("/Script/AugmentedReality.ARVideoFormat"));
-	PassAsInt(TEXT("/Script/ToolMenus.ToolMenuOwner"));
-	PassAsInt(TEXT("/Script/CoreUObject.Color"));
-	PassAsInt(TEXT("/Script/CoreUObject.FrameNumber"));
-	PassAsInt(TEXT("/Script/CoreUObject.IntPoint"));
-	PassAsInt(TEXT("/Script/CoreUObject.Guid"));
-	PassAsInt(TEXT("/Script/CoreUObject.PrimaryAssetType"));
-	PassAsInt(TEXT("/Script/CoreUObject.PrimaryAssetId"));
-	PassAsInt(TEXT("/Script/CoreUObject.DateTime"));
-	PassAsInt(TEXT("/Script/CoreUObject.Timespan"));
-
-	PassAsInt(TEXT("/Script/GameplayAbilities.ActiveGameplayEffectHandle"));
-	PassAsInt(TEXT("/Script/GameplayAbilities.GameplayAbilitySpecHandle"));
-	PassAsInt(TEXT("/Script/Synthesis.PatchId"));
-	PassAsMemory(TEXT("/Script/TimeSynth.TimeSynthClip"));
-	PassAsInt(TEXT("/Script/TimeSynth.TimeSynthClipHandle"));
-	
-	PassAsFloat(TEXT("/Script/Slate.Anchors"));
-	PassAsFloat(TEXT("/Script/SlateCore.Margin"));
-	PassAsFloat(TEXT("/Script/CoreUObject.Plane"));
-
-	PassAsMemory(TEXT("/Script/MovieSceneCapture.FrameMetrics"));
-	PassAsInt(TEXT("/Script/MovieScene.OptionalMovieSceneBlendType"));
-
-	PassAsInt(TEXT("/Script/Engine.MaterialParameterInfo"));
-
-#if WITH_EDITOR
-	PassAsInt(TEXT("/Script/FunctionalTesting.AutomationWaitForLoadingOptions"));
-#endif
 
 	ForceBind(TEXT("/Script/Engine.OverlapResult"));
 }

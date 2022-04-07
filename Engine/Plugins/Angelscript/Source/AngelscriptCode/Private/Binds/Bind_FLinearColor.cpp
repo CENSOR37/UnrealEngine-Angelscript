@@ -31,35 +31,35 @@ struct FLinearColorType : TAngelscriptBaseStructType<FLinearColor>
 
 	bool DefaultValue_AngelscriptToUnreal(const FAngelscriptTypeUsage& Usage, const FString& CppForm, FString& OutForm) const override
 	{
-		if( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::White") ) )
+		if( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: White") ) )
 		{
 			OutForm = FLinearColor::White.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Gray") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Gray") ) )
 		{
 			OutForm = FLinearColor::Gray.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Black") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Black") ) )
 		{
 			OutForm = FLinearColor::Black.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Transparent") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Transparent") ) )
 		{
 			OutForm = FLinearColor::Transparent.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Red") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Red") ) )
 		{
 			OutForm = FLinearColor::Red.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Green") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Green") ) )
 		{
 			OutForm = FLinearColor::Green.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Blue") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Blue") ) )
 		{
 			OutForm = FLinearColor::Blue.ToString();
 		}
-		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor::Yellow") ) )
+		else if ( FDefaultValueHelper::Is( CppForm, TEXT("FLinearColor :: Yellow") ) )
 		{
 			OutForm = FLinearColor::Yellow.ToString();
 		}
@@ -101,7 +101,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FLinearColor_, "FLinearColor", "0.f, 0.f, 0.f, 1.f");
 
-	FLinearColor_.Constructor("void f(float R, float G, float B, float A = 1.f)",
+	FLinearColor_.Constructor("void f(float32 R, float32 G, float32 B, float32 A = 1.f)",
 	[](FLinearColor* Address, float R, float G, float B, float A)
 	{
 		new(Address) FLinearColor(R, G, B, A);
@@ -114,10 +114,10 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FLinearColor_, "FLinearColor");
 
-	FLinearColor_.Property("float R", &FLinearColor::R);
-	FLinearColor_.Property("float G", &FLinearColor::G);
-	FLinearColor_.Property("float B", &FLinearColor::B);
-	FLinearColor_.Property("float A", &FLinearColor::A);
+	FLinearColor_.Property("float32 R", &FLinearColor::R);
+	FLinearColor_.Property("float32 G", &FLinearColor::G);
+	FLinearColor_.Property("float32 B", &FLinearColor::B);
+	FLinearColor_.Property("float32 A", &FLinearColor::A);
 
 	FLinearColor_.Method("FLinearColor& opAssign(const FLinearColor& Other)", [](FLinearColor* Color, const FLinearColor& Other) -> FLinearColor*
 	{
@@ -141,9 +141,9 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	FLinearColor_.Method("FLinearColor opMulAssign(const FLinearColor& ColorB)",
 		METHODPR_TRIVIAL(FLinearColor&, FLinearColor, operator*=, (const FLinearColor&)));
 
-	FLinearColor_.Method("FLinearColor opMul(float Scalar) const",
+	FLinearColor_.Method("FLinearColor opMul(float32 Scalar) const",
 		METHODPR_TRIVIAL(FLinearColor, FLinearColor, operator*, (float) const));
-	FLinearColor_.Method("FLinearColor opMulAssign(float Scalar)",
+	FLinearColor_.Method("FLinearColor opMulAssign(float32 Scalar)",
 		METHODPR_TRIVIAL(FLinearColor&, FLinearColor, operator*=, (float)));
 
 	FLinearColor_.Method("FLinearColor opDiv(const FLinearColor& ColorB) const",
@@ -151,20 +151,20 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	FLinearColor_.Method("FLinearColor opDivAssign(const FLinearColor& ColorB)",
 		METHODPR_TRIVIAL(FLinearColor&, FLinearColor, operator/=, (const FLinearColor&)));
 
-	FLinearColor_.Method("FLinearColor opDiv(float Scalar) const",
+	FLinearColor_.Method("FLinearColor opDiv(float32 Scalar) const",
 		METHODPR_TRIVIAL(FLinearColor, FLinearColor, operator/, (float) const));
-	FLinearColor_.Method("FLinearColor opDivAssign(float Scalar)",
+	FLinearColor_.Method("FLinearColor opDivAssign(float32 Scalar)",
 		METHODPR_TRIVIAL(FLinearColor&, FLinearColor, operator/=, (float)));
 
 	FLinearColor_.Method("bool opEquals(const FLinearColor& ColorB) const",
 		METHODPR_TRIVIAL(bool, FLinearColor, operator==, (const FLinearColor&) const));
 
-	FLinearColor_.Method("FLinearColor GetClamped(float InMin = 0.f, float InMax = 1.f)", METHOD_TRIVIAL(FLinearColor, GetClamped));
-	FLinearColor_.Method("bool Equals(const FLinearColor& ColorB, float Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FLinearColor, Equals));
+	FLinearColor_.Method("FLinearColor GetClamped(float32 InMin = 0.f, float32 InMax = 1.f)", METHOD_TRIVIAL(FLinearColor, GetClamped));
+	FLinearColor_.Method("bool Equals(const FLinearColor& ColorB, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FLinearColor, Equals));
 	FLinearColor_.Method("bool IsAlmostBlack() const", METHOD_TRIVIAL(FLinearColor, IsAlmostBlack));
-	FLinearColor_.Method("float GetMin() const", METHOD_TRIVIAL(FLinearColor, GetMin));
-	FLinearColor_.Method("float GetMax() const", METHOD_TRIVIAL(FLinearColor, GetMax));
-	FLinearColor_.Method("float GetLuminance() const", METHOD_TRIVIAL(FLinearColor, GetLuminance));
+	FLinearColor_.Method("float32 GetMin() const", METHOD_TRIVIAL(FLinearColor, GetMin));
+	FLinearColor_.Method("float32 GetMax() const", METHOD_TRIVIAL(FLinearColor, GetMax));
+	FLinearColor_.Method("float32 GetLuminance() const", METHOD_TRIVIAL(FLinearColor, GetLuminance));
 	
 	FLinearColor_.Method("FLinearColor LinearRGBToHSV() const", METHOD_TRIVIAL(FLinearColor, LinearRGBToHSV));
 	FLinearColor_.Method("FLinearColor HSVToLinearRGB() const", METHOD_TRIVIAL(FLinearColor, HSVToLinearRGB));
@@ -178,9 +178,9 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	{
 		FAngelscriptBinds::FNamespace ns("FLinearColor");
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor()", &FLinearColor::MakeRandomColor);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float Temp)", &FLinearColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float32 Temp)", &FLinearColor::MakeFromColorTemperature);
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V)", &FLinearColor::MakeFromHSV8);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float Progress)", &FLinearColor::LerpUsingHSV);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress)", &FLinearColor::LerpUsingHSV);
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor White", &FLinearColor::White);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Gray", &FLinearColor::Gray);
@@ -206,7 +206,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 FAngelscriptBinds::FBind Bind_FLinearColor_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FLinearColor_ = FAngelscriptBinds::ExistingClass("FLinearColor");
-	FLinearColor_.Constructor("void f(FVector Other, float A = 1.f)", [](FLinearColor* Address, FVector Other, float A)
+	FLinearColor_.Constructor("void f(FVector Other, float32 A = 1.f)", [](FLinearColor* Address, FVector Other, float A)
 	{
 		new(Address) FLinearColor(Other.X, Other.Y, Other.Z, A);
 	});

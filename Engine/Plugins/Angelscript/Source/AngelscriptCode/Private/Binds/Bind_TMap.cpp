@@ -394,7 +394,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 		return HasReferences(Usage);
 	}
 
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, class UASClass* Class, SIZE_T AtOffset) const override
+	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
 		// This should never be called, RequiresProperty() ensures that
 		// we always GC TMap<>s through FPropertys instead.
@@ -1254,11 +1254,15 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 	bool bCanHash = KeyType.CanHashValue();
 	if (!bCanHash)
 	{
-		if (asITypeInfo* SubType = TemplateType->GetSubType(0))
+		if (asCTypeInfo* SubType = (asCTypeInfo*)TemplateType->GetSubType(0))
 		{
-			const FString HashDecl = TEXT("uint32 Hash() const");
-			Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
-			bCanHash = Ops->HashFunction != nullptr;
+			auto* ObjectType = CastToObjectType(SubType);
+			if (ObjectType != nullptr && ObjectType->GetFirstMethod("Hash") != nullptr)
+			{
+				const FString HashDecl = TEXT("uint32 Hash() const");
+				Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
+				bCanHash = Ops->HashFunction != nullptr;
+			}
 		}
 	}
 	

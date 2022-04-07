@@ -7,6 +7,11 @@
 
 #include "Helper_CppType.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_scriptengine.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
+
 inline static FString CreateCppNameForDelegate(UDelegateFunction* Function)
 {
 	FString Decl = TEXT("F");
@@ -86,6 +91,27 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		return (UDelegateFunction*)UserData;
 	}
 
+	bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const override
+	{
+		// C++ delegates have individual type instances, so we don't need to check this
+		if (Function != nullptr)
+			return true;
+
+		// If the scriptclass is identical we don't need to check it
+		if (Usage.ScriptClass == Other.ScriptClass)
+			return true;
+
+		// Shouldn't happen, safety check
+		if (Usage.ScriptClass == nullptr || Other.ScriptClass == nullptr)
+			return false;
+
+		// Compare script delegates by name, because we are likely comparing for changes during a compile
+		if (((asCObjectType*)Usage.ScriptClass)->name == ((asCObjectType*)Other.ScriptClass)->name)
+			return true;
+
+		return false;
+	}
+
 	void* GetData() const override
 	{
 		return Function;
@@ -148,7 +174,7 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
@@ -575,6 +601,27 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		return (UDelegateFunction*)UserData;
 	}
 
+	bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const override
+	{
+		// C++ delegates have individual type instances, so we don't need to check this
+		if (Function != nullptr)
+			return true;
+
+		// If the scriptclass is identical we don't need to check it
+		if (Usage.ScriptClass == Other.ScriptClass)
+			return true;
+
+		// Shouldn't happen, safety check
+		if (Usage.ScriptClass == nullptr || Other.ScriptClass == nullptr)
+			return false;
+
+		// Compare script delegates by name, because we are likely comparing for changes during a compile
+		if (((asCObjectType*)Usage.ScriptClass)->name == ((asCObjectType*)Other.ScriptClass)->name)
+			return true;
+
+		return false;
+	}
+
 	void* GetData() const override
 	{
 		return Function;
@@ -638,7 +685,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FMulticastInlineDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
@@ -868,7 +915,7 @@ struct FScriptSparseDelegateType : public FAngelscriptType
 		return false;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FMulticastSparseDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
@@ -1160,7 +1207,7 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 	FAngelscriptBinds::BindGlobalFunction("UDelegateFunction __DelegateSignature(?&)",
 	[](void* Ptr, int TypeId)
 	{
-		asITypeInfo* Type = FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
+		asCObjectType* Type = (asCObjectType*)FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
 		check(Type);
 		check(Type->GetFlags() & asOBJ_VALUE);
 		return Type->GetUserData();

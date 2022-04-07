@@ -110,14 +110,14 @@ FAngelscriptBinds::FBind Bind_FMemoryReader([]
 		return Result;
 	});
 
-	bind.Method("float ReadFloat()", [](FMemoryReader* reader) -> float
+	bind.Method("float32 ReadFloat()", [](FMemoryReader* reader) -> float
 	{
 		float Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("double ReadDouble()", [](FMemoryReader* reader) -> double
+	bind.Method("float64 ReadDouble()", [](FMemoryReader* reader) -> double
 	{
 		double Result;
 		*reader << Result;

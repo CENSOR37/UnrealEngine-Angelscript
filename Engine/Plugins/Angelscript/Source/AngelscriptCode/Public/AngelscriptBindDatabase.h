@@ -41,9 +41,6 @@ struct FAngelscriptStructBind
 {
 	FString TypeName;
 	FString UnrealPath;
-	bool bPassAsInt = false;
-	bool bPassAsFloat = false;
-	bool bPassAsMemory = false;
 	TArray<FAngelscriptPropertyBind> Properties;
 
 	// * Temporary state
@@ -53,9 +50,6 @@ struct FAngelscriptStructBind
 	{
 		Archive << Data.TypeName;
 		Archive << Data.UnrealPath;
-		Archive << Data.bPassAsInt;
-		Archive << Data.bPassAsFloat;
-		Archive << Data.bPassAsMemory;
 		Archive << Data.Properties;
 		return Archive;
 	}

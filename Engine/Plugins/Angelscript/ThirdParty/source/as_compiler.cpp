@@ -86,7 +86,7 @@ asCCompiler::asCCompiler(asCScriptEngine *engine) : byteCode(engine)
 	isProcessingDeferredParams = false;
 	isCompilingDefaultArg = false;
 	noCodeOutput = 0;
-	isProcessingInitDefault = false;
+	allowEditPropertyAccess = false;
 }
 
 asCCompiler::~asCCompiler()
@@ -116,6 +116,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
 	hasCompileErrors = false;
 
 	m_isConstructor       = false;
+	m_isInitDefaults = false;
 	m_isDestructor       = false;
 	m_isConstructorCalled = false;
 	m_classDecl           = 0;
@@ -548,6 +549,34 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 	return stackPos;
 }
 
+void asCCompiler::CompileDefaultStatements(asCByteCode* bc)
+{
+	asASSERT( m_classDecl );
+
+	for (asUINT n = 0; n < m_classDecl->defaultStatements.GetLength(); n++)
+	{
+		asCScriptNode* originalDefaultNode = m_classDecl->defaultStatements[n];
+
+		asCParser parser(builder);
+
+		// Re-parse the statement as the parser now knows the types, which it didn't earlier
+		int r = parser.ParseStatement(m_classDecl->script, originalDefaultNode);
+		if( r < 0 )
+			continue;
+
+		auto* parsedNode = parser.GetScriptNode();
+
+		LineInstr(bc, originalDefaultNode->tokenPos);
+
+		bool hasReturn = false;
+		CompileStatement(parsedNode, &hasReturn, bc);
+
+		LineInstr(bc, originalDefaultNode->tokenPos + originalDefaultNode->tokenLength);
+	}
+
+	m_classDecl->defaultStatements.SetLength(0);
+}
+
 void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults)
 {
 	asASSERT( m_classDecl );
@@ -585,6 +614,8 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 		// it was already initialized by the base class' constructor
 		if( declNode )
 		{
+			asCParser parser(builder);
+
 			if( initNode )
 			{
 				if( onlyDefaults )
@@ -602,7 +633,6 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 				initScript = script;
 #else
 				// Re-parse the initialization expression as the parser now knows the types, which it didn't earlier
-				asCParser parser(builder);
 				int r = parser.ParseVarInit(initScript, initNode);
 				if( r < 0 )
 					continue;
@@ -651,9 +681,14 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 			// Compile the initialization
 			asQWORD constantValue;
 			asCByteCode bcInit(engine);
+
+			compilingMemberInitializationOffset = prop->byteOffset;
+
 			CompileInitialization(initNode, &bcInit, prop->type, declNode, prop->byteOffset, &constantValue, 2, nullptr, !bCompilingStruct);
 			bcInit.OptimizeLocally(tempVariableOffsets);
 			bc->AddCode(&bcInit);
+
+			compilingMemberInitializationOffset = -1;
 
 			if (bCompilingStruct && prop->type.IsObjectHandle() && initNode == nullptr)
 			{
@@ -682,46 +717,54 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	// When properties are marked as editable, you are allowed to write to them at certain locations in the script
 	static const asCString __InitDefaultsName("__InitDefaults");
 	static const asCString __ConstructionScript("ConstructionScript_Implementation");
-	isProcessingInitDefault = in_outFunc->name == __InitDefaultsName || in_outFunc->name == __ConstructionScript || in_outFunc->name.StartsWith("__Init_");
+	m_isInitDefaults = in_outFunc->name == __InitDefaultsName;
+	allowEditPropertyAccess = m_isInitDefaults || in_outFunc->name == __ConstructionScript || in_outFunc->name.StartsWith("__Init_");
 
 	//--------------------------------------------
 	// Compile the statement block
 
-	if( m_isConstructor )
+	if( m_isConstructor || m_isInitDefaults )
 		m_classDecl = in_classDecl;
 
 	// We need to parse the statement block now
-	asCScriptNode *blockBegin;
+	asCScriptNode *blockBegin = nullptr;
 
 	// If the function signature was implicit, e.g. virtual property accessor or
 	// lambda function, then the received node already is the statement block
-	if( in_func->nodeType != snStatementBlock )
-		blockBegin = in_func->lastChild;
-	else
-		blockBegin = in_func;
+	if (in_func->nodeType != snClass)
+	{
+		if (in_func->nodeType != snStatementBlock)
+			blockBegin = in_func->lastChild;
+		else
+			blockBegin = in_func;
+	}
+
+	asCByteCode bc(engine);
 
 	// TODO: memory: We can parse the statement block one statement at a time, thus save even more memory
 	// TODO: optimize: For large functions, the parsing of the statement block can take a long time. Presumably because a lot of memory needs to be allocated
-	asCParser parser(builder);
-	int r = parser.ParseStatementBlock(script, blockBegin);
-	if( r < 0 ) return -1;
-	asCScriptNode *block = parser.GetScriptNode();
-
-	// Reserve a label for the cleanup code
-	nextLabel++;
-
-	bool hasReturn;
-	asCByteCode bc(engine);
-	LineInstr(&bc, blockBegin->tokenPos);
-	CompileStatementBlock(block, false, &hasReturn, &bc);
-	LineInstr(&bc, blockBegin->tokenPos + blockBegin->tokenLength);
-
-	// Make sure there is a return in all paths (if not return type is void)
-	// Don't bother with this check if there are compiler errors, e.g. Unreachable code
-	if( !hasCompileErrors && outFunc->returnType != asCDataType::CreatePrimitive(ttVoid, false) )
+	if (blockBegin != nullptr)
 	{
-		if( hasReturn == false )
-			Error(TXT_NOT_ALL_PATHS_RETURN, blockBegin);
+		asCParser parser(builder);
+		int r = parser.ParseStatementBlock(script, blockBegin);
+		if (r < 0) return -1;
+		asCScriptNode* block = parser.GetScriptNode();
+
+		// Reserve a label for the cleanup code
+		nextLabel++;
+
+		bool hasReturn;
+		LineInstr(&bc, blockBegin->tokenPos);
+		CompileStatementBlock(block, false, &hasReturn, &bc);
+		LineInstr(&bc, blockBegin->tokenPos + blockBegin->tokenLength);
+
+		// Make sure there is a return in all paths (if not return type is void)
+		// Don't bother with this check if there are compiler errors, e.g. Unreachable code
+		if (!hasCompileErrors && outFunc->returnType != asCDataType::CreatePrimitive(ttVoid, false))
+		{
+			if (hasReturn == false)
+				Error(TXT_NOT_ALL_PATHS_RETURN, blockBegin);
+		}
 	}
 
 	//------------------------------------------------
@@ -771,6 +814,10 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 				CompileMemberInitialization(&byteCode, true);
 				CompileMemberInitialization(&byteCode, false);
 			}
+		}
+		else if (m_isInitDefaults)
+		{
+			CompileDefaultStatements(&byteCode);
 		}
 	}
 
@@ -866,7 +913,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	}
 
 	// No longer processing the function
-	isProcessingInitDefault = false;
+	allowEditPropertyAccess = false;
 
 	// Check if the number of labels in the functions isn't too many to be handled
 	if( nextLabel >= (1<<15) )
@@ -1614,7 +1661,7 @@ void asCCompiler::CompileInitAsCopy(asCDataType &dt, int offset, asCByteCode *bc
 	}
 }
 
-int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction, int refType, bool isMakingCopy)
+int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction, int refType, bool isMakingCopy, bool allowNarrowing)
 {
 	asCDataType param = *paramType;
 	if( paramType->GetTokenType() == ttQuestion )
@@ -1677,7 +1724,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 				IsVariableInitialized(&ctx->type, node);
 
 				if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
-				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true);
+				ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV, true);
 
 				if( !(param.IsReadOnly() && ctx->type.isVariable) )
 					ConvertToTempVariable(ctx);
@@ -1722,7 +1769,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 					// For parameters expecting a reference to a handle we need to make sure the argument
 					// is really a handle, and not just a reference to the object. Do this check before the
 					// implicit conversion so it can be treated correctly.
-					if (dt.IsObjectHandle() && !ctx->type.dataType.IsObjectHandle())
+					if (dt.IsObjectHandle() && !ctx->type.dataType.IsObjectHandle() && dt.GetTypeInfo() == ctx->type.dataType.GetTypeInfo())
 					{
 						// Make a refCopy into a local handle variable
 						// Allocate a handle variable
@@ -1965,7 +2012,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 				&& !ctx->type.dataType.IsEqualExceptRefAndConst(*paramType))
 			{
 				if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
-				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true);
+				ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV, true);
 			}
 
 			// Literal constants cannot be passed to inout ref arguments
@@ -1995,7 +2042,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef() || ctx->type.dataType.IsPrimitive()) && ctx->type.dataType.GetTypeInfo() != dt.GetTypeInfo() )
 			{
 				bool allowObjectConstruct = dt.IsReadOnly();
-				ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true, allowObjectConstruct);
+				ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV, true, allowObjectConstruct);
 			}
 
 			// We cannot pass a temporary object as an inout reference unless it's const
@@ -2089,7 +2136,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
 
 			// Implicitly convert primitives to the parameter type
-			ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV);
+			ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV);
 
 			if( ctx->type.isVariable )
 			{
@@ -2181,6 +2228,12 @@ void asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCE
 		 (descr->objectType == 0 && args[0]->type.dataType.GetTypeInfo() && descr->name == args[0]->type.dataType.GetTypeInfo()->name)) )
 		makingCopy = true;
 
+	// If the function is a bind from C++, we allow implicit narrowing of primitives without warning
+	bool allowNarrowing = false;
+	if (descr->funcType == asFUNC_SYSTEM && (descr->objectType == nullptr
+			|| (descr->objectType->templateBaseType == nullptr && (descr->objectType->flags & asOBJ_BASICMATHTYPE) == 0)))
+		allowNarrowing = true;
+
 	// Add code for arguments
 	asCExprContext e(engine);
 	for( int n = (int)args.GetLength()-1; n >= 0; n-- )
@@ -2191,7 +2244,7 @@ void asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCE
 		for( int m = n; m >= 0; m-- )
 			args[m]->bc.GetVarsUsed(reservedVariables);
 
-		PrepareArgument2(&e, args[n], &descr->parameterTypes[n], true, descr->inOutFlags[n], makingCopy);
+		PrepareArgument2(&e, args[n], &descr->parameterTypes[n], true, descr->inOutFlags[n], makingCopy, allowNarrowing);
 		reservedVariables.SetLength(l);
 	}
 
@@ -2643,7 +2696,8 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 					if( matchingFuncs[f].funcId == tempFuncs[c].funcId )
 					{
 						// Sum argument cost
-						matchingFuncs[f].cost += tempFuncs[c].cost;
+						if (tempFuncs[c].cost > matchingFuncs[f].cost)
+							matchingFuncs[f].cost = tempFuncs[c].cost;
 						break;
 
 					} // End if match
@@ -2746,7 +2800,8 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 							break;
 						}
 
-						matchingFuncs[i].cost += cost;
+						if (cost > matchingFuncs[i].cost)
+							matchingFuncs[i].cost = cost;
 					}
 				}
 
@@ -2897,7 +2952,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 	{
 		// Some setter functions are only valid durint the InitDefault phase
 		asCScriptFunction *func = builder->GetFunctionDescription(funcs[0]);
-		if (!isProcessingInitDefault && func->IsSetterAndOnlyValidDuringInitDefaults())
+		if (!allowEditPropertyAccess && func->IsSetterAndOnlyValidDuringInitDefaults())
 		{
 			if (!silent)
 			{
@@ -2952,7 +3007,7 @@ bool asCCompiler::CompileAutoType(asCDataType &type, asCExprContext &compiledCtx
 			// Handle const qualifier on auto
 			if (type.IsReadOnly())
 				newType.MakeReadOnly(true);
-			else if (newType.IsPrimitive() && !newType.IsReference())
+			else if (!newType.IsObjectHandle() && !newType.IsReference())
 				newType.MakeReadOnly(false);
 
 			// Handle reference/value stuff
@@ -3177,6 +3232,9 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 
 		node = node->next;
 
+		sVariable* compiledVariable = variables->GetVariableByOffset(offset);
+		compiledVariable->pendingInitialization = true;
+
 		if( node == 0 || node->nodeType == snIdentifier )
 		{
 			if (type.IsReference())
@@ -3206,6 +3264,8 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 			}
 			node = node->next;
 		}
+
+		compiledVariable->pendingInitialization = false;
 	}
 
 	bc->OptimizeLocally(tempVariableOffsets);
@@ -5803,7 +5863,7 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
 		t.SetTokenType(ttInt);
 
 	if( t.IsPrimitive() && t.GetSizeOnStackDWords() == 2 )
-		t.SetTokenType(ttDouble);*/
+		t.SetTokenType(ttFloat64);*/
 
 	// Only null handles have the token type unrecognized token
 	asASSERT( t.IsObjectHandle() || t.GetTokenType() != ttUnrecognizedToken );
@@ -6098,7 +6158,20 @@ bool asCCompiler::IsVariableInitialized(asCExprValue *type, asCScriptNode *node)
 	if( v->isInitialized ) return true;
 
 	// Complex types don't need this test
-	if( v->type.IsObject() || v->type.IsFuncdef() ) return true;
+	if( v->type.IsObject() || v->type.IsFuncdef() )
+	{
+		if (v->pendingInitialization)
+		{
+			// Write error
+			asCString str;
+			str.Format(TXT_s_NOT_INITIALIZED, (const char *)v->name.AddressOf());
+			Error(str, node);
+
+			return false;
+		}
+
+		return true;
+	}
 
 	// Mark as initialized so that the user will not be bothered again
 	v->isInitialized = true;
@@ -6128,7 +6201,7 @@ void asCCompiler::PrepareOperand(asCExprContext *ctx, asCScriptNode *node)
 	ProcessDeferredParams(ctx);
 }
 
-void asCCompiler::PrepareForAssignment(asCDataType *lvalue, asCExprContext *rctx, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr)
+void asCCompiler::PrepareForAssignment(asCDataType *lvalue, asCExprContext *rctx, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr, bool allowNarrowing)
 {
 	// Reserve the temporary variables used in the lvalue expression so they won't end up being used by the rvalue too
 	int l = int(reservedVariables.GetLength());
@@ -6152,7 +6225,7 @@ void asCCompiler::PrepareForAssignment(asCDataType *lvalue, asCExprContext *rctx
 		}
 
 		// Implicitly convert the value to the right type
-		ImplicitConversion(rctx, *lvalue, node, asIC_IMPLICIT_CONV);
+		ImplicitConversion(rctx, *lvalue, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV);
 
 		// Check data type
 		if( !lvalue->IsEqualExceptRefAndConst(rctx->type.dataType) )
@@ -6220,7 +6293,7 @@ bool asCCompiler::IsLValue(asCExprValue &type)
 
 int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node)
 {
-	if(!isProcessingInitDefault && lvalue->dataType.IsReadOnly() )
+	if(!allowEditPropertyAccess && lvalue->dataType.IsReadOnly() )
 	{
 		if (lvalue->isVariable && lvalue->stackOffset <= 0)
 		{
@@ -6773,18 +6846,38 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 
 		if (to.IsIntegerType())
 			cost += asCC_SIGNED_CONV;
-		else if (to.IsFloatType() || to.IsDoubleType())
-			cost += asCC_INT_FLOAT_CONV;
+		else if (to.IsFloat32Type())
+			cost += asCC_INT_TO_FLOAT_CONV;
+		else if (to.IsFloat64Type())
+			cost += asCC_INT_TO_DOUBLE_CONV;
 
 	}
-	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && (ctx->type.dataType.IsFloatType() || ctx->type.dataType.IsDoubleType()) )
-		cost = asCC_INT_FLOAT_CONV;
-	else if ((to.IsFloatType() || to.IsDoubleType()) && ((ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()) && !ctx->type.dataType.IsEnumType()))
-		cost = asCC_INT_FLOAT_CONV;
+	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && ctx->type.dataType.IsFloat32Type() )
+		cost = asCC_FLOAT_TO_INT_CONV;
+	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && ctx->type.dataType.IsFloat64Type() )
+		cost = asCC_DOUBLE_TO_INT_CONV;
+	else if (to.IsFloat64Type() && ((ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()) && !ctx->type.dataType.IsEnumType()))
+		cost = asCC_INT_TO_DOUBLE_CONV;
+	else if (to.IsFloat32Type() && ((ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()) && !ctx->type.dataType.IsEnumType()))
+		cost = asCC_INT_TO_FLOAT_CONV;
 	else if( to.IsUnsignedType() && ctx->type.dataType.IsIntegerType() )
 		cost = asCC_SIGNED_CONV;
 	else if( to.IsIntegerType() && ctx->type.dataType.IsUnsignedType() )
 		cost = asCC_SIGNED_CONV;
+	else if ( ctx->type.dataType.IsFloat32Type() && to.IsFloat64Type() )
+	{
+		if (ctx->type.isConstant)
+			cost = asCC_FLOAT_CONSTANT_WIDEN_CONV;
+		else
+			cost = asCC_FLOAT_WIDEN_TO_DOUBLE_CONV;
+	}
+	else if ( ctx->type.dataType.IsFloat64Type() && to.IsFloat32Type() )
+	{
+		if (ctx->type.isConstant)
+			cost = asCC_FLOAT_CONSTANT_NARROW_CONV;
+		else
+			cost = asCC_DOUBLE_NARROW_TO_FLOAT_CONV;
+	}
 	else if( to.GetSizeInMemoryBytes() != ctx->type.dataType.GetSizeInMemoryBytes() )
 		cost = asCC_PRIMITIVE_SIZE_CONV;
 
@@ -6844,7 +6937,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					ctx->type.SetVariable(to, offset, true);
 				}
 			}
-			else if( ctx->type.dataType.IsFloatType() )
+			else if( ctx->type.dataType.IsFloat32Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ctx->bc.InstrSHORT(asBC_fTOi, ctx->type.stackOffset);
@@ -6854,7 +6947,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				//if( convType != asIC_EXPLICIT_VAL_CAST )
 				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
 			}
-			else if( ctx->type.dataType.IsDoubleType() )
+			else if( ctx->type.dataType.IsFloat64Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -6899,7 +6992,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					ctx->type.SetVariable(to, offset, true);
 				}
 			}
-			else if( ctx->type.dataType.IsFloatType() )
+			else if( ctx->type.dataType.IsFloat32Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -6910,7 +7003,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				//if( convType != asIC_EXPLICIT_VAL_CAST )
 				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
 			}
-			else if( ctx->type.dataType.IsDoubleType() )
+			else if( ctx->type.dataType.IsFloat64Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ctx->bc.InstrSHORT(asBC_dTOi64, ctx->type.stackOffset);
@@ -6940,7 +7033,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					ctx->type.SetVariable(to, offset, true);
 				}
 			}
-			else if( ctx->type.dataType.IsFloatType() )
+			else if( ctx->type.dataType.IsFloat32Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ctx->bc.InstrSHORT(asBC_fTOu, ctx->type.stackOffset);
@@ -6950,7 +7043,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				//if( convType != asIC_EXPLICIT_VAL_CAST )
 				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
 			}
-			else if( ctx->type.dataType.IsDoubleType() )
+			else if( ctx->type.dataType.IsFloat64Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -6995,7 +7088,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					ctx->type.SetVariable(to, offset, true);
 				}
 			}
-			else if( ctx->type.dataType.IsFloatType() )
+			else if( ctx->type.dataType.IsFloat32Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -7006,7 +7099,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				//if( convType != asIC_EXPLICIT_VAL_CAST )
 				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
 			}
-			else if( ctx->type.dataType.IsDoubleType() )
+			else if( ctx->type.dataType.IsFloat64Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ctx->bc.InstrSHORT(asBC_dTOu64, ctx->type.stackOffset);
@@ -7017,7 +7110,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
 			}
 		}
-		else if( to.IsFloatType() )
+		else if( to.IsFloat32Type() )
 		{
 			if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
@@ -7049,16 +7142,19 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->bc.InstrW_W(asBC_u64TOf, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
 			}
-			else if( ctx->type.dataType.IsDoubleType() )
+			else if( ctx->type.dataType.IsFloat64Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_dTOf, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
+
+				if( convType != asIC_EXPLICIT_VAL_CAST && convType != asIC_IMPLICIT_CONV_ALLOW_NARROWING && node != nullptr)
+					Warning("Implicit conversion from float64 to float32 loses precision", node);
 			}
 		}
-		else if( to.IsDoubleType() )
+		else if( to.IsFloat64Type() )
 		{
 			if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
@@ -7090,7 +7186,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->type.dataType.SetTokenType(to.GetTokenType());
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 			}
-			else if( ctx->type.dataType.IsFloatType() )
+			else if( ctx->type.dataType.IsFloat32Type() )
 			{
 				ConvertToTempVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -7103,10 +7199,10 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 	else
 	{
 		if( ((to.IsIntegerType() && !to.IsEnumType()) || to.IsUnsignedType() ||
-			 to.IsFloatType()   || to.IsDoubleType() ||
+			 to.IsFloat32Type()   || to.IsFloat64Type() ||
 			 (to.IsEnumType() && convType == asIC_EXPLICIT_VAL_CAST)) &&
 			(ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType() ||
-			 ctx->type.dataType.IsFloatType()   || ctx->type.dataType.IsDoubleType()) )
+			 ctx->type.dataType.IsFloat32Type()   || ctx->type.dataType.IsFloat64Type()) )
 		{
 			ctx->type.dataType.SetTokenType(to.GetTokenType());
 			ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
@@ -7241,7 +7337,7 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 	if( ctx->type.isExplicitHandle )
 	{
 		// An explicit handle cannot be converted to a primitive
-		if( convType != asIC_IMPLICIT_CONV && node )
+		if( convType != asIC_IMPLICIT_CONV && convType != asIC_IMPLICIT_CONV_ALLOW_NARROWING && node )
 		{
 			asCString str;
 			str.Format(TXT_CANT_IMPLICITLY_CONVERT_s_TO_s, ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), to.Format(outFunc->nameSpace).AddressOf());
@@ -7256,7 +7352,7 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 	asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
 	if( ot == 0 )
 	{
-		if( convType != asIC_IMPLICIT_CONV && node )
+		if( convType != asIC_IMPLICIT_CONV && convType != asIC_IMPLICIT_CONV_ALLOW_NARROWING && node )
 		{
 			asCString str;
 			str.Format(TXT_CANT_IMPLICITLY_CONVERT_s_TO_s, ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), to.Format(outFunc->nameSpace).AddressOf());
@@ -7292,16 +7388,16 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 		// The first column is the target type, the priorities goes from left to right
 		eTokenType matchMtx[10][10] =
 		{
-			{ttDouble, ttFloat,  ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8},
-			{ttFloat,  ttDouble, ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8},
-			{ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8,  ttDouble, ttFloat},
-			{ttUInt64, ttInt64,  ttUInt,   ttInt,    ttUInt16, ttInt16,  ttUInt8,  ttInt8,   ttDouble, ttFloat},
-			{ttInt,    ttUInt,   ttInt64,  ttUInt64, ttInt16,  ttUInt16, ttInt8,   ttUInt8,  ttDouble, ttFloat},
-			{ttUInt,   ttInt,    ttUInt64, ttInt64,  ttUInt16, ttInt16,  ttUInt8,  ttInt8,   ttDouble, ttFloat},
-			{ttInt16,  ttUInt16, ttInt,    ttUInt,   ttInt64,  ttUInt64, ttInt8,   ttUInt8,  ttDouble, ttFloat},
-			{ttUInt16, ttInt16,  ttUInt,   ttInt,    ttUInt64, ttInt64,  ttUInt8,  ttInt8,   ttDouble, ttFloat},
-			{ttInt8,   ttUInt8,  ttInt16,  ttUInt16, ttInt,    ttUInt,   ttInt64,  ttUInt64, ttDouble, ttFloat},
-			{ttUInt8,  ttInt8,   ttUInt16, ttInt16,  ttUInt,   ttInt,    ttUInt64, ttInt64,  ttDouble, ttFloat},
+			{ttFloat64, ttFloat32,  ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8},
+			{ttFloat32,  ttFloat64, ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8},
+			{ttInt64,  ttUInt64, ttInt,    ttUInt,   ttInt16,  ttUInt16, ttInt8,   ttUInt8,  ttFloat64, ttFloat32},
+			{ttUInt64, ttInt64,  ttUInt,   ttInt,    ttUInt16, ttInt16,  ttUInt8,  ttInt8,   ttFloat64, ttFloat32},
+			{ttInt,    ttUInt,   ttInt64,  ttUInt64, ttInt16,  ttUInt16, ttInt8,   ttUInt8,  ttFloat64, ttFloat32},
+			{ttUInt,   ttInt,    ttUInt64, ttInt64,  ttUInt16, ttInt16,  ttUInt8,  ttInt8,   ttFloat64, ttFloat32},
+			{ttInt16,  ttUInt16, ttInt,    ttUInt,   ttInt64,  ttUInt64, ttInt8,   ttUInt8,  ttFloat64, ttFloat32},
+			{ttUInt16, ttInt16,  ttUInt,   ttInt,    ttUInt64, ttInt64,  ttUInt8,  ttInt8,   ttFloat64, ttFloat32},
+			{ttInt8,   ttUInt8,  ttInt16,  ttUInt16, ttInt,    ttUInt,   ttInt64,  ttUInt64, ttFloat64, ttFloat32},
+			{ttUInt8,  ttInt8,   ttUInt16, ttInt16,  ttUInt,   ttInt,    ttUInt64, ttInt64,  ttFloat64, ttFloat32},
 		};
 
 		// Which row to use?
@@ -7454,7 +7550,7 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 		return asCC_OBJ_TO_PRIMITIVE_CONV;
 	}
 
-	if( convType != asIC_IMPLICIT_CONV && node )
+	if( convType != asIC_IMPLICIT_CONV && convType != asIC_IMPLICIT_CONV_ALLOW_NARROWING && node )
 	{
 		asCString str;
 		str.Format(TXT_CANT_IMPLICITLY_CONVERT_s_TO_s, ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), to.Format(outFunc->nameSpace).AddressOf());
@@ -7904,7 +8000,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 				// Add the cost for the copy
 				cost += asCC_TO_OBJECT_CONV;
 			}
-			else if( convType != asIC_IMPLICIT_CONV )
+			else if( convType != asIC_IMPLICIT_CONV && convType != asIC_IMPLICIT_CONV_ALLOW_NARROWING )
 			{
 				asASSERT(node);
 				asCString str;
@@ -8382,8 +8478,8 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	if( (to.IsIntegerType() && to.GetSizeInMemoryDWords() == 1 && !to.IsEnumType()) ||
 		(to.IsEnumType() && convType == asIC_EXPLICIT_VAL_CAST) )
 	{
-		if( from->type.dataType.IsFloatType() ||
-			from->type.dataType.IsDoubleType() ||
+		if( from->type.dataType.IsFloat32Type() ||
+			from->type.dataType.IsFloat64Type() ||
 			from->type.dataType.IsUnsignedType() ||
 			from->type.dataType.IsIntegerType() )
 		{
@@ -8395,7 +8491,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			// Transform the value
 			// Float constants can be implicitly converted to int
-			if( from->type.dataType.IsFloatType() )
+			if( from->type.dataType.IsFloat32Type() )
 			{
 				float fc = from->type.GetConstantF();
 				int ic = int(fc);
@@ -8408,7 +8504,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 				from->type.SetConstantDW(targetDt, ic);
 			}
 			// Double constants can be implicitly converted to int
-			else if( from->type.dataType.IsDoubleType() )
+			else if( from->type.dataType.IsFloat64Type() )
 			{
 				double fc = from->type.GetConstantD();
 				int ic = int(fc);
@@ -8499,7 +8595,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	else if( to.IsIntegerType() && to.GetSizeInMemoryDWords() == 2 )
 	{
 		// Float constants can be implicitly converted to int
-		if( from->type.dataType.IsFloatType() )
+		if( from->type.dataType.IsFloat32Type() )
 		{
 			float fc = from->type.GetConstantF();
 			asINT64 ic = asINT64(fc);
@@ -8512,7 +8608,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			from->type.SetConstantQW(asCDataType::CreatePrimitive(ttInt64, true), ic);
 		}
 		// Double constants can be implicitly converted to int
-		else if( from->type.dataType.IsDoubleType() )
+		else if( from->type.dataType.IsFloat64Type() )
 		{
 			double fc = from->type.GetConstantD();
 			asINT64 ic = asINT64(fc);
@@ -8555,7 +8651,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	}
 	else if( to.IsUnsignedType() && to.GetSizeInMemoryDWords() == 1 )
 	{
-		if( from->type.dataType.IsFloatType() )
+		if( from->type.dataType.IsFloat32Type() )
 		{
 			float fc = from->type.GetConstantF();
 			// Some compilers set the value to 0 when converting a negative float to unsigned int.
@@ -8572,7 +8668,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			// Try once more, in case of a smaller type
 			ImplicitConversionConstant(from, to, node, convType);
 		}
-		else if( from->type.dataType.IsDoubleType() )
+		else if( from->type.dataType.IsFloat64Type() )
 		{
 			double fc = from->type.GetConstantD();
 			// Some compilers set the value to 0 when converting a negative double to unsigned int.
@@ -8660,7 +8756,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	}
 	else if( to.IsUnsignedType() && to.GetSizeInMemoryDWords() == 2 )
 	{
-		if( from->type.dataType.IsFloatType() )
+		if( from->type.dataType.IsFloat32Type() )
 		{
 			float fc = from->type.GetConstantF();
 			// Convert first to int64 then to uint64 to avoid negative float becoming 0 on gnuc base compilers
@@ -8676,7 +8772,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			from->type.SetConstantQW(asCDataType::CreatePrimitive(ttUInt64, true), uic);
 		}
-		else if( from->type.dataType.IsDoubleType() )
+		else if( from->type.dataType.IsFloat64Type() )
 		{
 			double fc = from->type.GetConstantD();
 			// Convert first to int64 then to uint64 to avoid negative float becoming 0 on gnuc base compilers
@@ -8731,9 +8827,9 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 				from->type.SetConstantQW(asCDataType::CreatePrimitive(ttUInt64, true), from->type.GetConstantDW());
 		}
 	}
-	else if( to.IsFloatType() )
+	else if( to.IsFloat32Type() )
 	{
-		if( from->type.dataType.IsDoubleType() )
+		if( from->type.dataType.IsFloat64Type() )
 		{
 			double ic = from->type.GetConstantD();
 			float fc = float(ic);
@@ -8800,14 +8896,17 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
 		}
 	}
-	else if( to.IsDoubleType() )
+	else if( to.IsFloat64Type() )
 	{
-		if( from->type.dataType.IsFloatType() )
+		if( from->type.dataType.IsFloat32Type() )
 		{
 			float ic = from->type.GetConstantF();
 			double fc = double(ic);
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
+
+			if (engine->ep.warnOnFloatConstantsForDoubles && node != nullptr)
+				Warning("Value of double-precision float initialized with a single-precision constant. Remove 'f' suffix", node);
 		}
 		else if( from->type.dataType.IsIntegerType() && from->type.dataType.GetSizeInMemoryDWords() == 1 )
 		{
@@ -8967,6 +9066,11 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			return -1;
 		}
 
+		// If we're assigning a property that was bound from C++, we should allow implicit narrowing without warnings
+		bool allowNarrowing = false;
+		if (lctx->type.isAppBindProperty)
+			allowNarrowing = true;
+
 		if( op != ttAssignment )
 		{
 			// Compute the operator before the assignment
@@ -8986,7 +9090,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			rctx->type = o.type;
 
 			// Convert the rvalue to the right type and validate it
-			PrepareForAssignment(&lvalue.dataType, rctx, rexpr, false);
+			PrepareForAssignment(&lvalue.dataType, rctx, rexpr, false, nullptr, allowNarrowing);
 
 			MergeExprBytecode(ctx, rctx);
 			lctx->type = lvalue;
@@ -8996,7 +9100,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 		else
 		{
 			// Convert the rvalue to the right type and validate it
-			PrepareForAssignment(&lctx->type.dataType, rctx, rexpr, false, lctx);
+			PrepareForAssignment(&lctx->type.dataType, rctx, rexpr, false, lctx, allowNarrowing);
 
 			MergeExprBytecode(ctx, rctx);
 			MergeExprBytecode(ctx, lctx);
@@ -9491,7 +9595,61 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 				{
 					// Allocate temporary variable and copy the result to that one
 					asCExprValue temp;
-					temp = le.type;
+
+					// If both sides are a primitive, choose the widest one
+					if (le.type.dataType.IsPrimitive()&& !le.type.dataType.IsEnumType()
+						&& re.type.dataType.IsPrimitive() && !re.type.dataType.IsEnumType()
+						&& !le.type.dataType.IsEqualExceptRefAndConst(re.type.dataType))
+					{
+						if (le.type.dataType.IsFloat64Type() || re.type.dataType.IsFloat64Type())
+						{
+							temp.dataType = asCDataType::CreatePrimitive(ttFloat64, false);
+						}
+						else if (le.type.dataType.IsFloat32Type() || re.type.dataType.IsFloat32Type())
+						{
+							temp.dataType = asCDataType::CreatePrimitive(ttFloat32, false);
+						}
+						else if (le.type.dataType.GetSizeInMemoryBytes() == 8 || re.type.dataType.GetSizeInMemoryBytes() == 8)
+						{
+							// Convert to int64 if both are signed or if one is non-constant and signed
+							if( (le.type.dataType.IsIntegerType() && !le.type.isConstant) ||
+								(re.type.dataType.IsIntegerType() && !re.type.isConstant) )
+								temp.dataType = asCDataType::CreatePrimitive(ttInt64, false);
+							else if( le.type.dataType.IsUnsignedType() || re.type.dataType.IsUnsignedType() )
+								temp.dataType = asCDataType::CreatePrimitive(ttUInt64, false);
+							else
+								temp.dataType = asCDataType::CreatePrimitive(ttInt64, false);
+						}
+						else if (le.type.dataType.GetSizeInMemoryBytes() == 4 || re.type.dataType.GetSizeInMemoryBytes() == 4)
+						{
+							// Convert to int32 if both are signed or if one is non-constant and signed
+							if( (le.type.dataType.IsIntegerType() && !le.type.isConstant) ||
+								(re.type.dataType.IsIntegerType() && !re.type.isConstant) )
+								temp.dataType = asCDataType::CreatePrimitive(ttInt, false);
+							else if( le.type.dataType.IsUnsignedType() || re.type.dataType.IsUnsignedType() )
+								temp.dataType = asCDataType::CreatePrimitive(ttUInt, false);
+							else
+								temp.dataType = asCDataType::CreatePrimitive(ttInt, false);
+						}
+						else
+						{
+							// Convert to whichever type was the largest
+							if (le.type.dataType.GetSizeInMemoryBytes() > re.type.dataType.GetSizeInMemoryBytes())
+								temp = le.type;
+							else if (le.type.dataType.GetSizeInMemoryBytes() < re.type.dataType.GetSizeInMemoryBytes())
+								temp = re.type;
+							else if (!le.type.isConstant)
+								temp = le.type;
+							else
+								temp = re.type;
+
+						}
+					}
+					else
+					{
+						temp = le.type;
+					}
+
 					temp.dataType.MakeReference(false);
 					temp.dataType.MakeReadOnly(false);
 
@@ -9892,12 +10050,21 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				dt = asCDataType::CreateType(outFunc->objectType, false);
 				inType = outFunc->objectType;
 			}
+
 			asCObjectProperty *prop = builder->GetObjectProperty(dt, name.AddressOf());
 			if( prop )
 			{
+				// If we're compiling member initializers, don't allow access to members after the current member
+				if (compilingMemberInitializationOffset != -1 && prop->byteOffset >= compilingMemberInitializationOffset)
+				{
+					asCString str;
+					str.Format(TXT_s_NOT_INITIALIZED, prop->name.AddressOf());
+					Error(str, errNode);
+				}
+
 				// Is the property access allowed?
 				bool makeConst = false;
-				if (isProcessingInitDefault)
+				if (allowEditPropertyAccess)
 				{
 					if (!prop->Editable())
 					{
@@ -9933,7 +10100,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					bool Read, Write, Edit;
 					prop->accessSpecifier->GetAllowedAccess(true, outFunc, Read, Write, Edit);
 
-					if (isProcessingInitDefault)
+					if (allowEditPropertyAccess)
 					{
 						if (!Edit)
 						{
@@ -9987,6 +10154,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				ctx->type.dataType.MakeReference(true);
 				ctx->type.isVariable = false;
 				ctx->type.isLValue = true;
+				ctx->type.isAppBindProperty = prop->isAppBindProperty && (inType->flags & asOBJ_BASICMATHTYPE) == 0;
 
 				if( ctx->type.dataType.IsObject() && !ctx->type.dataType.IsObjectHandle() )
 				{
@@ -10153,6 +10321,18 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				if( prop )
 				{
 					found = true;
+
+					// Global variable initialization cannot use global variables from different modules
+					if (engine->ep.automaticImports)
+					{
+						if (m_globalVar != nullptr && prop->module != nullptr && prop->module != builder->module)
+						{
+							asCString str;
+							str.Format("Global variable initialization cannot use global variable %s from a different module, it may not be initialized yet.", prop->name.AddressOf());
+							Error(str, errNode);
+							return -1;
+						}
+					}
 
 					// Verify that the global property has been compiled already
 					if( isCompiled )
@@ -10457,7 +10637,7 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 			else
 				ctx->type.SetConstantDW(asCDataType::CreatePrimitive(ttUInt, true), asDWORD(val));
 		}
-		else if( vnode->tokenType == ttFloatConstant )
+		else if( vnode->tokenType == ttFloat32Constant )
 		{
 			asCString value(&script->code[vnode->tokenPos], vnode->tokenLength);
 
@@ -10465,13 +10645,13 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 
 			size_t numScanned;
 			float v = float(asStringScanDouble(value.AddressOf(), &numScanned));
-			ctx->type.SetConstantF(asCDataType::CreatePrimitive(ttFloat, true), v);
+			ctx->type.SetConstantF(asCDataType::CreatePrimitive(ttFloat32, true), v);
 #ifndef AS_USE_DOUBLE_AS_FLOAT
 			// Don't check this if we have double as float, because then the whole token would be scanned (i.e. no f suffix)
 			asASSERT(numScanned == vnode->tokenLength - 1);
 #endif
 		}
-		else if( vnode->tokenType == ttDoubleConstant )
+		else if( vnode->tokenType == ttFloat64Constant )
 		{
 			asCString value(&script->code[vnode->tokenPos], vnode->tokenLength);
 
@@ -10479,7 +10659,7 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 
 			size_t numScanned;
 			double v = asStringScanDouble(value.AddressOf(), &numScanned);
-			ctx->type.SetConstantD(asCDataType::CreatePrimitive(ttDouble, true), v);
+			ctx->type.SetConstantD(asCDataType::CreatePrimitive(ttFloat64, true), v);
 			asASSERT(numScanned == vnode->tokenLength);
 		}
 		else if( vnode->tokenType == ttTrue ||
@@ -12140,8 +12320,8 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 		// Make sure the type is a math type
 		if( !(ctx->type.dataType.IsIntegerType()  ||
 			  ctx->type.dataType.IsUnsignedType() ||
-			  ctx->type.dataType.IsFloatType()    ||
-			  ctx->type.dataType.IsDoubleType()     ) )
+			  ctx->type.dataType.IsFloat32Type()    ||
+			  ctx->type.dataType.IsFloat64Type()     ) )
 		{
 			Error(TXT_ILLEGAL_OPERATION, node);
 			return -1;
@@ -12185,9 +12365,9 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 					ctx->bc.InstrSHORT(asBC_NEGi, ctx->type.stackOffset);
 				else if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 					ctx->bc.InstrSHORT(asBC_NEGi64, ctx->type.stackOffset);
-				else if( ctx->type.dataType.IsFloatType() )
+				else if( ctx->type.dataType.IsFloat32Type() )
 					ctx->bc.InstrSHORT(asBC_NEGf, ctx->type.stackOffset);
-				else if( ctx->type.dataType.IsDoubleType() )
+				else if( ctx->type.dataType.IsFloat64Type() )
 					ctx->bc.InstrSHORT(asBC_NEGd, ctx->type.stackOffset);
 				else
 				{
@@ -12213,9 +12393,9 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 					else if (ctx->type.dataType.GetSizeInMemoryBytes() == 8)
 						ctx->type.SetConstantQW(-(asINT64)ctx->type.GetConstantQW());
 				}
-				else if( ctx->type.dataType.IsFloatType() )
+				else if( ctx->type.dataType.IsFloat32Type() )
 					ctx->type.SetConstantF(-ctx->type.GetConstantF());
-				else if( ctx->type.dataType.IsDoubleType() )
+				else if( ctx->type.dataType.IsFloat64Type() )
 					ctx->type.SetConstantD(-ctx->type.GetConstantD());
 				else
 				{
@@ -12399,14 +12579,14 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 			else
 				ctx->bc.Instr(asBC_DECi8);
 		}
-		else if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttFloat, false)) )
+		else if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttFloat32, false)) )
 		{
 			if( op == ttInc )
 				ctx->bc.Instr(asBC_INCf);
 			else
 				ctx->bc.Instr(asBC_DECf);
 		}
-		else if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttDouble, false)) )
+		else if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttFloat64, false)) )
 		{
 			if( op == ttInc )
 				ctx->bc.Instr(asBC_INCd);
@@ -13282,12 +13462,12 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 
 		// Increment the value pointed to by the reference still in the register
 		asEBCInstr iInc = asBC_INCi, iDec = asBC_DECi;
-		if( ctx->type.dataType.IsDoubleType() )
+		if( ctx->type.dataType.IsFloat64Type() )
 		{
 			iInc = asBC_INCd;
 			iDec = asBC_DECd;
 		}
-		else if( ctx->type.dataType.IsFloatType() )
+		else if( ctx->type.dataType.IsFloat32Type() )
 		{
 			iInc = asBC_INCf;
 			iDec = asBC_DECf;
@@ -13332,6 +13512,8 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 
 			if( ctx->type.dataType.IsObject() )
 			{
+				asCObjectType* inType = CastToObjectType(ctx->type.dataType.GetTypeInfo());
+
 				// We need to look for get/set property accessors.
 				// If found, the context stores information on the get/set accessors
 				// until it is known which is to be used.
@@ -13384,6 +13566,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				}
 
 				bool isConst = ctx->type.dataType.IsObjectConst();
+				bool objectIsAppProperty = ctx->type.isAppBindProperty;
 
 				if( prop )
 				{
@@ -13403,7 +13586,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						bool Read, Write, Edit;
 						prop->accessSpecifier->GetAllowedAccess(false, outFunc, Read, Write, Edit);
 
-						if (isProcessingInitDefault)
+						if (allowEditPropertyAccess)
 						{
 							if (!Edit)
 							{
@@ -13466,6 +13649,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					ctx->type.dataType.MakeReference(true);
 					ctx->type.isVariable = false;
 					ctx->type.isTemporary = false;
+					ctx->type.isAppBindProperty = prop->isAppBindProperty && ((inType->flags & asOBJ_BASICMATHTYPE) == 0 || objectIsAppProperty);
 
 					if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) && !ctx->type.dataType.IsObjectHandle() )
 					{
@@ -13489,7 +13673,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					}
 
 					// Is the property access allowed?
-					if (isProcessingInitDefault)
+					if (allowEditPropertyAccess)
 					{
 						if (!prop->Editable())
 						{
@@ -13975,7 +14159,7 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 	return -1;
 }
 
-void asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCDataType *paramType, bool isFunction, int refType, bool isMakingCopy)
+void asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCDataType *paramType, bool isFunction, int refType, bool isMakingCopy, bool allowNarrowing)
 {
 	// Reference parameters whose value won't be used don't evaluate the expression
 	// Clean arguments (i.e. default value) will be passed in directly as there is nothing to protect
@@ -13992,7 +14176,7 @@ void asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asC
 		arg->origExpr = orig;
 	}
 
-	PrepareArgument(paramType, arg, arg->exprNode, isFunction, refType, isMakingCopy);
+	PrepareArgument(paramType, arg, arg->exprNode, isFunction, refType, isMakingCopy, allowNarrowing);
 
 	// arg still holds the original expression for output parameters
 	ctx->bc.AddCode(&arg->bc);
@@ -14714,7 +14898,7 @@ void asCCompiler::ImplicitConvObjectToBestMathType(asCExprContext *ctx, asCScrip
 		});
 
 		// Use the one with the highest precision
-		const eTokenType match[10] = {ttDouble, ttFloat, ttInt64, ttUInt64, ttInt, ttUInt, ttInt16, ttUInt16, ttInt8, ttUInt8};
+		const eTokenType match[10] = {ttFloat64, ttFloat32, ttInt64, ttUInt64, ttInt, ttUInt, ttInt16, ttUInt16, ttInt8, ttUInt8};
 		while( funcs.GetLength() > 1 )
 		{
 			eTokenType returnType = builder->GetFunctionDescription(funcs[0])->returnType.GetTokenType();
@@ -14784,10 +14968,10 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 
 	// Both types must now be primitives. Implicitly convert them so they match
 	asCDataType to;
-	if( lctx->type.dataType.IsDoubleType() || rctx->type.dataType.IsDoubleType() )
-		to.SetTokenType(ttDouble);
-	else if( lctx->type.dataType.IsFloatType() || rctx->type.dataType.IsFloatType() )
-		to.SetTokenType(ttFloat);
+	if( lctx->type.dataType.IsFloat64Type() || rctx->type.dataType.IsFloat64Type() )
+		to.SetTokenType(ttFloat64);
+	else if( lctx->type.dataType.IsFloat32Type() || rctx->type.dataType.IsFloat32Type() )
+		to.SetTokenType(ttFloat32);
 	else if( lctx->type.dataType.GetSizeInMemoryDWords() == 2 || rctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 	{
 		// Convert to int64 if both are signed or if one is non-constant and signed
@@ -14812,9 +14996,9 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 	}
 
 	// If doing an operation with double constant and float variable, the constant should be converted to float
-	if( (lctx->type.isConstant && lctx->type.dataType.IsDoubleType() && !rctx->type.isConstant && rctx->type.dataType.IsFloatType()) ||
-		(rctx->type.isConstant && rctx->type.dataType.IsDoubleType() && !lctx->type.isConstant && lctx->type.dataType.IsFloatType()) )
-		to.SetTokenType(ttFloat);
+	if( (lctx->type.isConstant && lctx->type.dataType.IsFloat64Type() && !rctx->type.isConstant && rctx->type.dataType.IsFloat32Type()) ||
+		(rctx->type.isConstant && rctx->type.dataType.IsFloat64Type() && !lctx->type.isConstant && lctx->type.dataType.IsFloat32Type()) )
+		to.SetTokenType(ttFloat32);
 
 	if( op == ttUnrecognizedToken )
 		op = node->tokenType;
@@ -14827,7 +15011,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 		// Use double to avoid losing precision when dividing with 32bit ints
 		// For 64bit ints there is unfortunately no greater type so with those
 		// there is still a risk of loosing precision
-		to.SetTokenType(ttDouble);
+		to.SetTokenType(ttFloat64);
 	}
 
 	// Do the actual conversion
@@ -14845,13 +15029,13 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 		// ttStarStar allows an integer, right-hand operand and a double
 		// left-hand operand.
 		if( (op == ttStarStar || op == ttPowAssign) &&
-			lctx->type.dataType.IsDoubleType() &&
+			lctx->type.dataType.IsFloat64Type() &&
 			(rctx->type.dataType.IsIntegerType() ||
 			    rctx->type.dataType.IsUnsignedType()) )
 		{
 			to.SetTokenType(ttInt);
 			ImplicitConversion(rctx, to, node, asIC_IMPLICIT_CONV, true);
-			to.SetTokenType(ttDouble);
+			to.SetTokenType(ttFloat64);
 		}
 		else
 		{
@@ -14864,8 +15048,8 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 	// Verify that the conversion was successful
 	if( !lctx->type.dataType.IsIntegerType() &&
 		!lctx->type.dataType.IsUnsignedType() &&
-		!lctx->type.dataType.IsFloatType() &&
-		!lctx->type.dataType.IsDoubleType() )
+		!lctx->type.dataType.IsFloat32Type() &&
+		!lctx->type.dataType.IsFloat64Type() )
 	{
 		asCString str;
 		str.Format(TXT_NO_CONVERSION_s_TO_MATH_TYPE, lctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -14877,8 +15061,8 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 
 	if( !rctx->type.dataType.IsIntegerType() &&
 		!rctx->type.dataType.IsUnsignedType() &&
-		!rctx->type.dataType.IsFloatType() &&
-		!rctx->type.dataType.IsDoubleType() )
+		!rctx->type.dataType.IsFloat32Type() &&
+		!rctx->type.dataType.IsFloat64Type() )
 	{
 		asCString str;
 		str.Format(TXT_NO_CONVERSION_s_TO_MATH_TYPE, rctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -14993,7 +15177,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 				}
 			}
 		}
-		else if( lctx->type.dataType.IsFloatType() )
+		else if( lctx->type.dataType.IsFloat32Type() )
 		{
 			if( op == ttPlus || op == ttAddAssign )
 				instruction = asBC_ADDf;
@@ -15008,7 +15192,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 			else if( op == ttStarStar || op == ttPowAssign )
 				instruction = asBC_POWf;
 		}
-		else if( lctx->type.dataType.IsDoubleType() )
+		else if( lctx->type.dataType.IsFloat64Type() )
 		{
 			if( rctx->type.dataType.IsIntegerType() )
 			{
@@ -15155,7 +15339,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 					ctx->type.dataType.SetTokenType(ttInt64);
 			}
 		}
-		else if( lctx->type.dataType.IsFloatType() )
+		else if( lctx->type.dataType.IsFloat32Type() )
 		{
 			float v = 0.0f;
 			if( op == ttPlus )
@@ -15188,7 +15372,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 
 			ctx->type.SetConstantF(lctx->type.dataType, v);
 		}
-		else if( lctx->type.dataType.IsDoubleType() )
+		else if( lctx->type.dataType.IsFloat64Type() )
 		{
 			double v = 0.0;
 			if( rctx->type.dataType.IsIntegerType() )
@@ -15256,7 +15440,7 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 	{
 		// Also do not permit float/double to be implicitly converted to integer in this case
 		// as the user may think the result is a bitwise operation on the float value but it's not
-		if (lctx->type.dataType.IsFloatType() || lctx->type.dataType.IsDoubleType())
+		if (lctx->type.dataType.IsFloat32Type() || lctx->type.dataType.IsFloat64Type())
 		{
 			asCString str;
 			str.Format(TXT_ILLEGAL_OPERATION_ON_s, lctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -15266,7 +15450,7 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 			ctx->type.SetConstantDW(asCDataType::CreatePrimitive(ttInt, true), 0);
 			return;
 		}
-		if (rctx->type.dataType.IsFloatType() || rctx->type.dataType.IsDoubleType())
+		if (rctx->type.dataType.IsFloat32Type() || rctx->type.dataType.IsFloat64Type())
 		{
 			asCString str;
 			str.Format(TXT_ILLEGAL_OPERATION_ON_s, rctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -15406,7 +15590,7 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 	{
 		// Don't permit object to primitive conversion, since we don't know which integer type is the correct one
 		// Also do not permit float/double to be implicitly converted to integer in this case
-		if( lctx->type.dataType.IsObject() || lctx->type.dataType.IsFloatType() || lctx->type.dataType.IsDoubleType() )
+		if( lctx->type.dataType.IsObject() || lctx->type.dataType.IsFloat32Type() || lctx->type.dataType.IsFloat64Type() )
 		{
 			asCString str;
 			str.Format(TXT_ILLEGAL_OPERATION_ON_s, lctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -15562,10 +15746,10 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 
 	// Implicitly convert the operands to matching types
 	asCDataType to;
-	if( lctx->type.dataType.IsDoubleType() || rctx->type.dataType.IsDoubleType() )
-		to.SetTokenType(ttDouble);
-	else if( lctx->type.dataType.IsFloatType() || rctx->type.dataType.IsFloatType() )
-		to.SetTokenType(ttFloat);
+	if( lctx->type.dataType.IsFloat64Type() || rctx->type.dataType.IsFloat64Type() )
+		to.SetTokenType(ttFloat64);
+	else if( lctx->type.dataType.IsFloat32Type() || rctx->type.dataType.IsFloat32Type() )
+		to.SetTokenType(ttFloat32);
 	else if( lctx->type.dataType.GetSizeInMemoryDWords() == 2 || rctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 	{
 		// Convert to int64 if both are signed or if one is non-constant and signed
@@ -15592,9 +15776,9 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 	}
 
 	// If doing an operation with double constant and float variable, the constant should be converted to float
-	if( (lctx->type.isConstant && lctx->type.dataType.IsDoubleType() && !rctx->type.isConstant && rctx->type.dataType.IsFloatType()) ||
-		(rctx->type.isConstant && rctx->type.dataType.IsDoubleType() && !lctx->type.isConstant && lctx->type.dataType.IsFloatType()) )
-		to.SetTokenType(ttFloat);
+	if( (lctx->type.isConstant && lctx->type.dataType.IsFloat64Type() && !rctx->type.isConstant && rctx->type.dataType.IsFloat32Type()) ||
+		(rctx->type.isConstant && rctx->type.dataType.IsFloat64Type() && !lctx->type.isConstant && lctx->type.dataType.IsFloat32Type()) )
+		to.SetTokenType(ttFloat32);
 
 	asASSERT( to.GetTokenType() != ttUnrecognizedToken );
 
@@ -15785,9 +15969,9 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 				iCmp = asBC_CMPi64;
 			else if( lctx->type.dataType.IsUnsignedType() && lctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				iCmp = asBC_CMPu64;
-			else if( lctx->type.dataType.IsFloatType() )
+			else if( lctx->type.dataType.IsFloat32Type() )
 				iCmp = asBC_CMPf;
-			else if( lctx->type.dataType.IsDoubleType() )
+			else if( lctx->type.dataType.IsFloat64Type() )
 				iCmp = asBC_CMPd;
 			else
 				asASSERT(false);
@@ -15882,13 +16066,13 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 				if( v1 < v2 ) i = -1;
 				if( v1 > v2 ) i = 1;
 			}
-			else if( lctx->type.dataType.IsFloatType() )
+			else if( lctx->type.dataType.IsFloat32Type() )
 			{
 				float v = lctx->type.GetConstantF() - rctx->type.GetConstantF();
 				if( v < 0 ) i = -1;
 				if( v > 0 ) i = 1;
 			}
-			else if( lctx->type.dataType.IsDoubleType() )
+			else if( lctx->type.dataType.IsFloat64Type() )
 			{
 				double v = lctx->type.GetConstantD() - rctx->type.GetConstantD();
 				if( v < 0 ) i = -1;
@@ -16332,7 +16516,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		bool Read, Write, Edit;
 		descr->accessSpecifier->GetAllowedAccess(bIsDerivedClass, outFunc, Read, Write, Edit);
 
-		if (isProcessingInitDefault)
+		if (allowEditPropertyAccess)
 		{
 			if (!Edit && !(Read && descr->IsReadOnly()))
 			{
@@ -16690,6 +16874,7 @@ asCExprValue::asCExprValue()
 	isLValue = false;
 	isRefToLocal = false;
 	isRefSafe = false;
+	isAppBindProperty = false;
 }
 
 void asCExprValue::Set(const asCDataType &dt)
@@ -16705,6 +16890,7 @@ void asCExprValue::Set(const asCDataType &dt)
 	isLValue = false;
 	isRefToLocal = false;
 	isRefSafe = false;
+	isAppBindProperty = false;
 }
 
 void asCExprValue::SetVariable(const asCDataType &in_dt, int in_stackOffset, bool in_isTemporary)

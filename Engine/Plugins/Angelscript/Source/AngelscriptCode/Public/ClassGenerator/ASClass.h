@@ -17,7 +17,6 @@ public:
 	bool bHasASClassParent = false;
 	bool bCanEverTick = false;
 	bool bStartWithTickEnabled = false;
-	bool bAllowIncompleteInstances = false;
 	int32 ContainerSize = 0;
 	int32 ScriptPropertyOffset = 0;
 	class asIScriptFunction* ConstructFunction;
@@ -85,8 +84,6 @@ public:
 
 	static void StaticDestructor(const FObjectInitializer& Initializer);
 
-	static void EnsureObjectFullyConstructed(UObject* Object);
-
 	static UObject* OverrideConstructingObject;
 };
 
@@ -134,6 +131,7 @@ public:
 
 	uint8 OptimizedCall_ByteReturn(UObject* Object);
 	void OptimizedCall_FloatArg(UObject* Object, float Argument);
+	void OptimizedCall_DoubleArg(UObject* Object, double Argument);
 	void OptimizedCall(UObject* Object);
 	void OptimizedCall_RefArg(UObject* Object, void* Argument);
 	uint8 OptimizedCall_RefArg_ByteReturn(UObject* Object, void* Argument);
@@ -173,7 +171,43 @@ public:
 };
 
 UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_QWordArg : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
 class ANGELSCRIPTCODE_API UASFunction_FloatArg : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleArg : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleReturn : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DoubleArg : public UASFunction
 {
 	GENERATED_BODY()
 public:

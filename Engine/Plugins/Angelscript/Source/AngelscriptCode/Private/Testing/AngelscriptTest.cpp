@@ -209,8 +209,8 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindBasicAsserts(T);
 
 	BindAssertEq<int>(T, "int");
-	BindAssertEq<float>(T, "float");
-	BindAssertEq<double>(T, "double");
+	BindAssertEq<float>(T, "float32");
+	BindAssertEq<double>(T, "float64");
 	BindAssertEq<bool>(T, "bool");
 	BindAssertEq<FName>(T, "FName");
 	BindAssertEq<FString>(T, "FString");
@@ -218,32 +218,32 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertEq<FRotator>(T, "FRotator");
 
 	BindAssertNotEq<int>(T, "int");
-	BindAssertNotEq<float>(T, "float");
-	BindAssertNotEq<double>(T, "double");
+	BindAssertNotEq<float>(T, "float32");
+	BindAssertNotEq<double>(T, "float64");
 	BindAssertNotEq<bool>(T, "bool");
 	BindAssertNotEq<FName>(T, "FName");
 	BindAssertNotEq<FString>(T, "FString");
 	BindAssertNotEq<FVector>(T, "FVector");
 	BindAssertNotEq<FRotator>(T, "FRotator");
 
-	BindAssertAlmostEq<float>(T, "float");
-	BindAssertAlmostEq<double>(T, "double");
+	BindAssertAlmostEq<float>(T, "float32");
+	BindAssertAlmostEq<double>(T, "float64");
 
 	BindAssertLessThan<int>(T, "int");
-	BindAssertLessThan<float>(T, "float");
-	BindAssertLessThan<double>(T, "double");
+	BindAssertLessThan<float>(T, "float32");
+	BindAssertLessThan<double>(T, "float64");
 
 	BindAssertGreaterThan<int>(T, "int");
-	BindAssertGreaterThan<float>(T, "float");
-	BindAssertGreaterThan<double>(T, "double");
+	BindAssertGreaterThan<float>(T, "float32");
+	BindAssertGreaterThan<double>(T, "float64");
 
 	BindAssertLessThanOrEqual<int>(T, "int");
-	BindAssertLessThanOrEqual<float>(T, "float");
-	BindAssertLessThanOrEqual<double>(T, "double");
+	BindAssertLessThanOrEqual<float>(T, "float32");
+	BindAssertLessThanOrEqual<double>(T, "float64");
 
 	BindAssertGreaterThanOrEqual<int>(T, "int");
-	BindAssertGreaterThanOrEqual<float>(T, "float");
-	BindAssertGreaterThanOrEqual<double>(T, "double");
+	BindAssertGreaterThanOrEqual<float>(T, "float32");
+	BindAssertGreaterThanOrEqual<double>(T, "float64");
 
 	BindAssertSame(T);
 	BindAssertNotSame(T);

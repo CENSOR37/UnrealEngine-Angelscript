@@ -297,7 +297,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	int hostFlags = 0;
 	int intArgs = 0;
 	for( asUINT a = 0; a < descr->parameterTypes.GetLength(); a++ ) {
-		if (descr->parameterTypes[a].IsFloatType()) {
+		if (descr->parameterTypes[a].IsFloat32Type()) {
 			hostFlags |= argBit;
 		} else intArgs++;
 		argBit <<= 1;

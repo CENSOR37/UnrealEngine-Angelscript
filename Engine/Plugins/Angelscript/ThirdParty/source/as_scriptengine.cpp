@@ -464,6 +464,19 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 		ep.typeCheckSwitchEnums = value ? true : false;
 		break;
 
+	case asEP_ALLOW_DOUBLE_TYPE:
+		ep.allowDoubleType = value ? true : false;
+		break;
+
+	case asEP_FLOAT_IS_FLOAT64:
+		ep.floatIsFloat64 = value ? true : false;
+		asCDataType::floatIsFloat64 = value ? true : false;
+		break;
+
+	case asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES:
+		ep.warnOnFloatConstantsForDoubles = value ? true : false;
+		break;
+
 	default:
 		return asINVALID_ARG;
 	}
@@ -563,6 +576,15 @@ asPWORD asCScriptEngine::GetEngineProperty(asEEngineProp property) const
 	case asEP_TYPECHECK_SWITCH_ENUMS:
 		return ep.typeCheckSwitchEnums;
 
+	case asEP_ALLOW_DOUBLE_TYPE:
+		return ep.allowDoubleType;
+
+	case asEP_FLOAT_IS_FLOAT64:
+		return ep.floatIsFloat64;
+
+	case asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES:
+		return ep.warnOnFloatConstantsForDoubles;
+
 	default:
 		return 0;
 	}
@@ -628,6 +650,9 @@ asCScriptEngine::asCScriptEngine()
 		ep.allowUnicodeIdentifiers       = false;
 		ep.heredocTrimMode               = 1;         // 0 = never trim, 1 = don't trim on single line, 2 = trim initial and final empty line
 		ep.automaticImports       = false;
+		ep.floatIsFloat64       = true;
+		ep.allowDoubleType       = false;
+		ep.warnOnFloatConstantsForDoubles       = false;
 		ep.maxNestedCalls                = 100;
 		ep.genericCallMode               = 1;         // 0 = old (pre 2.33.0) behavior where generic ignored auto handles, 1 = treat handles like in native call
 	}
@@ -669,7 +694,7 @@ asCScriptEngine::asCScriptEngine()
 	scriptFunctions.PushLast(0);
 
 	// Reserve the first typeIds for the primitive types
-	typeIdSeqNbr = asTYPEID_DOUBLE + 1;
+	typeIdSeqNbr = asTYPEID_FLOAT64 + 1;
 
 	// Make sure typeId for the built-in primitives are defined according to asETypeIdFlags
 	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttVoid,   false)) == asTYPEID_VOID   );
@@ -682,8 +707,8 @@ asCScriptEngine::asCScriptEngine()
 	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttUInt16, false)) == asTYPEID_UINT16 );
 	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttUInt,   false)) == asTYPEID_UINT32 );
 	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttUInt64, false)) == asTYPEID_UINT64 );
-	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttFloat,  false)) == asTYPEID_FLOAT  );
-	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttDouble, false)) == asTYPEID_DOUBLE );
+	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttFloat32,  false)) == asTYPEID_FLOAT32  );
+	asASSERT( GetTypeIdFromDataType(asCDataType::CreatePrimitive(ttFloat64, false)) == asTYPEID_FLOAT64 );
 
 	defaultArrayObjectType = 0;
 
@@ -1445,7 +1470,7 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	int r;
 	asCDataType dt;
 	asCBuilder bld(this, 0);
-	r = bld.ParseDataType(obj, &dt, defaultNamespace);
+	r = bld.ParseDataType(obj, &dt, defaultNamespace, false, true);
 	if( r < 0 )
 		return ConfigError(r, "RegisterObjectProperty", obj, declaration);
 
@@ -1485,6 +1510,7 @@ int asCScriptEngine::RegisterObjectProperty(const char *obj, const char *declara
 	prop->compositeOffset     = compositeOffset;
 	prop->isCompositeIndirect = isCompositeIndirect;
 	prop->exposedType         = accessorType;
+	prop->isAppBindProperty = true;
 		
 	auto* objectType = CastToObjectType(dt.GetTypeInfo());
 	objectType->properties.PushLast(prop);
@@ -1512,7 +1538,7 @@ int asCScriptEngine::RegisterInterface(const char *name)
 	asCDataType dt;
 	asCBuilder bld(this, 0);
 	bool oldMsgCallback = msgCallback; msgCallback = false;
-	int r = bld.ParseDataType(name, &dt, defaultNamespace);
+	int r = bld.ParseDataType(name, &dt, defaultNamespace, false, true);
 	msgCallback = oldMsgCallback;
 	if( r >= 0 )
 	{
@@ -1565,7 +1591,7 @@ int asCScriptEngine::RegisterInterfaceMethod(const char *intf, const char *decla
 {
 	asCDataType dt;
 	asCBuilder bld(this, 0);
-	int r = bld.ParseDataType(intf, &dt, defaultNamespace);
+	int r = bld.ParseDataType(intf, &dt, defaultNamespace, false, true);
 	if( r < 0 )
 		return ConfigError(r, "RegisterInterfaceMethod", intf, declaration);
 
@@ -1792,7 +1818,7 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 		// Use builder to parse the datatype
 		asCDataType dt;
 		bool oldMsgCallback = msgCallback; msgCallback = false;
-		r = bld.ParseDataType(name, &dt, defaultNamespace);
+		r = bld.ParseDataType(name, &dt, defaultNamespace, false, true);
 		msgCallback = oldMsgCallback;
 
 		// If the builder fails or the namespace is different than the default
@@ -1909,7 +1935,7 @@ int asCScriptEngine::RegisterObjectBehaviour(const char *datatype, asEBehaviours
 	// Determine the object type
 	asCBuilder bld(this, 0);
 	asCDataType type;
-	int r = bld.ParseDataType(datatype, &type, defaultNamespace);
+	int r = bld.ParseDataType(datatype, &type, defaultNamespace, false, true);
 	if( r < 0 )
 		return ConfigError(r, "RegisterObjectBehaviour", datatype, decl);
 
@@ -2635,7 +2661,7 @@ int asCScriptEngine::RegisterObjectMethod(const char *obj, const char *declarati
 	// Determine the object type
 	asCDataType dt;
 	asCBuilder bld(this, 0);
-	int r = bld.ParseDataType(obj, &dt, defaultNamespace);
+	int r = bld.ParseDataType(obj, &dt, defaultNamespace, false, true);
 	if( r < 0 )
 		return ConfigError(r, "RegisterObjectMethod", obj, declaration);
 
@@ -3106,7 +3132,7 @@ int asCScriptEngine::RegisterDefaultArrayType(const char *type)
 {
 	asCBuilder bld(this, 0);
 	asCDataType dt;
-	int r = bld.ParseDataType(type, &dt, defaultNamespace);
+	int r = bld.ParseDataType(type, &dt, defaultNamespace, false, true);
 	if( r < 0 ) return r;
 
 	if( dt.GetTypeInfo() == 0 ||
@@ -3137,7 +3163,7 @@ int asCScriptEngine::RegisterStringFactory(const char *datatype, asIStringFactor
 	// Parse the data type
 	asCBuilder bld(this, 0);
 	asCDataType dt;
-	int r = bld.ParseDataType(datatype, &dt, defaultNamespace, true);
+	int r = bld.ParseDataType(datatype, &dt, defaultNamespace, true, true);
 	if (r < 0)
 		return ConfigError(asINVALID_TYPE, "RegisterStringFactory", datatype, 0);
 
@@ -4658,8 +4684,8 @@ int asCScriptEngine::GetTypeIdFromDataType(const asCDataType &dtIn) const
 		case ttUInt16: return asTYPEID_UINT16;
 		case ttUInt:   return asTYPEID_UINT32;
 		case ttUInt64: return asTYPEID_UINT64;
-		case ttFloat:  return asTYPEID_FLOAT;
-		case ttDouble: return asTYPEID_DOUBLE;
+		case ttFloat32:  return asTYPEID_FLOAT32;
+		case ttFloat64: return asTYPEID_FLOAT64;
 		default:
 			// All types should be covered by the above. The variable type is not really a type
 			asASSERT(dtIn.GetTokenType() == ttQuestion);
@@ -4708,9 +4734,9 @@ asCDataType asCScriptEngine::GetDataTypeFromTypeId(int typeId) const
 {
 	int baseId = typeId & (asTYPEID_MASK_OBJECT | asTYPEID_MASK_SEQNBR);
 
-	if( typeId <= asTYPEID_DOUBLE )
+	if( typeId <= asTYPEID_FLOAT64 )
 	{
-		eTokenType type[] = {ttVoid, ttBool, ttInt8, ttInt16, ttInt, ttInt64, ttUInt8, ttUInt16, ttUInt, ttUInt64, ttFloat, ttDouble};
+		eTokenType type[] = {ttVoid, ttBool, ttInt8, ttInt16, ttInt, ttInt64, ttUInt8, ttUInt16, ttUInt, ttUInt64, ttFloat32, ttFloat64};
 		return asCDataType::CreatePrimitive(type[typeId], false);
 	}
 
@@ -4765,7 +4791,7 @@ asITypeInfo *asCScriptEngine::GetTypeInfoByDecl(const char *decl) const
 	// Don't write parser errors to the message callback
 	bld.silent = true;
 
-	int r = bld.ParseDataType(decl, &dt, defaultNamespace);
+	int r = bld.ParseDataType(decl, &dt, defaultNamespace, false, true);
 	if (r < 0)
 		return 0;
 
@@ -4782,7 +4808,7 @@ int asCScriptEngine::GetTypeIdByDecl(const char *decl) const
 	// Don't write parser errors to the message callback
 	bld.silent = true;
 
-	int r = bld.ParseDataType(decl, &dt, defaultNamespace);
+	int r = bld.ParseDataType(decl, &dt, defaultNamespace, false, true);
 	if( r < 0 )
 		return asINVALID_TYPE;
 
@@ -5592,8 +5618,8 @@ int asCScriptEngine::RegisterTypedef(const char *type, const char *decl)
 	case ttUInt8:
 	case ttUInt16:
 	case ttUInt64:
-	case ttFloat:
-	case ttDouble:
+	case ttFloat32:
+	case ttFloat64:
 		if( strlen(decl) != tokenLen )
 		{
 			return ConfigError(asINVALID_TYPE, "RegisterTypedef", type, decl);
@@ -5715,7 +5741,7 @@ int asCScriptEngine::RegisterEnumValue(const char *typeName, const char *valueNa
 	asCDataType dt;
 	int r;
 	asCBuilder bld(this, 0);
-	r = bld.ParseDataType(typeName, &dt, defaultNamespace);
+	r = bld.ParseDataType(typeName, &dt, defaultNamespace, false, true);
 	if( r < 0 )
 		return ConfigError(r, "RegisterEnumValue", typeName, valueName);
 
@@ -5803,12 +5829,15 @@ asITypeInfo* asCScriptEngine::GetTypeInfo(const char *name, asSNameSpace* ns) co
 // interface
 asITypeInfo *asCScriptEngine::GetTypeInfoById(int typeId) const
 {
-	asCDataType dt = GetDataTypeFromTypeId(typeId);
+	int baseId = typeId & (asTYPEID_MASK_OBJECT | asTYPEID_MASK_SEQNBR);
+	if( typeId <= asTYPEID_FLOAT64 )
+		return nullptr;
 
-	// Is the type id valid?
-	if (!dt.IsValid()) return 0;
-
-	return dt.GetTypeInfo();
+	asCTypeInfo* ot = 0;
+	asSMapNode<int,asCTypeInfo*> *cursor = 0;
+	if( mapTypeIdToTypeInfo.MoveTo(&cursor, baseId) )
+		ot = mapTypeIdToTypeInfo.GetValue(cursor);
+	return ot;
 }
 
 // interface

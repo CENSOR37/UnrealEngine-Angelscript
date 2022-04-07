@@ -1,5 +1,6 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 #include "AngelscriptType.h"
 
 #include "Helper_PODType.h"
@@ -7,7 +8,7 @@
 #include "Helper_ToString.h"
 
 template<typename NativeType, typename PropertyType>
-struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
+struct TPrimitiveAngelscriptType : public TAngelscriptPODType<NativeType>
 {
 	bool IsPrimitive() const override
 	{
@@ -28,7 +29,7 @@ struct TPrimitiveAngelscriptType : TAngelscriptPODType<NativeType>
 		return Property;
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}
@@ -276,18 +277,72 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 
 struct FFloatType : TNumericAngelscriptType<float, FFloatProperty>
 {
+	FString Typename;
+	FFloatType(const FString& InTypename) : Typename(InTypename) {}
+
 	FString GetAngelscriptTypeName() const override
 	{
-		return TEXT("float");
+		return Typename;
 	}
+
+	FString GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage, EAngelscriptDeclarationMode Mode) const override
+	{
+		switch (Mode)
+		{
+		case EAngelscriptDeclarationMode::MemberVariable:
+		case EAngelscriptDeclarationMode::MemberVariable_InContainer:
+		case EAngelscriptDeclarationMode::FunctionArgument:
+		case EAngelscriptDeclarationMode::FunctionReturnValue:
+			return TEXT("float32");
+		break;
+		}
+
+		return Typename;
+	}
+
+#if AS_CAN_GENERATE_JIT
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
+	{
+		OutCppForm.bIsPrimitive = true;
+		OutCppForm.CppType = TEXT("float");
+		return true;
+	}
+#endif
 };
 
 struct FDoubleType : TNumericAngelscriptType<double, FDoubleProperty>
 {
+	FString Typename;
+	FDoubleType(const FString& InTypename) : Typename(InTypename) {}
+
 	FString GetAngelscriptTypeName() const override
 	{
-		return TEXT("double");
+		return Typename;
 	}
+
+	FString GetAngelscriptDeclaration(const FAngelscriptTypeUsage& Usage, EAngelscriptDeclarationMode Mode) const override
+	{
+		switch (Mode)
+		{
+		case EAngelscriptDeclarationMode::MemberVariable:
+		case EAngelscriptDeclarationMode::MemberVariable_InContainer:
+		case EAngelscriptDeclarationMode::FunctionArgument:
+		case EAngelscriptDeclarationMode::FunctionReturnValue:
+			return TEXT("float64");
+		break;
+		}
+
+		return Typename;
+	}
+
+#if AS_CAN_GENERATE_JIT
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
+	{
+		OutCppForm.bIsPrimitive = true;
+		OutCppForm.CppType = TEXT("double");
+		return true;
+	}
+#endif
 };
 
 struct FInt64Type : TIntegralAngelscriptType<int64, FInt64Property>
@@ -337,7 +392,7 @@ struct FUInt8Type : TIntegralAngelscriptType<uint8, FByteProperty>
 		return TEXT("uint8");
 	}
 
-	bool ImplementsProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		if (auto* ByteProp = CastField<FByteProperty>(Property))
 		{
@@ -347,6 +402,89 @@ struct FUInt8Type : TIntegralAngelscriptType<uint8, FByteProperty>
 
 		return false;
 	}
+};
+
+// Type to describe when a property (function parameterns / return values only!) is a float in unreal, but extended to a double in script
+struct FUnrealFloatParamExtendedToDoubleType : TNumericAngelscriptType<float, FFloatProperty>
+{
+	FString Typename;
+	FUnrealFloatParamExtendedToDoubleType(const FString& InTypename) : Typename(InTypename) {}
+
+	FString GetAngelscriptTypeName() const override
+	{
+		return Typename;
+	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const
+	{
+		Value.Usage = FAngelscriptType::ScriptDoubleType();
+		Value.Type = Value.Usage.GetAngelscriptDeclaration();
+		Value.Value = LexToString(Usage.ResolvePrimitive<double>(Address));
+		Value.bHasMembers = false;
+		return true;
+	}
+
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	{
+		// A BlueprintEvent in C++ that has a float return or argument can be overridden with a double in script
+		if (!Usage.bIsReference)
+		{
+			if (MatchType == EPropertyMatchType::OverrideArgument || MatchType == EPropertyMatchType::OverrideReturnValue)
+			{
+				if (Property->IsA<FFloatProperty>())
+					return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FAngelscriptType::FArgData& Data) const override
+	{
+		check(!Usage.bIsReference);
+
+		float* ValuePtr = (float*)Data.StackPtr;
+		Stack.StepCompiledIn<FFloatProperty>(ValuePtr);
+
+		TSetAngelscriptArgument<double>(Context, ArgumentIndex, (double)*ValuePtr);
+	}
+
+	bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
+	}
+
+	void GetReturnValue(const FAngelscriptTypeUsage& Usage, class asIScriptContext* Context, void* Destination) const override
+	{
+		check(!Usage.bIsReference);
+
+		*(float*)Destination = (float)TGetAngelscriptReturnValue<double>(Context);
+	}
+
+	int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return sizeof(float);
+	}
+
+	int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const
+	{
+		return alignof(float);
+	}
+
+	bool CanBeTemplateSubType() const override
+	{
+		return false;
+	}
+
+#if AS_CAN_GENERATE_JIT
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
+	{
+		OutCppForm.bIsPrimitive = true;
+		OutCppForm.CppType = TEXT("double");
+		return true;
+	}
+#endif
 };
 
 static uint8 AS_MIN_uint8 = MIN_uint8;
@@ -372,27 +510,28 @@ static float AS_MAX_flt = MAX_flt;
 static double AS_MIN_dbl = MIN_dbl;
 static double AS_MAX_dbl = MAX_dbl;
 
-static float AS_PI = PI;
-static float AS_HALF_PI = HALF_PI;
-static float AS_TAU = 2.f*PI;
-static float AS_SMALL_NUMBER = SMALL_NUMBER;
-static float AS_KINDA_SMALL_NUMBER = KINDA_SMALL_NUMBER;
-static float AS_BIG_NUMBER = BIG_NUMBER;
-static float AS_EULERS_NUMBER = EULERS_NUMBER;
-static float AS_THRESH_VECTOR_NORMALIZED = THRESH_VECTOR_NORMALIZED;
-static float AS_THRESH_NORMALS_ARE_PARALLEL = THRESH_NORMALS_ARE_PARALLEL;
-static float AS_THRESH_NORMALS_ARE_ORTHOGONAL = THRESH_NORMALS_ARE_ORTHOGONAL;
-static float AS_DEG_TO_RAD = PI / 180;
-static float AS_RAD_TO_DEG = 180 / PI;
+static double AS_PI = PI;
+static double AS_HALF_PI = HALF_PI;
+static double AS_TAU = 2.f*PI;
+static double AS_SMALL_NUMBER = SMALL_NUMBER;
+static double AS_KINDA_SMALL_NUMBER = KINDA_SMALL_NUMBER;
+static double AS_BIG_NUMBER = BIG_NUMBER;
+static double AS_EULERS_NUMBER = EULERS_NUMBER;
+static double AS_THRESH_VECTOR_NORMALIZED = THRESH_VECTOR_NORMALIZED;
+static double AS_THRESH_NORMALS_ARE_PARALLEL = THRESH_NORMALS_ARE_PARALLEL;
+static double AS_THRESH_NORMALS_ARE_ORTHOGONAL = THRESH_NORMALS_ARE_ORTHOGONAL;
 
 static float AS_NAN_flt = NAN;
 static double AS_NAN_dbl = NAN;
 
 FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, []
 {
-	FAngelscriptType::Register(MakeShared<FIntType>());
-	FAngelscriptType::Register(MakeShared<FUIntType>());
-	FAngelscriptType::Register(MakeShared<FDoubleType>());
+	auto IntType = MakeShared<FIntType>();
+	FAngelscriptType::Register(IntType);
+
+	auto UIntType = MakeShared<FUIntType>();
+	FAngelscriptType::Register(UIntType);
+
 	FAngelscriptType::Register(MakeShared<FInt64Type>());
 	FAngelscriptType::Register(MakeShared<FUInt64Type>());
 	FAngelscriptType::Register(MakeShared<FInt16Type>());
@@ -400,13 +539,38 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptType::Register(MakeShared<FInt8Type>());
 	FAngelscriptType::Register(MakeShared<FUInt8Type>());
 
+	auto* ConfigSettings = GetDefault<UAngelscriptSettings>();
+
 	auto BoolType = MakeShared<FBoolType>();
 	FAngelscriptType::ScriptBoolType() = BoolType;
 	FAngelscriptType::Register(BoolType);
 
-	auto FloatType = MakeShared<FFloatType>();
+	auto FloatType = MakeShared<FFloatType>(
+		ConfigSettings->bScriptFloatIsFloat64 ? TEXT("float32") : TEXT("float")
+	);
 	FAngelscriptType::ScriptFloatType() = FloatType;
 	FAngelscriptType::Register(FloatType);
+
+	auto DoubleType = MakeShared<FDoubleType>(
+		ConfigSettings->bScriptFloatIsFloat64 ? TEXT("float") : TEXT("float64")
+	);
+	FAngelscriptType::ScriptDoubleType() = DoubleType;
+	FAngelscriptType::Register(DoubleType);
+
+	auto ExtendedType = MakeShared<FUnrealFloatParamExtendedToDoubleType>(
+		ConfigSettings->bScriptFloatIsFloat64 ? TEXT("float") : TEXT("float64")
+	);
+	FAngelscriptType::ScriptFloatParamExtendedToDoubleType() = ExtendedType;
+
+	// Make sure all the aliased types will be found correctly
+	FAngelscriptType::RegisterAlias(TEXT("double"), DoubleType);
+	FAngelscriptType::RegisterAlias(TEXT("int32"), IntType);
+	FAngelscriptType::RegisterAlias(TEXT("uint32"), UIntType);
+
+	if (ConfigSettings->bScriptFloatIsFloat64)
+		FAngelscriptType::RegisterAlias(TEXT("float64"), DoubleType);
+	else
+		FAngelscriptType::RegisterAlias(TEXT("float32"), FloatType);
 
 	FAngelscriptBinds::BindGlobalVariable("const uint8 MIN_uint8", &AS_MIN_uint8);
 	FAngelscriptBinds::BindGlobalVariable("const uint16 MIN_uint16", &AS_MIN_uint16);
@@ -426,27 +590,25 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptBinds::BindGlobalVariable("const int32 MAX_int32", &AS_MAX_int32);
 	FAngelscriptBinds::BindGlobalVariable("const int64 MAX_int64", &AS_MAX_int64);
 
-	FAngelscriptBinds::BindGlobalVariable("const float MIN_flt", &AS_MIN_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float MAX_flt", &AS_MAX_flt);
-	FAngelscriptBinds::BindGlobalVariable("const double MIN_dbl", &AS_MIN_dbl);
-	FAngelscriptBinds::BindGlobalVariable("const double MAX_dbl", &AS_MAX_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const float32 MIN_flt", &AS_MIN_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 MAX_flt", &AS_MAX_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float64 MIN_dbl", &AS_MIN_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const float64 MAX_dbl", &AS_MAX_dbl);
 
-	FAngelscriptBinds::BindGlobalVariable("const float NAN_flt", &AS_NAN_flt);
-	FAngelscriptBinds::BindGlobalVariable("const double NAN_dbl", &AS_NAN_dbl);
+	FAngelscriptBinds::BindGlobalVariable("const float32 NAN_flt", &AS_NAN_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float64 NAN_dbl", &AS_NAN_dbl);
 
-	FAngelscriptBinds::BindGlobalVariable("const float EULERS_NUMBER", &AS_EULERS_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float PI", &AS_PI);
-	FAngelscriptBinds::BindGlobalVariable("const float HALF_PI", &AS_HALF_PI);
-	FAngelscriptBinds::BindGlobalVariable("const float TWO_PI", &AS_TAU);
-	FAngelscriptBinds::BindGlobalVariable("const float TAU", &AS_TAU);
-	FAngelscriptBinds::BindGlobalVariable("const float SMALL_NUMBER", &AS_SMALL_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float BIG_NUMBER", &AS_BIG_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
-	FAngelscriptBinds::BindGlobalVariable("const float THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
-	FAngelscriptBinds::BindGlobalVariable("const float THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
-	FAngelscriptBinds::BindGlobalVariable("const float RAD_TO_DEG", &AS_RAD_TO_DEG);
-	FAngelscriptBinds::BindGlobalVariable("const float DEG_TO_RAD", &AS_DEG_TO_RAD);
+	FAngelscriptBinds::BindGlobalVariable("const float64 EULERS_NUMBER", &AS_EULERS_NUMBER);
+	FAngelscriptBinds::BindGlobalVariable("const float64 PI", &AS_PI);
+	FAngelscriptBinds::BindGlobalVariable("const float64 HALF_PI", &AS_HALF_PI);
+	FAngelscriptBinds::BindGlobalVariable("const float64 TWO_PI", &AS_TAU);
+	FAngelscriptBinds::BindGlobalVariable("const float64 TAU", &AS_TAU);
+	FAngelscriptBinds::BindGlobalVariable("const float64 SMALL_NUMBER", &AS_SMALL_NUMBER);
+	FAngelscriptBinds::BindGlobalVariable("const float64 KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);
+	FAngelscriptBinds::BindGlobalVariable("const float64 BIG_NUMBER", &AS_BIG_NUMBER);
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
 
 	FToStringHelper::Register(TEXT("int8"), [](void* Ptr, FString& Str)
 	{
@@ -488,12 +650,12 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 		Str += FString::Printf(TEXT("%llu"), *(uint64*)Ptr);
 	});
 
-	FToStringHelper::Register(TEXT("float"), [](void* Ptr, FString& Str)
+	FToStringHelper::Register(TEXT("float32"), [](void* Ptr, FString& Str)
 	{
 		Str += FString::SanitizeFloat(*(float*)Ptr);
 	});
 
-	FToStringHelper::Register(TEXT("double"), [](void* Ptr, FString& Str)
+	FToStringHelper::Register(TEXT("float64"), [](void* Ptr, FString& Str)
 	{
 		Str += FString::SanitizeFloat(*(double*)Ptr);
 	});

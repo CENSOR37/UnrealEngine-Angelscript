@@ -90,10 +90,10 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("const FVector2D& GetCursorDelta() const", &FPointerEvent::GetCursorDelta);
 	FPointerEvent_.Method("bool IsMouseButtonDown(FKey MouseButton) const", &FPointerEvent::IsMouseButtonDown);
 	FPointerEvent_.Method("FKey GetEffectingButton() const", &FPointerEvent::GetEffectingButton);
-	FPointerEvent_.Method("float GetWheelDelta() const", &FPointerEvent::GetWheelDelta);
+	FPointerEvent_.Method("float32 GetWheelDelta() const", &FPointerEvent::GetWheelDelta);
 	FPointerEvent_.Method("uint32 GetPointerIndex() const", &FPointerEvent::GetPointerIndex);
 	FPointerEvent_.Method("uint32 GetTouchpadIndex() const", &FPointerEvent::GetTouchpadIndex);
-	FPointerEvent_.Method("float GetTouchForce() const", &FPointerEvent::GetTouchForce);
+	FPointerEvent_.Method("float32 GetTouchForce() const", &FPointerEvent::GetTouchForce);
 	FPointerEvent_.Method("bool IsTouchEvent() const", &FPointerEvent::IsTouchEvent);
 	FPointerEvent_.Method("bool IsTouchForceChangedEvent() const", &FPointerEvent::IsTouchForceChangedEvent);
 	FPointerEvent_.Method("bool IsTouchFirstMoveEvent() const", &FPointerEvent::IsTouchFirstMoveEvent);
@@ -232,7 +232,7 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FNavigationEvent_.Method("ENavigationGenesis GetNavigationGenesis() const", &FNavigationEvent::GetNavigationGenesis);
 
 	auto FAnalogInputEvent_ = FAngelscriptBinds::ExistingClass("FAnalogInputEvent");
-	FAnalogInputEvent_.Method("float GetAnalogValue() const", &FAnalogInputEvent::GetAnalogValue);
+	FAnalogInputEvent_.Method("float32 GetAnalogValue() const", &FAnalogInputEvent::GetAnalogValue);
 	FAnalogInputEvent_.Method("uint32 GetUserIndex() const", &FAnalogInputEvent::GetUserIndex);
 	FAnalogInputEvent_.Method("FKey GetKey() const", &FAnalogInputEvent::GetKey);
 	FAnalogInputEvent_.Method("uint32 GetKeyCode() const", &FAnalogInputEvent::GetKeyCode);
@@ -250,6 +250,7 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 
 		BIND_EKEYS(MouseX);
 		BIND_EKEYS(MouseY);
+		BIND_EKEYS(Mouse2D);
 		BIND_EKEYS(MouseScrollUp);
 		BIND_EKEYS(MouseScrollDown);
 		BIND_EKEYS(MouseWheelAxis);
@@ -398,8 +399,10 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		BIND_EKEYS(Platform_Delete);
 
 		// Gamepad Keys
+		BIND_EKEYS(Gamepad_Left2D);
 		BIND_EKEYS(Gamepad_LeftX);
 		BIND_EKEYS(Gamepad_LeftY);
+		BIND_EKEYS(Gamepad_Right2D);
 		BIND_EKEYS(Gamepad_RightX);
 		BIND_EKEYS(Gamepad_RightY);
 		BIND_EKEYS(Gamepad_LeftTriggerAxis);
@@ -444,9 +447,6 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		BIND_EKEYS(Gesture_Pinch);
 		BIND_EKEYS(Gesture_Flick);
 		BIND_EKEYS(Gesture_Rotate);
-
-		// PS4-specific
-		BIND_EKEYS(PS4_Special);
 
 		// Steam Controller Specific
 		BIND_EKEYS(Steam_Touch_0);

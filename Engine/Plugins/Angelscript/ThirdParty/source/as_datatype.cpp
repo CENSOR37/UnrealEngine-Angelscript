@@ -59,6 +59,7 @@ asCDataType::asCDataType()
 	ifHandleThenConst      = false;
 	isUnresolvedObject     = false;
 	isErrorDataType        = false;
+	isFloatExtendedToDouble = false;
 }
 
 asCDataType::asCDataType(const asCDataType &dt)
@@ -74,6 +75,7 @@ asCDataType::asCDataType(const asCDataType &dt)
 	ifHandleThenConst      = dt.ifHandleThenConst;
 	isUnresolvedObject     = dt.isUnresolvedObject;
 	isErrorDataType     = dt.isErrorDataType;
+	isFloatExtendedToDouble = dt.isFloatExtendedToDouble;
 }
 
 asCDataType::~asCDataType()
@@ -157,6 +159,7 @@ bool asCDataType::IsNullHandle() const
 	return false;
 }
 
+bool asCDataType::floatIsFloat64 = true;
 asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
 {
 	if( IsNullHandle() )
@@ -185,7 +188,32 @@ asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
 
 	if( tokenType != ttIdentifier )
 	{
-		str += asCTokenizer::GetDefinition(tokenType);
+		if (tokenType == ttFloat64)
+		{
+			if (asCDataType::floatIsFloat64)
+			{
+				str += "float";
+			}
+			else
+			{
+				str += "float64";
+			}
+		}
+		else if (tokenType == ttFloat32)
+		{
+			if (asCDataType::floatIsFloat64)
+			{
+				str += "float32";
+			}
+			else
+			{
+				str += "float";
+			}
+		}
+		else
+		{
+			str += asCTokenizer::GetDefinition(tokenType);
+		}
 	}
 	else if( IsArrayType() && typeInfo && !typeInfo->engine->ep.expandDefaultArrayToTemplate )
 	{
@@ -536,7 +564,7 @@ bool asCDataType::IsMathType() const
 {
 	if( tokenType == ttInt || tokenType == ttInt8 || tokenType == ttInt16 || tokenType == ttInt64 ||
 		tokenType == ttUInt || tokenType == ttUInt8 || tokenType == ttUInt16 || tokenType == ttUInt64 ||
-		tokenType == ttFloat || tokenType == ttDouble )
+		tokenType == ttFloat32 || tokenType == ttFloat64 )
 		return true;
 
 	return false;
@@ -565,17 +593,17 @@ bool asCDataType::IsUnsignedType() const
 	return false;
 }
 
-bool asCDataType::IsFloatType() const
+bool asCDataType::IsFloat32Type() const
 {
-	if( tokenType == ttFloat )
+	if( tokenType == ttFloat32 )
 		return true;
 
 	return false;
 }
 
-bool asCDataType::IsDoubleType() const
+bool asCDataType::IsFloat64Type() const
 {
-	if( tokenType == ttDouble )
+	if( tokenType == ttFloat64 )
 		return true;
 
 	return false;
@@ -626,7 +654,7 @@ int asCDataType::GetSizeInMemoryBytes() const
 		tokenType == ttUInt16 )
 		return 2;
 
-	if( tokenType == ttDouble ||
+	if( tokenType == ttFloat64 ||
 		tokenType == ttInt64 ||
 		tokenType == ttUInt64 )
 		return 8;
@@ -682,7 +710,7 @@ int  asCDataType::GetAlignment() const
 				return 1;
 			if (tokenType == ttInt16 || tokenType == ttUInt16)
 				return 2;
-			if (tokenType == ttDouble)
+			if (tokenType == ttFloat64)
 				return alignof(double);
 			if (tokenType == ttInt64 || tokenType == ttUInt64)
 				return alignof(asINT64);

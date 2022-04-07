@@ -167,17 +167,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			// won't be used so we don't need to check if they really are the first args.
 			if( floatOffset == 0 )
 			{
-				if( paramType.GetTokenType() == ttFloat )
+				if( paramType.GetTokenType() == ttFloat32 )
 					floatRegs.f0 = *reinterpret_cast<float*>(&args[spos]);
-				else if( paramType.GetTokenType() == ttDouble )
+				else if( paramType.GetTokenType() == ttFloat64 )
 					floatRegs.d0 = *reinterpret_cast<double*>(&args[spos]);
 				floatOffset++;
 			}
 			else if( floatOffset == 1 )
 			{
-				if( paramType.GetTokenType() == ttFloat )
+				if( paramType.GetTokenType() == ttFloat32 )
 					floatRegs.f1 = *reinterpret_cast<float*>(&args[spos]);
-				else if( paramType.GetTokenType() == ttDouble )
+				else if( paramType.GetTokenType() == ttFloat64 )
 					floatRegs.d1 = *reinterpret_cast<double*>(&args[spos]);
 				floatOffset++;
 			}
@@ -538,7 +538,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	int intArgs = 0;
 	for( size_t a = 0; a < descr->parameterTypes.GetLength(); a++ )
 	{
-		if (descr->parameterTypes[a].IsFloatType()) 
+		if (descr->parameterTypes[a].IsFloat32Type()) 
 			hostFlags |= argBit;
 		else 
 			intArgs++;

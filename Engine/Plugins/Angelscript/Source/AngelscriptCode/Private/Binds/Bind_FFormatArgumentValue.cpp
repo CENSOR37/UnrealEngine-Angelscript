@@ -57,13 +57,13 @@ FAngelscriptBinds::FBind Bind_FFormatArgumentValue(FAngelscriptBinds::EOrder::Ea
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
-	FFormatArgumentValue_.Constructor("void f(const float Value)", [](FFormatArgumentValue* Address, const float Value)
+	FFormatArgumentValue_.Constructor("void f(const float32 Value)", [](FFormatArgumentValue* Address, const float Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
-	FFormatArgumentValue_.Constructor("void f(const double Value)", [](FFormatArgumentValue* Address, const double Value)
+	FFormatArgumentValue_.Constructor("void f(const float64 Value)", [](FFormatArgumentValue* Address, const double Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});

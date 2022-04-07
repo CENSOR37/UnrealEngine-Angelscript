@@ -573,8 +573,8 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 				Obj.~FJsonValueContainer();
 			});
 		JsonValue.Method("EJsonType GetType() const", &FJsonValueContainer::GetType);
-		JsonValue.Method("bool TryGetNumber(double& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(double&)>::Type(&FJsonValueContainer::TryGetNumber));
-		JsonValue.Method("bool TryGetNumber(float& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(float&)>::Type(&FJsonValueContainer::TryGetNumber));
+		JsonValue.Method("bool TryGetNumber(float64& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(double&)>::Type(&FJsonValueContainer::TryGetNumber));
+		JsonValue.Method("bool TryGetNumber(float32& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(float&)>::Type(&FJsonValueContainer::TryGetNumber));
 		JsonValue.Method("bool TryGetNumber(int32& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(int32&)>::Type(&FJsonValueContainer::TryGetNumber));
 		JsonValue.Method("bool TryGetNumber(int64& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(int64&)>::Type(&FJsonValueContainer::TryGetNumber));
 		JsonValue.Method("bool TryGetString(FString& OutString) const", &FJsonValueContainer::TryGetString);
@@ -593,7 +593,7 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 		JsonValueArray.Method("void Empty()", &FJsonValueArrayContainer::Empty);
 		JsonValueArray.Method("void AddString(const FString& Str)", &FJsonValueArrayContainer::AddString);
 		JsonValueArray.Method("void AddNumber(int32 I)", &FJsonValueArrayContainer::AddNumberInt);
-		JsonValueArray.Method("void AddNumber(double D)", &FJsonValueArrayContainer::AddNumberDouble);
+		JsonValueArray.Method("void AddNumber(float64 D)", &FJsonValueArrayContainer::AddNumberDouble);
 		JsonValueArray.Method("int32 Num() const", &FJsonValueArrayContainer::Num);
 		JsonValueArray.Method("FJsonValue GetValueAt(int32 Index) const", &FJsonValueArrayContainer::GetValueAt);
 
@@ -618,13 +618,13 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 		JsonObject.Method("void RemoveAllFields()", &FJsonObjectContainer::RemoveAllFields);
 
 		JsonObject.Method("FString GetStringField(const FString& FieldName) const", &FJsonObjectContainer::GetStringField);
-		JsonObject.Method("double GetNumberField(const FString& FieldName) const", &FJsonObjectContainer::GetNumberField);
+		JsonObject.Method("float64 GetNumberField(const FString& FieldName) const", &FJsonObjectContainer::GetNumberField);
 		JsonObject.Method("bool GetBoolField(const FString& FieldName) const", &FJsonObjectContainer::GetBoolField);
 		JsonObject.Method("FJsonObject GetObjectField(const FString& FieldName) const", &FJsonObjectContainer::GetObjectField);
 		JsonObject.Method("FJsonArray GetArrayField(const FString& FieldName) const", &FJsonObjectContainer::GetArrayField);
 
 		JsonObject.Method("void SetStringField(const FString& FieldName, const FString& StringValue)", &FJsonObjectContainer::SetStringField);
-		JsonObject.Method("void SetNumberField(const FString& FieldName, double Number)", &FJsonObjectContainer::SetNumberField);
+		JsonObject.Method("void SetNumberField(const FString& FieldName, float64 Number)", &FJsonObjectContainer::SetNumberField);
 		JsonObject.Method("void SetBoolField(const FString& FieldName, bool InValue)", &FJsonObjectContainer::SetBoolField);
 		JsonObject.Method("void SetObjectField(const FString& FieldName, const FJsonObject& InObject)", &FJsonObjectContainer::SetObjectField);
 		JsonObject.Method("void SetArrayField(const FString& FieldName, const FJsonArray& InArray)", &FJsonObjectContainer::SetArrayField);

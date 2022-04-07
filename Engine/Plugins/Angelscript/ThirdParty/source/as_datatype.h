@@ -93,8 +93,8 @@ public:
 	bool IsReadOnly()             const;
 	bool IsIntegerType()          const;
 	bool IsUnsignedType()         const;
-	bool IsFloatType()            const;
-	bool IsDoubleType()           const;
+	bool IsFloat32Type()            const;
+	bool IsFloat64Type()           const;
 	bool IsBooleanType()          const;
 	bool IsObjectHandle()         const {return isObjectHandle;}
 	bool IsHandleToAuto()         const {return isAuto && isObjectHandle;}
@@ -107,6 +107,9 @@ public:
 	bool IsInterface()            const;
 	bool IsFuncdef()              const;
 	bool IsUnresolvedObject()     const { return isUnresolvedObject; }
+
+	void SetFloatExtendedToDouble(bool b) { isFloatExtendedToDouble = b; }
+	bool IsFloatExtendedToDouble()     const { return isFloatExtendedToDouble; }
 
 	bool IsReferenceType() const;
 
@@ -143,6 +146,8 @@ public:
 	void SetIsErrorDataType(bool b) { isErrorDataType = b; }
 	bool IsErrorDataType() const { return isErrorDataType; }
 
+	static bool floatIsFloat64;
+
 protected:
 	// Base object type
 	eTokenType tokenType;
@@ -160,6 +165,7 @@ protected:
 	bool ifHandleThenConst:1; // Used when creating template instances to determine if a handle should be const or not
 	bool isUnresolvedObject:1; // Used when object pointers need to be resolved before use
 	bool isErrorDataType:1; // Used when the datatype was replaced because of a lookup error
+	bool isFloatExtendedToDouble : 1;
 };
 
 struct asSAccessPermission

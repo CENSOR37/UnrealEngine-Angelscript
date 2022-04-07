@@ -191,7 +191,7 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	 * Set up angelscript engine, used to bind c++ functions
 	 * and compile script modules.
 	 */
-	Engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+	Engine = (asCScriptEngine*)asCreateScriptEngine(ANGELSCRIPT_VERSION);
 
 	// Set up thread local data for game thread
 	GameThreadTLD = asCThreadManager::GetLocalData();
@@ -233,6 +233,10 @@ void FAngelscriptManager::Initialize_AnyThread()
 	Engine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, AS_PROPERTY_ACCESSOR_MODE);
 
 	Engine->SetEngineProperty(asEP_TYPECHECK_SWITCH_ENUMS, 1);
+
+	Engine->SetEngineProperty(asEP_FLOAT_IS_FLOAT64, ConfigSettings->bScriptFloatIsFloat64 ? 1 : 0);
+	Engine->SetEngineProperty(asEP_ALLOW_DOUBLE_TYPE, ConfigSettings->bDeprecateDoubleType ? 0 : 1);
+	Engine->SetEngineProperty(asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES, ConfigSettings->bWarnOnFloatConstantsForDoubleValues ? 1 : 0);
 
 	if (FAngelscriptManager::bUseAutomaticImportMethod)
 		Engine->SetEngineProperty(asEP_AUTOMATIC_IMPORTS, 1);
@@ -488,7 +492,10 @@ asCContext* FAngelscriptManager::CreateContext()
 #if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
 	Context->SetLineCallback(AngelscriptLineCallback);
 #endif
-#if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
+#if WITH_EDITOR
+	if (!IsRunningCommandlet())
+		Context->SetLoopDetectionCallback(AngelscriptLoopDetectionCallback);
+#elif !UE_BUILD_TEST && !UE_BUILD_SHIPPING
 	Context->SetLoopDetectionCallback(AngelscriptLoopDetectionCallback);
 #endif
 	return Context;
@@ -2028,6 +2035,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		// We changed some modules, so we should re-resolve all declared imports in all modules
 		//  Technically we could store dependencies for these as well and only re-resolve as needed,
 		//  but it's not expensive at all so not worth doing.
+		if (!FAngelscriptManager::bUseAutomaticImportMethod)
 		{
 			FAngelscriptScopeTimer PostTimer(TEXT("resolve declared imports"));
 			ResolveAllDeclaredImports();
@@ -2319,9 +2327,12 @@ void FAngelscriptManager::ResolveDeclaredImports(class asIScriptModule* Module)
 	if (Module == nullptr)
 		return;
 
-	auto ToModuleDesc = GetModule(ANSI_TO_TCHAR(Module->GetName()));
+	int32 ImportCount = Module->GetImportedFunctionCount();
+	if (ImportCount == 0)
+		return;
 
-	for (int32 ImportIndex = 0, ImportCount = Module->GetImportedFunctionCount(); ImportIndex < ImportCount; ++ImportIndex)
+	auto ToModuleDesc = GetModule(ANSI_TO_TCHAR(Module->GetName()));
+	for (int32 ImportIndex = 0; ImportIndex < ImportCount; ++ImportIndex)
 	{
 		const char* Decl = Module->GetImportedFunctionDeclaration(ImportIndex);
 
@@ -2814,8 +2825,13 @@ void GetStackTrace(TArray<FString>& OutTrace)
 				}
 			}
 
+#if WITH_EDITOR
+			OutTrace.Insert(FString::Printf(TEXT("    (Actor: %s (Label: %s)%s)"),
+				*ThisActor->GetName(), *ThisActor->GetActorLabel(), *OuterStr), 0);
+#else
 			OutTrace.Insert(FString::Printf(TEXT("    (Actor: %s%s)"),
 				*ThisActor->GetName(), *OuterStr), 0);
+#endif
 			PreviousThisActor = ThisActor;
 		}
 
@@ -3156,7 +3172,7 @@ void AngelscriptLoopDetectionCallback(asCContext* Context)
 	float MaximumScriptExecutionTime = UAngelscriptSettings::Get().EditorMaximumScriptExecutionTime;
 	if (MaximumScriptExecutionTime > 0)
 	{
-		// Loop detection triggers every 10,000 executed lines of script code or so,
+		// Loop detection triggers every 100,000 executed lines of script code or so,
 		// and should kill script functions that run for too long.
 		// Note that loop detection won't happen in release builds.
 		double CurrentTime = FPlatformTime::Seconds();
@@ -3174,6 +3190,24 @@ void AngelscriptLoopDetectionCallback(asCContext* Context)
 		}
 	}
 }
+
+#if WITH_EDITOR
+FAngelscriptExcludeScopeFromLoopTimeout::FAngelscriptExcludeScopeFromLoopTimeout()
+{
+	Context = (asCContext*)asGetActiveContext();
+	StartTime = FPlatformTime::Seconds();
+}
+
+FAngelscriptExcludeScopeFromLoopTimeout::~FAngelscriptExcludeScopeFromLoopTimeout()
+{
+	if (Context != nullptr && Context->m_loopDetectionTimer != -1.0)
+	{
+		// If the scope took 1 second we remove 1 second from the timeout
+		double NowTime = FPlatformTime::Seconds();
+		Context->m_loopDetectionTimer = FMath::Min(Context->m_loopDetectionTimer + (NowTime - StartTime), NowTime);
+	}
+}
+#endif
 
 TArray<FString> FAngelscriptManager::GetAngelscriptCallstack()
 {

@@ -454,7 +454,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 
 				continue;
 			}
-			else if( descr->parameterTypes[n].IsFloatType() && !descr->parameterTypes[n].IsReference() )
+			else if( descr->parameterTypes[n].IsFloat32Type() && !descr->parameterTypes[n].IsReference() )
 			{
 				// Are there any "s" registers available?
 				if ( freeFloatSlot < (VFP_OFFSET + 16) )
@@ -477,7 +477,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 
 				continue;
 			}
-			else if( descr->parameterTypes[n].IsDoubleType() && !descr->parameterTypes[n].IsReference() )
+			else if( descr->parameterTypes[n].IsFloat64Type() && !descr->parameterTypes[n].IsReference() )
 			{
 				// Are there any "d" registers available?
 				if ( freeDoubleSlot < (VFP_OFFSET + 15) )

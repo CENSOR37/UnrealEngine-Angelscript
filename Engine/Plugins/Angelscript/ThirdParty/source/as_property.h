@@ -53,8 +53,8 @@ struct asSNameSpace;
 class asCObjectProperty
 {
 public:
-	asCObjectProperty() : byteOffset(0), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), exposedType(255) {}
-	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), exposedType(o.exposedType) {}
+	asCObjectProperty() : byteOffset(0), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), isAppBindProperty(false), exposedType(255) {}
+	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), isAppBindProperty(o.isAppBindProperty), exposedType(o.exposedType) {}
 	asCString   name;
 	asCDataType type;
 	int         byteOffset;
@@ -63,6 +63,7 @@ public:
 	bool        isCompositeIndirect;
 	bool        isPrivate;
 	bool        isProtected;
+	bool        isAppBindProperty;
 	asUINT		exposedType;
 	asSAccessSpecifier* accessSpecifier = nullptr;
 

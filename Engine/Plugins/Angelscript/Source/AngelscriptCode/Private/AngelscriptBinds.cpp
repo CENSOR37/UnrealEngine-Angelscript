@@ -9,6 +9,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptfunction.h"
 #include "as_objecttype.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 struct FBindFunction

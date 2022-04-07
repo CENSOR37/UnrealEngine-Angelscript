@@ -40,7 +40,7 @@ public:
 
 void BindAdvanceTime(FAngelscriptBinds& T)
 {
-	T.Method("void AdvanceTime(float DeltaSecs)",
+	T.Method("void AdvanceTime(float32 DeltaSecs)",
 		[](FAngelscriptUnitTest& Self, float DeltaSecs)
 		{
 			if (!WithEditor())

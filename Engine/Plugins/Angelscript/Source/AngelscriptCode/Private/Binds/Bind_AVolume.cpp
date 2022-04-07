@@ -8,13 +8,13 @@ FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOrder::Late, []
 
 	AVolume_.Method("FBoxSphereBounds GetBounds() const", METHOD_TRIVIAL(AVolume, GetBounds));
 
-	AVolume_.Method("bool EncompassesPoint(const FVector& Point, float SphereRadius = 0.f) const",
+	AVolume_.Method("bool EncompassesPoint(const FVector& Point, float32 SphereRadius = 0.f) const",
 	[](AVolume* Volume, const FVector& Point, float SphereRadius) -> bool
 	{
 		return Volume->EncompassesPoint(Point, SphereRadius);
 	});
 
-	AVolume_.Method("bool EncompassesPoint(const FVector& Point, float SphereRadius, float& OutDistanceToPoint) const",
+	AVolume_.Method("bool EncompassesPoint(const FVector& Point, float32 SphereRadius, float32& OutDistanceToPoint) const",
 	[](AVolume* Volume, const FVector& Point, float SphereRadius, float& OutDistanceToPoint) -> bool
 	{
 		return Volume->EncompassesPoint(Point, SphereRadius, &OutDistanceToPoint);

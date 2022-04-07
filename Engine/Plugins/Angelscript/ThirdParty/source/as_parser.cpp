@@ -149,11 +149,12 @@ asCScriptNode *asCParser::CreateNode(eScriptNode type)
 	return new(ptr) asCScriptNode(type);
 }
 
-int asCParser::ParseDataType(asCScriptCode *in_script, bool in_isReturnType)
+int asCParser::ParseDataType(asCScriptCode *in_script, bool in_isReturnType, bool isAppInterface)
 {
 	Reset();
 
 	this->script = in_script;
+	isParsingAppInterface = isAppInterface;
 
 	scriptNode = CreateNode(snDataType);
 	if( scriptNode == 0 ) return -1;
@@ -249,11 +250,12 @@ int asCParser::ParseTemplateDecl(asCScriptCode *in_script)
 	return 0;
 }
 
-int asCParser::ParsePropertyDeclaration(asCScriptCode *in_script)
+int asCParser::ParsePropertyDeclaration(asCScriptCode *in_script, bool isAppInterface)
 {
 	Reset();
 
 	this->script = in_script;
+	isParsingAppInterface = isAppInterface;
 
 	scriptNode = CreateNode(snDeclaration);
 	if( scriptNode == 0 ) return -1;
@@ -673,6 +675,7 @@ asCScriptNode *asCParser::ParseDataType(bool allowVariableType, bool allowAuto)
 
 	node->SetToken(&t1);
 	node->UpdateSourcePos(t1.pos, t1.length);
+	ResolveFloatTypeWidth(node, &t1);
 
 	return node;
 }
@@ -695,8 +698,43 @@ asCScriptNode *asCParser::ParseRealType()
 
 	node->SetToken(&t1);
 	node->UpdateSourcePos(t1.pos, t1.length);
+	ResolveFloatTypeWidth(node, &t1);
 
 	return node;
+}
+
+void asCParser::ResolveFloatTypeWidth(asCScriptNode* node, sToken* token)
+{
+	// The way we treat certain real type tokens depends on engine settings
+	switch (node->tokenType)
+	{
+		case ttFloat:
+			if (engine->ep.floatIsFloat64)
+			{
+				node->tokenType = ttFloat64;
+			}
+			else
+			{
+				node->tokenType = ttFloat32;
+			}
+
+			if (isParsingAppInterface)
+			{
+				Error("Use of 'float' in manual C++ bindings is ambiguous. Please use 'float32' or 'float64'", token);
+			}
+		break;
+		case ttDouble:
+			node->tokenType = ttFloat64;
+
+			if (!engine->ep.allowDoubleType && !isParsingAppInterface)
+			{
+				if (engine->ep.floatIsFloat64)
+					Warning("Use of 'double' is deprecated. Please use 'float' or 'float64'", token);
+				else
+					Warning("Use of 'double' is deprecated. Please use 'float64'", token);
+			}
+		break;
+	}
 }
 
 // BNF:17: IDENTIFIER    ::= single token:  starts with letter or _, can include any letter and digit, same as in C++
@@ -1125,9 +1163,11 @@ bool asCParser::IsRealType(int tokenType)
 		tokenType == ttUInt8 ||
 		tokenType == ttUInt16 ||
 		tokenType == ttUInt64 ||
+		tokenType == ttFloat32 ||
+		tokenType == ttFloat64 ||
 		tokenType == ttFloat ||
-		tokenType == ttBool ||
-		tokenType == ttDouble )
+		tokenType == ttDouble ||
+		tokenType == ttBool )
 		return true;
 
 	return false;
@@ -2253,8 +2293,8 @@ bool asCParser::IsPostOperator(int tokenType)
 bool asCParser::IsConstant(int tokenType)
 {
 	if( tokenType == ttIntConstant ||
-		tokenType == ttFloatConstant ||
-		tokenType == ttDoubleConstant ||
+		tokenType == ttFloat32Constant ||
+		tokenType == ttFloat64Constant ||
 		tokenType == ttStringConstant ||
 		tokenType == ttMultilineStringConstant ||
 		tokenType == ttHeredocStringConstant ||
@@ -2545,6 +2585,26 @@ int asCParser::ParseStatementBlock(asCScriptCode *in_script, asCScriptNode *in_b
 	sourcePos = in_block->tokenPos;
 
 	scriptNode = ParseStatementBlock();
+
+	if( isSyntaxError || errorWhileParsing )
+		return -1;
+
+	return 0;
+}
+
+int asCParser::ParseStatement(asCScriptCode *in_script, asCScriptNode *in_node)
+{
+	TimeIt("asCParser::ParseStatement");
+
+	Reset();
+
+	// Tell the parser to validate the identifiers as valid types
+	checkValidTypes = true;
+
+	this->script = in_script;
+	sourcePos = in_node->tokenPos;
+
+	scriptNode = ParseStatement();
 
 	if( isSyntaxError || errorWhileParsing )
 		return -1;
@@ -2858,6 +2918,39 @@ asCScriptNode* asCParser::ParseAccessDecl()
 		}
 	}
 
+	return node;
+}
+
+bool asCParser::IsClassDefaultStatement()
+{
+	sToken t;
+	GetToken(&t);
+
+	if (t.type != ttDefault)
+	{
+		RewindTo(&t);
+		return false;
+	}
+
+	RewindTo(&t);
+	return true;
+}
+
+asCScriptNode* asCParser::ParseClassDefaultStatement()
+{
+	asCScriptNode *node = CreateNode(snClassDefaultStatement);
+	if( node == 0 ) return 0;
+
+	sToken t1;
+	GetToken(&t1);
+
+	if (t1.type != ttDefault)
+	{
+		RewindTo(&t1);
+		return 0;
+	}
+
+	node->AddChildLast(SuperficiallyParseStatement());
 	return node;
 }
 
@@ -3616,6 +3709,7 @@ asCScriptNode *asCParser::ParseClass()
 		return node;
 	}
 
+	bool isStruct = (t.type == ttStruct);
 	node->SetToken(&t);
 
 	if( engine->ep.allowImplicitHandleTypes )
@@ -3682,6 +3776,8 @@ asCScriptNode *asCParser::ParseClass()
 			node->AddChildLast(ParseDeclaration(true));
 		else if( IsAccessDecl() )
 			node->AddChildLast(ParseAccessDecl());
+		else if( !isStruct && IsClassDefaultStatement() )
+			node->AddChildLast(ParseClassDefaultStatement());
 		else if( t.type == ttEndStatement )
 			// Skip empty declarations
 			GetToken(&t);
@@ -3884,6 +3980,31 @@ asCScriptNode *asCParser::SuperficiallyParseStatementBlock()
 	node->UpdateSourcePos(t1.pos, t1.length);
 
 	return node;
+}
+
+asCScriptNode* asCParser::SuperficiallyParseStatement()
+{
+	sToken t1;
+	GetToken(&t1);
+
+	if( t1.type == ttStartStatementBlock )
+	{
+		RewindTo(&t1);
+		return SuperficiallyParseStatementBlock();
+	}
+	else
+	{
+		asCScriptNode *node = CreateNode(snExpressionStatement);
+		if( node == 0 ) return 0;
+
+		node->UpdateSourcePos(t1.pos, t1.length);
+
+		while (t1.type != ttEndStatement && t1.type != ttEndStatementBlock && t1.type != ttEnd)
+			GetToken(&t1);
+
+		node->UpdateSourcePos(t1.pos, t1.length);
+		return node;
+	}
 }
 
 // BNF:2: STATBLOCK     ::= '{' {VAR | STATEMENT} '}'

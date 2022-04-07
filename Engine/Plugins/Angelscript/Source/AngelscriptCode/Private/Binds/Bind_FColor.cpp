@@ -47,8 +47,8 @@ FAngelscriptBinds::FBind Bind_FColor(FAngelscriptBinds::EOrder::Late, []
 		FAngelscriptBinds::FNamespace ns("FColor");
 		FAngelscriptBinds::BindGlobalFunction("FColor FromHex(const FString& HexString)", &FColor::FromHex);
 		FAngelscriptBinds::BindGlobalFunction("FColor MakeRandomColor()", &FColor::MakeRandomColor);
-		FAngelscriptBinds::BindGlobalFunction("FColor MakeRedToGreenColorFromScalar(float Scalar)", &FColor::MakeRedToGreenColorFromScalar);
-		FAngelscriptBinds::BindGlobalFunction("FColor MakeFromColorTemperature(float Temp)", &FColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FColor MakeRedToGreenColorFromScalar(float32 Scalar)", &FColor::MakeRedToGreenColorFromScalar);
+		FAngelscriptBinds::BindGlobalFunction("FColor MakeFromColorTemperature(float32 Temp)", &FColor::MakeFromColorTemperature);
 
 		FAngelscriptBinds::BindGlobalVariable("FColor White", &FColor::White);
 		FAngelscriptBinds::BindGlobalVariable("FColor Black", &FColor::Black);

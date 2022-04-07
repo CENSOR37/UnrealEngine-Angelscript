@@ -455,7 +455,7 @@ bool AngelscriptLatentCommand::Update()
 
 void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
 {
-	const FString Signature = FString::Printf(TEXT("void AddLatentAutomationCommand(ULatentAutomationCommand LatentCommand, float TimeoutSecs=%f)"), DEFAULT_LATENT_COMMAND_TIMEOUT);
+	const FString Signature = FString::Printf(TEXT("void AddLatentAutomationCommand(ULatentAutomationCommand LatentCommand, float32 TimeoutSecs=%f)"), DEFAULT_LATENT_COMMAND_TIMEOUT);
 	T.Method(Signature, [](FAngelscriptIntegrationTest& Self, ULatentAutomationCommand& LatentCommand, float TimeoutSecs) {
 		if (!WithEditor())
 		{

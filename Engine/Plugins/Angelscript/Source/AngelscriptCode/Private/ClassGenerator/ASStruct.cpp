@@ -42,9 +42,16 @@ struct FASStructOps : UASStruct::ICppStructOps
 			else
 				ConstructFunction = nullptr;
 
-			FString StructName = ANSI_TO_TCHAR(ScriptType->GetName());
-			FString EqualsDecl = FString::Printf(TEXT("bool opEquals(const %s&) const"), *StructName);
-			EqualsFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*EqualsDecl), true);
+			if (ScriptType->GetFirstMethod("opEquals") != nullptr)
+			{
+				FString StructName = ANSI_TO_TCHAR(ScriptType->GetName());
+				FString EqualsDecl = FString::Printf(TEXT("bool opEquals(const %s&) const"), *StructName);
+				EqualsFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*EqualsDecl), true);
+			}
+			else
+			{
+				EqualsFunction = nullptr;
+			}
 		}
 		else
 		{
@@ -292,6 +299,20 @@ struct FASStructOps : UASStruct::ICppStructOps
 	{
 		return false;
 	}
+
+	bool IsUECoreType() override
+	{
+		return false;
+	}
+
+	bool IsUECoreVariant() override
+	{
+		return false;
+	}
+
+	void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) override
+	{
+	}
 };
 
 UASStruct::UASStruct(const FObjectInitializer& ObjectInitializer)
@@ -302,6 +323,13 @@ UASStruct::UASStruct(const FObjectInitializer& ObjectInitializer)
 UASStruct::ICppStructOps* UASStruct::CreateCppStructOps()
 {
 	return new FASStructOps(this, GetPropertiesSize(), GetMinAlignment());
+}
+
+void UASStruct::PrepareCppStructOps()
+{
+	if (CppStructOps == nullptr)
+		SetCppStructOps(CreateCppStructOps());
+	Super::PrepareCppStructOps();
 }
 
 void UASStruct::UpdateScriptType()

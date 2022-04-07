@@ -38,9 +38,6 @@ FOnAngelscriptDelegateReload FAngelscriptClassGenerator::OnDelegateReload;
 FOnAngelscriptPostReload FAngelscriptClassGenerator::OnPostReload;
 FOnAngelscriptFullReload FAngelscriptClassGenerator::OnFullReload;
 
-static int32 GAngelscriptUseNewReload = 1;
-static FAutoConsoleVariableRef CVar_UseNewReload(TEXT("Angelscript.UseNewReload"), GAngelscriptUseNewReload, TEXT("Whether to use the new experimental full reload code path."));
-
 static int32 UniqueGeneratedCounter = 1;
 static FORCEINLINE int32 UniqueCounter()
 {
@@ -375,15 +372,15 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	{
 		for (int32 i = 0, MethodCount = ScriptType->GetMethodCount(); i < MethodCount; ++i)
 		{
-			asIScriptFunction* VirtualScriptFunction = ScriptType->GetMethodByIndex(i, true);
 			asIScriptFunction* RealScriptFunction = ScriptType->GetMethodByIndex(i, false);
-
-			FString FunctionName = ANSI_TO_TCHAR(VirtualScriptFunction->GetName());
 
 			// Don't consider functions declared in superclasses here, they will be bound by
 			// the superclass when we analyze that.
 			if (RealScriptFunction->GetObjectType() != ScriptType)
 				continue;
+
+			asIScriptFunction* VirtualScriptFunction = ScriptType->GetMethodByIndex(i, true);
+			FString FunctionName = ANSI_TO_TCHAR(VirtualScriptFunction->GetName());
 
 			FunctionMap.FindOrAdd(FunctionName).Add({ RealScriptFunction, VirtualScriptFunction });
 		}
@@ -414,44 +411,68 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				continue;
 
 			bool bHaveParentFunction = false;
+			bool bParentIsEvent = false;
+			bool bParentIsCpp = false;
+			FString ParentName;
+
 			auto* UnrealParentFunction = GetBlueprintEventByScriptName(CodeSuperClass, Elem.Key);
 			if (UnrealParentFunction != nullptr)
-				bHaveParentFunction = true;
-
-			if (bHaveParentFunction && AngelscriptSuperClass.IsValid())
 			{
-				auto ScriptParentFunction = AngelscriptSuperClass->GetMethod(Elem.Key);
-				if (ScriptParentFunction.IsValid())
+				bHaveParentFunction = true;
+				bParentIsCpp = true;
+				bParentIsEvent = UnrealParentFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent);
+				ParentName = UnrealParentFunction->GetOuterUClass()->GetName();
+			}
+
+			if (!bHaveParentFunction)
+			{
+				auto CheckSuperClass = AngelscriptSuperClass;
+				while (CheckSuperClass.IsValid())
 				{
-					if (ScriptParentFunction->bBlueprintOverride)
+					auto ScriptParentFunction = CheckSuperClass->GetMethod(Elem.Key);
+					if (ScriptParentFunction.IsValid())
+					{
 						bHaveParentFunction = true;
-					else if (ScriptParentFunction->bBlueprintEvent)
-						bHaveParentFunction = true;
+						ParentName = CheckSuperClass->ClassName;
+
+						if (ScriptParentFunction->bBlueprintOverride)
+							bParentIsEvent = true;
+						else if (ScriptParentFunction->bBlueprintEvent)
+							bParentIsEvent = true;
+						break;
+					}
+
+					if (CheckSuperClass->bSuperIsCodeClass)
+						break;
+
+					CheckSuperClass = EnsureClassAnalyzed(CheckSuperClass->SuperClass);
 				}
 			}
 
-			if (bHaveParentFunction)
+			if (bHaveParentFunction && (FunctionDesc.IsValid() || bParentIsEvent))
 			{
 				int32 LineNumber = 0;
 				auto* ScriptFunction = (asCScriptFunction*)Elem.Value[0].RealScriptFunction;
 				if (ScriptFunction != nullptr && ScriptFunction->scriptData != nullptr)
 					LineNumber = ScriptFunction->scriptData->declaredAt & 0xFFFFF;
 
-				bool bParentIsEvent = true;
-				if (UnrealParentFunction != nullptr)
-					bParentIsEvent = UnrealParentFunction->HasAnyFunctionFlags(FUNC_BlueprintEvent);
-
 				if (bParentIsEvent)
 				{
 					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, LineNumber, FString::Printf(
-						TEXT("Method %s is a BlueprintEvent in the parent class but BlueprintOverride function specifier was not present."),
-						*Elem.Key, *ClassData.NewClass->ClassName));
+						TEXT("Method %s is a BlueprintEvent in parent class %s, override requires the BlueprintOverride function specifier."),
+						*Elem.Key, *ParentName));
+				}
+				else if (bParentIsCpp)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, LineNumber, FString::Printf(
+						TEXT("Method %s already exists in parent class %s, but is not a BlueprintEvent and cannot be overridden."),
+						*Elem.Key, *ParentName));
 				}
 				else
 				{
 					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, LineNumber, FString::Printf(
-						TEXT("Method %s already exists in the parent class, but is not a BlueprintEvent and cannot be overridden."),
-						*Elem.Key, *ClassData.NewClass->ClassName));
+						TEXT("Method %s is already a UFUNCTION in parent class %s. Use the BlueprintEvent/BlueprintOverride specifiers, or remove UFUNCTION and use the angelscript `override` keyword."),
+						*Elem.Key, *ParentName));
 				}
 
 				ClassData.ReloadReq = EReloadRequirement::Error;
@@ -486,7 +507,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		}
 
 		asCScriptFunction* ScriptFunction = (asCScriptFunction*)(*FunctionList)[0].RealScriptFunction;
-		FunctionDesc->ScriptFunction = (*FunctionList)[0].VirtualScriptFunction;
+		asCScriptFunction* VirtualScriptFunction = (asCScriptFunction*)(*FunctionList)[0].VirtualScriptFunction;
+
+		FunctionDesc->ScriptFunction = VirtualScriptFunction;
 		FunctionDesc->bIsPrivate = ScriptFunction->IsPrivate();
 		FunctionDesc->bIsProtected = ScriptFunction->IsProtected();
 
@@ -757,9 +780,28 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				bool bArgCountMismatch = false;
 				bool bTypeMismatch = false;
 				if (bASReturnsVoid != bUEReturnsVoid)
+				{
 					bTypeMismatch = true;
-				if (!bASReturnsVoid && !bUEReturnsVoid && !FunctionDesc->ReturnType.ImplementsProperty(ParentFunction->GetReturnProperty()))
-					bTypeMismatch = true;
+				}
+
+				if (!bASReturnsVoid && !bUEReturnsVoid)
+				{
+					// If the UE return value is a float, but the script one is a double, we need to use our special extendo type for that
+					if (FunctionDesc->ReturnType.Type == FAngelscriptType::ScriptDoubleType())
+					{
+						if (ParentFunction->GetReturnProperty()->IsA<FFloatProperty>())
+						{
+							FunctionDesc->ReturnType.Type = FAngelscriptType::ScriptFloatParamExtendedToDoubleType();
+
+							ScriptFunction->returnType.SetFloatExtendedToDouble(true);
+							VirtualScriptFunction->returnType.SetFloatExtendedToDouble(true);
+						}
+					}
+
+					if (!FunctionDesc->ReturnType.MatchesProperty(ParentFunction->GetReturnProperty(), FAngelscriptType::EPropertyMatchType::OverrideReturnValue))
+						bTypeMismatch = true;
+				}
+
 
 				int32 UEParmCount = ParentFunction->NumParms;
 				if (!bUEReturnsVoid)
@@ -805,10 +847,19 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					// Check regular argument signatures
 					if (ArgumentIndex < FunctionDesc->Arguments.Num())
 					{
-						if (!FunctionDesc->Arguments[ArgumentIndex].Type.ImplementsProperty(Property))
-							bTypeMismatch = true;
 						auto& OverrideArg = FunctionDesc->Arguments[ArgumentIndex];
 						OverrideArg.ArgumentName = Property->GetName();
+
+						// If the UE parameter is a float, but the script one is a double, we need to use our special extendo type for that
+						if (OverrideArg.Type.Type == FAngelscriptType::ScriptDoubleType() && Property->IsA<FFloatProperty>())
+						{
+							OverrideArg.Type.Type = FAngelscriptType::ScriptFloatParamExtendedToDoubleType();
+							ScriptFunction->parameterTypes[ArgumentIndex].SetFloatExtendedToDouble(true);
+							VirtualScriptFunction->parameterTypes[ArgumentIndex].SetFloatExtendedToDouble(true);
+						}
+
+						if (!FunctionDesc->Arguments[ArgumentIndex].Type.MatchesProperty(Property, FAngelscriptType::EPropertyMatchType::OverrideArgument))
+							bTypeMismatch = true;
 
 						if (OverrideArg.Type.bIsReference)
 						{
@@ -1968,18 +2019,6 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		// Update progress indicator
 		SlowTask.EnterProgressFrame(0.1f);
 
-#if WITH_EDITOR
-		// Make sure all classes we're going to reload have been fully constructed
-		// before we do anything to them.
-		for (auto& ModuleData : Modules)
-		{
-			for (auto& ClassData : ModuleData.Classes)
-			{
-				EnsureClassObjectsFullyConstructed(ModuleData, ClassData);
-			}
-		}
-#endif
-
 		// Update progress indicator
 		SlowTask.EnterProgressFrame(0.1f);
 
@@ -2123,17 +2162,6 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 		FAngelscriptScopeTimer PostTimer(TEXT("post full reload"));
 
-		if (bReinstancingAny && GAngelscriptUseNewReload == 0)
-		{
-			FAngelscriptScopeTimer Timer(TEXT("unreal hot reload"));
-			FCoreUObjectDelegates::ReinstanceHotReloadedClassesDelegate.Broadcast();
-		}
-
-		if (AddedClasses.Num() != 0 && GAngelscriptUseNewReload == 0)
-		{
-			FCoreUObjectDelegates::RegisterHotReloadAddedClassesDelegate.Broadcast(AddedClasses);
-		}
-
 		// Inform about all changed classes and structs
 		for (auto& ModuleData : Modules)
 		{
@@ -2181,10 +2209,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		}
 
 		// Call new reinstancing if needed
-		if (GAngelscriptUseNewReload == 1)
-		{
-			OnFullReload.Broadcast();
-		}
+		OnFullReload.Broadcast();
 
 		// Update progress indicator
 		SlowTask.EnterProgressFrame(0.5f, FText::FromString(TEXT("Unreal Editor Refresh")));
@@ -2373,13 +2398,6 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 	if (ScriptType != nullptr)
 		ScriptType->SetUserData(NewClass);
-
-#if WITH_EDITOR
-	// If we're doing the initial compile we should allow incomplete instances from this
-	// class to prevent loading a bunch of stuff on editor start.
-	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
-		NewClass->bAllowIncompleteInstances = true;
-#endif
 
 	ClassDesc->Class = NewClass;
 	ClassData.ReplacedClass = ReplacedClass;
@@ -2839,37 +2857,7 @@ void FAngelscriptClassGenerator::DoFullReloadStruct(FModuleData& ModuleData, FCl
 	{
 		bReinstancingAny = true;
 		ReplacedStruct->NewerVersion = NewStruct;
-		if (GAngelscriptUseNewReload == 0)
-			FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.Broadcast(ReplacedStruct, NewStruct);
 	}
-}
-
-void FAngelscriptClassGenerator::EnsureClassObjectsFullyConstructed(FModuleData& Module, FClassData& Class)
-{
-#if WITH_EDITOR
-	if (Class.OldClass.IsValid() && Class.OldClass->Class != nullptr)
-	{
-		UASClass* ASClass = (UASClass*)Class.OldClass->Class;
-		if (!ASClass->bAllowIncompleteInstances)
-			return;
-
-		TArray<UObject*> Instances;
-		GetObjectsOfClass(ASClass, Instances, true, RF_NoFlags);
-
-		for (UObject* Instance : Instances)
-		{
-			if (Instance->IsPendingKill())
-				return;
-
-			if (Instance->HasAnyFlags(RF_CreateNoDefaults))
-				UASClass::EnsureObjectFullyConstructed(Instance);
-			if (Instance->GetOuter()->HasAnyFlags(RF_CreateNoDefaults))
-				UASClass::EnsureObjectFullyConstructed(Instance->GetOuter());
-		}
-
-		ASClass->bAllowIncompleteInstances = false;
-	}
-#endif
 }
 
 void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FClassData& ClassData)
@@ -3302,8 +3290,6 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	{
 		bReinstancingAny = true;
 		ReplacedClass->NewerVersion = NewClass;
-		if (GAngelscriptUseNewReload == 0)
-			FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.Broadcast(ReplacedClass, NewClass, EHotReloadedClassFlags::Changed);
 	}
 	else
 	{
@@ -3454,11 +3440,6 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData
 		NewFunction->ParmsSize = ArgProp->GetOffset_ForUFunction() + ArgProp->GetSize();
 
 	// Tell unreal about the change
-	if (GAngelscriptUseNewReload == 0)
-	{
-		if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->Function != nullptr)
-			FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
-	}
 	if (DelegateData.OldDelegate.IsValid() && DelegateData.OldDelegate->Function != nullptr)
 		OnDelegateReload.Broadcast(DelegateData.OldDelegate->Function, NewFunction);
 }
@@ -3615,9 +3596,16 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	GetObjectsOfClass(Class, Instances, true, RF_NoFlags);
 
 	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
-	UObject* CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
-		MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
-		RF_ArchetypeObject | RF_CreateNoDefaults);
+	extern bool GConstructASObjectWithoutDefaults;
+	GConstructASObjectWithoutDefaults = true;
+
+	UObject* CDONoDefaults;
+	{
+		FScopedAllowAbstractClassAllocation AllowAbstract;
+		CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
+			MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
+			RF_ArchetypeObject);
+	}
 
 	// Destroying the CDONoDefaults and reinitializing it makes sure we unload any Config properties in here,
 	// which should be treated the same as properties modified by 'default'.
@@ -4215,7 +4203,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	}
 
 	// Clean up the temporary CDO we created
-	CDONoDefaults->MarkPendingKill();
+	CDONoDefaults->MarkAsGarbage();
 }
 
 void FAngelscriptClassGenerator::SoftReloadFunction(UFunction* Function)
@@ -4270,8 +4258,6 @@ void FAngelscriptClassGenerator::ReinitializeScriptObject(class asCScriptObject*
 	if (NewObjectType == nullptr)
 		return;
 
-	((UObject*)ScriptObject)->ClearFlags(RF_SkipRuntimeConstruct);
-
 	// Construct the C++ part of the angelscript scriptobject
 	new(ScriptObject) asCScriptObject(NewObjectType);
 
@@ -4298,7 +4284,13 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		return;
 
 	// Pop the End-Of-Stream token from the end of the class' existing stream
+	FGCStackSizeHelper StackSizeHelper;
+	FAngelscriptType::FGCReferenceParams RefParams;
+	RefParams.Class = Class;
+	RefParams.StackSizeHelper = &StackSizeHelper;
+
 	Class->ReferenceTokenStream.PopEOS();
+	StackSizeHelper.Push(nullptr);
 
 	for (int32 i = 0, PropertyCount = ScriptType->GetPropertyCount(); i < PropertyCount; ++i)
 	{
@@ -4309,7 +4301,7 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		ScriptType->GetProperty(i, &Name, &TypeId, nullptr, nullptr, &PropertyOffset);
 
 		// We don't care about primitives for this
-		if (TypeId < asTYPEID_DOUBLE)
+		if (TypeId <= asTYPEID_LAST_PRIMITIVE)
 			continue;
 
 		// Our super class will have dealt with inherited properties
@@ -4333,13 +4325,24 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		if (!bAddedAsUnrealProperty)
 		{
 			if(PropertyType.HasReferences())
-				PropertyType.EmitReferenceInfo(Class, PropertyOffset);
+			{
+				RefParams.AtOffset = PropertyOffset;
+				RefParams.Names.Push(Name);
+				PropertyType.EmitReferenceInfo(RefParams);
+				RefParams.Names.Pop();
+			}
 		}
 	}
 
+	StackSizeHelper.Pop();
+
 	// Re-add reference token end of stream
-	Class->EmitObjectReference(0, NAME_None, GCRT_EndOfStream);
+	static const FName EOSDebugName("EndOfStreamToken");
+	Class->EmitObjectReference(0, EOSDebugName, GCRT_EndOfStream);
 	Class->ReferenceTokenStream.Shrink();
+
+	Class->ReferenceTokenStream.SetStackSize(FMath::Max(Class->ReferenceTokenStream.GetStackSize(), StackSizeHelper.GetMaxStackSize()));
+	FGCReferenceTokenStream::SetMaxStackSize(FMath::Max(FGCReferenceTokenStream::GetMaxStackSize(), Class->ReferenceTokenStream.GetStackSize()));
 }
 
 void FAngelscriptClassGenerator::CreateDebugValuePrototype(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
@@ -4723,7 +4726,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 						{
 							FAngelscriptManager::Get().ScriptCompileError(
 								ModuleData.NewModule, ClassDesc->LineNumber,
-								FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Needs an override of type %s"),
+								FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Component override is needed because component class %s is Abstract."),
 								*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
 						}
 					}
