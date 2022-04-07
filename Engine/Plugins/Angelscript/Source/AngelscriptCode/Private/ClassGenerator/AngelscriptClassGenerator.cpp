@@ -4525,6 +4525,38 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 					*ClassDesc->ClassName, *Property->PropertyName));
 			}
 
+#if WITH_EDITOR
+			// For root components, make sure no other component is marked as root component
+			if (Comp.bIsRoot)
+			{
+				FString OtherRoot;
+				auto* CheckClass = (UASClass*)ClassDesc->Class;
+				while (CheckClass != nullptr && OtherRoot.IsEmpty())
+				{
+					for (auto& OtherComponent : CheckClass->DefaultComponents)
+					{
+						if (OtherComponent.bIsRoot)
+						{
+							OtherRoot = OtherComponent.ComponentName.ToString();
+							break;
+						}
+					}
+
+					CheckClass = Cast<UASClass>(CheckClass->GetSuperClass());
+					if (CheckClass != nullptr)
+						EnsureClassFinalized(CheckClass);
+				}
+
+				if (!OtherRoot.IsEmpty())
+				{
+					FAngelscriptManager::Get().ScriptCompileError(
+						ModuleData.NewModule, Property->LineNumber,
+						FString::Printf(TEXT("Property %s is RootComponent, but the actor already has root component %s."),
+						*Property->PropertyName, *OtherRoot), false);
+				}
+			}
+#endif
+
 			((UASClass*)ClassDesc->Class)->DefaultComponents.Add(Comp);
 			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
 		}
