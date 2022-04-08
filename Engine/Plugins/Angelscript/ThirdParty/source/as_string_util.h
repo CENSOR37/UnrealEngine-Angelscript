@@ -38,7 +38,8 @@ BEGIN_AS_NAMESPACE
 
 int     asCompareStrings(const char *str1, size_t len1, const char *str2, size_t len2);
 
-double  asStringScanDouble(const char *string, size_t *numScanned);
+double  asStringScanDouble(const char *string);
+float  asStringScanFloat(const char *string);
 asQWORD asStringScanUInt64(const char *string, int base, size_t *numScanned, bool *overflow);
 
 int     asStringEncodeUTF8(unsigned int value, char *outEncodedBuffer);

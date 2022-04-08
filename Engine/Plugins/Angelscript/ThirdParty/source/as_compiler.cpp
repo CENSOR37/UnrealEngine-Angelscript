@@ -8835,6 +8835,8 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			float fc = float(ic);
 
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
+			from->type.constantHasBackingDouble = true;
+			from->type.backingDouble = ic;
 		}
 		else if( from->type.dataType.IsIntegerType() && from->type.dataType.GetSizeInMemoryDWords() == 1 )
 		{
@@ -8900,8 +8902,16 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	{
 		if( from->type.dataType.IsFloat32Type() )
 		{
-			float ic = from->type.GetConstantF();
-			double fc = double(ic);
+			double fc;
+			if (from->type.constantHasBackingDouble)
+			{
+				fc = from->type.backingDouble;
+			}
+			else
+			{
+				float ic = from->type.GetConstantF();
+				fc = double(ic);
+			}
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
 
@@ -10641,26 +10651,17 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 		{
 			asCString value(&script->code[vnode->tokenPos], vnode->tokenLength);
 
-			// TODO: Check for overflow
-
-			size_t numScanned;
-			float v = float(asStringScanDouble(value.AddressOf(), &numScanned));
-			ctx->type.SetConstantF(asCDataType::CreatePrimitive(ttFloat32, true), v);
-#ifndef AS_USE_DOUBLE_AS_FLOAT
-			// Don't check this if we have double as float, because then the whole token would be scanned (i.e. no f suffix)
-			asASSERT(numScanned == vnode->tokenLength - 1);
-#endif
+			double v = asStringScanDouble(value.AddressOf());
+			ctx->type.SetConstantF(asCDataType::CreatePrimitive(ttFloat32, true), (float)v);
+			ctx->type.constantHasBackingDouble = true;
+			ctx->type.backingDouble = v;
 		}
 		else if( vnode->tokenType == ttFloat64Constant )
 		{
 			asCString value(&script->code[vnode->tokenPos], vnode->tokenLength);
 
-			// TODO: Check for overflow
-
-			size_t numScanned;
-			double v = asStringScanDouble(value.AddressOf(), &numScanned);
+			double v = asStringScanDouble(value.AddressOf());
 			ctx->type.SetConstantD(asCDataType::CreatePrimitive(ttFloat64, true), v);
-			asASSERT(numScanned == vnode->tokenLength);
 		}
 		else if( vnode->tokenType == ttTrue ||
 			     vnode->tokenType == ttFalse )
@@ -16875,6 +16876,7 @@ asCExprValue::asCExprValue()
 	isRefToLocal = false;
 	isRefSafe = false;
 	isAppBindProperty = false;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::Set(const asCDataType &dt)
@@ -16891,6 +16893,7 @@ void asCExprValue::Set(const asCDataType &dt)
 	isRefToLocal = false;
 	isRefSafe = false;
 	isAppBindProperty = false;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetVariable(const asCDataType &in_dt, int in_stackOffset, bool in_isTemporary)
@@ -16954,36 +16957,42 @@ void asCExprValue::SetConstantQW(asQWORD value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 8);
 	qwordValue = value;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetConstantDW(asDWORD value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 4);
 	dwordValue = value;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetConstantW(asWORD value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 2);
 	wordValue = value;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetConstantB(asBYTE value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 1);
 	byteValue = value;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetConstantF(float value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 4);
 	floatValue = value;
+	constantHasBackingDouble = false;
 }
 
 void asCExprValue::SetConstantD(double value)
 {
 	asASSERT(dataType.GetSizeInMemoryBytes() == 8);
 	doubleValue = value;
+	constantHasBackingDouble = false;
 }
 
 asQWORD asCExprValue::GetConstantQW()

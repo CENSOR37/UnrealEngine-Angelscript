@@ -102,8 +102,10 @@ struct asCExprValue
 	bool  isRefToLocal : 1; // The reference may be to a local variable
 	bool  isRefSafe : 1; // the life-time of the ref is guaranteed for the duration of the access
 	bool  isAppBindProperty : 1; // whether this is a property bound from a C++ bind that we're accessing
-	short dummy : 9;
+	bool  constantHasBackingDouble : 1;
+	short dummy : 7;
 	short stackOffset;
+	double backingDouble;
 
 private:
 	// These values must not be accessed directly in order to avoid problems with endianess. 
