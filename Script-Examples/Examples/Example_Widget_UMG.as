@@ -7,17 +7,12 @@
  */
 class UExampleWidget : UUserWidget
 {
-    float TimePassed = 0.0;
+	// BindWidget automatically assigns this property to the widget named MainText in the widget blueprint.
+	// If you don't have a widget called MainText in the widget blueprint you will get an error.
+	UPROPERTY(BindWidget)
+	UTextBlock MainText;
 
-    // This function is specified as a BlueprintEvent,
-    // you can override this function from the widget blueprint
-    // to return the appropriate widget so the script has access to it.
-    UFUNCTION(BlueprintEvent)
-    UTextBlock GetMainText()
-    {
-        throw("You must override GetMainText from the widget blueprint to return the correct text widget.");
-        return nullptr;
-    }
+    float TimePassed = 0.0;
 
     UFUNCTION(BlueprintOverride)
     void Construct()
@@ -28,9 +23,7 @@ class UExampleWidget : UUserWidget
     void Tick(FGeometry MyGeometry, float DeltaTime)
     {
         TimePassed += DeltaTime;
-
-        UTextBlock TextDisplay = GetMainText();
-        TextDisplay.Text = FText::FromString("Time Passed: "+TimePassed);
+        MainText.Text = FText::FromString("Time Passed: "+TimePassed);
     }
 };
 
