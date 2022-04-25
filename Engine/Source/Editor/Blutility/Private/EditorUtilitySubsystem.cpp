@@ -112,6 +112,15 @@ bool UEditorUtilitySubsystem::TryRun(UObject* Asset)
 	{
 		ObjectClass = Blueprint->GeneratedClass;
 	}
+	// AS FIX (PG): Allow running pure AS Blutility classes
+	else if (UClass* MaybeScriptClass = Cast<UClass>(Asset))
+	{
+		if (MaybeScriptClass->bIsScriptClass)
+		{
+			ObjectClass = MaybeScriptClass;
+		}
+	}
+	// END AS FIX
 
 	if (!ObjectClass)
 	{
