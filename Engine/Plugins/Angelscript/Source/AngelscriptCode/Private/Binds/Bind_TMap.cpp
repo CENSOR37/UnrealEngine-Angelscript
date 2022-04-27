@@ -1,5 +1,6 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptDocs.h"
 
 #include "ClassGenerator/ASClass.h"
 
@@ -970,6 +971,26 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 		return Ops->GetValue(Map, Index);
 	});
+	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return a new value using the default constructor.")
+
+	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key, const V&in if_handle_then_const DefaultValue)", [](FScriptMap& Map, void* Key, void* ValuePtr) -> void*
+	{
+		auto* Ops = GetMapOperations();
+
+		int32 Index = Ops->FindPairIndex(Map, Key);
+		if (Index == INDEX_NONE)
+		{
+#if AS_ITERATOR_DEBUGGING
+			CheckMapIteratorDebug(Map);
+#endif
+
+			Ops->Add(Map, Key, ValuePtr);
+			Index = Ops->FindPairIndex(Map, Key);
+		}
+
+		return Ops->GetValue(Map, Index);
+	});
+	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return new value set to DefaultValue.")
 
 	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V& OutValue) const", [](FScriptMap& Map, void* Key, void* OutValue) -> bool
 	{
