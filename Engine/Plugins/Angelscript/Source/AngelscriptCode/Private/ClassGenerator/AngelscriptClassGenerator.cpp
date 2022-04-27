@@ -2983,6 +2983,8 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 #if WITH_EDITOR
 	UMetaData::CopyMetadata(SuperClass, NewClass);
+	NewClass->RemoveMetaData(TEXT("ToolTip"));
+	NewClass->RemoveMetaData(TEXT("ShortToolTip"));
 
 	if (!ClassDesc->bIsStaticsClass)
 	{
