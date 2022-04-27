@@ -63,7 +63,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 {
 	static FAngelscriptManager& Get();
 	static bool IsInitialized();
-	static FString MakeScriptRootDirectoryPath();
 	static FString GetScriptRootDirectory();
 	static UPackage* GetPackage();
 	static UObject* CurrentWorldContext;
@@ -172,8 +171,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	/* The root angelscript UPackage everything should belong to. */
 	UPackage* AngelscriptPackage = nullptr;
 
-	/* Root path that all scripts are loaded from. */
-	FString RootPath;
+	/* Root paths where all scripts are loaded from. */
+	TArray<FString> AllRootPaths;
 
 	/* Internal script data. */
 	class asCScriptEngine* Engine = nullptr;
@@ -229,6 +228,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	// depending on what code class is being compiled.
 	TMap<UClass*, TSharedPtr<FAngelscriptAdditionalCompileChecks>> AdditionalCompileChecks;
 
+	struct FFilenamePair
+	{
+		FString AbsolutePath;
+		FString RelativePath;
+	};
 
 private:
 	bool ShouldInitializeThreaded();
@@ -264,15 +268,15 @@ private:
 	FHotReloadTestRunner* HotReloadTestRunner;
 
 	/* Files that we tried to reload before, but failed to compile, that we should retry later. */
-	TArray<FString> PreviouslyFailedReloadFiles;
+	TArray<FFilenamePair> PreviouslyFailedReloadFiles;
 
 	/* Files that we soft reloaded but that we need to do a full reload on once we are able. */
-	TArray<FString> QueuedFullReloadFiles;
+	TArray<FFilenamePair> QueuedFullReloadFiles;
 
 	double NextHotReloadCheck = -1.0;
 
 	void DiscoverTests();
-	bool PerformHotReload(ECompileType CompileType, const TArray<FString>& FileList);
+	bool PerformHotReload(ECompileType CompileType, const TArray<FFilenamePair>& FileList);
 	void CheckForFileChanges();
 
 	void ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModule);
@@ -297,8 +301,8 @@ private:
 	friend class FAngelscriptCodeModule;
 
 public:
-	TArray<FString> FileChangesDetectedForReload;
-	TArray<FString> FileDeletionsDetectedForReload;
+	TArray<FFilenamePair> FileChangesDetectedForReload;
+	TArray<FFilenamePair> FileDeletionsDetectedForReload;
 
 	bool bDidInitialCompileSucceed = true;
 	static bool bIsInitialCompileFinished;
@@ -343,11 +347,6 @@ public:
 	void EmitDiagnostics(class FSocket* Client = nullptr);
 	void EmitDiagnostics(FDiagnostics& Diag, class FSocket* Client = nullptr);
 
-	struct FFilenamePair
-	{
-		FString AbsolutePath;
-		FString RelativePath;
-	};
 	void FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames);
 
 	friend struct FAngelscriptPrecompiledData;
@@ -383,6 +382,17 @@ public:
 		*(UObject* volatile*)&CurrentWorldContext = NewWorldContext;
 		check(FAngelscriptManager::CanUseGameThreadData());
 	}
+
+	static void FindScriptFiles(
+		IFileManager& FileManager,
+		const FString& RelativeRoot,
+		const FString& SearchDirectory,
+		const TCHAR* Pattern,
+		TArray<FFilenamePair>& OutFilenames,
+		bool bSkipDevelopmentScripts,
+		bool bSkipEditorScripts);
+
+	static TArray<FString> MakeAllScriptRoots(bool bOnlyProjectRoot = false);
 
 #if WITH_AS_COVERAGE
 	FAngelscriptCodeCoverage* CodeCoverage = nullptr;
@@ -1107,3 +1117,13 @@ public:
 	FORCEINLINE FAngelscriptScopeTotalTimer(double& TotalTime) {}
 #endif
 };
+
+inline uint32 GetTypeHash(const FAngelscriptManager::FFilenamePair& FilenamePair)
+{
+	return HashCombine(GetTypeHash(FilenamePair.AbsolutePath), GetTypeHash(FilenamePair.RelativePath));
+}
+
+inline bool operator==(const FAngelscriptManager::FFilenamePair& A, const FAngelscriptManager::FFilenamePair& B)
+{
+	return A.AbsolutePath == B.AbsolutePath && A.RelativePath == B.RelativePath;
+}

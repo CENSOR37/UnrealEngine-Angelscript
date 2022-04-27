@@ -9,10 +9,10 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnAngelscriptPreprocessHook, struct FAngels
 
 struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 {
-	FAngelscriptPreprocessor(const FString& ScriptRootDir);
+	FAngelscriptPreprocessor();
 
 	/* Add a file to be preprocessed. */
-	void AddFile(const FString& ScriptRelativePath);
+	void AddFile(const FString& ScriptRelativePath, const FString& ScriptAbsoluteFilename);
 
 	/* Perform preprocessing on all files. Returns true if successful. */
 	bool Preprocess();
@@ -162,7 +162,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifierForStructs;
 	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier;
 
-	FString RootDirectory;
 	TArray<FFile> Files;
 	TMap<FString, TSharedPtr<FAngelscriptClassDesc>> PreprocessingClasses;
 

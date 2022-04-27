@@ -338,11 +338,6 @@ bool RunAngelscriptUnitTests(
 	int CurrentBatchOnHotReload,
 	int TotalBatchesOnHotReload)
 {
-	if (!GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload) {
-		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
-		return true;
-	}
-
 	bool bAllTestsPass = true;
 #if WITH_EDITOR
 	FScopedSlowTask SlowTask(1.f, FText::FromString(FString::Printf(TEXT("Running Unit Tests on Hot Reload %d/%d"), CurrentBatchOnHotReload, TotalBatchesOnHotReload)));
@@ -477,6 +472,11 @@ void FHotReloadTestRunner::PrepareTests(
 	const TArray<FString>& FileList,
 	bool AutomaticImport)
 {
+	if (!ShouldRunUnitTestsOnHotReload()) 
+	{
+		return;
+	}
+
 	// As we are executing tests after hot reload compilation finishes and we are allowing ticks between
 	// test execution, hot reload could be triggered while we are executing tests
 	if (TestAfterHotReload.Num() > 0)
@@ -529,6 +529,12 @@ void FHotReloadTestRunner::PrepareTests(
 
 bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 {
+	if (!ShouldRunUnitTestsOnHotReload()) 
+	{
+		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
+		return true;
+	}
+
 	bool AllUnitTestsPass = true;
 
 	// We need to execute the tests in batches when hot reloading. If we don't do this, after an amount
@@ -583,6 +589,12 @@ bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 
 	return AllUnitTestsPass;
 }
+
+bool FHotReloadTestRunner::ShouldRunUnitTestsOnHotReload() const
+{
+	return GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload;
+}
+
 
 #if WITH_DEV_AUTOMATION_TESTS
 

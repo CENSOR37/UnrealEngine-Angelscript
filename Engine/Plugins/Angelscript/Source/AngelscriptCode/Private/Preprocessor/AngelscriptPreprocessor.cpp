@@ -19,8 +19,7 @@
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 
-FAngelscriptPreprocessor::FAngelscriptPreprocessor(const FString& ScriptRootDir)
-	: RootDirectory(ScriptRootDir)
+FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 {
 	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && (!IsRunningCommandlet() || FAngelscriptManager::bTestErrors) && !IsRunningGame() && !IsRunningDedicatedServer());
 	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA);
@@ -70,12 +69,10 @@ FString FAngelscriptPreprocessor::FilenameToModuleName(const FString& Filename)
 	return Filename.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
 }
 
-void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename)
+void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FString& AbsoluteFilename)
 {
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Cannot add files after preprocessing is done.")))
 		return;
-
-	FString AbsoluteFilename = RootDirectory / RelativeFilename;
 
 	FFile& File = Files.AddDefaulted_GetRef();
 

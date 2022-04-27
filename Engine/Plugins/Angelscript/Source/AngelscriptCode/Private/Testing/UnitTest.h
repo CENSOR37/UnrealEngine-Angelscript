@@ -47,6 +47,9 @@ public:
 	 */
 	bool RunTests(FAngelscriptManager* AngelscriptManager);
 
+	/* Return true if PrepareTests and RunTests have any effect. */
+	bool ShouldRunUnitTestsOnHotReload() const;
+
 private:
 	void SortModulesForTestExecution(
 		const TArray<TSharedRef<FAngelscriptModuleDesc>>& ActiveModules,

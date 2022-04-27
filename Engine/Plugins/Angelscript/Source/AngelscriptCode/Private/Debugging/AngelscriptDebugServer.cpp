@@ -455,8 +455,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		auto ModuleDesc = Manager.GetModuleByFilename(BP.Filename);
 		if (!ModuleDesc.IsValid())
 		{
-			UE_LOG(Angelscript, Warning, TEXT("Breakpoint on file '%s' could not find module to detect code from. Filename was canonized to '%s', root directory '%s'."),
-				*OriginalFilename, *BP.Filename, *FAngelscriptManager::GetScriptRootDirectory());
+			UE_LOG(Angelscript, Warning, TEXT("Breakpoint on file '%s' could not find module to detect code from. Filename was canonized to '%s'."),
+				*OriginalFilename, *BP.Filename);
 			CodeLine = WantedLine;
 		}
 		else

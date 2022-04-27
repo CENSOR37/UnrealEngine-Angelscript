@@ -109,14 +109,11 @@ FAngelscriptManager& FAngelscriptManager::GetOrCreate()
 	return *GAngelscriptManager;
 }
 
-FString FAngelscriptManager::MakeScriptRootDirectoryPath()
-{
-	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Script"));
-}
-
 FString FAngelscriptManager::GetScriptRootDirectory()
 {
-	return GAngelscriptManager->RootPath;
+	const auto& AllRootPaths = GAngelscriptManager->AllRootPaths;
+	// The first root in the list of roots is the game project root.
+	return AllRootPaths.IsEmpty() ? TEXT("") : GAngelscriptManager->AllRootPaths[0];
 }
 
 UPackage* FAngelscriptManager::GetPackage()
@@ -197,23 +194,56 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	GameThreadTLD = asCThreadManager::GetLocalData();
 }
 
+TArray<FString> FAngelscriptManager::MakeAllScriptRoots(bool bOnlyProjectRoot)
+{
+	FString RootPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Script"));
+
+	// Create the script root folder if it doesn't exist
+	auto& FileManager = IFileManager::Get();
+
+#if WITH_EDITOR
+	if (!FileManager.DirectoryExists(*RootPath))
+		FileManager.MakeDirectory(*RootPath, true);
+#endif
+
+	// Find all plugin script roots
+	TArray<FString> AllRootPaths;
+
+	if (!bOnlyProjectRoot)
+	{
+		// Add the script root paths from all the enabled plugins
+		TArray<FString> Paths;
+
+		GConfig->GetArray(TEXT("Core.System"), TEXT("Paths"), Paths, GEngineIni);
+		for (auto& Path : Paths)
+		{
+			auto ScriptPath = FPaths::ConvertRelativePathToFull(FPaths::GetPath(Path) / "Script");
+			if (FileManager.DirectoryExists(*ScriptPath) && ScriptPath != RootPath)
+			{
+				AllRootPaths.Add(ScriptPath);
+			}
+		}
+
+		// Make the search order somewhat deterministic
+		AllRootPaths.Sort();
+	}
+
+	// Inject the project root first in the list so GetModuleByFilename looks there first.
+	AllRootPaths.Insert(RootPath, 0);
+
+	return AllRootPaths;
+}
+
 void FAngelscriptManager::Initialize_AnyThread()
 {
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
 	FAngelscriptManager::bForcePreprocessEditorCode = FParse::Param(FCommandLine::Get(), TEXT("as-force-preprocess-editor-code"));
 
-	RootPath = MakeScriptRootDirectoryPath();
-
 	// Store the angelscript package we create everything into
 	AngelscriptPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/Angelscript")), RF_Public | RF_Standalone);
 	AngelscriptPackage->SetPackageFlags(PKG_CompiledIn);
 	AngelscriptPackage->AddToRoot();
-
-	// Create the script root folder if it doesn't exist
-	auto& FileManager = IFileManager::Get();
-	if (!FileManager.DirectoryExists(*GetScriptRootDirectory()))
-		FileManager.MakeDirectory(*GetScriptRootDirectory(), true);
 
 	Engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 1);
 	Engine->SetEngineProperty(asEP_USE_CHARACTER_LITERALS, 1);
@@ -253,6 +283,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
 	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet() && !WITH_EDITOR;
 	bScriptDevelopmentMode = GIsEditor || FParse::Param(FCommandLine::Get(), TEXT("as-development-mode"));
+
+	// Wait with the plugin script roots until we know we need them
+	AllRootPaths = MakeAllScriptRoots(/*bOnlyProjectRoot =*/ true);
 
 	if (bGeneratePrecompiledData)
 		PrecompiledData = new FAngelscriptPrecompiledData(Engine);
@@ -655,83 +688,82 @@ void FAngelscriptManager::BindScriptTypes()
 	FAngelscriptBinds::CallBinds();
 }
 
+void FAngelscriptManager::FindScriptFiles(
+	IFileManager& FileManager,
+	const FString& RelativeRoot,
+	const FString& SearchDirectory,
+	const TCHAR* Pattern,
+	TArray<FFilenamePair>& OutFilenames,
+	bool bSkipDevelopmentScripts,
+	bool bSkipEditorScripts)
+{
+	FString CurrentSearch = SearchDirectory / Pattern;
+
+	TArray<FString> LocalFiles;
+	FileManager.FindFiles(LocalFiles, *CurrentSearch, true, false);
+
+	for (const FString& FoundFile : LocalFiles)
+	{
+		OutFilenames.Add(FFilenamePair{
+			SearchDirectory / FoundFile,
+			RelativeRoot / FoundFile
+			});
+	}
+
+	TArray<FString> LocalDirs;
+	FString RecursiveDirSearch = SearchDirectory / TEXT("*");
+	FileManager.FindFiles(LocalDirs, *RecursiveDirSearch, false, true);
+
+	// FindFiles can return the same dir twice on Linux sometimes so eliminate dupes.
+	for (const FString& FoundDirectory : TSet<FString>(LocalDirs))
+	{
+		if (bSkipDevelopmentScripts)
+		{
+			if (FoundDirectory == TEXT("Examples"))
+				continue;
+			if (FoundDirectory == TEXT("Dev"))
+				continue;
+		}
+
+		if (bSkipEditorScripts)
+		{
+			if (FoundDirectory == TEXT("Editor"))
+				continue;
+		}
+
+		FindScriptFiles(
+			FileManager,
+			RelativeRoot / FoundDirectory,
+			SearchDirectory / FoundDirectory,
+			Pattern,
+			OutFilenames,
+			bSkipDevelopmentScripts,
+			bSkipEditorScripts
+		);
+	}
+}
+
 void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames)
 {
-	struct FFindScriptFiles
-	{
-		static void FindScriptFiles(
-			IFileManager& FileManager,
-			const FString& RelativeRoot,
-			const FString& SearchDirectory,
-			const TCHAR* Pattern,
-			TArray<FFilenamePair>& OutFilenames,
-			bool bSkipDevelopmentScripts,
-			bool bSkipEditorScripts)
-		{
-			FString CurrentSearch = SearchDirectory / Pattern;
-
-			TArray<FString> LocalFiles;
-			FileManager.FindFiles(LocalFiles, *CurrentSearch, true, false);
-
-			for (const FString& FoundFile : LocalFiles)
-			{
-				OutFilenames.Add(FFilenamePair{
-					SearchDirectory / FoundFile,
-					RelativeRoot / FoundFile
-				});
-			}
-
-			TArray<FString> LocalDirs;
-			FString RecursiveDirSearch = SearchDirectory / TEXT("*");
-			FileManager.FindFiles(LocalDirs, *RecursiveDirSearch, false, true);
-
-			// FindFiles can return the same dir twice on Linux sometimes so eliminate dupes.
-			for (const FString& FoundDirectory : TSet<FString>(LocalDirs))
-			{
-				if (bSkipDevelopmentScripts)
-				{
-					if (FoundDirectory == TEXT("Examples"))
-						continue;
-					if (FoundDirectory == TEXT("Dev"))
-						continue;
-				}
-				
-				if (bSkipEditorScripts)
-				{
-					if (FoundDirectory == TEXT("Editor"))
-						continue;
-				}
-
-				FindScriptFiles(
-					FileManager,
-					RelativeRoot / FoundDirectory,
-					SearchDirectory / FoundDirectory,
-					Pattern,
-					OutFilenames,
-					bSkipDevelopmentScripts,
-					bSkipEditorScripts
-				);
-			}
-		}
-	};
-
 	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame()
 		|| IsRunningDedicatedServer());
 	const bool bSkipEditorScripts = bSkipDevelopmentScripts;
-	FFindScriptFiles::FindScriptFiles(
-		IFileManager::Get(),
-		TEXT(""),
-		GetScriptRootDirectory(),
-		TEXT("*.as"),
-		OutFilenames,
-		bSkipDevelopmentScripts,
-		bSkipEditorScripts);
+
+	for (auto& Path : AllRootPaths)
+	{
+		FindScriptFiles(
+			IFileManager::Get(),
+			TEXT(""),
+			Path,
+			TEXT("*.as"),
+			OutFilenames,
+			bSkipDevelopmentScripts,
+			bSkipEditorScripts);
+	}
 }
 
 void FAngelscriptManager::InitialCompile()
 {
-	FString RootDir = GetScriptRootDirectory();
-
 	bool bSuccess = true;
 	TArray<TSharedRef<FAngelscriptModuleDesc>> ModulesToCompile;
 	TArray<FFilenamePair> Filenames;
@@ -753,8 +785,11 @@ void FAngelscriptManager::InitialCompile()
 	}
 	else
 	{
+		// Make sure we scan all plugins for script roots as well, now that we know we need them.
+		AllRootPaths = MakeAllScriptRoots();
+
 		// Use preprocessor to read script files from disk
-		FAngelscriptPreprocessor Preprocessor(RootDir);
+		FAngelscriptPreprocessor Preprocessor;
 
 		{
 			FAngelscriptScopeTimer Timer(TEXT("load script files from disk"));
@@ -763,7 +798,7 @@ void FAngelscriptManager::InitialCompile()
 			FindAllScriptFilenames(Filenames);
 
 			for (FFilenamePair& Filename : Filenames)
-				Preprocessor.AddFile(Filename.RelativePath);
+				Preprocessor.AddFile(Filename.RelativePath, Filename.AbsolutePath);
 		}
 
 		bSuccess = Preprocessor.Preprocess();
@@ -797,7 +832,7 @@ void FAngelscriptManager::InitialCompile()
 
 		// Next hot-reload compiles everything, since it's hard to tell what needs reloading.
 		for (const FFilenamePair& Filename : Filenames)
-			PreviouslyFailedReloadFiles.Add(Filename.RelativePath);
+			PreviouslyFailedReloadFiles.Add(Filename);
 
 		volatile bool bErrorResponseDone = false;
 		auto ShowErrorDialog = [&]()
@@ -925,7 +960,7 @@ void FAngelscriptManager::DiscoverTests()
 	}
 }
 
-bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArray<FString>& InReloadFiles)
+bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArray<FFilenamePair>& InReloadFiles)
 {
 	TGuardValue<bool> ScopeHotReloading(FAngelscriptManager::bIsHotReloading, true);
 	FAngelscriptScopeTimer Timer(TEXT("==script reload total =="));
@@ -938,18 +973,17 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 	ResetDiagnostics();
 
-	FString RootDir = GetScriptRootDirectory();
-	FAngelscriptPreprocessor Preprocessor(RootDir);
+	FAngelscriptPreprocessor Preprocessor;
 
-	TArray<FString> FileList;
+	TArray<FFilenamePair> FileList;
 	FileList.Append(InReloadFiles);
 
 	// Any files we tried to reload before but failed to should also be reload now.
 	auto& FileManager = IFileManager::Get();
-	for (FString& FailedFile : PreviouslyFailedReloadFiles)
+	for (auto& FailedFile : PreviouslyFailedReloadFiles)
 	{
 		// Ignore files that failed before and now don't exist anymore
-		if (!FileManager.FileExists(*(RootDir / FailedFile)))
+		if (!FileManager.FileExists(*FailedFile.AbsolutePath))
 			continue;
 
 		FileList.AddUnique(FailedFile);
@@ -958,7 +992,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 	// Build a set of all files which are dependent on any of the modified files,
 	// such that we can hot reload all of them.
-	TSet<FString> FilesToHotReload;
+	TSet<FFilenamePair> FilesToHotReload;
 	if (FileList.Num() > 0)
 	{
 		FAngelscriptScopeTimer DependencyCheckTimer(TEXT("reload dependency check"));
@@ -991,7 +1025,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 			// Push the modules for all changed files on the module job stack
 			for (auto& File : FileList)
 			{
-				if (auto* ModulePtr = RelativeFileToModule.Find(File))
+				if (auto* ModulePtr = RelativeFileToModule.Find(File.RelativePath))
 				{
 					if ((*ModulePtr)->ScriptModule != nullptr)
 						MarkedModules.Add((asCModule*)((*ModulePtr)->ScriptModule));
@@ -1035,7 +1069,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 				if (auto* ModulePtr = ScriptModuleToModule.Find(ReloadModule))
 				{
 					for (const auto& Section : (*ModulePtr)->Code)
-						FilesToHotReload.Add(Section.RelativeFilename);
+						FilesToHotReload.Add(FFilenamePair{ Section.AbsoluteFilename, Section.RelativeFilename });
 				}
 			}
 		}
@@ -1054,7 +1088,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 			for (auto& File : FileList)
 			{
 				FilesToHotReload.Add(File);
-				if (auto ModulePtr = RelativeFileToModule.Find(File))
+				if (auto ModulePtr = RelativeFileToModule.Find(File.RelativePath))
 				{
 					ModuleJobs.AddUnique(*ModulePtr);
 					VisitedModules.Add(*ModulePtr);
@@ -1087,7 +1121,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 				for (const auto& Section : ModulePtr->Code)
 				{
-					FilesToHotReload.Add(Section.RelativeFilename);
+					FilesToHotReload.Add(FFilenamePair{ Section.AbsoluteFilename, Section.RelativeFilename });
 				}
 
 				if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
@@ -1106,10 +1140,10 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	}
 
 	// Mark all needed files for preprocessing
-	for (const FString& RelativePath : FilesToHotReload)
+	for (const auto& PathPair : FilesToHotReload)
 	{
-		UE_LOG(Angelscript, Log, TEXT("Hot reloading angelscript file %s."), *RelativePath);
-		Preprocessor.AddFile(RelativePath);
+		UE_LOG(Angelscript, Log, TEXT("Hot reloading angelscript file %s."), *PathPair.AbsolutePath);
+		Preprocessor.AddFile(PathPair.RelativePath, PathPair.AbsolutePath);
 	}
 
 	bool bPreprocessSuccess = Preprocessor.Preprocess();
@@ -1129,7 +1163,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	if (Result == ECompileResult::ErrorNeedFullReload)
 	{
 		// An error was caused because we need a full reload, so queue that up
-		for (const FString& RepeatFile : FileList)
+		for (const auto& RepeatFile : FileList)
 			QueuedFullReloadFiles.AddUnique(RepeatFile);
 
 		PreviouslyFailedReloadFiles.Append(FileList);
@@ -1146,7 +1180,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	// for a full reload later when it is possible.
 	if (Result != ECompileResult::FullyHandled)
 	{
-		for (const FString& RepeatFile : FileList)
+		for (const auto& RepeatFile : FileList)
 			QueuedFullReloadFiles.AddUnique(RepeatFile);
 	}
 
@@ -1155,9 +1189,15 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
 	// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
 	// Asset Manager initial scan should be completed also to queue tests for executing after hot reload finishes.
-	if (GEngine && bCompletedAssetScan)
+	if (GEngine && bCompletedAssetScan && HotReloadTestRunner->ShouldRunUnitTestsOnHotReload())
 	{
-		HotReloadTestRunner->PrepareTests(GetActiveModules(), Preprocessor.GetModulesToCompile(), FileList, FAngelscriptManager::bUseAutomaticImportMethod);
+		TArray<FString> RelativeFileList;
+		RelativeFileList.Reserve(FileList.Num());
+		for (const auto& FilenamePair : FileList)
+		{
+			RelativeFileList.Add(FilenamePair.RelativePath);
+		}
+		HotReloadTestRunner->PrepareTests(GetActiveModules(), Preprocessor.GetModulesToCompile(), RelativeFileList, FAngelscriptManager::bUseAutomaticImportMethod);
 	}
 
 	if(Result == ECompileResult::FullyHandled || Result == ECompileResult::PartiallyHandled)
@@ -1412,14 +1452,14 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 	}
 
 	// Check if anything is queued for hot reload
-	TArray<FString> FileList;
+	TArray<FFilenamePair> FileList;
 
 	FileList.Append(FileChangesDetectedForReload);
 	FileChangesDetectedForReload.Empty();
 
 	if (CompileType != ECompileType::SoftReloadOnly)
 	{
-		for (const FString& QueuedFile : QueuedFullReloadFiles)
+		for (const auto& QueuedFile : QueuedFullReloadFiles)
 			FileList.AddUnique(QueuedFile);
 		QueuedFullReloadFiles.Empty();
 	}
@@ -1427,7 +1467,7 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 	if (FileList.Num() != 0)
 	{
 		// If we've decided to do a reload, also reload files we've deleted
-		for (const FString& DeletedFile : FileDeletionsDetectedForReload)
+		for (const auto& DeletedFile : FileDeletionsDetectedForReload)
 			FileList.AddUnique(DeletedFile);
 		FileDeletionsDetectedForReload.Empty();
 
@@ -1520,7 +1560,6 @@ void FAngelscriptManager::CheckForFileChanges()
 	FileChangesDetectedForReload.Empty();
 
 	// Check all files in script directory for hot reload need
-	FString RootDir = GetScriptRootDirectory();
 	auto& FileManager = IFileManager::Get();
 
 	TArray<FFilenamePair> Filenames;
@@ -1534,7 +1573,7 @@ void FAngelscriptManager::CheckForFileChanges()
 		if (FileState == nullptr)
 		{
 			// File didn't exist before, so definitely hot reload it
-			FileChangesDetectedForReload.Add(Filename.RelativePath);
+			FileChangesDetectedForReload.Add(Filename);
 
 			FHotReloadState NewState;
 			NewState.LastChange = FileTime;
@@ -1543,7 +1582,7 @@ void FAngelscriptManager::CheckForFileChanges()
 		else if (FileTime != FileState->LastChange)
 		{
 			// File on disk is newer, queue reload
-			FileChangesDetectedForReload.Add(Filename.RelativePath);
+			FileChangesDetectedForReload.Add(Filename);
 			FileState->LastChange = FileTime;
 		}
 	}
@@ -1622,14 +1661,22 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScri
 
 TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilename(const FString& Filename)
 {
-	FString RootDir = GetScriptRootDirectory();
-	RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
+	for (auto RootDir : AllRootPaths)
+	{
+		RootDir += TEXT("/"); // Needed for MakePathRelativeTo to work
 
-	FString ModuleName = Filename;
-	MakePathRelativeTo_IgnoreCase(ModuleName, *RootDir);
-	ModuleName = ModuleName.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
+		FString ModuleName = Filename;
+		MakePathRelativeTo_IgnoreCase(ModuleName, *RootDir);
+		ModuleName = ModuleName.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
 
-	return GetModule(ModuleName);
+		auto ModulePtr = GetModule(ModuleName);
+		if (ModulePtr.IsValid())
+		{
+			return ModulePtr;
+		}
+	}
+
+	return TSharedPtr<struct FAngelscriptModuleDesc>();
 }
 
 ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules)
@@ -2418,7 +2465,7 @@ bool FAngelscriptManager::CheckFunctionImportsForNewModules(const TArray<TShared
 
 			// Make sure this module is added to the next reload
 			for (auto& Section : Module->Code)
-				PreviouslyFailedReloadFiles.AddUnique(Section.RelativeFilename);
+				PreviouslyFailedReloadFiles.AddUnique(FFilenamePair{ Section.AbsoluteFilename, Section.RelativeFilename });
 		}
 	};
 

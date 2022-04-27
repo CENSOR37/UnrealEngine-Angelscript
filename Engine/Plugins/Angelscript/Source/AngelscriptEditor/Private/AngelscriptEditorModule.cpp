@@ -31,21 +31,32 @@ void OnScriptFileChanges(const TArray<FFileChangeData>& Changes)
 	if (!FAngelscriptManager::IsInitialized())
 		return;
 
-	FString ScriptRootPath = FAngelscriptManager::GetScriptRootDirectory();
-	ScriptRootPath += TEXT("/"); // Needed for MakePathRelativeTo to work
-
 	for (const FFileChangeData& Change : Changes)
 	{
 		if (!Change.Filename.EndsWith(TEXT(".as")))
 			continue;
 
-		FString RelativePath = Change.Filename;
-		FPaths::MakePathRelativeTo(RelativePath, *ScriptRootPath);
+		FString AbsolutePath = FPaths::ConvertRelativePathToFull(Change.Filename);
+		FString RelativePath;
+
+		// Scan through all root paths in order, this will mimic module lookup.
+		for (const auto& RootPath : FAngelscriptManager::Get().AllRootPaths)
+		{
+			if (AbsolutePath.StartsWith(RootPath))
+			{
+				RelativePath = AbsolutePath;
+				FPaths::MakePathRelativeTo(RelativePath, *(RootPath + TEXT("/")));
+				break;
+			}
+		}
+
+		if (RelativePath.IsEmpty()) // Could not find a matching root
+			continue;
 
 		if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Removed)
-			FAngelscriptManager::Get().FileDeletionsDetectedForReload.AddUnique(RelativePath);
+			FAngelscriptManager::Get().FileDeletionsDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
 		else
-			FAngelscriptManager::Get().FileChangesDetectedForReload.AddUnique(RelativePath);
+			FAngelscriptManager::Get().FileChangesDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
 	}
 }
 
@@ -60,16 +71,15 @@ void FAngelscriptEditorModule::StartupModule()
 
 	if (ensure(DirectoryWatcher != nullptr))
 	{
-		FString RootPath = FAngelscriptManager::MakeScriptRootDirectoryPath();
-		auto& FileManager = IFileManager::Get();
-		if (!FileManager.DirectoryExists(*RootPath))
-			FileManager.MakeDirectory(*RootPath, true);
-
-		FDelegateHandle WatchHandle;
-		DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
-			*RootPath,
-			IDirectoryWatcher::FDirectoryChanged::CreateStatic(&OnScriptFileChanges),
-			WatchHandle);
+		TArray<FString> AllRootPaths = FAngelscriptManager::MakeAllScriptRoots();
+		for (const auto& RootPath : AllRootPaths)
+		{
+			FDelegateHandle WatchHandle;
+			DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
+				*RootPath,
+				IDirectoryWatcher::FDirectoryChanged::CreateStatic(&OnScriptFileChanges),
+				WatchHandle);
+		}
 	}
 
 	// Register the angelscript settings that can be edited in project settings
