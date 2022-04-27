@@ -189,6 +189,15 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 #endif
 	});
 
+	Binds.Method("bool IsVisualizationComponent() const", [](UActorComponent* Component) -> bool
+	{
+#if WITH_EDITOR
+		return Component->IsVisualizationComponent();
+#else
+		return false;
+#endif
+	});
+
 	FAngelscriptBinds AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
 	AActor_.Method("UActorComponent CreateComponent(UClass ComponentClass, const FName& WithName = NAME_None)",

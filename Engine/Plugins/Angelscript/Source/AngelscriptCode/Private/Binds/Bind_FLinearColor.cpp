@@ -182,6 +182,11 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V)", &FLinearColor::MakeFromHSV8);
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress)", &FLinearColor::LerpUsingHSV);
 
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHex(uint32 HexColor)", [](uint32 HexColor) -> FLinearColor
+		{
+			return FColor(HexColor).ReinterpretAsLinear();
+		});
+
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor White", &FLinearColor::White);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Gray", &FLinearColor::Gray);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Black", &FLinearColor::Black);

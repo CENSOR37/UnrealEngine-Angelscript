@@ -241,6 +241,30 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FFocusEvent_.Method("EFocusCause GetCause() const", &FFocusEvent::GetCause);
 	FFocusEvent_.Method("uint32 GetUser() const", &FFocusEvent::GetUser);
 
+	auto FCharacterEvent_ = FAngelscriptBinds::ExistingClass("FCharacterEvent");
+	FCharacterEvent_.Method("bool IsRepeat() const", &FCharacterEvent::IsRepeat);
+	FCharacterEvent_.Method("bool IsShiftDown() const", &FCharacterEvent::IsShiftDown);
+	FCharacterEvent_.Method("bool IsLeftShiftDown() const", &FCharacterEvent::IsLeftShiftDown);
+	FCharacterEvent_.Method("bool IsRightShiftDown() const", &FCharacterEvent::IsRightShiftDown);
+	FCharacterEvent_.Method("bool IsControlDown() const", &FCharacterEvent::IsControlDown);
+	FCharacterEvent_.Method("bool IsLeftControlDown() const", &FCharacterEvent::IsLeftControlDown);
+	FCharacterEvent_.Method("bool IsRightControlDown() const", &FCharacterEvent::IsRightControlDown);
+	FCharacterEvent_.Method("bool IsAltDown() const", &FCharacterEvent::IsAltDown);
+	FCharacterEvent_.Method("bool IsLeftAltDown() const", &FCharacterEvent::IsLeftAltDown);
+	FCharacterEvent_.Method("bool IsRightAltDown() const", &FCharacterEvent::IsRightAltDown);
+	FCharacterEvent_.Method("bool IsCommandDown() const", &FCharacterEvent::IsCommandDown);
+	FCharacterEvent_.Method("bool IsLeftCommandDown() const", &FCharacterEvent::IsLeftCommandDown);
+	FCharacterEvent_.Method("bool IsRightCommandDown() const", &FCharacterEvent::IsRightCommandDown);
+	FCharacterEvent_.Method("bool AreCapsLocked() const", &FCharacterEvent::AreCapsLocked);
+	FCharacterEvent_.Method("uint32 GetUserIndex() const", &FCharacterEvent::GetUserIndex);
+
+	FCharacterEvent_.Method("uint16 GetCharacter() const", &FCharacterEvent::GetCharacter);
+	FCharacterEvent_.Method("FString GetString() const", [](const FCharacterEvent& Event) -> FString
+	{
+		TCHAR Character = Event.GetCharacter();
+		return FString(1, &Character);
+	});
+
 	{
 		FAngelscriptBinds::FNamespace ns("EKeys");
 
