@@ -2392,7 +2392,7 @@ void FAngelscriptClassGenerator::EnsureClassFinalized(UASClass* Class)
 	FDelegateData* DelegateData = nullptr;
 	if (GetDataFor((asITypeInfo*)Class->ScriptTypePtr, ModuleData, ClassData, DelegateData))
 	{
-		if (ClassData != nullptr && !ClassData->bFinalized)
+		if (ClassData != nullptr && !ClassData->bFinalized && ShouldFullReload(*ClassData))
 			FinalizeClass(*ModuleData, *ClassData);
 	}
 }
@@ -4503,6 +4503,8 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 
 void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
 {
+	check(((UASClass*)ClassDesc->Class)->DefaultComponents.Num() == 0);
+
 	// Actors use a special constructor
 	ClassDesc->Class->ClassConstructor = &UASClass::StaticActorConstructor;
 
