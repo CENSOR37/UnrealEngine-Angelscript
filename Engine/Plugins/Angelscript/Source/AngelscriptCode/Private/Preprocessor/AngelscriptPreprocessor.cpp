@@ -13,6 +13,15 @@
 
 #include "AngelscriptCodeModule.h"
 
+#include "Subsystems/Subsystem.h"
+#include "Subsystems/EngineSubsystem.h"
+#include "Subsystems/LocalPlayerSubsystem.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#if WITH_EDITOR
+#include "EditorSubsystem.h"
+#endif
+
 #define XXH_PRIVATE_API
 #include "Hash/xxhash.h"
 
@@ -733,15 +742,86 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				*ClassDesc->StaticClassGlobalVariableName
 			);
 
-			/*GeneratedStatics += FString::Printf(
-				TEXT("\n void GetAll(AActor Actor, TArray<%s>& OutComponents) {")
-				TEXT("__Actor_GetAllComponentsByClass(Actor, %s, OutComponents);")
-				TEXT("}"),
-				*ClassDesc->ClassName,
-				*ClassDesc->StaticClassGlobalVariableName
-			);*/
-
 			bHasStatics = true;
+		}
+		else if (ClassDesc->CodeSuperClass->IsChildOf(USubsystem::StaticClass()))
+		{
+			if (ClassDesc->CodeSuperClass->IsChildOf(UEngineSubsystem::StaticClass()))
+			{
+				bHasStatics = true;
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get() {")
+					TEXT("return Cast<%s>(Subsystem::GetEngineSubsystem(%s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+			}
+	#if WITH_EDITOR
+			else if (ClassDesc->CodeSuperClass->IsChildOf(UEditorSubsystem::StaticClass()))
+			{
+				bHasStatics = true;
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get() {")
+					TEXT("return Cast<%s>(EditorSubsystem::GetEditorSubsystem(%s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+			}
+	#endif
+			else if (ClassDesc->CodeSuperClass->IsChildOf(UGameInstanceSubsystem::StaticClass()))
+			{
+				bHasStatics = true;
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get() {")
+					TEXT("return Cast<%s>(Subsystem::GetGameInstanceSubsystem(%s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+			}
+			else if (ClassDesc->CodeSuperClass->IsChildOf(UWorldSubsystem::StaticClass()))
+			{
+				bHasStatics = true;
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get() {")
+					TEXT("return Cast<%s>(Subsystem::GetWorldSubsystem(%s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+			}
+			else if (ClassDesc->CodeSuperClass->IsChildOf(ULocalPlayerSubsystem::StaticClass()))
+			{
+				bHasStatics = true;
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get(ULocalPlayer LocalPlayer) {")
+					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromLocalPlayer(LocalPlayer, %s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+
+				GeneratedStatics += FString::Printf(
+					TEXT("\n %s Get(APlayerController PlayerController) {")
+					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromPlayerController(PlayerController, %s));")
+					TEXT("}"),
+					*ClassDesc->ClassName,
+					*ClassDesc->ClassName,
+					*ClassDesc->StaticClassGlobalVariableName
+				);
+			}
 		}
 
 		if(FAngelscriptCodeModule::GetClassAnalyze().IsBound())

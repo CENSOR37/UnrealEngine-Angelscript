@@ -12,6 +12,7 @@
 #include "GameFramework/Actor.h"
 #include "Components/ActorComponent.h"
 #include "Components/SceneComponent.h"
+#include "Subsystems/SubsystemCollection.h"
 
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/UserDefinedEnum.h"
@@ -2059,6 +2060,11 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 					LinkSoftReloadClasses(ModuleData, DelegateData);
 				}
 			}
+
+			for (auto RemovedClass : ModuleData.RemovedClasses)
+			{
+				FullReloadRemoveClass(ModuleData, RemovedClass);
+			}
 		}
 
 		// Update progress indicator
@@ -2183,7 +2189,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 						check(ClassData.ReplacedStruct == nullptr || OldStruct == (UScriptStruct*)ClassData.ReplacedStruct);
 					}
 
-					if((OldStruct != nullptr || NewStruct != nullptr) && OldStruct != NewStruct)
+					if ((OldStruct != nullptr || NewStruct != nullptr) && OldStruct != NewStruct)
 						OnStructReload.Broadcast(OldStruct, NewStruct);
 				}
 				else
@@ -2202,7 +2208,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 						check(ClassData.ReplacedClass == nullptr || OldClass == ClassData.ReplacedClass);
 					}
 
-					if((OldClass != nullptr || NewClass != nullptr) && OldClass != NewClass)
+					if ((OldClass != nullptr || NewClass != nullptr) && OldClass != NewClass)
 						OnClassReload.Broadcast(OldClass, NewClass);
 				}
 			}
@@ -2220,7 +2226,6 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		}
 
 		TSet<void*> RemovedScriptTypes;
-
 		for (auto& ModuleData : Modules)
 		{
 			for (auto RemovedClass : ModuleData.RemovedClasses)
@@ -2246,6 +2251,8 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 						if (ClassData.ReplacedClass->ScriptTypePtr != nullptr)
 							RemovedScriptTypes.Add(ClassData.ReplacedClass->ScriptTypePtr);
 						ClassData.ReplacedClass->ScriptTypePtr = nullptr;
+						ClassData.ReplacedClass->ConstructFunction = nullptr;
+						ClassData.ReplacedClass->DefaultsFunction = nullptr;
 					}
 					else if (ClassData.ReplacedStruct != nullptr)
 					{
@@ -2272,6 +2279,26 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		// Force a garbage collection step if we reinstanced any classes, so we don't litter with old instances
 		if (bReinstancingAny)
 			GEngine->ForceGarbageCollection(true);
+
+		// If we've created any dynamic subsystem classes, inform subsystem collections
+		if (ReinstancedDynamicSubsystems.Num() != 0)
+		{
+			if (GEngine != nullptr)
+			{
+				// The engine is initialized so we can activate our subsystems now
+				for (UClass* NewSubsystem : ReinstancedDynamicSubsystems)
+					FSubsystemCollectionBase::ActivateExternalSubsystem(NewSubsystem);
+			}
+			else
+			{
+				// This is likely an initial compile, we should wait with activating subsystems until the engine is inited
+				FCoreDelegates::OnPostEngineInit.AddLambda([AddedSubsystems = ReinstancedDynamicSubsystems]()
+					{
+						for (UClass* NewSubsystem : AddedSubsystems)
+							FSubsystemCollectionBase::ActivateExternalSubsystem(NewSubsystem);
+					});
+			}
+		}
 	}
 	else
 	{
@@ -2402,6 +2429,21 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	ClassDesc->Class = NewClass;
 	ClassData.ReplacedClass = ReplacedClass;
 	SetScriptStaticClass(ClassDesc, NewClass);
+
+	// If we're creating a new dynamic subsystem class, mark it
+	if (ClassDesc->CodeSuperClass->IsChildOf<UDynamicSubsystem>())
+	{
+		if (ReplacedClass != nullptr)
+			FSubsystemCollectionBase::DeactivateExternalSubsystem(ReplacedClass);
+		ReinstancedDynamicSubsystems.Add(NewClass);
+	}
+}
+
+void FAngelscriptClassGenerator::FullReloadRemoveClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> RemovedClass)
+{
+	// If we're removing a new dynamic subsystem class, deactivate it
+	if (RemovedClass->Class != nullptr && RemovedClass->Class->IsChildOf<UDynamicSubsystem>())
+		FSubsystemCollectionBase::DeactivateExternalSubsystem(RemovedClass->Class);
 }
 
 void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData, FClassData& ClassData)

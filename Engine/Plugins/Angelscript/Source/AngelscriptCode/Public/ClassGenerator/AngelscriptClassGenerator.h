@@ -131,6 +131,7 @@ private:
 	TMap<class asIScriptModule*, int32> ModuleIndexByNewScriptModule;
 	TMap<FString, FDataRef> DataRefByName;
 	TMap<class asITypeInfo*, FDataRef> DataRefByNewScriptType;
+	TArray<UClass*> ReinstancedDynamicSubsystems;
 
 	bool bIsDoingFullReload = false;
 	bool bReinstancingAny = false;
@@ -173,6 +174,7 @@ private:
 	void AnalyzeEnums(FModuleData& Module);
 
 	void CreateFullReloadClass(FModuleData& Module, FClassData& Class);
+	void FullReloadRemoveClass(FModuleData& Module, TSharedPtr<FAngelscriptClassDesc> RemovedClass);
 	void CreateFullReloadStruct(FModuleData& Module, FClassData& Class);
 	void CreateFullReloadDelegate(FModuleData& Module, FDelegateData& Delegate);
 	void DoFullReload(FModuleData& Module, FClassData& Class);

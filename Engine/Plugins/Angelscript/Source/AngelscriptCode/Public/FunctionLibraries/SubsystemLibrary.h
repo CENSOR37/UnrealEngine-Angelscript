@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Subsystems/SubsystemBlueprintLibrary.h"
+#include "Engine/LocalPlayer.h"
 #include "SubsystemLibrary.generated.h"
 
 // These functions are blueprint internal by default, but we need them exposed in Angelscript
@@ -48,5 +49,12 @@ public:
 	static ULocalPlayerSubsystem* GetLocalPlayerSubSystemFromPlayerController(APlayerController* PlayerController, TSubclassOf<ULocalPlayerSubsystem> Class)
 	{
 		return USubsystemBlueprintLibrary::GetLocalPlayerSubSystemFromPlayerController(PlayerController, Class);
+	}
+
+	/** Get a Local Player Subsystem from the Local Player associated with the provided context */
+	UFUNCTION(ScriptCallable, Meta = (WorldContext = "WorldContextObject"))
+	static ULocalPlayerSubsystem* GetLocalPlayerSubsystemFromLocalPlayer(UObject* WorldContextObject, ULocalPlayer* LocalPlayer, TSubclassOf<ULocalPlayerSubsystem> Class)
+	{
+		return USubsystemBlueprintLibrary::GetLocalPlayerSubsystem(LocalPlayer, Class);
 	}
 };
