@@ -9943,6 +9943,9 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 	while( vnode->nodeType != snExprValue )
 		vnode = vnode->next;
 
+	// Hold deferred params until all postops have been executed
+	counterHoldDeferredParams += 1;
+
 	asCExprContext v(engine);
 	int r = CompileExpressionValue(vnode, &v); if( r < 0 ) return r;
 
@@ -9961,6 +9964,10 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 		r = CompileExpressionPreOp(pnode, &v); if( r < 0 ) return r;
 		pnode = pnode->prev;
 	}
+
+	// Process any deferred params we kept
+	counterHoldDeferredParams -= 1;
+	ProcessDeferredParams(ctx);
 
 	// Return the byte code and final type description
 	MergeExprBytecodeAndType(ctx, &v);
@@ -11315,6 +11322,7 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 void asCCompiler::ProcessDeferredParams(asCExprContext *ctx)
 {
 	if( isProcessingDeferredParams ) return;
+	if (counterHoldDeferredParams != 0) return;
 
 	isProcessingDeferredParams = true;
 

@@ -421,6 +421,7 @@ protected:
 	int  noCodeOutput;
 	bool allowEditPropertyAccess;
 	int compilingMemberInitializationOffset = -1;
+	int counterHoldDeferredParams = 0;
 
 	bool bDelayTempVariableDeallocs = false;
 	asCArray<int> DelayedTempVariableDeallocs;
