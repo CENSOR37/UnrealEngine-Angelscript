@@ -231,8 +231,10 @@ USubsystem* FSubsystemCollectionBase::AddAndInitializeSubsystem(UClass* Subsyste
 
 	if (!SubsystemMap.Contains(SubsystemClass))
 	{
+// AS FIX (LV): Don't create subsystems of old reloaded classes
 		// Only add instances for non abstract Subsystems
-		if (SubsystemClass && !SubsystemClass->HasAllClassFlags(CLASS_Abstract))
+		if (SubsystemClass && !SubsystemClass->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists))
+// END AS FIX
 		{
 			// Catch any attempt to add a subsystem of the wrong type
 			checkf(SubsystemClass->IsChildOf(BaseType), TEXT("ClassType (%s) must be a subclass of BaseType(%s)."), *SubsystemClass->GetName(), *BaseType->GetName());
