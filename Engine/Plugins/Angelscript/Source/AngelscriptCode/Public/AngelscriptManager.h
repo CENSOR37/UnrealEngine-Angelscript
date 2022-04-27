@@ -265,7 +265,7 @@ private:
 	volatile bool bWaitingForHotReloadResults = false;
 
 	/* Prepares and holds the execution status of unit tests on hot reload. */
-	FHotReloadTestRunner* HotReloadTestRunner;
+	FHotReloadTestRunner* HotReloadTestRunner = nullptr;
 
 	/* Files that we tried to reload before, but failed to compile, that we should retry later. */
 	TArray<FFilenamePair> PreviouslyFailedReloadFiles;

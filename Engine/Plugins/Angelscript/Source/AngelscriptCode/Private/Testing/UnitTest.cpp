@@ -530,10 +530,7 @@ void FHotReloadTestRunner::PrepareTests(
 bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 {
 	if (!ShouldRunUnitTestsOnHotReload()) 
-	{
-		UE_LOG(Angelscript, Log, TEXT("Skipping unit tests because bRunUnitTestsOnHotReload=false."));
 		return true;
-	}
 
 	bool AllUnitTestsPass = true;
 

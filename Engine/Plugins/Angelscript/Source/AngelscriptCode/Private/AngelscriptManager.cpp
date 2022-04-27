@@ -437,7 +437,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 		FPlatformMisc::RequestExitWithStatus(false, 0);
 	}
 
+#if AS_CAN_HOTRELOAD
 	HotReloadTestRunner = new FHotReloadTestRunner();
+#endif
 
 	// Use the checker thread if we want to detect hot reloads,
 	// but we don't have access to the editor. In editor, the AngelscriptEditor
@@ -1189,7 +1191,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
 	// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
 	// Asset Manager initial scan should be completed also to queue tests for executing after hot reload finishes.
-	if (GEngine && bCompletedAssetScan && HotReloadTestRunner->ShouldRunUnitTestsOnHotReload())
+	if (GEngine && bCompletedAssetScan && HotReloadTestRunner != nullptr && HotReloadTestRunner->ShouldRunUnitTestsOnHotReload())
 	{
 		TArray<FString> RelativeFileList;
 		RelativeFileList.Reserve(FileList.Num());
@@ -1502,7 +1504,8 @@ void FAngelscriptManager::Tick(float DeltaTime)
 	{
 		// In the scenario where the initial compile fails and the user press "Try Again" GEngine is nullptr.
 		// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
-		if (GEngine) {
+		if (GEngine != nullptr && HotReloadTestRunner != nullptr)
+		{
 			bool AllUnitTestsPass = HotReloadTestRunner->RunTests(this);
 			if (!AllUnitTestsPass)
 			{
