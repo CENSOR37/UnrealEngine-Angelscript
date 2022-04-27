@@ -382,7 +382,7 @@ FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelscriptBinds::EOrder::L
 	auto TSoftObjectPtr_ = FAngelscriptBinds::ExistingClass("TSoftObjectPtr<T>");
 	BindSoftPtrBaseMethods(TSoftObjectPtr_);
 
-	TSoftObjectPtr_.Constructor("void f(T handle_only Object)", [](FSoftObjectPtr* Ptr, UObject* Object)
+	TSoftObjectPtr_.ImplicitConstructor("void f(T handle_only Object)", [](FSoftObjectPtr* Ptr, UObject* Object)
 	{
 		new(Ptr) FSoftObjectPtr(Object);
 	});
