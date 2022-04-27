@@ -1568,6 +1568,21 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage1(FAngelscriptPrecompiled
 		Context.ClassesLoadedFromPrecompiledData.Add(Type, &Classes[i]);
 	}
 
+	// Delegates and events should be tagged before we use them
+	for (const FStringInArchive& Event : DeclaredEvents)
+	{
+		auto* ObjectType = CastToObjectType(Module->allLocalTypes.FindFirst(*Event));
+		if (ObjectType != nullptr)
+			ObjectType->plainUserData = (asPWORD)FAngelscriptType::TAG_UserData_Multicast_Delegate;
+	}
+
+	for (const FStringInArchive& Event : DeclaredDelegates)
+	{
+		auto* ObjectType = CastToObjectType(Module->allLocalTypes.FindFirst(*Event));
+		if (ObjectType != nullptr)
+			ObjectType->plainUserData = (asPWORD)FAngelscriptType::TAG_UserData_Delegate;
+	}
+
 	// Create enum types
 	for (const FAngelscriptPrecompiledEnum& Enum : Enums)
 		Enum.Create(Context, Module);
