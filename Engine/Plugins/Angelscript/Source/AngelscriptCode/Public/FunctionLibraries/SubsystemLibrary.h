@@ -46,7 +46,7 @@ public:
 	 * If the player controller isn't associated to a LocalPlayer nullptr is returned
 	 */
 	UFUNCTION(ScriptCallable)
-	static ULocalPlayerSubsystem* GetLocalPlayerSubSystemFromPlayerController(APlayerController* PlayerController, TSubclassOf<ULocalPlayerSubsystem> Class)
+	static ULocalPlayerSubsystem* GetLocalPlayerSubsystemFromPlayerController(APlayerController* PlayerController, TSubclassOf<ULocalPlayerSubsystem> Class)
 	{
 		return USubsystemBlueprintLibrary::GetLocalPlayerSubSystemFromPlayerController(PlayerController, Class);
 	}
