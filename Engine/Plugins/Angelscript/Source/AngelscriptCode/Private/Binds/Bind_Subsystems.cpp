@@ -8,6 +8,9 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 
+#include "Engine/LocalPlayer.h"
+#include "GameFramework/PlayerController.h"
+
 #include "AngelscriptManager.h"
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptType.h"
