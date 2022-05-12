@@ -29,7 +29,7 @@ struct TPrimitiveAngelscriptType : public TAngelscriptPODType<NativeType>
 		return Property;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}

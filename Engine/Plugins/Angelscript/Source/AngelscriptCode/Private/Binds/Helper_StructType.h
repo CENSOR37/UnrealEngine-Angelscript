@@ -70,7 +70,7 @@ struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 		}
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
