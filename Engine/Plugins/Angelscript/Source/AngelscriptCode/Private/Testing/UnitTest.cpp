@@ -198,6 +198,7 @@ void ConfigureUnitTestWorld(UWorld* World)
 		GameInstanceClass = UGameInstance::StaticClass();
 	}
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GetTransientPackage(), GameInstanceClass);
+	GameInstance->Init();
 
 	World->SetGameInstance(GameInstance);
 	
@@ -271,6 +272,8 @@ void RunOneUnitTest(FAngelscriptTest& T)
 
 	RestoreAngelscriptAfterTest(State);
 
+	World->BeginTearingDown();
+	World->GetGameInstance()->Shutdown();
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 	GFrameCounter = GFrameCounterBefore;
