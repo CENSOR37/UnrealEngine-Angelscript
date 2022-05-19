@@ -2758,27 +2758,45 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if (PropDesc->bNoClear)
 				NewProperty->SetPropertyFlags(CPF_NoClear);
 
-			if(PropDesc->Meta.Contains(NAME_ExposeOnSpawn))
+			if (PropDesc->Meta.Contains(NAME_ExposeOnSpawn))
 				NewProperty->SetPropertyFlags(CPF_ExposeOnSpawn);
 
-			if(PropDesc->Meta.Contains(NAME_EditFixedSize))
+			if (PropDesc->Meta.Contains(NAME_EditFixedSize))
 				NewProperty->SetPropertyFlags(CPF_EditFixedSize);
 
-			if(PropDesc->Meta.Contains(NAME_Meta_EditorOnly))
+			if (PropDesc->Meta.Contains(NAME_Meta_EditorOnly))
 				NewProperty->SetPropertyFlags(CPF_EditorOnly);
 
 			// If any containers contain instanced references, make sure to bubble up their instance reference flags
 			if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(NewProperty))
+			{
 				BubbleUpInstanceReferenceFlags(ArrayProp, ArrayProp->Inner);
+
+				ArrayProp->Inner->ClearPropertyFlags(CPF_PropagateToArrayInner);
+				ArrayProp->Inner->SetPropertyFlags( ArrayProp->GetPropertyFlags() & CPF_PropagateToArrayInner );
+			}
 			else if (FMapProperty* MapProp = CastField<FMapProperty>(NewProperty))
 			{
 				BubbleUpInstanceReferenceFlags(MapProp, MapProp->ValueProp);
 				BubbleUpInstanceReferenceFlags(MapProp, MapProp->KeyProp);
+
+				MapProp->ValueProp->ClearPropertyFlags(CPF_PropagateToMapValue);
+				MapProp->ValueProp->SetPropertyFlags( MapProp->GetPropertyFlags() & CPF_PropagateToMapValue );
+
+				MapProp->KeyProp->ClearPropertyFlags(CPF_PropagateToMapKey);
+				MapProp->KeyProp->SetPropertyFlags( MapProp->GetPropertyFlags() & CPF_PropagateToMapKey );
 			}
 			else if (FSetProperty* SetProp = CastField<FSetProperty>(NewProperty))
+			{
 				BubbleUpInstanceReferenceFlags(SetProp, SetProp->ElementProp);
+
+				SetProp->ElementProp->ClearPropertyFlags(CPF_PropagateToSetElement);
+				SetProp->ElementProp->SetPropertyFlags( SetProp->GetPropertyFlags() & CPF_PropagateToSetElement );
+			}
 			else
+			{
 				BubbleUpInstanceReferenceFlags(nullptr, NewProperty);
+			}
 
 			// Add property to class children
 			NewProperty->Next = InStruct->ChildProperties;
