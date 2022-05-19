@@ -1317,6 +1317,7 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 	int32 Pos = Macro.NameEndPos;
 	int32 Len = Chunk.Content.Len();
 	int32 BracketDepth = 0;
+	int32 AngleDepth = 0;
 
 	int32 ArgStart = -1;
 	int32 ArgEnd = -1;
@@ -1351,8 +1352,20 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 		if (bMadeArg && StartOfWord > 0)
 		{
 			EndOfWord = StartOfWord - 1;
-			while (StartOfWord > EndOfPreviousArg && Chunk.Content[StartOfWord] != ',' && Chunk.Content[StartOfWord] != '(')
+
+			int AngleBrackets = 0;
+			while (StartOfWord > EndOfPreviousArg)
+			{
 				StartOfWord -= 1;
+
+				TCHAR Char = Chunk.Content[StartOfWord];
+				if ((Char == ',' && AngleBrackets <= 0) || Char == '(')
+					break;
+				else if (Char == '>')
+					AngleBrackets += 1;
+				else if (Char == '<')
+					AngleBrackets -= 1;
+			}
 
 			if (EndOfWord > StartOfWord + 1)
 			{
@@ -1380,9 +1393,10 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 				EndOfPreviousArg = Pos;
 			}
 			BracketDepth += 1;
+			AngleDepth = 0;
 		break;
 		case ',':
-			if (BracketDepth == 1)
+			if (BracketDepth == 1 && AngleDepth <= 0)
 			{
 				if (!bRecordedArg)
 					RecordArg();
@@ -1394,6 +1408,18 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 			{
 				RecordArg();
 				bRecordedArg = true;
+			}
+		break;
+		case '<':
+			if (BracketDepth == 1)
+			{
+				AngleDepth += 1;
+			}
+		break;
+		case '>':
+			if (BracketDepth == 1)
+			{
+				AngleDepth -= 1;
 			}
 		break;
 		case ')':
