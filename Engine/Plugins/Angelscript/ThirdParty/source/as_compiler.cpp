@@ -11880,27 +11880,92 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			}
 		}
 
+		// Look for mixin functions
+		if ( (objectType != 0 || outFunc->objectType != nullptr) && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()))
+		{
+			// The scope is used to define the namespace
+			const bool lookForMixins = true;
+			asSNameSpace* ns = DetermineNameSpace(scope);
+			if (ns)
+			{
+				// Search recursively in parent namespaces
+				while (ns && funcs.GetLength() == 0 && !funcExpr.type.dataType.IsFuncdef())
+				{
+					builder->GetFunctionDescriptions(name.AddressOf(), funcs, ns, lookForMixins);
+					ns = engine->GetParentNameSpace(ns);
+				}
+			}
+			else
+			{
+				asCString msg;
+				msg.Format(TXT_NAMESPACE_s_DOESNT_EXIST, scope.AddressOf());
+				Error(msg, node);
+				return -1;
+			}
+
+			// Filter out incompatible mixins
+			if (funcs.GetLength() != 0)
+			{
+				asCObjectType* availableObjectType = objectType != nullptr ? objectType : outFunc->objectType;
+				for( asUINT n = 0; n < funcs.GetLength(); n++ )
+				{
+					asCScriptFunction* desc = builder->GetFunctionDescription(funcs[n]);
+					if( desc->parameterTypes.GetLength() == 0
+						|| !desc->parameterTypes[0].IsObject()
+						|| (!availableObjectType->DerivesFrom(desc->parameterTypes[0].GetTypeInfo())
+							&& !availableObjectType->IsShadowing(desc->parameterTypes[0].GetTypeInfo())))
+					{
+						if( n == funcs.GetLength() - 1 )
+							funcs.PopLast();
+						else
+							funcs[n] = funcs.PopLast();
+
+						n--;
+					}
+				}
+			}
+
+			if (funcs.GetLength() != 0)
+			{
+				isMixinCall = true;
+
+				if (objectType == nullptr)
+				{
+					objectType = outFunc->objectType;
+					objIsConst = outFunc->IsReadOnly();
+
+					asCDataType dt = asCDataType::CreateType(objectType, false);
+
+					// The object pointer is located at stack position 0
+					ctx->bc.InstrSHORT(asBC_PSF, 0);
+					ctx->type.SetVariable(dt, 0, false);
+					ctx->type.dataType.MakeReference(true);
+
+					Dereference(ctx, true);
+				}
+			}
+		}
+
 		// If it is not a class method or member function pointer,
 		// then look for global functions or global function pointers,
 		// unless this is an expression post op, incase only member
 		// functions are expected
-		if( /*objectType == 0 &&*/ funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) )
+		if ( objectType == 0 && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()))
 		{
 			// The scope is used to define the namespace
-			bool lookForMixins = (objectType != nullptr);
-			asSNameSpace *ns = DetermineNameSpace(scope);
-			if( ns )
+			asSNameSpace* ns = DetermineNameSpace(scope);
+			if (ns)
 			{
 				// Search recursively in parent namespaces
-				while( ns && funcs.GetLength() == 0 && !funcExpr.type.dataType.IsFuncdef() )
+				while (ns && funcs.GetLength() == 0 && !funcExpr.type.dataType.IsFuncdef())
 				{
-					builder->GetFunctionDescriptions(name.AddressOf(), funcs, ns, lookForMixins);
-					if( funcs.GetLength() == 0 )
+					builder->GetFunctionDescriptions(name.AddressOf(), funcs, ns, false);
+					if (funcs.GetLength() == 0)
 					{
 						int r = CompileVariableAccess(name, scope, &funcExpr, node, true, true);
-						if( r >= 0 &&
+						if (r >= 0 &&
 							!(funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) &&
-							funcExpr.methodName == "" )
+							funcExpr.methodName == "")
 						{
 							// The variable is not a function
 							asCString msg;
@@ -11914,7 +11979,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				}
 
 				// Compile out the entire function call if we're instructed to do so
-				if (objectType == nullptr && funcs.GetLength() != 0)
+				if (funcs.GetLength() != 0)
 				{
 					asCScriptFunction* firstFunc = builder->GetFunctionDescription(funcs[0]);
 					for (int i = 1, Count = funcs.GetLength(); i < Count; ++i)
@@ -11972,9 +12037,6 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				Error(msg, node);
 				return -1;
 			}
-
-			if (objectType != nullptr && funcs.GetLength() != 0)
-				isMixinCall = true;
 		}
 	}
 
@@ -13710,26 +13772,10 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				}
 				else
 				{
-					// If the name is not a property, the compiler must check if the name matches
-					// a method, which can be used for constructing delegates
-					asIScriptFunction *func = 0;
-					asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
-					func = ot->GetFirstMethod(name.AddressOf());
-
-					if( func )
-					{
-						// An object method was found. Keep the name of the method in the expression, but
-						// don't actually modify the bytecode at this point since it is not yet known what
-						// the method will be used for, or even what overloaded method should be used.
-						ctx->methodName = name;
-					}
-					else
-					{
-						asCString str;
-						str.Format(TXT_s_NOT_MEMBER_OF_s, name.AddressOf(), ctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
-						Error(str, node);
-						return -1;
-					}
+					asCString str;
+					str.Format(TXT_s_NOT_MEMBER_OF_s, name.AddressOf(), ctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
+					Error(str, node);
+					return -1;
 				}
 			}
 			else
