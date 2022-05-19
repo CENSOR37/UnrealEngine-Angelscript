@@ -14739,6 +14739,13 @@ int asCCompiler::CompileOperator(asCScriptNode *node, asCExprContext *lctx, asCE
 		CompileOperatorOnHandles(node, lctx, rctx, ctx, op);
 		return 0;
 	}
+	else if( lctx->type.dataType.IsReferenceType() && rctx->type.dataType.IsReferenceType() && 
+		(op == ttEqual || op == ttNotEqual) )
+	{
+		// Between two handles we never call an overload for `==`, we can only do pointer compares
+		CompileOperatorOnHandles(node, lctx, rctx, ctx, op);
+		return 0;
+	}
 	else
 	{
 		// Compile an overloaded operator for the two operands
