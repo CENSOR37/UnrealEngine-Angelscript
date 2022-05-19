@@ -3335,7 +3335,7 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 		}
 		else
 		{
-			MarkDependency(ot->derivedFrom);
+			MarkDependency(ot->derivedFrom, decl->node, decl->script);
 		}
 	}
 
@@ -3647,7 +3647,7 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 					Property->accessSpecifier = accessSpecifier;
 
 				if (auto* TypeInfo = dt.GetTypeInfo())
-					MarkDependency(TypeInfo);
+					MarkDependency(TypeInfo, nd, file);
 			}
 			else
 			{
@@ -6593,7 +6593,7 @@ int asCBuilder::GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outV
 	return 0;
 }
 
-void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo)
+void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script)
 {
 	if (!module)
 		return;
@@ -6606,17 +6606,35 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo)
 		for (asUINT i = 0; i < SubTypeCount; ++i)
 		{
 			if (auto* SubTypeInfo = (asCTypeInfo*)TypeInfo->GetSubType(i))
-				MarkDependency(SubTypeInfo);
+				MarkDependency(SubTypeInfo, node, script);
 		}
 		return;
 	}
 
 	if (TypeInfo->module == module)
 		return;
-	module->moduleDependencies.Add(TypeInfo->module);
+
+	bool newDependency = module->moduleDependencies.Add(TypeInfo->module);
+	if (newDependency)
+	{
+		asCModule::FModuleDependencyInfo DependencyInfo;
+		DependencyInfo.OtherModule = TypeInfo->module;
+
+		if (node != nullptr && script != nullptr)
+		{
+			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+		}
+		else
+		{
+			DependencyInfo.FirstLineNumber = 0;
+			DependencyInfo.FirstColumn = 0;
+		}
+
+		module->moduleDependencyInfo.PushLast(DependencyInfo);
+	}
 }
 
-void asCBuilder::MarkDependency(asCGlobalProperty* Variable)
+void asCBuilder::MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script)
 {
 	if (!module)
 		return;
@@ -6625,10 +6643,27 @@ void asCBuilder::MarkDependency(asCGlobalProperty* Variable)
 	if (Variable->module == module)
 		return;
 
-	module->moduleDependencies.Add(Variable->module);
+	bool newDependency = module->moduleDependencies.Add(Variable->module);
+	if (newDependency)
+	{
+		asCModule::FModuleDependencyInfo DependencyInfo;
+		DependencyInfo.OtherModule = Variable->module;
+
+		if (node != nullptr && script != nullptr)
+		{
+			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+		}
+		else
+		{
+			DependencyInfo.FirstLineNumber = 0;
+			DependencyInfo.FirstColumn = 0;
+		}
+
+		module->moduleDependencyInfo.PushLast(DependencyInfo);
+	}
 }
 
-void asCBuilder::MarkDependency(asCScriptFunction* Function)
+void asCBuilder::MarkDependency(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script)
 {
 	if (!module)
 		return;
@@ -6637,7 +6672,24 @@ void asCBuilder::MarkDependency(asCScriptFunction* Function)
 	if (Function->module == module)
 		return;
 
-	module->moduleDependencies.Add(Function->module);
+	bool newDependency = module->moduleDependencies.Add(Function->module);
+	if (newDependency)
+	{
+		asCModule::FModuleDependencyInfo DependencyInfo;
+		DependencyInfo.OtherModule = Function->module;
+
+		if (node != nullptr && script != nullptr)
+		{
+			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+		}
+		else
+		{
+			DependencyInfo.FirstLineNumber = 0;
+			DependencyInfo.FirstColumn = 0;
+		}
+
+		module->moduleDependencyInfo.PushLast(DependencyInfo);
+	}
 }
 
 #endif // AS_NO_COMPILER

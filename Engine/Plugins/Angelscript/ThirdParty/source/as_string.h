@@ -98,20 +98,20 @@ protected:
 
 // Helper functions
 
-bool operator ==(const asCString &, const asCString &);
-bool operator !=(const asCString &, const asCString &);
+ANGELSCRIPTCODE_API bool operator ==(const asCString &, const asCString &);
+ANGELSCRIPTCODE_API bool operator !=(const asCString &, const asCString &);
 
-bool operator ==(const asCString &, const char *);
-bool operator !=(const asCString &, const char *);
+ANGELSCRIPTCODE_API bool operator ==(const asCString &, const char *);
+ANGELSCRIPTCODE_API bool operator !=(const asCString &, const char *);
 
-bool operator ==(const char *, const asCString &);
-bool operator !=(const char *, const asCString &);
+ANGELSCRIPTCODE_API bool operator ==(const char *, const asCString &);
+ANGELSCRIPTCODE_API bool operator !=(const char *, const asCString &);
 
-bool operator <(const asCString &, const asCString &);
+ANGELSCRIPTCODE_API bool operator <(const asCString &, const asCString &);
 
-asCString operator +(const asCString &, const char *);
-asCString operator +(const char *, const asCString &);
-asCString operator +(const asCString &, const asCString &);
+ANGELSCRIPTCODE_API asCString operator +(const asCString &, const char *);
+ANGELSCRIPTCODE_API asCString operator +(const char *, const asCString &);
+ANGELSCRIPTCODE_API asCString operator +(const asCString &, const asCString &);
 
 // a wrapper for using the pointer of asCString in asCMap
 class asCStringPointer

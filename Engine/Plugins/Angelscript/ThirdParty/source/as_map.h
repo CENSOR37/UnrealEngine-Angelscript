@@ -581,9 +581,9 @@ public:
 		InnerSet.clear();
 	}
 
-	inline void Add(OBJ value)
+	inline bool Add(OBJ value)
 	{
-		InnerSet.insert(value);
+		return InnerSet.insert(value).second;
 	}
 
 	inline void Reserve(int Size)

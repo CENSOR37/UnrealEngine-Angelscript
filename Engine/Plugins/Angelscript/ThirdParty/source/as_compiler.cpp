@@ -424,7 +424,7 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 	// Examine return type
 	returnType = outFunc->returnType;
 	if (auto* TypeInfo = returnType.GetTypeInfo())
-		builder->MarkDependency(TypeInfo);
+		builder->MarkDependency(TypeInfo, func, script);
 
 	// Check if this is a constructor or destructor
 	if( returnType.GetTokenType() == ttVoid && outFunc->objectType )
@@ -535,7 +535,7 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 			vs.DeclareVariable("", type, stackPos, true);
 
 		if (auto* TypeInfo = type.GetTypeInfo())
-			builder->MarkDependency(TypeInfo);
+			builder->MarkDependency(TypeInfo, func, script);
 
 		// Move to next parameter
 		stackPos -= type.GetSizeOnStackDWords();
@@ -3225,7 +3225,7 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 		outFunc->AddVariable(name, type, offset);
 
 		if (auto* TypeInfo = type.GetTypeInfo())
-			builder->MarkDependency(TypeInfo);
+			builder->MarkDependency(TypeInfo, node, script);
 
 		// Keep the node for the variable decl
 		asCScriptNode *varNode = node;
@@ -10193,7 +10193,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 				found = true;
 			}
-			else if( outFunc->objectType )
+			/*else if (outFunc->objectType)
 			{
 				// If it is not a property, it may still be the name of a method which can be used to create delegates
 				asCObjectType *ot = outFunc->objectType;
@@ -10224,7 +10224,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 					found = true;
 				}
-			}
+			}*/
 		}
 
 		if( !found )
@@ -10353,7 +10353,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 							ctx->type.isExplicitHandle = true;
 						}
 
-						builder->MarkDependency(prop);
+						builder->MarkDependency(prop, errNode, script);
 
 						// If the global property is a pure constant
 						// we can allow the compiler to optimize it. Pure
@@ -10435,7 +10435,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		}
 
 		// Is it the name of a global function?
-		if( !noFunction && !found && ns )
+		/*if (!noFunction && !found && ns)
 		{
 			asCArray<int> funcs;
 
@@ -10450,7 +10450,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				ctx->type.SetUndefinedFuncHandle(engine);
 				ctx->methodName = ns ? ns->name + "::" + name : name;
 			}
-		}
+		}*/
 
 		// Is it an enum value?
 		if( !found )
@@ -11150,7 +11150,7 @@ int asCCompiler::CompileConversion(asCScriptNode *node, asCExprContext *ctx)
 
 	// Mark the target type as a dependency for this module since it might not otherwise be used
 	if (asCTypeInfo* toType = to.GetTypeInfo())
-		builder->MarkDependency(toType);
+		builder->MarkDependency(toType, node, script);
 
 	// Do not allow casting to non shared type if we're compiling a shared method
 	if( outFunc->IsShared() &&
@@ -16742,7 +16742,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		else if( descr->funcType == asFUNC_FUNCDEF )
 			ctx->bc.CallPtr(asBC_CallPtr, funcPtrVar, argSize);
 
-		builder->MarkDependency(descr);
+		builder->MarkDependency(descr, ctx->exprNode, script);
 	}
 
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )

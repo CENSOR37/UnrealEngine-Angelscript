@@ -233,7 +233,17 @@ public:
 
 	asCMapByName<asCTypeInfo*>    allLocalTypes;
 	asCArray<asCModule*> importedModules;
+
 	asCSet<asCModule*> moduleDependencies;
+
+	struct FModuleDependencyInfo
+	{
+		asCModule* OtherModule;
+		int FirstLineNumber;
+		int FirstColumn;
+	};
+
+	asCArray<FModuleDependencyInfo> moduleDependencyInfo;
 
 	// This array holds class and interface types
 	asCArray<asCObjectType*>       classTypes; // increases ref count

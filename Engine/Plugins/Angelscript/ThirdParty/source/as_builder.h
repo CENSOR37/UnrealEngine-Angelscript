@@ -262,9 +262,9 @@ public:
 	bool EnsureClassCompiled(asITypeInfo* TypeInfo);
 	void CompileClass(sClassDeclaration* classDecl);
 
-	void MarkDependency(asCTypeInfo* TypeInfo);
-	void MarkDependency(asCGlobalProperty* Variable);
-	void MarkDependency(asCScriptFunction* Function);
+	void MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script);
+	void MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script);
+	void MarkDependency(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script);
 
 	asCArray<asCScriptCode *>                  scripts;
 	asCArray<sFunctionDescription *>           functions;
