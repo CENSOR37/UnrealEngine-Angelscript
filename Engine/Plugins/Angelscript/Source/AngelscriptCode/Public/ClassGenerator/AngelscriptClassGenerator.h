@@ -212,6 +212,8 @@ private:
 	void FinalizeComponentClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 	void FinalizeObjectClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 
+	void VerifyClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc);
+
 	void InitClassTickSettings(FClassData& ClassData);
 	void InitDefaultObjects();
 	void InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData);

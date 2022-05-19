@@ -2157,6 +2157,16 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 		// Initialize default objects for all classes after reload
 		InitDefaultObjects();
+
+		// Very last verification step after all default objects are created
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				if (!ClassData.NewClass->bIsStruct)
+					VerifyClass(ModuleData, ClassData.NewClass);
+			}
+		}
 	}
 
 	if (bIsDoingFullReload)
@@ -4505,7 +4515,8 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 
 void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
 {
-	check(((UASClass*)ClassDesc->Class)->DefaultComponents.Num() == 0);
+	UASClass* ASClass = (UASClass*)ClassDesc->Class;
+	check(ASClass->DefaultComponents.Num() == 0);
 
 	// Actors use a special constructor
 	ClassDesc->Class->ClassConstructor = &UASClass::StaticActorConstructor;
@@ -4579,7 +4590,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			if (Comp.bIsRoot)
 			{
 				FString OtherRoot;
-				auto* CheckClass = (UASClass*)ClassDesc->Class;
+				auto* CheckClass = ASClass;
 				while (CheckClass != nullptr && OtherRoot.IsEmpty())
 				{
 					for (auto& OtherComponent : CheckClass->DefaultComponents)
@@ -4606,8 +4617,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			}
 #endif
 
-			((UASClass*)ClassDesc->Class)->DefaultComponents.Add(Comp);
-			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
+			ASClass->DefaultComponents.Add(Comp);
+			ASClass->ClassFlags |= CLASS_HasInstancedReference;
 		}
 		else if (Property->Meta.Contains(NAME_Actor_OverrideComponent))
 		{
@@ -4718,77 +4729,10 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 			}
 #endif
 
-			((UASClass*)ClassDesc->Class)->OverrideComponents.Add(Comp);
-			ClassDesc->Class->ClassFlags |= CLASS_HasInstancedReference;
+			ASClass->OverrideComponents.Add(Comp);
+			ASClass->ClassFlags |= CLASS_HasInstancedReference;
 		}
 	}
-
-#if WITH_EDITOR
-	// if this class isn't abstract, verify that we've provided overrides for any components that are abstract in any abstract super classes
-	if (!ClassDesc->bAbstract)
-	{
-		// We'll need to collect all AS override components to check against as we go up the class chain
-		TArray<UASClass::FOverrideComponent> OverrideComponentsInHierarchy;
-		OverrideComponentsInHierarchy.Append(((UASClass*)ClassDesc->Class)->OverrideComponents);
-
-		auto* ParentClass = ClassDesc->Class->GetSuperClass();
-		while (ParentClass != nullptr)
-		{
-			// if we've hit a non-abstract parent class, we can assume that all abstract component classes have been dealt with.
-			if (!ParentClass->HasAnyClassFlags(CLASS_Abstract))
-			{
-				break;
-			}
-
-			auto* ParentASClass = Cast<UASClass>(ParentClass);
-			if (ParentASClass)
-			{
-				EnsureClassFinalized(ParentASClass);
-			}
-
-			for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
-			{
-				FProperty* Property = *It;
-				FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
-
-				if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
-				{
-					UClass* PropertyClass = ObjectProperty->PropertyClass;
-
-					if (PropertyClass && PropertyClass->HasAnyClassFlags(CLASS_Abstract))
-					{
-						bool bFoundOverride = false;
-
-						for (UASClass::FOverrideComponent& OverrideComponent : OverrideComponentsInHierarchy)
-						{
-							if (Property->GetFName() == OverrideComponent.OverrideComponentName)
-							{
-								bFoundOverride = true;
-								break;
-							}
-						}
-
-						if (!bFoundOverride)
-						{
-							FAngelscriptManager::Get().ScriptCompileError(
-								ModuleData.NewModule, ClassDesc->LineNumber,
-								FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Component override is needed because component class %s is Abstract."),
-								*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
-						}
-					}
-				}
-			}
-
-			if (ParentASClass)
-			{
-				// add the override components from the parent AS class to the list for us to query as we go up the chain. 
-				OverrideComponentsInHierarchy.Append(ParentASClass->OverrideComponents);
-			}
-
-			ParentClass = ParentClass->GetSuperClass();
-		}
-	}
-#endif
 }
 
 static const FName NAME_Component_Spawnable("BlueprintSpawnableComponent");
@@ -4808,6 +4752,200 @@ void FAngelscriptClassGenerator::FinalizeObjectClass(TSharedPtr<FAngelscriptClas
 {
 	// Objects use a generic static constructor
 	ClassDesc->Class->ClassConstructor = &UASClass::StaticObjectConstructor;
+}
+
+void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
+{
+#if WITH_EDITOR
+	auto* ASClass = (UASClass*)ClassDesc->Class;
+	if (ASClass == nullptr)
+		return;
+
+	if (ASClass->IsChildOf(AActor::StaticClass()))
+	{
+		// if this class isn't abstract, verify that we've provided overrides for any components that are abstract in any abstract super classes
+		if (!ClassDesc->bAbstract)
+		{
+			// We'll need to collect all AS override components to check against as we go up the class chain
+			TArray<UASClass::FOverrideComponent> OverrideComponentsInHierarchy;
+			OverrideComponentsInHierarchy.Append(ASClass->OverrideComponents);
+
+			auto* ParentClass = ClassDesc->Class->GetSuperClass();
+			while (ParentClass != nullptr)
+			{
+				// if we've hit a non-abstract parent class, we can assume that all abstract component classes have been dealt with.
+				if (!ParentClass->HasAnyClassFlags(CLASS_Abstract))
+				{
+					break;
+				}
+
+				auto* ParentASClass = Cast<UASClass>(ParentClass);
+				if (ParentASClass)
+				{
+					EnsureClassFinalized(ParentASClass);
+				}
+
+				for (TFieldIterator<FProperty> It(ParentClass, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+				{
+					FProperty* Property = *It;
+					FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
+
+					if (ObjectProperty && ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference))
+					{
+						UClass* PropertyClass = ObjectProperty->PropertyClass;
+
+						if (PropertyClass && PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+						{
+							bool bFoundOverride = false;
+
+							for (UASClass::FOverrideComponent& OverrideComponent : OverrideComponentsInHierarchy)
+							{
+								if (Property->GetFName() == OverrideComponent.OverrideComponentName)
+								{
+									bFoundOverride = true;
+									break;
+								}
+							}
+
+							if (!bFoundOverride)
+							{
+								FAngelscriptManager::Get().ScriptCompileError(
+									ModuleData.NewModule, ClassDesc->LineNumber,
+									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Component override is needed because component class %s is Abstract."),
+										*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
+							}
+						}
+					}
+				}
+
+				if (ParentASClass)
+				{
+					// add the override components from the parent AS class to the list for us to query as we go up the chain. 
+					OverrideComponentsInHierarchy.Append(ParentASClass->OverrideComponents);
+				}
+
+				ParentClass = ParentClass->GetSuperClass();
+			}
+		}
+
+		// Verify that the specified attachments exist for each component that is being attached
+		AActor* ActorDefaultObject = CastChecked<AActor>(ASClass->GetDefaultObject(false));
+		check(ActorDefaultObject != nullptr);
+
+		for (auto& DefComp : ASClass->DefaultComponents)
+		{
+			if (DefComp.Attach != NAME_None)
+			{
+				FObjectPropertyBase* ParentComponentProperty = nullptr;
+				UActorComponent* ParentComponent = nullptr;
+
+				UActorComponent* ChildComponent = *(UActorComponent**)((SIZE_T)ActorDefaultObject + DefComp.VariableOffset);
+				if (ChildComponent == nullptr)
+					continue;
+
+				for (TFieldIterator<FProperty> It(ASClass); It; ++It)
+				{
+					FObjectPropertyBase* Property = CastField<FObjectPropertyBase>(*It);
+					if (Property == nullptr)
+						continue;
+					if (!Property->HasAnyPropertyFlags(CPF_InstancedReference))
+						continue;
+
+					UActorComponent* Component = Cast<UActorComponent>(Property->GetObjectPropertyValue_InContainer(ActorDefaultObject));
+					if (Property->HasAnyPropertyFlags(CPF_RuntimeGenerated))
+					{
+						if (Property->GetFName() == DefComp.Attach)
+						{
+							ParentComponentProperty = Property;
+							ParentComponent = Component;
+							break;
+						}
+					}
+					else
+					{
+						if (Component != nullptr && Component->GetFName() == DefComp.Attach)
+						{
+							ParentComponentProperty = Property;
+							ParentComponent = Component;
+							break;
+						}
+					}
+				}
+
+				if (ParentComponentProperty != nullptr && ParentComponent != nullptr)
+				{
+					if (!ParentComponent->IsA<USceneComponent>())
+					{
+						int LineNumber = ClassDesc->LineNumber;
+						auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+						if (PropDesc.IsValid())
+							LineNumber = PropDesc->LineNumber;
+
+						FAngelscriptManager::Get().ScriptCompileError(
+							ModuleData.NewModule, LineNumber,
+							FString::Printf(TEXT("Attach parent %s is not a SceneComponent for DefaultComponent %s."),
+								*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString()), true);
+					}
+					else if (ParentComponentProperty->HasAnyPropertyFlags(CPF_EditorOnly) || ParentComponent->bIsEditorOnly)
+					{
+						auto* ChildComponentProperty = ASClass->FindPropertyByName(DefComp.ComponentName);
+						if (ChildComponentProperty != nullptr && !ChildComponentProperty->HasAnyPropertyFlags(CPF_EditorOnly)
+							&& !ChildComponent->bIsEditorOnly)
+						{
+							bool bActorIsEditorOnly = ActorDefaultObject->bIsEditorOnlyActor || ASClass->IsDeveloperOnly();
+							if (!bActorIsEditorOnly)
+							{
+								int LineNumber = ClassDesc->LineNumber;
+								auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+								if (PropDesc.IsValid())
+									LineNumber = PropDesc->LineNumber;
+
+								FAngelscriptManager::Get().ScriptCompileError(
+									ModuleData.NewModule, LineNumber,
+									FString::Printf(TEXT("Non-Editor DefaultComponent %s cannot be attached to Editor-Only attach parent %s."),
+										*DefComp.ComponentName.ToString(), *DefComp.Attach.ToString()), true);
+							}
+						}
+					}
+				}
+				else
+				{
+					int LineNumber = ClassDesc->LineNumber;
+					auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+					if (PropDesc.IsValid())
+						LineNumber = PropDesc->LineNumber;
+
+					FAngelscriptManager::Get().ScriptCompileError(
+						ModuleData.NewModule, LineNumber,
+						FString::Printf(TEXT("Attach parent %s does not exist for DefaultComponent %s."),
+							*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString()), true);
+				}
+			}
+			else if (DefComp.bIsRoot)
+			{
+				auto* ChildComponentProperty = ASClass->FindPropertyByName(DefComp.ComponentName);
+				UActorComponent* ChildComponent = *(UActorComponent**)((SIZE_T)ActorDefaultObject + DefComp.VariableOffset);
+
+				if (ChildComponentProperty != nullptr && ChildComponent != nullptr && (ChildComponentProperty->HasAnyPropertyFlags(CPF_EditorOnly) || ChildComponent->bIsEditorOnly))
+				{
+					bool bActorIsEditorOnly = ActorDefaultObject->bIsEditorOnlyActor || ASClass->IsDeveloperOnly();
+					if (!bActorIsEditorOnly)
+					{
+						int LineNumber = ClassDesc->LineNumber;
+						auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+						if (PropDesc.IsValid())
+							LineNumber = PropDesc->LineNumber;
+
+						FAngelscriptManager::Get().ScriptCompileError(
+							ModuleData.NewModule, LineNumber,
+							FString::Printf(TEXT("Editor-Only DefaultComponent %s cannot be the RootComponent of non-editor actor %s."),
+								*DefComp.ComponentName.ToString(), *ClassDesc->ClassName), true);
+					}
+				}
+			}
+		}
+	}
+#endif
 }
 
 void FAngelscriptClassGenerator::InitClassTickSettings(FClassData& ClassData)
