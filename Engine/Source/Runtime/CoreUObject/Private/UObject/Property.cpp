@@ -598,14 +598,14 @@ FString FGCStackSizeHelper::GetPropertyPath() const
 	for (int32 PropertyIndex = 0; PropertyIndex < PropertyStack.Num(); ++PropertyIndex)
 	{
 		const FProperty* Property = PropertyStack[PropertyIndex];
-		// AS FIX(LV): It should be valid to have nulls in here due to how we add reference information
+// AS FIX(LV): It should be valid to have nulls in here due to how we add reference information
 		if (Property == nullptr)
 			continue;
-		// END AS FIX
 		check(Property);
 		if (PropertyIndex > 0)
 		{
-			if (Property->GetOwner<FProperty>() == PreviousProperty && Property->GetFName() == PreviousProperty->GetFName())
+			if (PreviousProperty != nullptr && Property->GetOwner<FProperty>() == PreviousProperty && Property->GetFName() == PreviousProperty->GetFName())
+// END AS FIX
 			{
 				// Skipping inner properties (inside of containers) if their name matches their owner name - TArrayName.TArrayName doesn't have much value
 				// but we do want to keep TMapName.TMapName_Key
