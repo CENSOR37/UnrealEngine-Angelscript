@@ -21,6 +21,7 @@ void FJITDatabase::Clear()
 	auto& Database = FJITDatabase::Get();
 	Database.Functions.Empty();
 	Database.FunctionLookups.Empty();
+	Database.SystemFunctionPointerLookups.Empty();
 	Database.GlobalVarLookups.Empty();
 	Database.TypeInfoLookups.Empty();
 	Database.PropertyOffsetLookups.Empty();
@@ -1126,6 +1127,61 @@ FString FStaticJITContext::ReferenceFunction(asCScriptFunction* Function)
 		JIT->ExternalReferenceNames.Add(Function, SymbolName);
 
 		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
+	}
+}
+
+FString FStaticJITContext::ReferenceSystemFunctionPointer(asCScriptFunction* Function)
+{
+	void* SystemFunctionPtr = (void*)Function->sysFuncIntf->func;
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(SystemFunctionPtr);
+
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(SystemFunctionPtr))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				SystemFunctionPtr,
+				FString::Printf(
+					TEXT("extern FJitRef_SystemFunctionPointer %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return *ExistingName;
+	}
+	else
+	{
+		// Create a new reference for this function
+		FString SymbolName;
+		if (Function->objectType != nullptr)
+		{
+			SymbolName = FString::Printf(
+				TEXT("SYSPTR_%s__%s"),
+				*GetSymbolNameForObjectType(Function->objectType),
+				ANSI_TO_TCHAR(Function->name.AddressOf())
+			);
+		}
+		else
+		{
+			SymbolName = FString::Printf(
+				TEXT("SYSPTR_%s"),
+				ANSI_TO_TCHAR(Function->name.AddressOf())
+			);
+		}
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		// Add reference to precompiled data
+		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_SystemFunctionPointer %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(SystemFunctionPtr, Decl);
+		JIT->ExternalReferenceNames.Add(SystemFunctionPtr, SymbolName);
+
+		return SymbolName;
 	}
 }
 

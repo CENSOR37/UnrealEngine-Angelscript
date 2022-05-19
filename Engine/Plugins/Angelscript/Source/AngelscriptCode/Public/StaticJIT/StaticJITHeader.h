@@ -57,6 +57,20 @@ struct FJitRef_Function
 	FORCEINLINE asCScriptFunction* Get() const { return (asCScriptFunction*)Pointer;  }
 };
 
+struct FJitRef_SystemFunctionPointer
+{
+	union
+	{
+		asFUNCTION_t Func;
+		asMETHOD_t Method;
+		void* Pointer;
+	};
+
+	FJitRef_SystemFunctionPointer(uint64 FunctionRef);
+	FORCEINLINE asFUNCTION_t GetFunction() const { return Func;  }
+	FORCEINLINE asMETHOD_t GetMethod() const { return Method;  }
+};
+
 struct FJitRef_Type
 {
 	void* Pointer;

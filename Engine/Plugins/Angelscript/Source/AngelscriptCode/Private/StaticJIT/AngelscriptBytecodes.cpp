@@ -735,12 +735,14 @@ struct FScriptSystemCall
 	void MakePointerCall(FStaticJITContext& Context)
 	{
 		Context.Line("{");
-		LookupScriptFunc(Context);
+
+		if (ShouldInformSystemFunction())
+			LookupScriptFunc(Context);
 
 		if (IsMethod())
-			Context.Line("  asMETHOD_t RawFuncPtr = ScriptFunc->sysFuncIntf->method;");
+			Context.Line("  asMETHOD_t RawFuncPtr = {0}.GetMethod();", Context.ReferenceSystemFunctionPointer(ScriptFunction));
 		else
-			Context.Line("  asFUNCTION_t RawFuncPtr = ScriptFunc->sysFuncIntf->func;");
+			Context.Line("  asFUNCTION_t RawFuncPtr = {0}.GetFunction();", Context.ReferenceSystemFunctionPointer(ScriptFunction));
 
 		// We still add native headers, since some of our generic forms
 		// might actually be native forms!
@@ -1628,13 +1630,12 @@ void FDestructorCall::CallDestroy(FStaticJITContext& Context, const FString& Add
 		check((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0);
 		Context.Line("{");
 
-		Context.Line("  asCScriptFunction* ScriptDestructor = {0};", Context.ReferenceFunction(DestroyFunc));
-
 		if (DestructNativeForm == nullptr || !DestructNativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
 		{
 			if (DestroyFunc->userData != 0
 				|| (DestroyFunc->objectType != nullptr && DestroyFunc->objectType->templateSubTypes.GetLength() != 0))
 			{
+				Context.Line("  asCScriptFunction* ScriptDestructor = {0};", Context.ReferenceFunction(DestroyFunc));
 				Context.Line("  FScopeInformSystemFunction InformDestructor(Execution, ScriptDestructor);");
 			}
 		}
@@ -1643,12 +1644,12 @@ void FDestructorCall::CallDestroy(FStaticJITContext& Context, const FString& Add
 		{
 			case ICC_CDECL_OBJFIRST:
 			case ICC_CDECL_OBJLAST:
-				Context.Line("  asFUNCTION_t RawDestructorPtr = ScriptDestructor->sysFuncIntf->func;");
+				Context.Line("  asFUNCTION_t RawDestructorPtr = {0}.GetFunction();", Context.ReferenceSystemFunctionPointer(DestroyFunc));
 				Context.Line("  auto CastedDestructorPtr = (void(*)(void*))RawDestructorPtr;");
 				Context.Line("  CastedDestructorPtr((void*){0});", AddressExpression);
 			break;
 			case ICC_THISCALL:
-				Context.Line("  asMETHOD_t RawDestructorPtr = ScriptDestructor->sysFuncIntf->method;");
+				Context.Line("  asMETHOD_t RawDestructorPtr = {0}.GetMethod();", Context.ReferenceSystemFunctionPointer(DestroyFunc));
 				Context.Line("  auto CastedDestructorPtr = (void(asCUnknownClass::*)())RawDestructorPtr;");
 				Context.Line("  (((asCUnknownClass*){0})->*CastedDestructorPtr)();", AddressExpression);
 			break;
@@ -1718,13 +1719,12 @@ void FDefaultConstructCall::CallDefaultConstruct(FStaticJITContext& Context, con
 		check((ObjectType->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0);
 		Context.Line("{");
 
-		Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
-
 		if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
 		{
 			if (BehFunc->userData != 0
 				|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
 			{
+				Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
 				Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
 			}
 		}
@@ -1733,12 +1733,12 @@ void FDefaultConstructCall::CallDefaultConstruct(FStaticJITContext& Context, con
 		{
 			case ICC_CDECL_OBJFIRST:
 			case ICC_CDECL_OBJLAST:
-				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  asFUNCTION_t RawBehPtr = {0}.GetFunction();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(*)(void*))RawBehPtr;");
 				Context.Line("  CastedBehPtr((void*){0});", AddressExpression);
 			break;
 			case ICC_THISCALL:
-				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  asMETHOD_t RawBehPtr = {0}.GetMethod();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)())RawBehPtr;");
 				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)();", AddressExpression);
 			break;
@@ -1816,13 +1816,12 @@ void FAssignCall::CallAssign(FStaticJITContext& Context, const FString& AddressE
 		{
 			Context.Line("{");
 
-			Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
-
 			if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
 			{
 				if (BehFunc->userData != 0
 					|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
 				{
+					Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
 					Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
 				}
 			}
@@ -1831,12 +1830,12 @@ void FAssignCall::CallAssign(FStaticJITContext& Context, const FString& AddressE
 			{
 			case ICC_CDECL_OBJFIRST:
 			case ICC_CDECL_OBJLAST:
-				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  asFUNCTION_t RawBehPtr = {0}.GetFunction();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(*)(void*,void*))RawBehPtr;");
 				Context.Line("  CastedBehPtr((void*){0}, (void*){1});", AddressExpression, SourceExpression);
 				break;
 			case ICC_THISCALL:
-				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  asMETHOD_t RawBehPtr = {0}.GetMethod();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)(void*))RawBehPtr;");
 				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)((void*){1});", AddressExpression, SourceExpression);
 				break;
@@ -1938,13 +1937,12 @@ void FCopyConstructCall::CallCopyConstruct(FStaticJITContext& Context, const FSt
 		{
 			Context.Line("{");
 
-			Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
-
 			if (NativeForm == nullptr || !NativeForm->IsTrivialFunction(EScriptFunctionCallMethod::PointerCall))
 			{
 				if (BehFunc->userData != 0
 					|| (BehFunc->objectType != nullptr && BehFunc->objectType->templateSubTypes.GetLength() != 0))
 				{
+					Context.Line("  asCScriptFunction* ScriptBehavior = {0};", Context.ReferenceFunction(BehFunc));
 					Context.Line("  FScopeInformSystemFunction InformBehavior(Execution, ScriptBehavior);");
 				}
 			}
@@ -1953,12 +1951,12 @@ void FCopyConstructCall::CallCopyConstruct(FStaticJITContext& Context, const FSt
 			{
 			case ICC_CDECL_OBJFIRST:
 			case ICC_CDECL_OBJLAST:
-				Context.Line("  asFUNCTION_t RawBehPtr = ScriptBehavior->sysFuncIntf->func;");
+				Context.Line("  asFUNCTION_t RawBehPtr = {0}.GetFunction();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(*)(void*,void*))RawBehPtr;");
 				Context.Line("  CastedBehPtr((void*){0}, (void*){1});", AddressExpression, SourceExpression);
 				break;
 			case ICC_THISCALL:
-				Context.Line("  asMETHOD_t RawBehPtr = ScriptBehavior->sysFuncIntf->method;");
+				Context.Line("  asMETHOD_t RawBehPtr = {0}.GetMethod();", Context.ReferenceSystemFunctionPointer(BehFunc));
 				Context.Line("  auto CastedBehPtr = (void(asCUnknownClass::*)(void*))RawBehPtr;");
 				Context.Line("  (((asCUnknownClass*){0})->*CastedBehPtr)((void*){1});", AddressExpression, SourceExpression);
 				break;

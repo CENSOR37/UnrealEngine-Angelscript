@@ -22,6 +22,7 @@ struct FJITDatabase
 
 	TMap<FGuid, FJITFunctions> Functions;
 	TArray<void**> FunctionLookups;
+	TArray<void*> SystemFunctionPointerLookups;
 	TArray<void**> GlobalVarLookups;
 	TArray<void**> TypeInfoLookups;
 	TArray<void**> PropertyOffsetLookups;
@@ -148,6 +149,7 @@ struct FStaticJITContext
 	FString BCConstant_DWord(int32 Offset = 0);
 
 	FString ReferenceFunction(asCScriptFunction* Function);
+	FString ReferenceSystemFunctionPointer(asCScriptFunction* Function);
 	FString ReferenceTypeInfo(asITypeInfo* TypeInfo);
 	FString ReferenceTypeId(asDWORD TypeId);
 	FString ReferenceGlobalVariable(void* GlobalPtr);

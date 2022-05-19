@@ -29,6 +29,14 @@ FJitRef_Function::FJitRef_Function(uint64 FunctionRef)
 	JITDatabase.FunctionLookups.Add(&Pointer);
 }
 
+FJitRef_SystemFunctionPointer::FJitRef_SystemFunctionPointer(uint64 FunctionRef)
+{
+	Pointer = (void*)FunctionRef;
+
+	auto& JITDatabase = FJITDatabase::Get();
+	JITDatabase.SystemFunctionPointerLookups.Add(this);
+}
+
 FJitRef_Type::FJitRef_Type(uint64 TypeRef)
 {
 	Pointer = (void*)TypeRef;

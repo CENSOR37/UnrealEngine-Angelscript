@@ -6,6 +6,7 @@
 #include "Serialization/MemoryReader.h"
 
 #include "AngelscriptManager.h"
+#include "StaticJIT/StaticJITHeader.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptfunction.h"
@@ -2372,6 +2373,29 @@ void FAngelscriptPrecompiledData::PrepareToFinalizePrecompiledModules()
 			FAngelscriptPrecompiledReference{ (int64)*FuncPtr },
 			false
 		);
+	}
+
+	for (void* SysPtr : Database.SystemFunctionPointerLookups)
+	{
+		auto* JitRef = (FJitRef_SystemFunctionPointer*)SysPtr;
+		asCScriptFunction* Function = GetFunction(
+			FAngelscriptPrecompiledReference{ (int64)JitRef->Pointer },
+			false
+		);
+
+		asSSystemFunctionInterface* SysFunc = Function->sysFuncIntf;
+		switch (SysFunc->callConv)
+		{
+		case ICC_THISCALL:
+		case ICC_THISCALL_RETURNINMEM:
+		case ICC_VIRTUAL_THISCALL:
+		case ICC_VIRTUAL_THISCALL_RETURNINMEM:
+			JitRef->Method = SysFunc->method;
+		break;
+		default:
+			JitRef->Func = SysFunc->func;
+		break;
+		}
 	}
 
 	for (void** TypePtr : Database.TypeInfoLookups)
