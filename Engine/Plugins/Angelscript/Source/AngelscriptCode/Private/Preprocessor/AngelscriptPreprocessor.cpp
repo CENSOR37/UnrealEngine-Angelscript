@@ -2850,7 +2850,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					int32 BracketPos = ChunkEnd;
 					while (BracketPos < DelegateEnd && File.RawCode[BracketPos] != '(')
 					{
-						if (File.RawCode[DelegateEnd] == '\n')
+						if (File.RawCode[BracketPos] == '\n')
 							bInvalidDelegate = true;
 						BracketPos += 1;
 					}
