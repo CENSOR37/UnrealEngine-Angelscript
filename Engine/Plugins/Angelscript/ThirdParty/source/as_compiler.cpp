@@ -9943,9 +9943,6 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 	while( vnode->nodeType != snExprValue )
 		vnode = vnode->next;
 
-	// Hold deferred params until all postops have been executed
-	counterHoldDeferredParams += 1;
-
 	asCExprContext v(engine);
 	int r = CompileExpressionValue(vnode, &v); if( r < 0 ) return r;
 
@@ -9964,10 +9961,6 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 		r = CompileExpressionPreOp(pnode, &v); if( r < 0 ) return r;
 		pnode = pnode->prev;
 	}
-
-	// Process any deferred params we kept
-	counterHoldDeferredParams -= 1;
-	ProcessDeferredParams(ctx);
 
 	// Return the byte code and final type description
 	MergeExprBytecodeAndType(ctx, &v);
@@ -14669,6 +14662,32 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 			args[n]->type.stackOffset = (short)newOffset;
 			args[n]->type.isTemporary = true;
 			args[n]->type.isVariable  = true;
+		}
+
+		for (asUINT tempIndex = 0; tempIndex < args[n]->deferredParams.GetLength(); tempIndex++)
+		{
+			auto& deferredParam = args[n]->deferredParams[tempIndex];
+			if (deferredParam.argType.isTemporary && objBC.IsVarUsed(deferredParam.argType.stackOffset))
+			{
+				// Release the current temporary variable
+				ReleaseTemporaryVariable(deferredParam.argType, 0);
+
+				asCDataType dt = deferredParam.argType.dataType;
+				dt.MakeReference(false);
+
+				int l = int(reservedVariables.GetLength());
+				objBC.GetVarsUsed(reservedVariables);
+				ctx->bc.GetVarsUsed(reservedVariables);
+				int newOffset = AllocateVariable(dt, true, IsVariableOnHeap(deferredParam.argType.stackOffset));
+				reservedVariables.SetLength(l);
+
+				asASSERT( IsVariableOnHeap(deferredParam.argType.stackOffset) == IsVariableOnHeap(newOffset) );
+
+				ctx->bc.ExchangeVar(deferredParam.argType.stackOffset, newOffset);
+				deferredParam.argType.stackOffset = (short)newOffset;
+				deferredParam.argType.isTemporary = true;
+				deferredParam.argType.isVariable  = true;
+			}
 		}
 	}
 
