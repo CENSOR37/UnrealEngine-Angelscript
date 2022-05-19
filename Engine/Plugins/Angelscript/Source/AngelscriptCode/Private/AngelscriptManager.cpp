@@ -292,8 +292,6 @@ void FAngelscriptManager::Initialize_AnyThread()
 
 	if (bGeneratePrecompiledData)
 	{
-		Engine->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
-
 		StaticJIT = new FAngelscriptStaticJIT();
 		StaticJIT->PrecompiledData = PrecompiledData;
 
@@ -301,6 +299,7 @@ void FAngelscriptManager::Initialize_AnyThread()
 		StaticJIT->bGenerateOutputCode = bGeneratePrecompiledData;
 #endif
 
+		Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
 		Engine->SetJITCompiler(StaticJIT);
 	}
 

@@ -55,7 +55,6 @@ struct FStaticJITContext
 
 	struct FAngelscriptStaticJIT* JIT = nullptr;
 	FJITFile* File = nullptr;
-	bool bHasEnteredJIT = false;
 	asITypeInfo* LastPushedTypeInfo = nullptr;
 	int32 LastPushedTypeId = 0;
 
@@ -133,7 +132,7 @@ struct FStaticJITContext
 	asDWORD* GetNextBC(asDWORD* FromBC);
 	asEBCInstr GetInstr(asDWORD* FromBC);
 
-	void GenerateNewFunction(asIScriptFunction* ScriptFunction, int32 JITEntryCount);
+	void GenerateNewFunction(asIScriptFunction* ScriptFunction);
 	void WriteOutFunction();
 
 	bool bInLocalState = false;

@@ -323,7 +323,7 @@ void FStaticJITContext::DebugLineNumber()
 	Line("SCRIPT_DEBUG_CALLSTACK_LINE({0});", LineNumber);
 }
 
-void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction, int32 JITEntryCount)
+void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 {
 	// Init the state for this entry
 	BC_EntryStart = BC;
@@ -347,7 +347,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction,
 	bool bParmsEntryValid = true;
 
 	// Generate the actual C++ code for the main function
-	FunctionHead += FString::Printf(TEXT("// == JitEntry at BC %d ==\n"), (asDWORD)(BC - BC_FunctionStart));
+	FunctionHead += FString::Printf(TEXT("// == Jit at BC %d ==\n"), (asDWORD)(BC - BC_FunctionStart));
 	FunctionHead += FString::Printf(TEXT("%s(\"%s\", %d);\n"),
 		(ScriptFunction->objectType != nullptr && (ScriptFunction->objectType->GetFlags() & asOBJ_REF) != 0)
 			? TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME_UOBJECT")
@@ -1821,34 +1821,16 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 	// Reset the context after the pre-pass
 	Context.BC = Context.BC_FunctionStart;
 
-	int32 JitEntryCount = 0;
+	// Start a new function 
+	Context.GenerateNewFunction(ScriptFunction);
+	Generate.FunctionDeclaration = Context.FunctionDecl;
+
 	for (int32 i = 0, Count = Context.Instructions.Num(); i < Count; ++i)
 	{
 		Context.CurrentInstructionIndex = i;
 		Context.BC = Context.Instructions[i].BC;
 
 		asEBCInstr Instr = Context.GetInstr();
-		if (!Context.bHasEnteredJIT)
-		{
-			if (Instr == asBC_JitEntry)
-			{
-				// Start a new function 
-				Context.GenerateNewFunction(ScriptFunction, JitEntryCount);
-				Generate.FunctionDeclaration = Context.FunctionDecl;
-				Context.bHasEnteredJIT = true;
-				JitEntryCount += 1;
-				continue;
-			}
-			else
-			{
-				continue;
-			}
-		}
-		else if (Instr == asBC_JitEntry)
-		{
-			// Skip this jit entry, we're still generating code
-			JitEntryCount += 1;
-		}
 
 		FAngelscriptBytecode& Bytecode = FAngelscriptBytecode::GetBytecode(Instr);
 		Context.NewInstruction();
@@ -1859,10 +1841,7 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 		check(bImplemented);
 	}
 
-	// Return to the AS VM for the last time at the end of the function
-	if (Context.bHasEnteredJIT)
-		Context.WriteOutFunction();
-	check(JitEntryCount > 0);
+	Context.WriteOutFunction();
 }
 
 void FAngelscriptStaticJIT::DetectScriptType(asCObjectType* ObjectType)

@@ -84,10 +84,6 @@ void ExceptionCleanup(FStaticJITContext& Context, bool bAfterCurrentOp = false)
 	{
 		// Move to next instruction for determining object live status
 		CleanupBC = Context.GetNextBC(CleanupBC);
-
-		// Skip a JITEntry if there is one at this point as well
-		if (Context.GetInstr(CleanupBC) == asBC_JitEntry)
-			CleanupBC = Context.GetNextBC(CleanupBC);
 	}
 
 	asUINT bcPos = CleanupBC - Context.BC_FunctionStart;
@@ -2138,16 +2134,6 @@ FNativeFunctionCall GenerateCustomCall_EventFunctionExecute(FNativeFunctionConte
 	CleanupPropertiesInParm(Context, JITContext);
 	return FNativeFunctionCall();
 }
-
-IMPL_BYTECODE_BEGIN(asBC_JitEntry)
-{
-	bool Implement(FStaticJITContext& Context) const override
-	{
-		// Skip any JitEntry instructions we see while already inside the JIT
-		return true;
-	}
-};
-IMPL_BYTECODE_END(asBC_JitEntry)
 
 IMPL_BYTECODE_BEGIN(asBC_PopPtr)
 {

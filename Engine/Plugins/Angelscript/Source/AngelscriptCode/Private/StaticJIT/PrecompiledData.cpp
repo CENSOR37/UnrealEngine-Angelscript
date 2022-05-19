@@ -250,10 +250,6 @@ struct FAngelscriptBytecodeReferencer
 				*(int*)(bc+2) = InType->GetTypeId();
 			}
 			break;
-			case asBC_JitEntry:
-				// Clear JIT entry pointers when storing bytecode
-				asBC_PTRARG(bc) = (asPWORD)nullptr;
-			break;
 			case asBC_SetListType:
 				StoreTypeId(asBC_INTARG(bc+1));
 			break;
