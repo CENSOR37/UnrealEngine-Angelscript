@@ -37,6 +37,8 @@ struct FTraceHandleType : TAngelscriptCppType<FTraceHandle>
 		OutCppForm.CppType = GetAngelscriptTypeName();
 		return true;
 	}
+
+	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
 FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds::EOrder::Early, []
@@ -62,6 +64,9 @@ FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds::EOrder::Early, []
 
 	FTraceHandle_.Method("bool opEquals(const FTraceHandle& Other) const", METHODPR_TRIVIAL(bool, FTraceHandle, operator==, (const FTraceHandle&) const));
 	FTraceHandle_.Method("bool IsValid() const", METHOD_TRIVIAL(FTraceHandle, IsValid));
+	FTraceHandle_.Property("uint64 _Handle", &FTraceHandle::_Handle);
+	FTraceHandle_.Property("uint32 _FrameNumber", (size_t)&(((FTraceHandle*)nullptr)->_Data.FrameNumber));
+	FTraceHandle_.Property("uint32 _Index", (size_t)& (((FTraceHandle*)nullptr)->_Data.Index));
 });
 
 struct FTraceDatumType : TAngelscriptCppType<FTraceDatum>
@@ -76,6 +81,8 @@ struct FTraceDatumType : TAngelscriptCppType<FTraceDatum>
 		OutCppForm.CppType = GetAngelscriptTypeName();
 		return true;
 	}
+
+	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
 FAngelscriptBinds::FBind Bind_FTraceDatum_Early(FAngelscriptBinds::EOrder::Early, []
@@ -112,6 +119,8 @@ struct FOverlapDatumType : TAngelscriptCppType<FOverlapDatum>
 		OutCppForm.CppType = GetAngelscriptTypeName();
 		return true;
 	}
+
+	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
 FAngelscriptBinds::FBind Bind_FOverlapDatum_Early(FAngelscriptBinds::EOrder::Early, []

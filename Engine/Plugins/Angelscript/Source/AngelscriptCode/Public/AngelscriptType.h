@@ -169,6 +169,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 
 	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const {}
 
+	// Whether this property needs to be known by the garbage collector
+	virtual bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const { return false; }
+
 	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
 
@@ -426,6 +429,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Add reference to be collected for this type into the class
 	FORCEINLINE void EmitReferenceInfo(FAngelscriptType::FGCReferenceParams& Params) const { Type->EmitReferenceInfo(*this, Params); }
+
+	// Whether this property needs to be known by the garbage collector
+	FORCEINLINE bool NeverRequiresGC() const { return Type.IsValid() && Type->NeverRequiresGC(*this); }
 
 	// Whether this must always be created as a FProperty in a class, instead of allowing it to be angelscript-only
 	FORCEINLINE bool RequiresProperty() const { return Type.IsValid() && Type->RequiresProperty(*this); }

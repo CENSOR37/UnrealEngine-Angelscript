@@ -252,10 +252,12 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	for (auto& Elem : PropertyIndexMap)
 	{
 		bool bShouldMakeProperty = false;
-		if (ClassData.NewClass->bIsStruct)
-			bShouldMakeProperty = true;
 
 		FAngelscriptTypeUsage PropertyType = PropertyTypes[Elem.Value];
+
+		if (ClassData.NewClass->bIsStruct)
+			bShouldMakeProperty = !PropertyType.NeverRequiresGC();
+
 		if (PropertyType.RequiresProperty())
 			bShouldMakeProperty = true;
 
