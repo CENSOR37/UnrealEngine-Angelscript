@@ -86,13 +86,22 @@ struct FEnumType : FAngelscriptType
 		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
 		check(UsedEnum);
 
-		auto* EnumProp = new FEnumProperty(Params.Outer, Params.PropertyName, RF_Public);
-		auto* ByteProp = new FByteProperty(EnumProp, NAME_ENUM_UnderlyingType, RF_Public);
+		if (UsedEnum->GetCppForm() == UEnum::ECppForm::EnumClass)
+		{
+			auto* EnumProp = new FEnumProperty(Params.Outer, Params.PropertyName, RF_Public);
+			auto* ByteProp = new FByteProperty(EnumProp, NAME_ENUM_UnderlyingType, RF_Public);
 
-		EnumProp->UnderlyingProp = ByteProp;
-		EnumProp->Enum = UsedEnum;
+			EnumProp->SetEnum(UsedEnum);
+			EnumProp->AddCppProperty(ByteProp);
 
-		return EnumProp;
+			return EnumProp;
+		}
+		else
+		{
+			auto* ByteProp = new FByteProperty(Params.Outer, Params.PropertyName, RF_Public);
+			ByteProp->Enum = UsedEnum;
+			return ByteProp;
+		}
 	}
 
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
