@@ -222,6 +222,29 @@ FAngelscriptBinds::FBind Bind_FMath([]
 		Result.Normalize();
 		return Result.Rotator();
 	});
+	SCRIPT_BIND_DOCUMENTATION("Lerp between two rotators along the shortest path between them. Uses a quaternion slerp internally.");
+
+	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpShortestPathTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)",
+	[](const FRotator& A, const FRotator& B, float DeltaTime, float InterpSpeed) -> FRotator
+	{
+		FQuat AQuat(A);
+		FQuat BQuat(B);
+		FQuat Result = FMath::QInterpTo(AQuat, BQuat, DeltaTime, InterpSpeed);
+		Result.Normalize();
+		return Result.Rotator();
+	});
+	SCRIPT_BIND_DOCUMENTATION("Interp between two rotators along the shortest path between them. Uses a quaternion interp internally.");
+
+	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpConstantShortestPathTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeedDegrees)",
+	[](const FRotator& A, const FRotator& B, float DeltaTime, float InterpSpeedDegrees) -> FRotator
+	{
+		FQuat AQuat(A);
+		FQuat BQuat(B);
+		FQuat Result = FMath::QInterpConstantTo(AQuat, BQuat, DeltaTime, FMath::DegreesToRadians(InterpSpeedDegrees));
+		Result.Normalize();
+		return Result.Rotator();
+	});
+	SCRIPT_BIND_DOCUMENTATION("Interp with constant speed between two rotators along the shortest path between them. Uses a quaternion interp internally.");
 
 	FAngelscriptBinds::BindGlobalFunction("FQuat QInterpConstantTo(const FQuat& Current, const FQuat& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::QInterpConstantTo<double>));
 	FAngelscriptBinds::BindGlobalFunction("FQuat QInterpTo(const FQuat& Current, const FQuat& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::QInterpTo<double>));

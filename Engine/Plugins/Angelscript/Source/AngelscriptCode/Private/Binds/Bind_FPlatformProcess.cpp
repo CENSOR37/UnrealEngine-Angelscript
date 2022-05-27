@@ -19,7 +19,7 @@ FAngelscriptBinds::FBind Bind_FPlatformProcess((int32)FAngelscriptBinds::EOrder:
 		FAngelscriptBinds::BindGlobalFunction("FString CurrentWorkingDirectory()", []() { return FPlatformProcess::GetCurrentWorkingDirectory(); });
 
 		// URLs
-		FAngelscriptBinds::BindGlobalFunction("void LaunchURL(const FString& URL, const FString& Params)", [](const FString& URL, const FString& Params) { FPlatformProcess::LaunchURL(*URL, *Params, nullptr); });
+		FAngelscriptBinds::BindGlobalFunction("void LaunchURL(const FString& URL, const FString& Params = FString())", [](const FString& URL, const FString& Params) { FPlatformProcess::LaunchURL(*URL, *Params, nullptr); });
 		FAngelscriptBinds::BindGlobalFunction("void LaunchURL(const FString& URL, const FString& Params, FString& OutError)", [](const FString& URL, const FString& Params, FString& Error) { FPlatformProcess::LaunchURL(*URL, *Params, &Error); });
 		FAngelscriptBinds::BindGlobalFunction("bool CanLaunchURL(const FString& URL)", [](const FString& URL) { return FPlatformProcess::CanLaunchURL(*URL); });
 
