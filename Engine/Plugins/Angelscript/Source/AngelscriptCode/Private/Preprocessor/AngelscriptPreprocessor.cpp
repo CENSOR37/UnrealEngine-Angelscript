@@ -2514,7 +2514,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 		// Read the preceding enum value name
 		int32 EndOfWord = ChunkEnd-1;
-		while (EndOfWord > 0 && (File.RawCode[EndOfWord] == ' ' || File.RawCode[EndOfWord] == '\t' || File.RawCode[EndOfWord] == '\n'))
+		while (EndOfWord > 0 && (File.RawCode[EndOfWord] == ' ' || File.RawCode[EndOfWord] == '\t' || File.RawCode[EndOfWord] == '\n' || File.RawCode[EndOfWord] == '\r'))
 		{
 			// We found a comma, so we've already documented this enum
 			if (File.RawCode[EndOfWord] == ',')
@@ -2522,7 +2522,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			EndOfWord -= 1;
 		}
 		int32 StartOfWord = EndOfWord;
-		while (StartOfWord > 0 && File.RawCode[StartOfWord] != ' ' && File.RawCode[StartOfWord] != '\t' && File.RawCode[StartOfWord] != '\n')
+		while (StartOfWord > 0 && File.RawCode[StartOfWord] != ' ' && File.RawCode[StartOfWord] != '\t' && File.RawCode[StartOfWord] != '\n' && File.RawCode[StartOfWord] != '\r')
 			StartOfWord -= 1;
 
 		FMacro Macro;
