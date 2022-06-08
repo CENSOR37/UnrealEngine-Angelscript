@@ -81,6 +81,28 @@ void BindAddExpectedError(FAngelscriptBinds& T)
 		});
 }
 
+void BindCallNativeBeginPlayFor(FAngelscriptBinds& T)
+{
+	T.Method("void CallNativeBeginPlayFor(AActor Actor, bool bFromLevelStreaming = false)",
+		[](FAngelscriptUnitTest& Self, AActor* Actor, bool bFromLevelStreaming) {
+		if (!Actor)
+		{
+			Self.Fail("Tried to CallNativeBeginPlayFor a non-existing Actor");
+			return;
+		}
+		Actor->DispatchBeginPlay(bFromLevelStreaming);
+	});
+	T.Method("void CallNativeBeginPlayFor(UActorComponent ActorComponent)",
+		[](FAngelscriptUnitTest& Self, UActorComponent* ActorComponent) {
+		if (!ActorComponent)
+		{
+			Self.Fail("Tried to CallNativeBeginPlayFor a non-existing ActorComponent");
+			return;
+		}
+		ActorComponent->BeginPlay();
+	});
+}
+
 void BindSetIsServer(FAngelscriptBinds& T)
 {
 	T.Method("void SetIsServer(bool bIsServer)",
@@ -166,6 +188,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::
 
 	BindAdvanceTime(T);
 	BindAddExpectedError(T);
+	BindCallNativeBeginPlayFor(T);
 	BindSetIsServer(T);
 	BindGetParamUnitTest(T);
 	BindForceGarbageCollectionNow(T);
