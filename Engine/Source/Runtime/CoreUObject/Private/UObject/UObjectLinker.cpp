@@ -108,7 +108,7 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 	// Detach from existing linker.
 	if( Existing.Linker && bShouldDetachExisting )
 	{
-		UE_CLOG(HasAnyFlags(RF_NeedLoad|RF_NeedPostLoad), LogUObjectLinker, Error,
+		UE_CLOG(HasAnyFlags(RF_NeedLoad|RF_NeedPostLoad), LogUObjectLinker, Warning,
 			TEXT("Detaching from existing linker for %s while object %s needs loading from linker %s."),
 			*Existing.Linker->GetArchiveName(),
 			*GetFullName(),
@@ -121,6 +121,10 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 	if (Existing.Linker == LinkerLoad)
 	{
 		bShouldDetachExisting = false; // no change so don't call notify
+// AS FIX (LV): Calling SetLinker with the same linker but a different index adds an annotation without removing it first
+		if (Existing.LinkerIndex != LinkerIndex && !Existing.IsDefault() && LinkerLoad != nullptr)
+			LinkerAnnotation.RemoveAnnotation(this);
+// END AS FIX
 	}
 	// if we have a valid annotation and are setting a new valid linker, remove the annotation first
 	else if (!Existing.IsDefault() && LinkerLoad != nullptr)
