@@ -14,6 +14,7 @@
 #include "Engine/AssetManager.h"
 #include "UObject/Package.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Interfaces/IPluginManager.h"
 
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptInclude.h"
@@ -212,12 +213,10 @@ TArray<FString> FAngelscriptManager::MakeAllScriptRoots(bool bOnlyProjectRoot)
 	if (!bOnlyProjectRoot)
 	{
 		// Add the script root paths from all the enabled plugins
-		TArray<FString> Paths;
-
-		GConfig->GetArray(TEXT("Core.System"), TEXT("Paths"), Paths, GEngineIni);
-		for (auto& Path : Paths)
+		IPluginManager& PluginManager = IPluginManager::Get();
+		for (auto& Plugin : PluginManager.GetEnabledPluginsWithContent())
 		{
-			auto ScriptPath = FPaths::ConvertRelativePathToFull(FPaths::GetPath(Path) / "Script");
+			auto ScriptPath = FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir() / TEXT("Script"));
 			if (FileManager.DirectoryExists(*ScriptPath) && ScriptPath != RootPath)
 			{
 				AllRootPaths.Add(ScriptPath);
@@ -788,6 +787,10 @@ void FAngelscriptManager::InitialCompile()
 	{
 		// Make sure we scan all plugins for script roots as well, now that we know we need them.
 		AllRootPaths = MakeAllScriptRoots();
+		for (const FString& Path : AllRootPaths)
+		{
+			UE_LOG(Angelscript, Display, TEXT("Angelscript root path: %s"), *Path);
+		}
 
 		// Use preprocessor to read script files from disk
 		FAngelscriptPreprocessor Preprocessor;

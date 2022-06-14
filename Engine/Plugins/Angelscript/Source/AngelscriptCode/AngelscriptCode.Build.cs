@@ -38,7 +38,8 @@ namespace UnrealBuildTool.Rules
 				"Slate",
 				"UMG",
 				"TraceLog",
-				"AssetRegistry"
+				"AssetRegistry",
+				"Projects"
 			});
 
 			if (Target.bBuildEditor)
