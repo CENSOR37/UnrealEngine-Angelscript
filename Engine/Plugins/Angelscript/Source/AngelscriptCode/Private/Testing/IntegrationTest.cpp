@@ -25,6 +25,7 @@
 #include "Testing/AngelscriptTest.h"
 #include "Testing/IntegrationTestTerminator.h"
 #include "Testing/LatentAutomationCommand.h"
+#include "Testing/LatentAutomationCommandClientExecutor.h"
 #include "Tests/AutomationCommon.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -117,6 +118,60 @@ private:
 	const UWorld* World;
 
 	float TimeoutSecs;
+};
+
+enum class EClientLatentCommandState
+{
+	SETUP,
+	SETUP_CLIENT,
+	EXECUTE,
+	FINISH,
+	FINISH_CLIENT,
+	DONE
+};
+
+class FLatentCommandClientStateMachine
+{
+public:
+	FLatentCommandClientStateMachine()
+		: CurrentState(EClientLatentCommandState::SETUP), bServerSuccess(false), bClientSuccess(false)
+	{
+	}
+
+	EClientLatentCommandState GetCurrentState() const
+	{
+		return CurrentState;
+	}
+
+	EClientLatentCommandState SetCurrentState(EClientLatentCommandState NewState)
+	{
+		return CurrentState = NewState;
+	}
+
+	void SetServerSuccess(bool success)
+	{
+		bServerSuccess = success;
+	}
+
+	void SetClientSuccess(bool success)
+	{
+		bClientSuccess = success;
+	}
+
+	bool ServerSuccess() const
+	{
+		return bServerSuccess;
+	}
+
+	bool ClientSuccess() const
+	{
+		return bClientSuccess;
+	}
+
+private:
+	EClientLatentCommandState CurrentState;
+	bool bServerSuccess;
+	bool bClientSuccess;
 };
 
 /**
@@ -453,6 +508,135 @@ bool AngelscriptLatentCommand::Update()
 	return false;
 }
 
+DEFINE_LATENT_AUTOMATION_COMMAND_FIVE_PARAMETER(
+	AngelscriptLatentCommandClient, FAngelscriptIntegrationTest&, T,
+	FLatentCommandContext, Context,
+	ULatentAutomationCommand&, LatentCommand,
+	FLatentCommandClientStateMachine, ClientState,
+	ALatentAutomationCommandClientExecutor*, ClientExecutor
+);
+
+bool AngelscriptLatentCommandClient::Update()
+{
+	// The log device in the automation framework will pick up any Angelscript errors either from asserts or otherwise.
+	FAutomationTestBase* CurrentTest = FAutomationTestFramework::Get().GetCurrentTest();
+	if (CurrentTest == nullptr || CurrentTest->HasAnyErrors())
+	{
+		UE_LOG(Angelscript, Display, TEXT("Skipping: '%s'; the test has already failed"), *LatentCommand.Describe());
+		return true;
+	}
+
+	switch (ClientState.GetCurrentState())
+	{
+		case EClientLatentCommandState::SETUP:
+			// Run the server-side Before() and tell the client side to start running its before.
+			Context.StartAction();
+			LatentCommand.Before();
+
+			UE_LOG(Angelscript, Display, TEXT("Starting to wait for: '%s'"), *LatentCommand.Describe());
+
+			ClientExecutor->StartBefore();
+			ClientState.SetCurrentState(EClientLatentCommandState::SETUP_CLIENT);
+			break;
+
+		case EClientLatentCommandState::SETUP_CLIENT:
+			// Check the client-side Before() finished.
+			if (ClientExecutor->Before())
+			{
+				UE_LOG(Angelscript, Display, TEXT("Starting to wait for (client): '%s'"), *ClientExecutor->Describe());
+				ClientExecutor->StartUpdate();
+				ClientState.SetCurrentState(EClientLatentCommandState::EXECUTE);
+			}
+			break;
+
+		case EClientLatentCommandState::EXECUTE:
+			// Run Update (server) and UpdateOnClient (client) until they succedd individually.
+			// Transition to the next state when both functions have succedded.
+			if (!ClientState.ServerSuccess())
+			{
+				if (LatentCommand.Update())
+				{
+					UE_LOG(Angelscript, Display, TEXT("Satisfied: '%s'"), *LatentCommand.Describe());
+					ClientState.SetServerSuccess(true);
+				}
+			}
+
+			if (!ClientState.ClientSuccess())
+			{
+				if (ClientExecutor->Update())
+				{
+					UE_LOG(Angelscript, Display, TEXT("Satisfied (client): '%s'"), *ClientExecutor->Describe());
+					ClientState.SetClientSuccess(true);
+				}
+			}
+
+			if (ClientState.ServerSuccess() && ClientState.ClientSuccess())
+			{
+				ClientExecutor->StartAfter();
+				ClientState.SetCurrentState(EClientLatentCommandState::FINISH);
+			}
+			break;
+
+		case EClientLatentCommandState::FINISH:
+			// Run the server-side After().
+			LatentCommand.After();
+			ClientState.SetCurrentState(EClientLatentCommandState::FINISH_CLIENT);
+			break;
+
+		case EClientLatentCommandState::FINISH_CLIENT:
+			// Check the client-side After() finished.
+			if (ClientExecutor->After())
+			{
+				ClientState.SetCurrentState(EClientLatentCommandState::DONE);
+			}
+			break;
+
+		case EClientLatentCommandState::DONE:
+			return true;
+			break;
+	}
+
+	// Handle progress logs
+	Context.TickFpsCounter();
+	if (ClientState.GetCurrentState() != EClientLatentCommandState::DONE && Context.ShouldLogProgress())
+	{
+		if (!ClientState.ServerSuccess())
+		{
+			UE_LOG(Angelscript, Display, TEXT("Still waiting for %s. Current FPS %.2f."), *LatentCommand.Describe(), Context.GetFpsDuringThisCommand());
+		}
+		
+		if (!ClientState.ClientSuccess())
+		{
+			UE_LOG(Angelscript, Display, TEXT("Still waiting for %s."), *ClientExecutor->Describe());
+		}
+	}
+
+	// Handle timeouts
+	Context.CheckForAbsurdTimeJumps();
+	if (Context.TimedOut() &&
+		ClientState.GetCurrentState() != EClientLatentCommandState::FINISH &&
+		ClientState.GetCurrentState() != EClientLatentCommandState::FINISH_CLIENT)
+	{
+		if (LatentCommand.AllowsTimeout())
+		{
+			UE_LOG(Angelscript, Display, TEXT("Done checking for '%s'. (Timeout was allowed)"), *LatentCommand.Describe());
+			UE_LOG(Angelscript, Display, TEXT("Done checking for '%s' (client). (Timeout was allowed)"), *ClientExecutor->Describe());
+		}
+		else
+		{
+			FString ErrorMessage = FString::Printf(TEXT("Timed out waiting for: '%s'."), *LatentCommand.Describe());
+			T.ReportErrorInAction(ErrorMessage, Context);
+
+			ErrorMessage = FString::Printf(TEXT("Timed out waiting for (client): '%s'."), *ClientExecutor->Describe());
+			T.ReportErrorInAction(ErrorMessage, Context);
+		}
+
+		ClientState.SetCurrentState(EClientLatentCommandState::FINISH);
+	}
+
+	return false;
+}
+
 void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
 {
 	const FString Signature = FString::Printf(TEXT("void AddLatentAutomationCommand(ULatentAutomationCommand LatentCommand, float32 TimeoutSecs=%f)"), DEFAULT_LATENT_COMMAND_TIMEOUT);
@@ -480,7 +664,19 @@ void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
 			Self.ReportErrorInAction("Latent command timeouts can't be longer than 15s. Try speeding up your test scenario.", Context);
 		}
 
-		ADD_LATENT_AUTOMATION_COMMAND(AngelscriptLatentCommand(Self, Context, LatentCommand));
+		if (LatentCommand.RunsOnClient())
+		{
+			FLatentCommandClientStateMachine ClientState = FLatentCommandClientStateMachine();
+
+			// If the test performs client checks the execution will be done by a replicating Actor
+			ALatentAutomationCommandClientExecutor* ClientExecutor = TestWorld->SpawnActor<ALatentAutomationCommandClientExecutor>(ALatentAutomationCommandClientExecutor::StaticClass());
+			ClientExecutor->SetTest(&LatentCommand);
+			ADD_LATENT_AUTOMATION_COMMAND(AngelscriptLatentCommandClient(Self, Context, LatentCommand, ClientState, ClientExecutor));
+		}
+		else
+		{
+			ADD_LATENT_AUTOMATION_COMMAND(AngelscriptLatentCommand(Self, Context, LatentCommand));
+		}
 	});
 }
 
@@ -510,6 +706,8 @@ FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::E
 FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {
 	auto L = FAngelscriptBinds::ExistingClass("ULatentAutomationCommand");
 	L.Method("FIntegrationTest& GetCurrentTest()", [](ULatentAutomationCommand* Self) {
+		ensureMsgf(!Self->RunsOnClient(), TEXT("GetCurrentTest() can not be called in latent commands that also run on client."));
+
 		TSharedPtr<FAngelscriptIntegrationTest> T = Self->GetAssociatedTest();
 		ensureMsgf(T.IsValid(), TEXT("Latent command has no associated test."));
 

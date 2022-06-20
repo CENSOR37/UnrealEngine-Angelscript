@@ -17,14 +17,26 @@ public:
 	UFUNCTION(BlueprintNativeEvent)
 	void Before();
 
+	UFUNCTION(BlueprintNativeEvent)
+	bool BeforeOnClient();
+
 	UFUNCTION(BlueprintImplementableEvent)
 	bool Update();
+
+	UFUNCTION(BlueprintImplementableEvent)
+	bool UpdateOnClient();
 
 	UFUNCTION(BlueprintNativeEvent)
 	void After();
 
+	UFUNCTION(BlueprintNativeEvent)
+	bool AfterOnClient();
+
 	UFUNCTION(BlueprintImplementableEvent)
 	FString Describe() const;
+
+	UFUNCTION(BlueprintImplementableEvent)
+	FString DescribeOnClient() const;
 
 	UWorld* GetWorld() const override;
 
@@ -34,13 +46,24 @@ public:
 	TSharedPtr<FAngelscriptIntegrationTest> GetAssociatedTest();
 
 	bool AllowsTimeout() const;
+	bool RunsOnClient() const;
+
+	bool IsSupportedForNetworking() const override;
+
+	int32 GetFunctionCallspace(UFunction* Function, FFrame* Stack) override;
+	bool CallRemoteFunction(UFunction* Function, void* Parms, struct FOutParmRec* OutParms, FFrame* Stack) override;
+
+	void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 private:
 	UPROPERTY()
 	UWorld* World;
 
-	UPROPERTY(EditDefaultsOnly, Category=Settings)
+	UPROPERTY(Replicated, EditDefaultsOnly, Category=Settings)
 	bool bAllowTimeout = false;
+
+	UPROPERTY(Replicated, EditDefaultsOnly, Category=Settings)
+	bool bAlsoRunOnClient = false;
 
 	// This type is outside the Unreal type system, so keep track of it using a smart
 	// pointer. We can't use raw pointer since we don't control the copy constructor
