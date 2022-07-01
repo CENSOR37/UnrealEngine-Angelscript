@@ -420,12 +420,16 @@ struct FScriptSystemCall
 
 			Context.Line("  {0} Object = ({0}){1};", NativeObjectType, Context.StackValue_At(StackOffset, 2));
 
-			if (!Context.IsStackValueNonNull(StackOffset))
+			if (!Context.IsStackValueNonNull(StackOffset) && !NativeForm->CanSkipObjectNullCheck(EScriptFunctionCallMethod::NativeCall))
 			{
 				Context.DebugLineNumber();
 				Context.Line("  if(Object != nullptr)");
 				Context.Line("  {");
 				bCheckedForObject = true;
+			}
+			else if (!bIsTrivialFunction)
+			{
+				Context.DebugLineNumber();
 			}
 
 			StackOffset += 2;
@@ -624,8 +628,6 @@ struct FScriptSystemCall
 		if (NativeForm->ShouldCustomLookupScriptFunction(NativeContext))
 			LookupScriptFunc(Context);
 
-		Context.DebugLineNumber();
-
 		bool bCheckedForObject = false;
 		if (HasObjectPointer())
 		{
@@ -633,12 +635,16 @@ struct FScriptSystemCall
 			
 			Context.Line("  void* Object = (void*){0};", Context.StackValue_At(StackOffset, 2));
 
-			if (!Context.IsStackValueNonNull(StackOffset))
+			if (!Context.IsStackValueNonNull(StackOffset) && !NativeForm->CanSkipObjectNullCheck(EScriptFunctionCallMethod::CustomCall))
 			{
 				Context.DebugLineNumber();
 				Context.Line("  if(Object != nullptr)");
 				Context.Line("  {");
 				bCheckedForObject = true;
+			}
+			else if (!bIsTrivialFunction)
+			{
+				Context.DebugLineNumber();
 			}
 
 			StackOffset += 2;
@@ -818,6 +824,10 @@ struct FScriptSystemCall
 				Context.Line("  {");
 				bCheckedForObject = true;
 			}
+			else if (!bIsTrivialFunction)
+			{
+				Context.DebugLineNumber();
+			}
 
 			StackOffset += 2;
 			BaseOffset += 2;
@@ -826,7 +836,6 @@ struct FScriptSystemCall
 		{
 			Context.DebugLineNumber();
 		}
-
 
 		// Call the actual function from its pointer
 		FString Call;
@@ -995,7 +1004,7 @@ struct FScriptSystemCall
 					else
 						Context.Line("l_valueRegister = (asQWORD)(asPWORD){0};", ReturnValue);
 				}
-				else if (SysFunc->hostReturnSize == 1)
+				else
 				{
 					switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
 					{
@@ -1008,11 +1017,13 @@ struct FScriptSystemCall
 					case 4:
 						Context.Line("l_valueRegister = (asQWORD)*(asDWORD*)&{0};", ReturnValue);
 						break;
+					case 8:
+						Context.Line("l_valueRegister = *(asQWORD*)&{0};", ReturnValue);
+						break;
+					default:
+						check(false);
+						break;
 					}
-				}
-				else
-				{
-					Context.Line("l_valueRegister = *(asQWORD*)&FunctionReturnValue;");
 				}
 			}
 		}
@@ -1038,7 +1049,7 @@ struct FScriptSystemCall
 		if (ScriptFunction->DoesReturnOnStack())
 			BaseOffset += 2;
 
-		Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset);
+		Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset * 4);
 		DoFunctionCleanup(Context, BaseOffset);
 
 		Context.Line("if (Execution.bExceptionThrown)");

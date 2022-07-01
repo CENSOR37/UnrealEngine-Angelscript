@@ -381,6 +381,14 @@ void FAngelscriptManager::Initialize_AnyThread()
 					StaticJIT->PrecompiledData = PrecompiledData;
 				if (!bScriptDevelopmentMode)
 					PrecompiledData->bMinimizeMemoryUsage = true;
+
+				// If we have compiled in JIT code, we can only use it if it matches the precompiled data
+				const FStaticJITCompiledInfo* CompiledInfo = FStaticJITCompiledInfo::Get();
+				if (CompiledInfo != nullptr && CompiledInfo->PrecompiledDataGuid != PrecompiledData->DataGuid)
+				{
+					UE_LOG(Angelscript, Warning, TEXT("Loaded angelscript precompiled data does not match the transpiled C++ in the game binary. Transpiled code will not be used!"));
+					FJITDatabase::Get().Clear();
+				}
 			}
 		}
 	}

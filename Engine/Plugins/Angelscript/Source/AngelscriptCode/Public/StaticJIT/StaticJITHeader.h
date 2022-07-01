@@ -37,6 +37,14 @@ enum class EJITException : uint8
 	OutOfBounds,
 };
 
+struct ANGELSCRIPTCODE_API FStaticJITCompiledInfo
+{
+	FGuid PrecompiledDataGuid;
+
+	FStaticJITCompiledInfo(FGuid Guid);
+	static const FStaticJITCompiledInfo* Get();
+};
+
 struct ANGELSCRIPTCODE_API FStaticJITFunction
 {
 	FStaticJITFunction(const FGuid& FunctionGuid,
@@ -46,7 +54,7 @@ struct ANGELSCRIPTCODE_API FStaticJITFunction
 	);
 
 	static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
-	static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asDWORD* l_sp, asQWORD* valueRegister, asPWORD* objectRegister);
+	static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, asPWORD* objectRegister);
 	static void SetException(FScriptExecution& Execution, EJITException Exception);
 };
 

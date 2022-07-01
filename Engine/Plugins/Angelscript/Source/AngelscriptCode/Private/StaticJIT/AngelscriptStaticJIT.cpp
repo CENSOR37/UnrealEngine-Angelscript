@@ -358,7 +358,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 	// Create the local stack space
 	if (LocalStackSize > 0)
-		FunctionHead += FString::Printf(TEXT("asDWORD l_stack[%d];\n"), LocalStackSize);
+		FunctionHead += FString::Printf(TEXT("alignas(8) asBYTE l_stack[%d];\n"), LocalStackSize * 4);
 
 	FunctionHead += TEXT("asQWORD l_valueRegister = 0;\n");
 	FunctionHead += TEXT("asPWORD l_objectRegister = 0;\n");
@@ -796,7 +796,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			if (NativeType.Len() != 0)
 			{
-				if (Align > 4)
+				if (Align > 1)
 					FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
 				FunctionHead += FString::Printf(TEXT("asBYTE MEM_%s[sizeof(%s)];\n"),
 					*LocalVar.LocalName, *NativeType);
@@ -812,10 +812,10 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				}
 				else
 				{
-					if (Align > 4)
+					if (Align > 1)
 						FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
-					FunctionHead += FString::Printf(TEXT("asDWORD MEM_%s[%d];\n"),
-						*LocalVar.LocalName, FMath::Max(DataType.GetSizeInMemoryDWords(), 1));
+					FunctionHead += FString::Printf(TEXT("asBYTE MEM_%s[%d];\n"),
+						*LocalVar.LocalName, FMath::Max(DataType.GetSizeInMemoryDWords() * 4, 1));
 				}
 			}
 
@@ -1276,6 +1276,10 @@ FString FStaticJITContext::ReferenceGlobalVariable(void* GlobalVar)
 		if (VarName.Len() == 0)
 			VarName = FString::Printf(TEXT("%x"), GlobalVar);
 
+		// Some strings are long and shouldn't get super long variable names
+		if (VarName.Len() >= 50)
+			VarName = VarName.Mid(0, 50);
+
 		// Create a new reference for this function
 		FString SymbolName = FString::Printf(
 			TEXT("GREF_%s"),
@@ -1503,7 +1507,7 @@ void FStaticJITContext::Push(int32 DWords, const FString& Expression, bool bAssu
 	check(LocalStackOffset >= 0);
 
 	const ANSICHAR* Type = (DWords == 1 ? "asDWORD" : "asQWORD");
-	Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, LocalStackOffset, Expression);
+	Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, LocalStackOffset * 4, Expression);
 }
 
 void FStaticJITContext::Pop(int32 DWords)
@@ -1550,12 +1554,12 @@ void FStaticJITContext::MaterializeStackAtOffset(int32 Offset)
 		{
 			const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
 			Line("// Materialize stack {0}", Expr.OffsetOnStack);
-			Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack, Expr.Expression);
+			Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack * 4, Expr.Expression);
 
 			if (Expr.bGuaranteeNonNull)
 			{
 				check(Expr.DWords == 2);
-				Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack);
+				Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack * 4);
 			}
 
 			FloatingStackExpressions.RemoveAt(i);
@@ -1611,12 +1615,12 @@ void FStaticJITContext::MaterializeWholeStack()
 	{
 		auto& Expr = FloatingStackExpressions[i];
 		const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
-		Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack, Expr.Expression);
+		Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack * 4, Expr.Expression);
 
 		if (Expr.bGuaranteeNonNull)
 		{
 			check(Expr.DWords == 2);
-			Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack);
+			Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack * 4);
 		}
 	}
 
@@ -1626,7 +1630,7 @@ void FStaticJITContext::MaterializeWholeStack()
 FString FStaticJITContext::StackAddress_At(int32 DWordOffset)
 {
 	check(IsStackOffsetMaterialized(DWordOffset));
-	return FString::Printf(TEXT("&l_stack[%d]"), LocalStackOffset + DWordOffset);
+	return FString::Printf(TEXT("&l_stack[%d]"), (LocalStackOffset + DWordOffset) * 4);
 }
 
 FString FStaticJITContext::StackValue_At(int32 DWordOffset, int32 DWordSize)
@@ -1646,9 +1650,9 @@ FString FStaticJITContext::StackValue_At(int32 DWordOffset, int32 DWordSize)
 	}
 
 	if (DWordSize == 1)
-		return FString::Printf(TEXT("(l_stack[%d])"), FindOffset);
+		return FString::Printf(TEXT("((asDWORD&)l_stack[%d])"), FindOffset * 4);
 	else
-		return FString::Printf(TEXT("((asQWORD&)l_stack[%d])"), FindOffset);
+		return FString::Printf(TEXT("((asQWORD&)l_stack[%d])"), FindOffset * 4);
 }
 
 bool FStaticJITContext::IsStackValueNonNull(int32 DWordOffset)
@@ -1984,8 +1988,8 @@ void FAngelscriptStaticJIT::AnalyzeScriptFunction(asCScriptFunction* ScriptFunct
 void FAngelscriptStaticJIT::WriteOutputCode()
 {
 	Engine = (asCScriptEngine*)FAngelscriptManager::Get().Engine;
-	bAllowDevirtualize = FParse::Param(FCommandLine::Get(), TEXT("as-jit-assume-identical-script"));
-	bAllowComprehensiveJIT = FParse::Param(FCommandLine::Get(), TEXT("as-jit-assume-identical-script"));
+	bAllowDevirtualize = true;
+	bAllowComprehensiveJIT = true;
 
 	// Detect all script types in the engine
 	for (int32 i = 0, Count = Engine->scriptModules.GetLength(); i < Count; ++i)
@@ -2123,6 +2127,21 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 
 		FileIndex += 1;
 	}
+
+	// Output information about which precompiled data was compiled in
+	FString InfoFile = TEXT("AngelscriptJitInfo.jit.cpp");
+	FString InfoContent = FString::Printf(
+		TEXT("#include \"StaticJIT/StaticJITHeader.h\"\n")
+		TEXT("\n")
+		TEXT("static FStaticJITCompiledInfo JitInfo(FGuid(%d, %d, %d, %d));\n"),
+		PrecompiledData->DataGuid.A,
+		PrecompiledData->DataGuid.B,
+		PrecompiledData->DataGuid.C,
+		PrecompiledData->DataGuid.D
+	);
+
+	FFileHelper::SaveStringToFile(InfoContent, *(GenDir / InfoFile));
+	CurrentFiles.Add(InfoFile);
 
 	// Delete files we no longer want to have
 	for (const FString& PrevFile : PreviousFiles)

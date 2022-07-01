@@ -28,6 +28,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	virtual FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const { return FNativeFunctionCall{}; };
 	virtual bool ShouldIgnoreObjectArgument() const { return false; }
 	virtual bool IsTrivialFunction(EScriptFunctionCallMethod Method) const { return false; }
+	virtual bool CanSkipObjectNullCheck(EScriptFunctionCallMethod Method) const { return false; }
 	virtual bool CanCallNative(const FNativeFunctionContext& Context) const { return true; }
 
 	virtual bool CanCallCustom(const FNativeFunctionContext& Context) const { return false; }

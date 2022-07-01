@@ -10,6 +10,25 @@
 #include "as_texts.h"
 #include "EndAngelscriptHeaders.h"
 
+static const FStaticJITCompiledInfo*& GetActiveCompiledInfo()
+{
+	static const FStaticJITCompiledInfo* ActiveInfo = nullptr;
+	return ActiveInfo;
+}
+
+FStaticJITCompiledInfo::FStaticJITCompiledInfo(FGuid Guid)
+	: PrecompiledDataGuid(Guid)
+{
+	const FStaticJITCompiledInfo*& ActiveInfo = GetActiveCompiledInfo();
+	checkf(ActiveInfo == nullptr, TEXT("Only one angelscript static JIT info can be compiled in!"))
+	ActiveInfo = this;
+}
+
+const FStaticJITCompiledInfo* FStaticJITCompiledInfo::Get()
+{
+	return GetActiveCompiledInfo();
+}
+
 FStaticJITFunction::FStaticJITFunction(const FGuid& FunctionGuid, asJITFunction InVMEntry, asJITFunction_ParmsEntry InParmsEntry, asJITFunction_Raw InRawFunction)
 {
 	FJITDatabase::FJITFunctions Funcs;
@@ -84,7 +103,7 @@ void FStaticJITFunction::ScriptFinishConstruct(FScriptExecution& Execution, asIS
 	Execution.engine->FinishConstructObject(Object, TypeInfo);
 }
 
-void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asDWORD* l_sp, asQWORD* valueRegister, asPWORD* objectRegister)
+void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, asPWORD* objectRegister)
 {
 	auto* engine = Execution.engine;
 	asCScriptFunction* descr = Function;
@@ -94,7 +113,7 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 	if (callConv == ICC_GENERIC_FUNC || callConv == ICC_GENERIC_METHOD)
 	{
 		void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
-		asDWORD *args = l_sp;
+		asDWORD *args = (asDWORD*)l_sp;
 
 		// Verify the object pointer if it is a class method
 		void *currentObject = 0;
@@ -131,7 +150,7 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 
 	if (sysFunc->caller.IsBound())
 	{ 
-		asDWORD* StackArgs = l_sp;
+		asDWORD* StackArgs = (asDWORD*)l_sp;
 
 		void* FunctionArgs[32];
 		void* ReturnAddress;

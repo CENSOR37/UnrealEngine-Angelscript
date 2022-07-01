@@ -2567,6 +2567,7 @@ FAngelscriptPrecompiledData::FAngelscriptPrecompiledData(asIScriptEngine* InEngi
 	: AllocMark(GScriptPreallocatedMemStack)
 	, Engine((asCScriptEngine*)InEngine)
 {
+	DataGuid = FGuid::NewGuid();
 }
 
 FAngelscriptPrecompiledData::~FAngelscriptPrecompiledData()

@@ -551,6 +551,7 @@ struct FAngelscriptPrecompiledData
 	{};
 
 	// Saved data
+	FGuid DataGuid;
 	TMap<FString, FAngelscriptPrecompiledModule> Modules;
 	TMapAsPtr<int64, FAngelscriptTypeReference> TypeReferences;
 	TMap<int, int64> TypeIdReferenceToPointer;
@@ -570,6 +571,7 @@ struct FAngelscriptPrecompiledData
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledData& Data)
 	{
+		Ar << Data.DataGuid;
 		Ar << Data.BuildIdentifier;
 		Ar << Data.Modules;
 		Ar << Data.TypeReferences;

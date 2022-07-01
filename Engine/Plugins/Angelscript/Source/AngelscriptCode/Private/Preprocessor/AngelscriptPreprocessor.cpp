@@ -159,6 +159,8 @@ bool FAngelscriptPreprocessor::Preprocess()
 	for (FFile& File : Files)
 		ProcessDelegates(File);
 
+	OnProcessChunks.Broadcast(*this);
+
 	// Process any class default statements
 	for (FFile& File : Files)
 	{
@@ -167,8 +169,6 @@ bool FAngelscriptPreprocessor::Preprocess()
 			ProcessDefaults(File, Chunk);
 		}
 	}
-
-	OnProcessChunks.Broadcast(*this);
 	
 	// Condense the chunks back into final processed code
 	for (FFile& File : Files)

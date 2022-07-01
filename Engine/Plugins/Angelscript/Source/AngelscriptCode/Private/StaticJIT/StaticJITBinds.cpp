@@ -206,6 +206,11 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		return (Method != EScriptFunctionCallMethod::PointerCall);
 	}
 
+	bool CanSkipObjectNullCheck(EScriptFunctionCallMethod Method) const override
+	{
+		return (Method == EScriptFunctionCallMethod::CustomCall);
+	}
+
 	bool CanCallCustom(const FNativeFunctionContext& Context) const override
 	{
 		if (bGuaranteed)
@@ -220,15 +225,9 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 		Usage = FAngelscriptTypeUsage::FromTypeId(Context.LastPushedTypeInfo->GetTypeId());
 
 		if (Usage.IsValid())
-		{
-			FAngelscriptType::FCppForm CppForm;
-			Usage.GetCppForm(CppForm);
-			return !CppForm.CppType.IsEmpty();
-		}
+			return true;
 		else
-		{
 			return false;
-		}
 	}
 
 	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
@@ -258,18 +257,37 @@ struct FScriptNativeUObjectCast : public FScriptFunctionNativeForm
 			FAngelscriptType::FCppForm CppForm;
 			Usage.GetCppForm(CppForm);
 
-			FString NativeClassName = CppForm.CppType;
-			NativeClassName.RemoveFromEnd(TEXT("*"));
+			if (!CppForm.CppType.IsEmpty())
+			{
+				// We're casting to a native class, so we can use a real unreal cast, yay!
+				FString NativeClassName = CppForm.CppType;
+				NativeClassName.RemoveFromEnd(TEXT("*"));
 
-			Call.Header = CppForm.CppHeader;
-			Call.CallCode = FString::Printf(TEXT("*((void**)%s) = Cast<%s>((UObject*)%s)"),
-				*Context.ArgumentValues[0],
-				*NativeClassName,
-				*Context.ObjectAddress
-			);
+				Call.Header = CppForm.CppHeader;
+				Call.CallCode = FString::Printf(TEXT("*((void**)%s) = Cast<%s>((UObject*)%s)"),
+					*Context.ArgumentValues[0],
+					*NativeClassName,
+					*Context.ObjectAddress
+				);
 
-			Call.bHandledReturnValue = true;
-			check(Context.ReturnValueAddress.Len() == 0);
+				Call.bHandledReturnValue = true;
+				check(Context.ReturnValueAddress.Len() == 0);
+			}
+			else
+			{
+				// We're casting to a script type, so retrieve the UClass that it's for and do the cast
+				JITContext.Line("UObject* CastObject = (UObject*)({0});", Context.ObjectAddress);
+				JITContext.Line("UClass* DestClass = (UClass*)(({0})->plainUserData);", 
+					JITContext.ReferenceTypeInfo(Context.LastPushedTypeInfo));
+
+				Call.CallCode = FString::Printf(
+					TEXT("*((void**)%s) = (CastObject && CastObject->IsA(DestClass)) ? (void*)(CastObject) : nullptr"),
+					*Context.ArgumentValues[0]
+				);
+
+				Call.bHandledReturnValue = true;
+				check(Context.ReturnValueAddress.Len() == 0);
+			}
 		}
 
 		return Call;
