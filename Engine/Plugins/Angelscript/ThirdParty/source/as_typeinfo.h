@@ -173,7 +173,6 @@ public:
 
 	asCScriptEngine  *engine;
 	asCModule        *module;
-	asCArray<asPWORD> userData;
 	asPWORD plainUserData = 0;
 
 protected:

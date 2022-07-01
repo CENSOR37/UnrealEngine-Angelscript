@@ -2007,7 +2007,7 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 	bool expectListPattern = behaviour == asBEHAVE_LIST_FACTORY || behaviour == asBEHAVE_LIST_CONSTRUCT;
 	asCScriptNode *listPattern = 0;
 	asCBuilder bld(this, 0);
-	r = bld.ParseFunctionDeclaration(objectType, decl, &func, true, &internal.paramAutoHandles, &internal.returnAutoHandle, 0, expectListPattern ? &listPattern : 0);
+	r = bld.ParseFunctionDeclaration(objectType, decl, &func, true, nullptr, nullptr, 0, expectListPattern ? &listPattern : 0);
 	if( r < 0 )
 	{
 		if( listPattern )
@@ -2739,7 +2739,7 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	func->exposedType = accessorType;
 
 	asCBuilder bld(this, 0);
-	r = bld.ParseFunctionDeclaration(func->objectType, declaration, func, true, &newInterface->paramAutoHandles, &newInterface->returnAutoHandle);
+	r = bld.ParseFunctionDeclaration(func->objectType, declaration, func, true, nullptr, nullptr);
 	if( r < 0 )
 	{
 		// Set as dummy function before deleting
@@ -2859,7 +2859,7 @@ int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFu
 	func->sysFuncIntf = newInterface;
 
 	asCBuilder bld(this, 0);
-	r = bld.ParseFunctionDeclaration(0, declaration, func, true, &newInterface->paramAutoHandles, &newInterface->returnAutoHandle, defaultNamespace);
+	r = bld.ParseFunctionDeclaration(0, declaration, func, true, nullptr, nullptr, defaultNamespace);
 	if( r < 0 )
 	{
 		// Set as dummy function before deleting
@@ -4882,11 +4882,6 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
 			if( func->returnType.GetTypeInfo() == toType )
 			{
 				*newPtr = CallObjectMethodRetPtr(obj, func->id);
-				// The ref cast behaviour returns a handle with incremented
-				// ref counter, so there is no need to call AddRef explicitly
-				// unless the function is registered with autohandle
-				if( func->sysFuncIntf->returnAutoHandle )
-					AddRefScriptObject(*newPtr, toType);
 				return asSUCCESS;
 			}
 			else

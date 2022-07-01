@@ -51,33 +51,9 @@ FAngelscriptBinds FAngelscriptBinds::ExistingClass(FBindString Name)
 	return FAngelscriptBinds(Name);
 }
 
-int FAngelscriptBinds::GetStructFlags(UScriptStruct* StructType)
-{
-	auto* Ops = StructType->GetCppStructOps();
-
-	bool HasConstructor;
-	bool HasDestructor;
-	bool HasAssignmentOperator;
-	bool HasCopyConstructor;
-
-	Ops->GetCppTraits(HasConstructor, HasDestructor, HasAssignmentOperator, HasCopyConstructor);
-
-	asDWORD flags = asOBJ_APP_CLASS;
-	if( HasConstructor )
-		flags |= asOBJ_APP_CLASS_CONSTRUCTOR;
-	if( HasDestructor )
-		flags |= asOBJ_APP_CLASS_DESTRUCTOR;
-	if( HasAssignmentOperator )
-		flags |= asOBJ_APP_CLASS_ASSIGNMENT;
-	if( HasCopyConstructor )
-		flags |= asOBJ_APP_CLASS_COPY_CONSTRUCTOR;
-
-	return flags;
-}
-
 FAngelscriptBinds FAngelscriptBinds::ValueClass(FBindString Name, FBindFlags Flags, int32 Size)
 {
-	auto asFlags = asOBJ_VALUE | Flags.ExtraFlags;
+	auto asFlags = asOBJ_VALUE | asOBJ_APP_CLASS | Flags.ExtraFlags;
 	if (Flags.bPOD)
 		asFlags |= asOBJ_POD;
 	if (Flags.bTemplate)

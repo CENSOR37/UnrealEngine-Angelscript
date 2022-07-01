@@ -102,14 +102,7 @@ struct asSSystemFunctionInterface
 	int                  baseOffset;
 	internalCallConv     callConv;
 	int                  scriptReturnSize;
-	bool                 hostReturnInMemory;
-	bool                 hostReturnFloat;
-	int                  hostReturnSize;
 	int                  paramSize;
-	int                  maxNativeStackSize;
-	bool                 takesObjByVal;
-	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
-	bool                 returnAutoHandle;
 	int                  compositeOffset;
 	bool                 isCompositeIndirect;
 	void                *auxiliary; // can be used for functors, e.g. by asCALL_THISCALL_ASGLOBAL or asCALL_THISCALL_OBJFIRST
@@ -122,7 +115,7 @@ struct asSSystemFunctionInterface
 		short off;         // argument offset on the stack
 	};
 
-	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), maxNativeStackSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
+	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), paramSize(0), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
 
 	asSSystemFunctionInterface(const asSSystemFunctionInterface &in)
 	{
@@ -136,14 +129,7 @@ struct asSSystemFunctionInterface
 		baseOffset          = in.baseOffset;
 		callConv            = in.callConv;
 		scriptReturnSize    = in.scriptReturnSize;
-		hostReturnInMemory  = in.hostReturnInMemory;
-		hostReturnFloat     = in.hostReturnFloat;
-		hostReturnSize      = in.hostReturnSize;
 		paramSize           = in.paramSize;
-		maxNativeStackSize  = in.maxNativeStackSize;
-		takesObjByVal       = in.takesObjByVal;
-		paramAutoHandles    = in.paramAutoHandles;
-		returnAutoHandle    = in.returnAutoHandle;
 		compositeOffset     = in.compositeOffset;
 		isCompositeIndirect = in.isCompositeIndirect;
 		auxiliary           = in.auxiliary;

@@ -274,17 +274,6 @@ asCFuncdefType *CastToFuncdefType(asCTypeInfo *ti)
 // internal
 void asCTypeInfo::CleanUserData()
 {
-	asASSERT(engine);
-	for (asUINT n = 0; n < userData.GetLength(); n += 2)
-	{
-		if (userData[n + 1])
-		{
-			for (asUINT c = 0; c < engine->cleanTypeInfoFuncs.GetLength(); c++)
-				if (engine->cleanTypeInfoFuncs[c].type == userData[n])
-					engine->cleanTypeInfoFuncs[c].cleanFunc(this);
-		}
-	}
-	userData.SetLength(0);
 }
 
 // internal

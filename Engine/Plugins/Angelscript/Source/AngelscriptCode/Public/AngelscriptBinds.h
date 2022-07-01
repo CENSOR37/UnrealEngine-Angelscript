@@ -134,7 +134,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		*/
 
 		auto* Ops = StructType->GetCppStructOps();
-		Flags.ExtraFlags |= GetStructFlags(StructType);
 		if (Flags.Alignment == -1)
 			Flags.Alignment = StructType->GetMinAlignment() ;
 		return ValueClass(Name, Flags, Ops->GetSize());
@@ -145,8 +144,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		Flags.ExtraFlags |= asOBJ_APP_CLASS_CDAK;
 		return ValueClass(Name, Flags, Size);
 	}
-
-	static int GetStructFlags(UScriptStruct* StructType);
 
 	template<typename C, typename Value, typename... Args>
 	inline void Method(FBindString Signature, Value(C::*Fun)(Args...), void* UserData = nullptr)

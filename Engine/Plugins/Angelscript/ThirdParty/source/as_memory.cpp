@@ -217,14 +217,10 @@ void asCMemoryMgr::FreeUnusedMemory()
 	// It's necessary to protect the scriptNodePool from multiple 
 	// simultaneous accesses, as the parser is used by several methods
 	// that can be executed simultaneously.
-	ENTERCRITICALSECTION(cs);
-
 	int n;
 	for( n = 0; n < (signed)scriptNodePool.GetLength(); n++ )
 		userFree(scriptNodePool[n]);
 	scriptNodePool.Allocate(0, false);
-
-	LEAVECRITICALSECTION(cs);
 
 	// The engine already protects against multiple threads 
 	// compiling scripts simultaneously so this pool doesn't have 
@@ -236,31 +232,22 @@ void asCMemoryMgr::FreeUnusedMemory()
 
 void *asCMemoryMgr::AllocScriptNode()
 {
-	ENTERCRITICALSECTION(cs);
-
 	if( scriptNodePool.GetLength() )
 	{
 		void *tRet = scriptNodePool.PopLast();
-		LEAVECRITICALSECTION(cs);
 		return tRet;
 	}
-
-	LEAVECRITICALSECTION(cs);
 
 	return userAlloc(sizeof(asCScriptNode), alignof(asCScriptNode));
 }
 
 void asCMemoryMgr::FreeScriptNode(void *ptr)
 {
-	ENTERCRITICALSECTION(cs);
-
 	// Pre allocate memory for the array to avoid slow growth
 	if( scriptNodePool.GetLength() == 0 )
 		scriptNodePool.Allocate(100, 0);
 
 	scriptNodePool.PushLast(ptr);
-
-	LEAVECRITICALSECTION(cs);
 }
 
 #ifndef AS_NO_COMPILER
