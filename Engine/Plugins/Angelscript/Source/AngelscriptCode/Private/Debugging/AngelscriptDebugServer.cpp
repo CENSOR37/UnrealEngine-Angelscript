@@ -819,6 +819,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	FAngelscriptDebugDatabaseSettings DebugSettings;
 	DebugSettings.bAutomaticImports = FAngelscriptManager::bUseAutomaticImportMethod;
 	DebugSettings.bFloatIsFloat64 = GetDefault<UAngelscriptSettings>()->bScriptFloatIsFloat64;
+	DebugSettings.bUseAngelscriptHaze = !!WITH_ANGELSCRIPT_HAZE;
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
 
 	auto Root = MakeShared<FJsonObject>();

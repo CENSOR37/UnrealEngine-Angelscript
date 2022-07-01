@@ -303,13 +303,15 @@ struct FAngelscriptDebugDatabaseSettings : FDebugMessage
 {
 	bool bAutomaticImports = false;
 	bool bFloatIsFloat64 = false;
+	bool bUseAngelscriptHaze = false;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDebugDatabaseSettings& Msg)
 	{
-		int32 Version = 2;
+		int32 Version = 3;
 		Ar << Version;
 		Ar << Msg.bAutomaticImports;
 		Ar << Msg.bFloatIsFloat64;
+		Ar << Msg.bUseAngelscriptHaze;
 		return Ar;
 	}
 };
