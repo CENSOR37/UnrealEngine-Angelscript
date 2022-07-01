@@ -842,7 +842,7 @@ bool FAngelscriptIntegrationTests::RunTest(const FString& ModuleAndTestName)
 	}
 
 	FString Unused;
-	if (!FPackageName::DoesPackageExist(MapObjectPath, nullptr, &Unused))
+	if (!FPackageName::DoesPackageExist(MapObjectPath, &Unused))
 	{
 		UE_LOG(Angelscript, Error, TEXT("Expected a map to exist at %s for %s."), *MapObjectPath, *ModuleAndTestName);
 		return false;

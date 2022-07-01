@@ -29,6 +29,6 @@ TStatId UObjectTickable::GetStatId() const
 
 void UObjectTickable::Tick(float DeltaTime)
 {
-	if (!IsPendingKillOrUnreachable())
+	if (IsValid(this) && !IsUnreachable())
 		BP_Tick(DeltaTime);
 }
