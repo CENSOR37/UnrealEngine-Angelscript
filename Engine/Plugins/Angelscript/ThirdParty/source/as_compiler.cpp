@@ -10524,6 +10524,10 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			if( currScope == "" || currScope == "::" )
 				break;
 
+			// If we've explicitly indicated a namespace, don't search in parents
+			if (scope.GetLength() != 0)
+				break;
+
 			// Move up to parent namespace
 			int pos = currScope.FindLast("::");
 			if( pos >= 0 )
@@ -11874,7 +11878,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		}
 
 		// Look for mixin functions
-		if ( (objectType != 0 || outFunc->objectType != nullptr) && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()))
+		if ( (objectType != 0 || outFunc->objectType != nullptr) && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) && scope.GetLength() == 0)
 		{
 			// The scope is used to define the namespace
 			const bool lookForMixins = true;
@@ -11968,6 +11972,9 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 						}
 					}
 
+					// If we've explicitly indicated a namespace, don't search in parents
+					if (scope.GetLength() != 0)
+						break;
 					ns = engine->GetParentNameSpace(ns);
 				}
 
@@ -12208,9 +12215,9 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 
 asSNameSpace *asCCompiler::DetermineNameSpace(const asCString &scope)
 {
-	asSNameSpace *ns;
+	asSNameSpace *ns = nullptr;
 
-	if( scope == "" )
+	if( scope.GetLength() == 0 )
 	{
 		// When compiling default argument expression the correct namespace is stored in the outFunc even for objects
 		if( outFunc->nameSpace->name != "" || isCompilingDefaultArg )
@@ -12221,9 +12228,53 @@ asSNameSpace *asCCompiler::DetermineNameSpace(const asCString &scope)
 			ns = engine->nameSpaces[0];
 	}
 	else if( scope == "::" )
+	{
 		ns = engine->nameSpaces[0];
+	}
+	else if (scope.GetLength() >= 2 && scope[0] == ':' && scope[1] == ':')
+	{
+		ns = engine->FindNameSpace(scope.SubString(2).AddressOf());
+	}
 	else
-		ns = engine->FindNameSpace(scope.AddressOf());
+	{
+		asSNameSpace* parentNS;
+		if( outFunc->nameSpace->name != "" || isCompilingDefaultArg )
+			parentNS = outFunc->nameSpace;
+		else if( outFunc->objectType && outFunc->objectType->nameSpace->name != "" )
+			parentNS = outFunc->objectType->nameSpace;
+		else
+			parentNS = engine->nameSpaces[0];
+
+		if (parentNS->name.GetLength() == 0)
+		{
+			ns = engine->FindNameSpace(scope.AddressOf());
+		}
+		else
+		{
+			asCString currScope = parentNS->name;
+
+			while (ns == nullptr && currScope.GetLength() != 0)
+			{
+				asCString combinedNamespace = currScope + "::" + scope;
+
+				// Look for a nested namespace first, then fall back to the global one
+				ns = engine->FindNameSpace(combinedNamespace.AddressOf());
+
+				if (ns == nullptr)
+				{
+					// Move up to parent namespace
+					int pos = currScope.FindLast("::");
+					if( pos >= 0 )
+						currScope = currScope.SubString(0, pos);
+					else
+						break;
+				}
+			}
+
+			if (ns == nullptr)
+				ns = engine->FindNameSpace(scope.AddressOf());
+		}
+	}
 
 	return ns;
 }
