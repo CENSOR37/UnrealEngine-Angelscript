@@ -836,6 +836,12 @@ struct FAngelscriptClassDesc
 	/* Whether this class is deprecated. */
 	bool bIsDeprecatedClass = false;
 
+	/* Whether the class can be placed in levels. */
+	bool bPlaceable = true;
+
+	/* Whether this class represents a struct or not. */
+	bool bIsStruct = false;
+
 	/* Name of the config file to use. */
 	FString ConfigName;
 
@@ -844,9 +850,6 @@ struct FAngelscriptClassDesc
 
 	/* Generated UClass that this class should be instanced as. */
 	UClass* Class = nullptr;
-
-	/* Whether this class represents a struct or not. */
-	bool bIsStruct = false;
 
 	/* Generated UStruct that this class should be instanced as. */
 	UStruct* Struct = nullptr;
@@ -865,9 +868,6 @@ struct FAngelscriptClassDesc
 
 	/* Line number in the file of the class. */
 	int32 LineNumber = 1;
-
-	/* Whether the class can be placed in levels. */
-	bool bPlaceable = true;
 
 	/* Metadata for the class. */
 	TMap<FName, FString> Meta;
@@ -914,6 +914,18 @@ struct FAngelscriptClassDesc
 			}
 		}
 		return nullptr;
+	}
+
+	bool AreFlagsEqual(const FAngelscriptClassDesc& Other) const
+	{
+		return bAbstract == Other.bAbstract
+			&& bTransient == Other.bTransient
+			&& bHideDropdown == Other.bHideDropdown
+			&& bDefaultToInstanced == Other.bDefaultToInstanced
+			&& bEditInlineNew == Other.bEditInlineNew
+			&& bIsDeprecatedClass == Other.bIsDeprecatedClass
+			&& bPlaceable == Other.bPlaceable
+		;
 	}
 };
 

@@ -1240,6 +1240,13 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
 				ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
 		}
+
+		// If one of the class' flags have changed, we should try to do a full reload
+		if (!ClassData.NewClass->AreFlagsEqual(*ClassData.OldClass.Get()))
+		{
+			if (ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+				ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+		}
 	}
 	else
 	{
