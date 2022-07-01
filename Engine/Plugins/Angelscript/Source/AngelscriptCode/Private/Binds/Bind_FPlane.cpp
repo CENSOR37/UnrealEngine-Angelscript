@@ -24,7 +24,20 @@ FAngelscriptBinds::FBind Bind_FPlane(FAngelscriptBinds::EOrder::Late, []
 
 	FPlane_.Method("float64 PlaneDot(const FVector& Location) const", METHODPR_TRIVIAL(double, FPlane, PlaneDot, (const FVector&)));
 	FPlane_.Method("FVector GetOrigin() const", METHOD_TRIVIAL(FPlane, GetOrigin));
-	FPlane_.Method("FVector GetNormal() const", METHOD_TRIVIAL(FPlane, GetNormal));
+	FPlane_.Method("const FVector& GetNormal() const", METHOD_TRIVIAL(FPlane, GetNormal));
+
+	FPlane_.Method("FVector RayPlaneIntersection(const FVector& RayOrigin, const FVector& RayDirection) const",
+	[](const FPlane& Plane, const FVector& RayOrigin, const FVector& RayDirection)
+	{
+		return FMath::RayPlaneIntersection(RayOrigin, RayDirection, Plane);
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+	"Find the intersection of a ray and a plane.  The ray has a start point with an infinite length.  Assumes that the"
+	"line and plane do indeed intersect; you must make sure they're not parallel before calling."
+	"@param RayOrigin	The start point of the ray"
+	"@param RayDirection	The direction the ray is pointing (normalized vector)"
+	"@return The point of intersection between the ray and the plane."
+	);
 
 	FPlane_.Method("bool SegmentPlaneIntersection(const FVector& StartPoint, const FVector& EndPoint, FVector& OutIntersectionPoint) const",
 	[](const FPlane& Plane, const FVector& StartPoint, const FVector& EndPoint, FVector& OutIntersectionPoint)

@@ -271,6 +271,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool SphereAABBIntersection(const FSphere3f& Sphere, const FBox3f& AABB)",
 		FUNCPR_TRIVIAL(bool, FMath::SphereAABBIntersection, (const FSphere3f&, const FBox3f&)));
 
+	FAngelscriptBinds::BindGlobalFunction("FVector RayPlaneIntersection(const FVector& RayOrigin, const FVector& RayDirection, const FPlane& Plane)",
+		FUNCPR_TRIVIAL(FVector, FMath::RayPlaneIntersection, (const FVector&, const FVector&, const FPlane&)));
+
 	FAngelscriptBinds::BindGlobalFunction("FVector LinePlaneIntersection(const FVector& Point1, const FVector& Point2, const FVector& PlaneOrigin, const FVector& PlaneNormal)",
 		FUNCPR_TRIVIAL(FVector, FMath::LinePlaneIntersection, (const FVector&, const FVector&, const FVector&, const FVector&)));
 
