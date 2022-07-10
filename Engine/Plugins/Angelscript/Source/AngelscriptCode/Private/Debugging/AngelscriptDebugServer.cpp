@@ -812,6 +812,14 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 	SendMessageToClient(Client, EDebugMessageType::CallStack, Stack);
 }
 
+void FAngelscriptDebugServer::BroadcastDebugDatabase()
+{
+	for (FSocket* Client : ClientsThatWantDebugDatabase)
+	{
+		SendDebugDatabase(Client);
+	}
+}
+
 void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 {
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;

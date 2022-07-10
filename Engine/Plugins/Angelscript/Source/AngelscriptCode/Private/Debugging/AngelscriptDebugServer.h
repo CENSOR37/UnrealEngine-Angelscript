@@ -414,6 +414,8 @@ public:
 		TrySendingMessages(Client);
 	}
 
+	/** Sends the debug database to all clients in ClientsThatWantDebugDatabase */
+	void BroadcastDebugDatabase();
 	void SendDebugDatabase(FSocket* Client);
 	void SendAssetDatabase(FSocket* Client);
 	void SendCallStack(FSocket* Client);

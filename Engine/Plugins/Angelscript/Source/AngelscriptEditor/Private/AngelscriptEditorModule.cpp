@@ -4,6 +4,7 @@
 
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptBinds/Bind_FGameplayTag.h"
 
 #include "ISettingsModule.h"
 #include "HAL/FileManager.h"
@@ -18,6 +19,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "LevelEditor.h"
+#include "GameplayTagsModule.h"
 
 #include "Editor.h"
 
@@ -64,6 +66,9 @@ void FAngelscriptEditorModule::StartupModule()
 {
 	FClassReloadHelper::Init();
 	RegisterAngelscriptSourceNavigation();
+
+	IGameplayTagsModule::OnTagSettingsChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
+	IGameplayTagsModule::OnGameplayTagTreeChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 
 	// Register a directory watch on the script directory so we know when to reload
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>("DirectoryWatcher");
@@ -197,4 +202,9 @@ void FAngelscriptEditorModule::StartupModule()
 
 void FAngelscriptEditorModule::ShutdownModule()
 {
+}
+
+void FAngelscriptEditorModule::ReloadTags()
+{
+	AngelscriptReloadGameplayTags();
 }

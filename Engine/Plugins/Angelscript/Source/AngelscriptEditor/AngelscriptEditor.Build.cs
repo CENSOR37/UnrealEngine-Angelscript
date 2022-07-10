@@ -23,6 +23,12 @@ namespace UnrealBuildTool.Rules
 				"Slate",
 				"SlateCore",
 			});
+
+			PrivateDependencyModuleNames.AddRange(new string[]
+			{
+				"Projects",
+				"GameplayTags",
+			});
 		}
 	}
 }

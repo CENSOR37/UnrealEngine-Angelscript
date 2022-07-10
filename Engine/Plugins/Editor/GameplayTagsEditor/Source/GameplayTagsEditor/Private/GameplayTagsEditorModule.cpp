@@ -498,6 +498,10 @@ public:
 			return false;
 		}
 
+		// AS FIX - Add a broadcast so we can create new global variables in script
+		IGameplayTagsModule::OnGameplayTagTreeChanged.Broadcast();
+		// END AS FIX
+
 		{
 			FString PerfMessage = FString::Printf(TEXT("ConstructGameplayTagTree GameplayTag tables after adding new tag"));
 			SCOPE_LOG_TIME_IN_SECONDS(*PerfMessage, nullptr)
