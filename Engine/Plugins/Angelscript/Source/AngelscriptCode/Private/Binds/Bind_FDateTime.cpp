@@ -59,6 +59,12 @@ FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
 			return 0;
 	});
 
+	FDateTime_.Method("FDateTime opAdd(const FTimespan& Other) const", METHODPR_TRIVIAL(FDateTime, FDateTime, operator+, (const FTimespan&) const));
+	FDateTime_.Method("FDateTime& opAddAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FDateTime&, FDateTime, operator+=, (const FTimespan&)));
+	FDateTime_.Method("FTimespan opSub(const FDateTime& Other) const", METHODPR_TRIVIAL(FTimespan, FDateTime, operator-, (const FDateTime&) const));
+	FDateTime_.Method("FDateTime opSub(const FTimespan& Other) const", METHODPR_TRIVIAL(FDateTime, FDateTime, operator-, (const FTimespan&) const));
+	FDateTime_.Method("FDateTime& opSubAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FDateTime&, FDateTime, operator-=, (const FTimespan&)));
+
 	{
 		FAngelscriptBinds::FNamespace ns("FDateTime");
 		FAngelscriptBinds::BindGlobalFunction("int DaysInMonth(int Year, int Month)", FUNC_TRIVIAL(FDateTime::DaysInMonth));
