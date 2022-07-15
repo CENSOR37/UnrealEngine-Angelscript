@@ -1912,22 +1912,23 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 		// We only need to relink if we've reparented the class to a new type:
 		if (ReinstancingJob.Reinstancer.IsValid())
 		{
-		ClassToReinstance->ClassConstructor = nullptr;
-		ClassToReinstance->ClassVTableHelperCtorCaller = nullptr;
-		ClassToReinstance->ClassAddReferencedObjects = nullptr;
+			ClassToReinstance->ClassConstructor = nullptr;
+			ClassToReinstance->ClassVTableHelperCtorCaller = nullptr;
+			ClassToReinstance->ClassAddReferencedObjects = nullptr;
 		
-		// check to see if we're a direct parent of one of the new classes:
+			// check to see if we're a direct parent of one of the new classes:
 // AS FIX(LV): Properly reparent subclasses of subclasses
-		UClass* const* NewParent = OldClassToNewClassIncludingChildren.Find(ClassToReinstance->GetSuperClass());
+			UClass* const* NewParent = OldClassToNewClassIncludingChildren.Find(ClassToReinstance->GetSuperClass());
 // END AS FIX
-		if(NewParent)
-		{
-			ClassToReinstance->SetSuperStruct(*NewParent);
-		}
+			if(NewParent)
+			{
+				ClassToReinstance->ClearSparseClassDataStruct(false);
+				ClassToReinstance->SetSuperStruct(*NewParent);
+			}
 
-		ClassToReinstance->Bind();
-		ClassToReinstance->ClearFunctionMapsCaches();
-		ClassToReinstance->StaticLink(true);
+			ClassToReinstance->Bind();
+			ClassToReinstance->ClearFunctionMapsCaches();
+			ClassToReinstance->StaticLink(true);
 		}
 
 		OldClassToNewClassIncludingChildren.Add(ReinstancingJob.OldToNew.Key, ClassToReinstance);
