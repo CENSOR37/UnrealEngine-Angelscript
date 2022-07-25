@@ -125,6 +125,7 @@ namespace
 
 	// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 	static const FName NAME_Generate_NativeConst("NativeConst");
+	static const FName NAME_Generate_PointerConst("PointerConst");
 	// END HAZE FIX
 
 	static const FString STRING_StructPackage(TEXT("StructPackage"));
@@ -2398,7 +2399,11 @@ FString GetOriginalCppDeclaration(FUnrealPropertyDefinitionInfo* Property)
 	FString TypeText = Property->GetCPPType(&ExtendedTypeText, CPPF_ArgumentOrReturnValue | CPPF_NativeDefinition);
 
 	const bool bIsRef = Property->HasAnyPropertyFlags(CPF_ImplementationNonConstRef);
-	const bool bIsConst = Property->HasAnyPropertyFlags(CPF_ImplementationConstRef) || Property->HasMetaData(NAME_Generate_NativeConst);
+	const bool bIsConst = Property->HasAnyPropertyFlags(CPF_ImplementationConstRef);
+
+	const bool bPtrConst = Property->HasMetaData(NAME_Generate_PointerConst);
+	if (bPtrConst)
+		ExtendedTypeText += TEXT(" const");
 
 	if (bIsConst && bIsRef)
 		return FString::Printf(TEXT("const %s%s&"), *TypeText, *ExtendedTypeText);

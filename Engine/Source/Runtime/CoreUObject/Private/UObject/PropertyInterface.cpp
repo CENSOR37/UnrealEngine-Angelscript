@@ -81,16 +81,6 @@ FString FInterfaceProperty::GetCPPType( FString* ExtendedTypeText/*=NULL*/, uint
 {
 	checkSlow(InterfaceClass);
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	if (CPPExportFlags & CPPF_NativeDefinition)
-	{
-		if (HasAnyPropertyFlags(CPF_ImplementationFScriptInterface))
-		{
-			return TEXT("FScriptInterface");
-		}
-	}
-// END HAZE FIX
-
 	if ( ExtendedTypeText != NULL )
 	{
 		UClass* ExportClass = InterfaceClass;

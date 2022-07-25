@@ -55,6 +55,9 @@ namespace
 	static const FName NAME_AllowPrivateAccess(TEXT("AllowPrivateAccess"));
 	static const FName NAME_ExposeOnSpawn(TEXT("ExposeOnSpawn"));
 	static const FName NAME_NativeConst(TEXT("NativeConst"));
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+	static const FName NAME_PointerConst(TEXT("PointerConst"));
+// END HAZE FIX
 	static const FName NAME_NativeConstTemplateArg(TEXT("NativeConstTemplateArg"));
 	static const FName NAME_BlueprintInternalUseOnly(TEXT("BlueprintInternalUseOnly"));
 	static const FName NAME_DeprecatedFunction(TEXT("DeprecatedFunction"));
@@ -2858,6 +2861,9 @@ void FHeaderParser::GetVarType(
 		{
 			Flags |= CPF_ConstParm;
 			bNativeConst = true;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+			Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
 		}
 	}
 
@@ -3440,6 +3446,9 @@ void FHeaderParser::GetVarType(
 		//@TODO: UCREMOVAL: Should use this to set the new (currently non-existent) CPF_Const flag appropriately!
 		bUnconsumedConstKeyword = true;
 		bNativeConst = true;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
 	}
 
 	if (MatchIdentifier(TEXT("struct"), ESearchCase::CaseSensitive))
@@ -4189,6 +4198,10 @@ void FHeaderParser::GetVarType(
 					{
 						// Const after variable type but before pointer symbol
 						bNativeConst |= MatchIdentifier(TEXT("const"), ESearchCase::CaseSensitive);
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+						if (bNativeConst)
+							Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
 
 						RequireSymbol(TEXT('*'), TEXT("Expected a pointer type"));
 
@@ -4265,6 +4278,14 @@ void FHeaderParser::GetVarType(
 		// const after the variable type support (only for params)
 		if (MatchIdentifier(TEXT("const"), ESearchCase::CaseSensitive))
 		{
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+// Note: If this is a pointer, this is pointer-const which needs to be treated differently
+			if (VarProperty.PointerType == EPointerType::Native)
+				MetaDataFromNewStyle.Add(NAME_PointerConst, FString());
+			else
+				Flags |= CPF_ImplementationConstRef;
+// END HAZE FIX
+
 			Flags |= CPF_ConstParm;
 			bNativeConst = true;
 		}
@@ -4309,11 +4330,6 @@ void FHeaderParser::GetVarType(
 		bNativeConst |= MatchIdentifier(TEXT("const"), ESearchCase::CaseSensitive);
 	}
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	if (bNativeConst)
-		Flags |= CPF_ImplementationConstRef;
-// END HAZE FIX
-
 	// Arrays are passed by reference but are only implicitly so; setting it explicitly could cause a problem with replicated functions
 	if (MatchSymbol(TEXT('&')))
 	{
@@ -4348,10 +4364,6 @@ void FHeaderParser::GetVarType(
 			}
 			break;
 		}
-
-		// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		Flags |= CPF_ImplementationNonConstRef;
-		// END HAZE FIX
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 		Flags |= CPF_ImplementationNonConstRef;

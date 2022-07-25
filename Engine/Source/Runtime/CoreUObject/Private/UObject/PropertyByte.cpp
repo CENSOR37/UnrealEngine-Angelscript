@@ -138,12 +138,9 @@ FString FByteProperty::GetCPPType( FString* ExtendedTypeText/*=NULL*/, uint32 CP
 	{
 		const bool bEnumClassForm = Enum->GetCppForm() == UEnum::ECppForm::EnumClass;
 		const bool bNonNativeEnum = Enum->GetClass() != UEnum::StaticClass(); // cannot use RF_Native flag, because in UHT the flag is not set
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 		const bool bRawParam = (CPPExportFlags & CPPF_ArgumentOrReturnValue)
 			&& (((PropertyFlags & CPF_ReturnParm) || !(PropertyFlags & CPF_OutParm))
-				|| bNonNativeEnum)
-			&& (!(CPPExportFlags & CPPF_NativeDefinition) || !(PropertyFlags & CPF_ImplementationEnumAsByte));
-// END HAZE FIX
+				|| bNonNativeEnum);
 		const bool bConvertedCode = (CPPExportFlags & CPPF_BlueprintCppBackend) && bNonNativeEnum;
 
 		FString FullyQualifiedEnumName;

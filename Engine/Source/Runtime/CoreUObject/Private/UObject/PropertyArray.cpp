@@ -437,9 +437,7 @@ FString FArrayProperty::GetCPPType( FString* ExtendedTypeText/*=NULL*/, uint32 C
 	FString InnerTypeText;
 	if ( ExtendedTypeText != NULL )
 	{
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		InnerTypeText = Inner->GetCPPType(&InnerExtendedTypeText, (CPPExportFlags & ~CPPF_ArgumentOrReturnValue) | CPPExportFlags); // we won't consider array inners to be "arguments or return values"
-// END HAZE FIX
+		InnerTypeText = Inner->GetCPPType(&InnerExtendedTypeText, CPPExportFlags & ~CPPF_ArgumentOrReturnValue); // we won't consider array inners to be "arguments or return values"
 	}
 	return GetCPPTypeCustom(ExtendedTypeText, CPPExportFlags, InnerTypeText, InnerExtendedTypeText);
 }
