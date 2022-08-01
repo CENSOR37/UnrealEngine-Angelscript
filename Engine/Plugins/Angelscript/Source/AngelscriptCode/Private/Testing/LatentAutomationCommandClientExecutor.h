@@ -23,7 +23,7 @@ enum class EClientExecutorState
 //
 // The executor will use the different replicated properties to communicate the
 // different phases of execution from server to client.
-UCLASS()
+UCLASS(BlueprintType)
 class ALatentAutomationCommandClientExecutor : public AActor
 {
 	GENERATED_BODY()
@@ -43,8 +43,6 @@ public:
 	void Tick(float DeltaTime) override;
 	void TickServer();
 	void TickClient();
-	bool ClientComponentInjected();
-	bool ClientComponentFound();
 
 	// Used by server to synchronize execution
 	void StartBefore();
@@ -63,11 +61,54 @@ public:
 	bool ReplicateSubobjects(UActorChannel* Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags) override;
 	void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
+	// Client functions
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void Fail(const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertSame(const UObject* Expected, const UObject* Actual, const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertTrue(bool bExpression, const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertFalse(bool bExpression, const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertNull(const UObject* Object, const FString& Message);
+	UFUNCTION(BlueprintCallable, Category = "Automation Command Client Executor")
+	void AssertNotNull(const UObject* Object, const FString& Message);
+
+private:
+	UFUNCTION(Server, Reliable)
+	void ServerFail(const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertSame(const UObject* Expected, const UObject* Actual, const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertTrue(bool bExpression, const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertFalse(bool bExpression, const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertNull(const UObject* Object, const FString& Message);
+	UFUNCTION(Server, Reliable)
+	void ServerAssertNotNull(const UObject* Object, const FString& Message);
+
+private:
+	UFUNCTION(Server, Reliable)
+	void ServerLatentCommandClientReady();
+
+	UFUNCTION(Server, Reliable)
+	void ServerLatentCommandClientChecked();
+
+	UFUNCTION(Server, Reliable)
+	void ServerLatentCommandClientDone();
+
+	UFUNCTION(Server, Reliable)
+	void ServerLatentCommandDescribeOnClient(const FString& NewDescription);
+
 private:
 	EClientExecutorState CurrentState;
 	FString Description;
-
-	ULatentAutomationCommandClientComponent* ClientComponent;
 
 	UPROPERTY(Replicated)
 	ULatentAutomationCommand* LatentCommand;
@@ -81,48 +122,9 @@ private:
 
 	UPROPERTY(Replicated)
 	bool bCanStartAfter;
-};
 
-// ULatentAutomationCommandClientComponent
-//
-// Used for synchronizing the state of ALatentAutomationCommandClientExecutor.
-// 
-// The client executor will use the different RPC from this component to communicate the
-// different phases of execution from client to server.
-UCLASS()
-class ULatentAutomationCommandClientComponent : public UActorComponent
-{
-	GENERATED_BODY()
-public:
-	ULatentAutomationCommandClientComponent();
-
-	bool Ready() const;
-	bool Observing() const;
-	bool Checked() const;
-	bool Done() const;
-
-	FString Describe() const;
-
-	UFUNCTION(Server, Reliable)
-	void ServerLatentCommandReplicated();
-
-	UFUNCTION(Server, Reliable)
-	void ServerLatentCommandObserving();
-
-	UFUNCTION(Server, Reliable)
-	void ServerLatentCommandChecked();
-
-	UFUNCTION(Server, Reliable)
-	void ServerLatentCommandDone();
-
-	UFUNCTION(Server, Reliable)
-	void ServerLatentCommandDescribe(const FString& NewDescription);
-
-private:
-	bool bReady;
-	bool bObserving;
-	bool bChecked;
-	bool bDone;
-
-	FString Description;
+	// Client state
+	bool bClientReady;
+	bool bClientChecked;
+	bool bClientDone;
 };

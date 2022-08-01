@@ -5,6 +5,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
+#include "Testing/AngelscriptTest.h"
 
 //
 // ALatentAutomationCommandClientExecutor Implementation
@@ -22,13 +23,17 @@ ALatentAutomationCommandClientExecutor::ALatentAutomationCommandClientExecutor()
 	// Execution data
 	CurrentState = EClientExecutorState::SETUP;
 	Description = FString();
-	ClientComponent = nullptr;
 	LatentCommand = nullptr;
 
 	// Server-Client synchronization data
 	bCanStartBefore = false;
 	bCanStartUpdate = false;
 	bCanStartAfter = false;
+
+	// Client state
+	bClientReady = false;
+	bClientChecked = false;
+	bClientDone = false;
 }
 
 void ALatentAutomationCommandClientExecutor::SetTest(ULatentAutomationCommand* command)
@@ -43,50 +48,77 @@ bool ALatentAutomationCommandClientExecutor::AllowsTimeout() const
 
 bool ALatentAutomationCommandClientExecutor::Before()
 {
-	if (ClientComponent != nullptr)
-	{
-		return ClientComponent->Observing();
-	}
-	else
-	{
-		return false;
-	}
+	return bClientReady;
 }
 
 bool ALatentAutomationCommandClientExecutor::Update()
 {
-	if (ClientComponent != nullptr)
-	{
-		return ClientComponent->Checked();
-	}
-	else
-	{
-		return false;
-	}
+	return bClientChecked;
 }
 
 bool ALatentAutomationCommandClientExecutor::After()
 {
-	if (ClientComponent != nullptr)
-	{
-		return ClientComponent->Done();
-	}
-	else
-	{
-		return false;
-	}
+	return bClientDone;
 }
 
 FString ALatentAutomationCommandClientExecutor::Describe() const
 {
-	if (ClientComponent != nullptr)
-	{
-		return ClientComponent->Describe();
-	}
-	else
-	{
-		return FString();
-	}
+	return Description;
+}
+
+void ALatentAutomationCommandClientExecutor::ServerLatentCommandDescribeOnClient_Implementation(const FString& NewDescription)
+{
+	Description = NewDescription;
+}
+
+void ALatentAutomationCommandClientExecutor::ServerFail_Implementation(const FString& Message)
+{
+	Fail(Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertSame_Implementation(const UObject* Expected, const UObject* Actual, const FString& Message)
+{
+	AssertSame(Expected, Actual, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertNotSame_Implementation(const UObject* Expected, const UObject* Actual, const FString& Message)
+{
+	AssertNotSame(Expected, Actual, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertTrue_Implementation(bool bExpression, const FString& Message)
+{
+	AssertTrue(bExpression, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertFalse_Implementation(bool bExpression, const FString& Message)
+{
+	AssertFalse(bExpression, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertNull_Implementation(const UObject* Object, const FString& Message)
+{
+	AssertNull(Object, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerAssertNotNull_Implementation(const UObject* Object, const FString& Message)
+{
+	AssertNotNull(Object, Message);
+}
+
+void ALatentAutomationCommandClientExecutor::ServerLatentCommandClientReady_Implementation()
+{
+	bClientReady = true;
+}
+
+void ALatentAutomationCommandClientExecutor::ServerLatentCommandClientChecked_Implementation()
+{
+	bClientChecked = true;
+}
+
+void ALatentAutomationCommandClientExecutor::ServerLatentCommandClientDone_Implementation()
+{
+	bClientDone = true;
 }
 
 void ALatentAutomationCommandClientExecutor::Tick(float DeltaTime)
@@ -97,6 +129,13 @@ void ALatentAutomationCommandClientExecutor::Tick(float DeltaTime)
 	{
 		return;
 	}
+
+	if (LatentCommand != nullptr && LatentCommand->GetWorld() == nullptr)
+	{
+		// The client and server uses different worlds - make sure the latent command has one set.
+		LatentCommand->SetWorld(GetWorld());
+	}
+
 
 	if (HasAuthority())
 	{
@@ -110,13 +149,7 @@ void ALatentAutomationCommandClientExecutor::Tick(float DeltaTime)
 
 void ALatentAutomationCommandClientExecutor::TickServer()
 {
-	// Injects a component into the Player Controller on the server to synchronize between client and server.
-	// The component is injected into the Player Controller because we need to execute RPCs in an Actor that is
-	// owned by the connection to execute an RPC that runs on Server.
-	if (ClientComponentInjected())
-	{
-		CurrentState = EClientExecutorState::DONE;
-	}
+	CurrentState = EClientExecutorState::DONE;
 }
 
 void ALatentAutomationCommandClientExecutor::TickClient()
@@ -128,27 +161,24 @@ void ALatentAutomationCommandClientExecutor::TickClient()
 	if (LatentCommand != nullptr)
 	{
 		// Handle client description.
-		FString NewDescription = LatentCommand->DescribeOnClient();
-		if (ClientComponent != nullptr && Description != NewDescription)
+		Description = LatentCommand->DescribeOnClient();
+		if (!Description.IsEmpty())
 		{
-			ClientComponent->ServerLatentCommandDescribe(NewDescription);
+			ServerLatentCommandDescribeOnClient(Description);
 		}
 
 		switch (CurrentState)
 		{
 			case EClientExecutorState::SETUP:
-				// Run until we find the client component.
-				if (ClientComponentFound())
-				{
-					CurrentState = EClientExecutorState::READY;
-				}
+				// Client executor is synced to the client - we're ready.
+				CurrentState = EClientExecutorState::READY;
 				break;
 
 			case EClientExecutorState::READY:
 				// Run until client-side Before() finishes.
 				if (CanStartBefore() && LatentCommand->BeforeOnClient())
 				{
-					ClientComponent->ServerLatentCommandObserving();
+					ServerLatentCommandClientReady();
 					CurrentState = EClientExecutorState::OBSERVING;
 				}
 				break;
@@ -157,7 +187,7 @@ void ALatentAutomationCommandClientExecutor::TickClient()
 				// Run until client-side Update() finishes.
 				if (CanStartUpdate() && LatentCommand->UpdateOnClient())
 				{
-					ClientComponent->ServerLatentCommandChecked();
+					ServerLatentCommandClientChecked();
 					CurrentState = EClientExecutorState::OBSERVED;
 				}
 				break;
@@ -166,56 +196,12 @@ void ALatentAutomationCommandClientExecutor::TickClient()
 				// Run until client-side After() finishes.
 				if (CanStartAfter() && LatentCommand->AfterOnClient())
 				{
-					ClientComponent->ServerLatentCommandDone();
+					ServerLatentCommandClientDone();
 					CurrentState = EClientExecutorState::DONE;
 				}
 				break;
 		}
 	}
-}
-
-bool ALatentAutomationCommandClientExecutor::ClientComponentInjected()
-{
-	for (int i = 0; i < GetWorld()->GetNumControllers(); ++i)
-	{
-		APlayerController* PlayerController = UGameplayStatics::GetPlayerController(GetWorld(), i);
-		if (PlayerController != nullptr)
-		{
-			// The PlayerController that we are interested is of the type
-			// selected in the GameMode in the Game World Settings
-			AGameModeBase* GameMode = UGameplayStatics::GetGameMode(GetWorld());
-			if (PlayerController->IsA(GameMode->PlayerControllerClass))
-			{
-				ClientComponent = NewObject<ULatentAutomationCommandClientComponent>(PlayerController);
-				ClientComponent->SetIsReplicated(true);
-				ClientComponent->RegisterComponentWithWorld(GetWorld());
-				PlayerController->AddInstanceComponent(ClientComponent);
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-bool ALatentAutomationCommandClientExecutor::ClientComponentFound()
-{
-	for (int i = 0; i < GetWorld()->GetNumControllers(); ++i)
-	{
-		APlayerController* PlayerController = UGameplayStatics::GetPlayerController(GetWorld(), i);
-		if (PlayerController != nullptr)
-		{
-			AGameStateBase* GameState = GetWorld()->GetGameState();
-			ClientComponent = Cast<ULatentAutomationCommandClientComponent>(PlayerController->GetComponentByClass(ULatentAutomationCommandClientComponent::StaticClass()));
-			if (ClientComponent != nullptr && GameState != nullptr)
-			{
-				ClientComponent->ServerLatentCommandReplicated();
-				return true;
-			}
-		}
-	}
-
-	return false;
 }
 
 void ALatentAutomationCommandClientExecutor::StartBefore()
@@ -272,61 +258,156 @@ void ALatentAutomationCommandClientExecutor::GetLifetimeReplicatedProps(TArray<F
 	DOREPLIFETIME(ALatentAutomationCommandClientExecutor, bCanStartAfter);
 }
 
-//
-// ULatentAutomationCommandClientComponent Implementation
-//
-ULatentAutomationCommandClientComponent::ULatentAutomationCommandClientComponent() :
-	bReady(false), bObserving(false), bChecked(false), bDone(false), Description(FString())
+void ALatentAutomationCommandClientExecutor::Fail(const FString& Message)
 {
-	SetIsReplicatedByDefault(true);
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerFail(PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->Fail(PrefixStr + Message);
 }
 
-void ULatentAutomationCommandClientComponent::ServerLatentCommandDescribe_Implementation(const FString& NewDescription)
+void ALatentAutomationCommandClientExecutor::AssertSame(const UObject* Expected, const UObject* Actual, const FString& Message)
 {
-	Description = NewDescription;
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerAssertSame(Expected, Actual, PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertSame(Expected, Actual, PrefixStr + Message);
 }
 
-void ULatentAutomationCommandClientComponent::ServerLatentCommandReplicated_Implementation()
+void ALatentAutomationCommandClientExecutor::AssertNotSame(const UObject* Expected, const UObject* Actual, const FString& Message)
 {
-	bReady = true;
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerAssertSame(Expected, Actual, PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertNotSame(Expected, Actual, PrefixStr + Message);
 }
 
-void ULatentAutomationCommandClientComponent::ServerLatentCommandObserving_Implementation()
+void ALatentAutomationCommandClientExecutor::AssertTrue(bool bExpression, const FString& Message)
 {
-	bObserving = true;
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerAssertTrue(bExpression, PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertTrue(bExpression, PrefixStr + Message);
 }
 
-void ULatentAutomationCommandClientComponent::ServerLatentCommandChecked_Implementation()
+void ALatentAutomationCommandClientExecutor::AssertFalse(bool bExpression, const FString& Message)
 {
-	bChecked = true;
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerAssertFalse(bExpression, PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertFalse(bExpression, PrefixStr + Message);
 }
 
-void ULatentAutomationCommandClientComponent::ServerLatentCommandDone_Implementation()
+void ALatentAutomationCommandClientExecutor::AssertNull(const UObject* Object, const FString& Message)
 {
-	bDone = true;
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
+
+	if (!HasAuthority())
+	{
+		ServerAssertNull(Object, PrefixStr + Message);
+		return;
+	}
+
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
+
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertNull(Object, PrefixStr + Message);
 }
 
-FString ULatentAutomationCommandClientComponent::Describe() const
+void ALatentAutomationCommandClientExecutor::AssertNotNull(const UObject* Object, const FString& Message)
 {
-	return Description;
-}
+	const TCHAR* ClientPrefixStr = TEXT("Client: ");
+	FString PrefixStr = ClientPrefixStr;
 
-bool ULatentAutomationCommandClientComponent::Ready() const
-{
-	return bReady;
-}
+	if (!HasAuthority())
+	{
+		ServerAssertNotNull(Object, PrefixStr + Message);
+		return;
+	}
 
-bool ULatentAutomationCommandClientComponent::Observing() const
-{
-	return bObserving;
-}
+	if (Message.Left(FPlatformString::Strlen(ClientPrefixStr)) != ClientPrefixStr)
+	{
+		PrefixStr = "Server: ";
+	}
 
-bool ULatentAutomationCommandClientComponent::Checked() const
-{
-	return bChecked;
-}
-
-bool ULatentAutomationCommandClientComponent::Done() const
-{
-	return bDone;
+	// FAngelscriptIntegrationTest does not exist in a header so we need to cast it to the base class so we can use it.
+	// Consider moving FAngelscriptIntegrationTest to a header file the future.
+	FAngelscriptTest* AngelscriptTest = (FAngelscriptTest*)(LatentCommand->GetAssociatedTest().Get());
+	AngelscriptTest->AssertNotNull(Object, PrefixStr + Message);
 }

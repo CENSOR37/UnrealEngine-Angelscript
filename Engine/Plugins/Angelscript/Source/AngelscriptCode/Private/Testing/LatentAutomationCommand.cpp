@@ -19,6 +19,16 @@ bool ULatentAutomationCommand::BeforeOnClient_Implementation()
 	return true;
 }
 
+bool ULatentAutomationCommand::Update_Implementation()
+{
+	return true;
+}
+
+bool ULatentAutomationCommand::UpdateOnClient_Implementation()
+{
+	return true;
+}
+
 void ULatentAutomationCommand::After_Implementation()
 {
 	/* Default: do nothing */
@@ -27,6 +37,11 @@ void ULatentAutomationCommand::After_Implementation()
 bool ULatentAutomationCommand::AfterOnClient_Implementation()
 {
 	return true;
+}
+
+bool ULatentAutomationCommand::HasAuthority() const
+{
+	return AssociatedTest.IsValid();
 }
 
 UWorld* ULatentAutomationCommand::GetWorld() const

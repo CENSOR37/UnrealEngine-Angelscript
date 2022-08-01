@@ -20,10 +20,10 @@ public:
 	UFUNCTION(BlueprintNativeEvent)
 	bool BeforeOnClient();
 
-	UFUNCTION(BlueprintImplementableEvent)
+	UFUNCTION(BlueprintNativeEvent)
 	bool Update();
 
-	UFUNCTION(BlueprintImplementableEvent)
+	UFUNCTION(BlueprintNativeEvent)
 	bool UpdateOnClient();
 
 	UFUNCTION(BlueprintNativeEvent)
@@ -37,6 +37,9 @@ public:
 
 	UFUNCTION(BlueprintImplementableEvent)
 	FString DescribeOnClient() const;
+
+	UFUNCTION(BlueprintCallable, Category = "LatentAutomationCommand")
+	bool HasAuthority() const;
 
 	UWorld* GetWorld() const override;
 

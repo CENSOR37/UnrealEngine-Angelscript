@@ -27,6 +27,7 @@
 #include "Testing/LatentAutomationCommand.h"
 #include "Testing/LatentAutomationCommandClientExecutor.h"
 #include "Tests/AutomationCommon.h"
+#include "GameFramework/PlayerController.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -122,6 +123,7 @@ private:
 
 enum class EClientLatentCommandState
 {
+	CREATE_CLIENT_EXECUTOR,
 	SETUP,
 	SETUP_CLIENT,
 	EXECUTE,
@@ -134,7 +136,7 @@ class FLatentCommandClientStateMachine
 {
 public:
 	FLatentCommandClientStateMachine()
-		: CurrentState(EClientLatentCommandState::SETUP), bServerSuccess(false), bClientSuccess(false)
+		: CurrentState(EClientLatentCommandState::CREATE_CLIENT_EXECUTOR), bServerSuccess(false), bClientSuccess(false)
 	{
 	}
 
@@ -362,6 +364,8 @@ void RestoreEditorAfterTest(const FEditorState& OriginalState)
 
 // Copied from AutomationCommon.cpp. This heuristic must match the one in AutomationCommon.cpp
 // for now; otherwise we have to re-implement the map loading code in there.
+// NOTE: Careful about the usage of this in client tests - this will always return the server world.
+// Use `FAngelscriptManager::CurrentWorldContext->GetWorld();` instead to get the correct world on clients and server.
 UWorld* GetTestWorld()
 {
 	const TIndirectArray<FWorldContext>& WorldContexts = GEngine->GetWorldContexts();
@@ -528,6 +532,26 @@ bool AngelscriptLatentCommandClient::Update()
 
 	switch (ClientState.GetCurrentState())
 	{
+		case EClientLatentCommandState::CREATE_CLIENT_EXECUTOR:
+		{
+			APlayerController* Controller = GetTestWorld()->GetFirstPlayerController();
+
+			// Wait for a player controller as we require one to be able to do replication.
+			if (Controller == nullptr)
+			{
+				break;
+			}
+
+			// The checks will be done by a replicating Actor.
+			// Set the owner to any available player controller so we get support for replication and RPCs.
+			FActorSpawnParameters SpawnParms;
+			SpawnParms.Owner = Controller;
+			ClientExecutor = GetTestWorld()->SpawnActor<ALatentAutomationCommandClientExecutor>(ALatentAutomationCommandClientExecutor::StaticClass(), SpawnParms);
+			ClientExecutor->SetTest(&LatentCommand);
+			ClientState.SetCurrentState(EClientLatentCommandState::SETUP);
+			break;
+		}
+
 		case EClientLatentCommandState::SETUP:
 			// Run the server-side Before() and tell the client side to start running its before.
 			Context.StartAction();
@@ -592,6 +616,7 @@ bool AngelscriptLatentCommandClient::Update()
 			break;
 
 		case EClientLatentCommandState::DONE:
+			ClientExecutor->Destroy();
 			return true;
 			break;
 	}
@@ -667,10 +692,7 @@ void BindAddLatentAutomationCommand(FAngelscriptBinds& T)
 		if (LatentCommand.RunsOnClient())
 		{
 			FLatentCommandClientStateMachine ClientState = FLatentCommandClientStateMachine();
-
-			// If the test performs client checks the execution will be done by a replicating Actor
-			ALatentAutomationCommandClientExecutor* ClientExecutor = TestWorld->SpawnActor<ALatentAutomationCommandClientExecutor>(ALatentAutomationCommandClientExecutor::StaticClass());
-			ClientExecutor->SetTest(&LatentCommand);
+			ALatentAutomationCommandClientExecutor* ClientExecutor = nullptr;
 			ADD_LATENT_AUTOMATION_COMMAND(AngelscriptLatentCommandClient(Self, Context, LatentCommand, ClientState, ClientExecutor));
 		}
 		else
@@ -720,6 +742,21 @@ FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds:
 		UWorld* TestWorld = GetTestWorld();
 		Self->SetWorld(TestWorld);
 		Self->SetAssociatedTest(T.AsShared());
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Retrieves the client executor or null if it's not a client test. Clients only\n"
+		"have access to the client executor rather than the test itself.");
+	L.Method("ALatentAutomationCommandClientExecutor GetClientExecutor()", [](ULatentAutomationCommand* Self) -> ALatentAutomationCommandClientExecutor* {
+		ALatentAutomationCommandClientExecutor* ClientExecutor = nullptr;
+		for (TActorIterator<ALatentAutomationCommandClientExecutor> It(Self->GetWorld(), ALatentAutomationCommandClientExecutor::StaticClass()); It; ++It)
+		{
+			if (IsValidChecked(*It))
+			{
+				ClientExecutor = *It;
+				break;
+			}
+		}
+		return ClientExecutor;
 	});
 	SCRIPT_BIND_DOCUMENTATION(
 		"Use this for commands that are not added with AddLatentAutomationCommand.\n"
