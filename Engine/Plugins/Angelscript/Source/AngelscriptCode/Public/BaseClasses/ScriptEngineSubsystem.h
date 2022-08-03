@@ -12,13 +12,16 @@ public:
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override
 	{
-		if (IsUnreachable())
+		if (IsUnreachable() || !Super::ShouldCreateSubsystem(Outer))
 			return false;
+
 		return BP_ShouldCreateSubsystem(Outer);
 	}
 
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override
 	{
+		Super::Initialize(Collection);
+
 		if (!IsUnreachable())
 			BP_Initialize();
 	}
@@ -27,6 +30,8 @@ public:
 	{
 		if (!IsUnreachable())
 			BP_Deinitialize();
+
+		Super::Deinitialize();
 	}
 
 	UFUNCTION(BlueprintNativeEvent)
