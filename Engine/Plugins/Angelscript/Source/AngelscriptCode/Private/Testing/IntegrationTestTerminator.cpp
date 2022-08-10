@@ -27,6 +27,47 @@ UTestTerminatorComponent::UTestTerminatorComponent()
 	SetIsReplicatedByDefault(true);
 }
 
+
+void UTestTerminatorComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+#if WITH_EDITOR
+	OnPause = FEditorDelegates::PausePIE.AddUObject(this, &UTestTerminatorComponent::OnPausePIE);
+	OnResume = FEditorDelegates::ResumePIE.AddUObject(this, &UTestTerminatorComponent::OnResumePIE);
+#endif
+}
+
+void UTestTerminatorComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+#if WITH_EDITOR
+	FEditorDelegates::PausePIE.Remove(OnPause);
+	FEditorDelegates::ResumePIE.Remove(OnResume);
+#endif
+
+	Super::EndPlay(EndPlayReason);
+}
+
+#if WITH_EDITOR
+void UTestTerminatorComponent::OnPausePIE(bool bIsSimulating)
+{
+	APlayerController* PC = Cast<APlayerController>(GetOwner());
+	if (PC != nullptr && PC->HasAuthority())
+	{
+		PC->SetPause(true);
+	}
+}
+
+void UTestTerminatorComponent::OnResumePIE(bool bIsSimulating)
+{
+	APlayerController* PC = Cast<APlayerController>(GetOwner());
+	if (PC != nullptr && PC->HasAuthority())
+	{
+		PC->SetPause(false);
+	}
+}
+#endif
+
 void UTestTerminatorComponent::ServerTerminatorReplicated_Implementation()
 {
 	bReadyForTermination = true;

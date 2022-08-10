@@ -20,6 +20,14 @@ class UTestTerminatorComponent : public UActorComponent
 public:
 	UTestTerminatorComponent();
 
+	void BeginPlay();
+	void EndPlay(const EEndPlayReason::Type EndPlayReason);
+
+#if WITH_EDITOR
+	void OnPausePIE(bool bIsSimulating);
+	void OnResumePIE(bool bIsSimulating);
+#endif
+
 	bool ReadyForTermination();
 
 	UFUNCTION(Server, Reliable)
@@ -27,6 +35,11 @@ public:
 
 private:
 	bool bReadyForTermination;
+
+#if WITH_EDITOR
+	FDelegateHandle OnPause;
+	FDelegateHandle OnResume;
+#endif
 };
 
 // ATestTerminator
