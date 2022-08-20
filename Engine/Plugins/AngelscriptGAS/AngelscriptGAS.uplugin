@@ -20,7 +20,7 @@
 		{
 			"Name": "AngelscriptGAS",
 			"Type": "Runtime",
-			"LoadingPhase": "PostDefault"
+			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
