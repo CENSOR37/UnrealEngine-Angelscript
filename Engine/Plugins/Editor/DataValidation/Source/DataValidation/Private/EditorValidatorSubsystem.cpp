@@ -64,7 +64,9 @@ void UEditorValidatorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			if (ClassPackage)
 			{
 				const FName ModuleName = FPackageName::GetShortFName(ClassPackage->GetFName());
-				if (FModuleManager::Get().IsModuleLoaded(ModuleName))
+// AS FIX (PG): Allow registering Angelscript Validator Classes on startup, the ModuleName for these is "Angelscript", which doesn't exist
+				if (ValidatorClass->bIsScriptClass || FModuleManager::Get().IsModuleLoaded(ModuleName))
+// END AS FIX
 				{
 					UEditorValidatorBase* Validator = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorClass);
 					AddValidator(Validator);
