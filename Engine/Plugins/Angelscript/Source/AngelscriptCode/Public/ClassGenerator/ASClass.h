@@ -71,6 +71,8 @@ public:
 
 	virtual int32 GetContainerSize() const override { return ContainerSize; }
 
+	virtual bool IsSafeForRootSet() const override { return true; }
+
 	FString GetSourceFilePath() const;
 	bool IsDeveloperOnly() const;
 
