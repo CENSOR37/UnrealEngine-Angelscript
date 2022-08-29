@@ -1473,6 +1473,15 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 	FileList.Append(FileChangesDetectedForReload);
 	FileChangesDetectedForReload.Empty();
 
+	// If any files were deleted, this should also cause a hotreload
+	// We delay hotreloads from deletions slightly so if this was a rename instead of a delete we will see the new file right away
+	if (FileList.Num() != 0 || FPlatformTime::Seconds() - LastFileChangeDetectedTime > 0.2)
+	{
+		for (const auto& DeletedFile : FileDeletionsDetectedForReload)
+			FileList.AddUnique(DeletedFile);
+		FileDeletionsDetectedForReload.Empty();
+	}
+
 	if (CompileType != ECompileType::SoftReloadOnly)
 	{
 		for (const auto& QueuedFile : QueuedFullReloadFiles)
@@ -1482,11 +1491,6 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 
 	if (FileList.Num() != 0)
 	{
-		// If we've decided to do a reload, also reload files we've deleted
-		for (const auto& DeletedFile : FileDeletionsDetectedForReload)
-			FileList.AddUnique(DeletedFile);
-		FileDeletionsDetectedForReload.Empty();
-
 		// Background task gave us stuff to reload, so do it now
 		PerformHotReload(CompileType, FileList);
 	}

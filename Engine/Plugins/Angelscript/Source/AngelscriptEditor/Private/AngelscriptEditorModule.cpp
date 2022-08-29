@@ -33,11 +33,9 @@ void OnScriptFileChanges(const TArray<FFileChangeData>& Changes)
 	if (!FAngelscriptManager::IsInitialized())
 		return;
 
+	IFileManager& FileManager = IFileManager::Get();
 	for (const FFileChangeData& Change : Changes)
 	{
-		if (!Change.Filename.EndsWith(TEXT(".as")))
-			continue;
-
 		FString AbsolutePath = FPaths::ConvertRelativePathToFull(Change.Filename);
 		FString RelativePath;
 
@@ -55,10 +53,48 @@ void OnScriptFileChanges(const TArray<FFileChangeData>& Changes)
 		if (RelativePath.IsEmpty()) // Could not find a matching root
 			continue;
 
-		if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Removed)
-			FAngelscriptManager::Get().FileDeletionsDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
+		FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
+		AngelscriptManager.LastFileChangeDetectedTime = FPlatformTime::Seconds();
+
+		if (Change.Filename.EndsWith(TEXT(".as")))
+		{
+			if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Removed)
+				AngelscriptManager.FileDeletionsDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
+			else
+				AngelscriptManager.FileChangesDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
+		}
 		else
-			FAngelscriptManager::Get().FileChangesDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{ AbsolutePath, RelativePath });
+		{
+			// Windows unfortunately does not emit notifications for all the files when a folder is deleted or moved,
+			// so we have to handle that case ourselves.
+
+			if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Removed)
+			{
+				// A folder got deleted, find all the script files we've previously loaded in this folder
+				FString AbsoluteFolderPath = AbsolutePath / TEXT("");
+				for (auto Module : AngelscriptManager.GetActiveModules())
+				{
+					for (const auto& CodeSection : Module->Code)
+					{
+						if (CodeSection.AbsoluteFilename.StartsWith(AbsoluteFolderPath))
+						{
+							AngelscriptManager.FileDeletionsDetectedForReload.AddUnique(FAngelscriptManager::FFilenamePair{
+								CodeSection.AbsoluteFilename, CodeSection.RelativeFilename });
+						}
+					}
+				}
+			}
+			else if (Change.Action == FFileChangeData::EFileChangeAction::FCA_Added && FileManager.DirectoryExists(*AbsolutePath))
+			{
+				// We added a new folder, find all the scripts in it and mark them to be loaded
+				TArray<FAngelscriptManager::FFilenamePair> ContainedScriptFiles;
+				FAngelscriptManager::FindScriptFiles(FileManager, RelativePath, AbsolutePath,
+					TEXT("*.as"), ContainedScriptFiles, false, false);
+
+				for (auto ScriptFile : ContainedScriptFiles)
+					AngelscriptManager.FileChangesDetectedForReload.AddUnique(ScriptFile);
+			}
+		}
 	}
 }
 
@@ -83,7 +119,8 @@ void FAngelscriptEditorModule::StartupModule()
 			DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
 				*RootPath,
 				IDirectoryWatcher::FDirectoryChanged::CreateStatic(&OnScriptFileChanges),
-				WatchHandle);
+				WatchHandle,
+				IDirectoryWatcher::IncludeDirectoryChanges);
 		}
 	}
 
