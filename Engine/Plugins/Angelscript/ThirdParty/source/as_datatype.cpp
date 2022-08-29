@@ -776,8 +776,14 @@ void asSAccessSpecifier::GetAllowedAccess(bool bAccessedFromDerivedType, asCScri
 			{
 				if (spec.accessName == accessFromType->name)
 					bSpecApplies = true;
+				else if (accessFromType->nameSpace->name.GetLength() != 0 && spec.accessName == accessFromType->nameSpace->name)
+					bSpecApplies = true;
 			}
 			else if (spec.accessName == accessFromFunction->name)
+			{
+				bSpecApplies = true;
+			}
+			else if (accessFromFunction->nameSpace->name.GetLength() != 0 && spec.accessName == accessFromFunction->nameSpace->name)
 			{
 				bSpecApplies = true;
 			}
