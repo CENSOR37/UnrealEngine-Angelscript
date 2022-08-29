@@ -1066,10 +1066,15 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 					if (MarkedModules.Contains(ScriptModule))
 						continue;
 
-					bool bIsDependent = ScriptModule->moduleDependencies.IterateAllUntil([&](asCModule* Dependency)
+					bool bIsDependent = false;
+					for (asCModule* Dependency : ScriptModule->moduleDependencies)
 					{
-						return MarkedModules.Contains(Dependency);
-					});
+						if (MarkedModules.Contains(Dependency))
+						{
+							bIsDependent = true;
+							break;
+						}
+					}
 
 					if (bIsDependent)
 					{
@@ -1956,6 +1961,11 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		bShouldSwapInModules = false;
 	}
 
+#if WITH_EDITOR
+	// If any script modules specified usage restrictions we should check those now
+	CheckUsageRestrictions(Modules);
+#endif
+
 	// Run the delegate that the game might hook to provide more errors/warnings
 	FAngelscriptCodeModule::GetPreGenerateClasses().Broadcast(Modules);
 
@@ -2389,6 +2399,95 @@ void FAngelscriptManager::EmitDiagnostics(FDiagnostics& Diag, class FSocket* Cli
 		DebugServer->SendMessageToClient(Client, EDebugMessageType::Diagnostics, Message);
 #endif
 }
+
+#if WITH_EDITOR
+void FAngelscriptManager::CheckUsageRestrictions(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules)
+{
+	// Figure out which modules have restrictions
+	// We do this for both modules that are compiling right now, and modules that were previously compiled
+	TMap<asCModule*, TSharedRef<FAngelscriptModuleDesc>> ModulesWithRestrictions;
+	for (auto Module : Modules)
+	{
+		auto* ScriptModule = (asCModule*)Module->ScriptModule;
+		if (ScriptModule == nullptr)
+			return;
+		if (Module->Code.Num() == 0)
+			return;
+
+		if (Module->UsageRestrictions.Num() != 0)
+			ModulesWithRestrictions.Add(ScriptModule, Module);
+	}
+
+	for (auto ModuleElem : ActiveModules)
+	{
+		auto Module = ModuleElem.Value;
+		auto* ScriptModule = (asCModule*)Module->ScriptModule;
+		if (ScriptModule == nullptr)
+			return;
+		if (Module->Code.Num() == 0)
+			return;
+
+		if (Module->UsageRestrictions.Num() != 0)
+			ModulesWithRestrictions.Add(ScriptModule, Module);
+	}
+
+	// Early out if we don't have any restrictions at all
+	if (ModulesWithRestrictions.Num() == 0)
+		return;
+
+	// Check each module we're compiling if it violates any restrictions
+	for (auto Module : Modules)
+	{
+		auto* ScriptModule = (asCModule*)Module->ScriptModule;
+		if (ScriptModule == nullptr)
+			return;
+		if (Module->Code.Num() == 0)
+			return;
+
+		for (int DependencyIndex = 0, DependencyCount = ScriptModule->moduleDependencyInfo.GetLength(); DependencyIndex < DependencyCount; ++DependencyIndex)
+		{
+			const auto& DependencyInfo = ScriptModule->moduleDependencyInfo[DependencyIndex];
+			asCModule* Dependency = DependencyInfo.OtherModule;
+
+			auto* DependencyModuleDescPtr = ModulesWithRestrictions.Find(Dependency);
+			if (DependencyModuleDescPtr == nullptr)
+				continue;
+
+			auto DependencyModuleDesc = *DependencyModuleDescPtr;
+			bool bMatchesAllow = false;
+			bool bMatchesDisallow = false;
+			bool bHasAnyDisallow = false;
+
+			for (auto& Restriction : DependencyModuleDesc->UsageRestrictions)
+			{
+				if (Restriction.bIsAllow)
+				{
+					if (Module->ModuleName.MatchesWildcard(Restriction.Pattern))
+						bMatchesAllow = true;
+				}
+				else
+				{
+					bHasAnyDisallow = true;
+					if (Module->ModuleName.MatchesWildcard(Restriction.Pattern))
+						bMatchesDisallow = true;
+				}
+			}
+
+			if (!bMatchesAllow && (bMatchesDisallow || !bHasAnyDisallow))
+			{
+				ScriptCompileError(
+					Module, DependencyInfo.FirstLineNumber,
+					FString::Printf(
+						TEXT("Restricted usage of module %s within module %s is disallowed."),
+						*DependencyModuleDesc->ModuleName,
+						*Module->ModuleName
+					)
+				);
+			}
+		}
+	}
+}
+#endif
 
 void FAngelscriptManager::ResolveDeclaredImports(class asIScriptModule* Module)
 {

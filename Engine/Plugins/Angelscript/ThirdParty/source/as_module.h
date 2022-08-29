@@ -234,7 +234,7 @@ public:
 	asCMapByName<asCTypeInfo*>    allLocalTypes;
 	asCArray<asCModule*> importedModules;
 
-	asCSet<asCModule*> moduleDependencies;
+	TSet<asCModule*> moduleDependencies;
 
 	struct FModuleDependencyInfo
 	{

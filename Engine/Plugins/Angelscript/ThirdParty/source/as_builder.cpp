@@ -6614,8 +6614,10 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCS
 	if (TypeInfo->module == module)
 		return;
 
-	bool newDependency = module->moduleDependencies.Add(TypeInfo->module);
-	if (newDependency)
+	bool bExistingDependency = false;
+	module->moduleDependencies.Add(TypeInfo->module, &bExistingDependency);
+
+	if (!bExistingDependency)
 	{
 		asCModule::FModuleDependencyInfo DependencyInfo;
 		DependencyInfo.OtherModule = TypeInfo->module;
@@ -6643,8 +6645,10 @@ void asCBuilder::MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node
 	if (Variable->module == module)
 		return;
 
-	bool newDependency = module->moduleDependencies.Add(Variable->module);
-	if (newDependency)
+	bool bExistingDependency = false;
+	module->moduleDependencies.Add(Variable->module, &bExistingDependency);
+
+	if (!bExistingDependency)
 	{
 		asCModule::FModuleDependencyInfo DependencyInfo;
 		DependencyInfo.OtherModule = Variable->module;
@@ -6672,8 +6676,10 @@ void asCBuilder::MarkDependency(asCScriptFunction* Function, asCScriptNode* node
 	if (Function->module == module)
 		return;
 
-	bool newDependency = module->moduleDependencies.Add(Function->module);
-	if (newDependency)
+	bool bExistingDependency = false;
+	module->moduleDependencies.Add(Function->module, &bExistingDependency);
+
+	if (!bExistingDependency)
 	{
 		asCModule::FModuleDependencyInfo DependencyInfo;
 		DependencyInfo.OtherModule = Function->module;

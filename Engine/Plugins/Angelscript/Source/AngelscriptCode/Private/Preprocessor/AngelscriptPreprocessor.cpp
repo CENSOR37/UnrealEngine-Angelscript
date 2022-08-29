@@ -2634,6 +2634,38 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					IfDefStack.Pop();
 				}
 			}
+			else if ((RawSize - ChunkEnd) >= 22
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage allow "), 22) == 0
+				&& !bInComment)
+			{
+				FString Pattern = ReadUntilWhitespace(File, ChunkEnd + 22);
+				KillRawLine(File, ChunkEnd);
+
+#if WITH_EDITOR
+				FAngelscriptModuleDesc::FUsageRestriction Restriction;
+				Restriction.bIsAllow = true;
+				Restriction.Pattern = Pattern;
+
+				File.Module->UsageRestrictions.Add(Restriction);
+#endif
+
+			}
+			else if ((RawSize - ChunkEnd) >= 25
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage disallow "), 25) == 0
+				&& !bInComment)
+			{
+				FString Pattern = ReadUntilWhitespace(File, ChunkEnd + 25);
+				KillRawLine(File, ChunkEnd);
+
+#if WITH_EDITOR
+				FAngelscriptModuleDesc::FUsageRestriction Restriction;
+				Restriction.bIsAllow = false;
+				Restriction.Pattern = Pattern;
+
+				File.Module->UsageRestrictions.Add(Restriction);
+#endif
+
+			}
 		}
 
 
@@ -3421,6 +3453,21 @@ FString FAngelscriptPreprocessor::ReadIdentifier(FFile& File, int32 Pos)
 	{
 		int16 Char = File.RawCode[EndPos];
 		if (Char == '\n' || Char == '/' || Char == '{')
+			break;
+		EndPos += 1;
+	}
+
+	return File.RawCode.Mid(StartPos, EndPos - StartPos).TrimStartAndEnd();
+}
+
+FString FAngelscriptPreprocessor::ReadUntilWhitespace(FFile& File, int32 Pos)
+{
+	int32 StartPos = Pos;
+	int32 EndPos = Pos;
+	while (EndPos < File.RawCode.Len())
+	{
+		int16 Char = File.RawCode[EndPos];
+		if (Char == '\n' || Char == '\t' || Char == ' ')
 			break;
 		EndPos += 1;
 	}

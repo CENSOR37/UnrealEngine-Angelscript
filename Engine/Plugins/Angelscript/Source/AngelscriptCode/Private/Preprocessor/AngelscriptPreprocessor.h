@@ -223,6 +223,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	FFile* GetFileForClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 
 	FString ReadIdentifier(FFile& File, int32 Pos);
+	FString ReadUntilWhitespace(FFile& File, int32 Pos);
 	bool ParsePreProc(FFile& File, int32 LineNumber, const FString& PreProc);
 	void KillRawLine(FFile& File, int32 FromPos);
 

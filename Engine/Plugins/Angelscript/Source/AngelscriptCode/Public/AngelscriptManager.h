@@ -287,6 +287,10 @@ private:
 	void ResolveAllDeclaredImports();
 	void ResolveDeclaredImports(class asIScriptModule* Module);
 
+#if WITH_EDITOR
+	void CheckUsageRestrictions(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
+#endif
+
 	void SwapInModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<struct FAngelscriptModuleDesc>>& DiscardedModules);
 
 #if !UE_BUILD_SHIPPING
@@ -304,6 +308,7 @@ private:
 public:
 	TArray<FFilenamePair> FileChangesDetectedForReload;
 	TArray<FFilenamePair> FileDeletionsDetectedForReload;
+	double LastFileChangeDetectedTime = -1.0;
 
 	bool bDidInitialCompileSucceed = true;
 	static bool bIsInitialCompileFinished;
@@ -1030,6 +1035,17 @@ struct FAngelscriptModuleDesc
 
 	/* Names of modules that should be imported into this module. */
 	TArray<FString> ImportedModules;
+
+#if WITH_EDITOR
+	/* Usage restrictions specified in this file with preprocessor macros. */
+	struct FUsageRestriction
+	{
+		bool bIsAllow;
+		FString Pattern;
+	};
+
+	TArray<FUsageRestriction> UsageRestrictions;
+#endif
 
 	/* Internal angelscript data that get set during compilation. */
 	asIScriptModule* ScriptModule = nullptr;
