@@ -99,6 +99,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bWarnOnFloatConstantsForDoubleValues = false;
 
+	/* Emit a warning for precision loss when integer division is used. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bWarnIntegerDivision = true;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

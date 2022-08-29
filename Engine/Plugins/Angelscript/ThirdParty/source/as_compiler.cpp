@@ -15262,6 +15262,9 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 						instruction = asBC_DIVi;
 					else
 						instruction = asBC_DIVu;
+
+					if (builder->engine->ep.warnIntegerDivision)
+						Warning(TXT_INTEGER_DIVISION, node);
 				}
 				else if( op == ttPercent || op == ttModAssign )
 				{
@@ -15292,6 +15295,9 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 						instruction = asBC_DIVi64;
 					else
 						instruction = asBC_DIVu64;
+
+					if (builder->engine->ep.warnIntegerDivision)
+						Warning(TXT_INTEGER_DIVISION, node);
 				}
 				else if( op == ttPercent || op == ttModAssign )
 				{
@@ -15391,6 +15397,9 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 							v = int(lctx->type.GetConstantDW()) / int(rctx->type.GetConstantDW());
 						else
 							v = lctx->type.GetConstantDW() / rctx->type.GetConstantDW();
+
+					if (builder->engine->ep.warnIntegerDivision)
+						Warning(TXT_INTEGER_DIVISION, node);
 				}
 				else if( op == ttPercent )
 				{
@@ -15440,6 +15449,9 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 							v = asINT64(lctx->type.GetConstantQW()) / asINT64(rctx->type.GetConstantQW());
 						else
 							v = lctx->type.GetConstantQW() / rctx->type.GetConstantQW();
+
+					if (builder->engine->ep.warnIntegerDivision)
+						Warning(TXT_INTEGER_DIVISION, node);
 				}
 				else if( op == ttPercent )
 				{

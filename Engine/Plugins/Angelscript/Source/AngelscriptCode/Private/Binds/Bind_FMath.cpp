@@ -668,4 +668,66 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 NormalizeToRange(float64 Value, float64 RangeMin, float64 RangeMax)", FUNCPR_TRIVIAL(double, UKismetMathLibrary::NormalizeToRange, (double, double, double)));
+
+	FAngelscriptBinds::BindGlobalFunction("int32 IntegerDivisionTrunc(int32 Value, int32 DivideBy)",
+	[](int32 Value, int32 DivideBy) -> int32
+	{
+		if (DivideBy == 0)
+		{
+			FAngelscriptManager::Throw("Division by zero");
+			return 0;
+		}
+		else if (Value == int32(0x80000000))
+		{
+			FAngelscriptManager::Throw("Overflow in integer division");
+			return 0;
+		}
+
+		return Value / DivideBy;
+	});
+	SCRIPT_BIND_DOCUMENTATION("Divide integer Value by DivideBy, truncating any decimals from the result.");
+
+	FAngelscriptBinds::BindGlobalFunction("int64 IntegerDivisionTrunc(int64 Value, int64 DivideBy)",
+	[](int64 Value, int64 DivideBy) -> int64
+	{
+		if (DivideBy == 0)
+		{
+			FAngelscriptManager::Throw("Division by zero");
+			return 0;
+		}
+		else if (Value == (int64(1)<<63))
+		{
+			FAngelscriptManager::Throw("Overflow in integer division");
+			return 0;
+		}
+
+		return Value / DivideBy;
+	});
+	SCRIPT_BIND_DOCUMENTATION("Divide integer Value by DivideBy, truncating any decimals from the result.");
+
+	FAngelscriptBinds::BindGlobalFunction("uint32 IntegerDivisionTrunc(uint32 Value, uint32 DivideBy)",
+	[](uint32 Value, uint32 DivideBy) -> uint32
+	{
+		if (DivideBy == 0)
+		{
+			FAngelscriptManager::Throw("Division by zero");
+			return 0;
+		}
+
+		return Value / DivideBy;
+	});
+	SCRIPT_BIND_DOCUMENTATION("Divide integer Value by DivideBy, truncating any decimals from the result.");
+
+	FAngelscriptBinds::BindGlobalFunction("uint64 IntegerDivisionTrunc(uint64 Value, uint64 DivideBy)",
+	[](uint64 Value, uint64 DivideBy) -> uint64
+	{
+		if (DivideBy == 0)
+		{
+			FAngelscriptManager::Throw("Division by zero");
+			return 0;
+		}
+
+		return Value / DivideBy;
+	});
+	SCRIPT_BIND_DOCUMENTATION("Divide integer Value by DivideBy, truncating any decimals from the result.");
 });

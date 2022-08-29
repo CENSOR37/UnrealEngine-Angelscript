@@ -523,6 +523,7 @@ public:
 		bool   allowDoubleType;
 		bool   floatIsFloat64;
 		bool   warnOnFloatConstantsForDoubles;
+		bool   warnIntegerDivision;
 	} ep;
 
 	// Callbacks

@@ -477,6 +477,10 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 		ep.warnOnFloatConstantsForDoubles = value ? true : false;
 		break;
 
+	case asEP_WARN_INTEGER_DIVISION:
+		ep.warnIntegerDivision = value ? true : false;
+		break;
+
 	default:
 		return asINVALID_ARG;
 	}
@@ -585,6 +589,9 @@ asPWORD asCScriptEngine::GetEngineProperty(asEEngineProp property) const
 	case asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES:
 		return ep.warnOnFloatConstantsForDoubles;
 
+	case asEP_WARN_INTEGER_DIVISION:
+		return ep.warnIntegerDivision;
+
 	default:
 		return 0;
 	}
@@ -653,6 +660,7 @@ asCScriptEngine::asCScriptEngine()
 		ep.floatIsFloat64       = true;
 		ep.allowDoubleType       = false;
 		ep.warnOnFloatConstantsForDoubles       = false;
+		ep.warnIntegerDivision       = true;
 		ep.maxNestedCalls                = 100;
 		ep.genericCallMode               = 1;         // 0 = old (pre 2.33.0) behavior where generic ignored auto handles, 1 = treat handles like in native call
 	}

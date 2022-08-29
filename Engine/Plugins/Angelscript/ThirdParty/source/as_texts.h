@@ -295,6 +295,8 @@
 #define TXT_WHILE_PARSING_STATEMENT_BLOCK "While parsing statement block"
 #define TXT_WHILE_INCLUDING_MIXIN         "Previous error occurred while including mixin"
 
+#define TXT_INTEGER_DIVISION "Integer division causes precision loss due to truncation, convert the values to floats. If truncated integer division is really needed, explicitly use Math::IntegerDivisionTrunc() to avoid this warning"
+
 // Global variable initialization
 
 #define TXT_FAILED_TO_INITIALIZE_s      "Failed to initialize global variable '%s'"
