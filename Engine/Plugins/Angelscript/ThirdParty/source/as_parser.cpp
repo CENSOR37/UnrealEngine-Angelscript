@@ -1622,14 +1622,9 @@ asCScriptNode *asCParser::ParseConstant()
 
 	// We want to gather a list of string constants to concatenate as children
 	if( t.type == ttStringConstant || t.type == ttMultilineStringConstant || t.type == ttHeredocStringConstant )
-		RewindTo(&t);
-
-	while( t.type == ttStringConstant || t.type == ttMultilineStringConstant || t.type == ttHeredocStringConstant )
 	{
-		node->AddChildLast(ParseStringConstant());
-
-		GetToken(&t);
 		RewindTo(&t);
+		node->AddChildLast(ParseStringConstant());
 	}
 
 	return node;
@@ -2532,11 +2527,19 @@ asCScriptNode *asCParser::ParseNamespace()
 		Error(InsteadFound(t1), &t1);
 	}
 
-	// TODO: namespace: Allow declaration of multiple nested namespace with namespace A::B::C { }
+	// Allow declaration of multiple nested namespace with namespace A::B::C { }
 	node->AddChildLast(ParseIdentifier());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t1);
+	while (t1.type == ttScope)
+	{
+		node->AddChildLast(ParseIdentifier());
+		if( isSyntaxError ) return node;
+
+		GetToken(&t1);
+	}
+
 	if( t1.type == ttStartStatementBlock )
 		node->UpdateSourcePos(t1.pos, t1.length);
 	else

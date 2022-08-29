@@ -589,8 +589,12 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		FString ClassVar = FString::Printf(TEXT("__StaticClass_%s"), *ClassDesc->ClassName);
 		ClassDesc->StaticClassGlobalVariableName = ClassVar;
 
-		File.GeneratedCode.Add(FString::Printf(TEXT("UClass %s; namespace %s { UClass StaticClass() { return %s; } }"),
-			*ClassVar, *ClassDesc->ClassName, *ClassVar));
+		FString ClassNamespace;
+		if (ClassDesc->Namespace.IsSet())
+			ClassNamespace = ClassDesc->Namespace.GetValue() + TEXT("::");
+
+		File.GeneratedCode.Add(FString::Printf(TEXT("UClass %s; namespace %s%s { UClass StaticClass() { return %s; } }"),
+			*ClassVar, *ClassNamespace, *ClassDesc->ClassName, *ClassVar));
 	}
 }
 
@@ -686,8 +690,12 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 	// Add some auto-generated static functions for the class type
 	if (Chunk.Type == EChunkType::Class && ClassDesc->CodeSuperClass != nullptr)
 	{
+		FString ClassNamespace;
+		if (ClassDesc->Namespace.IsSet())
+			ClassNamespace = ClassDesc->Namespace.GetValue() + TEXT("::");
+
 		FString GeneratedStatics;
-		GeneratedStatics += FString::Printf(TEXT("namespace %s {"), *ClassDesc->ClassName);
+		GeneratedStatics += FString::Printf(TEXT("namespace %s%s {"), *ClassNamespace, *ClassDesc->ClassName);
 
 		bool bHasStatics = false;
 		if (ClassDesc->CodeSuperClass->IsChildOf(AActor::StaticClass()))

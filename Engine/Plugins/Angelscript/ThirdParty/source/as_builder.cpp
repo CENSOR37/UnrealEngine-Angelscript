@@ -794,12 +794,22 @@ void asCBuilder::RegisterTypesFromScript(asCScriptNode *node, asCScriptCode *scr
 		asCScriptNode *next = node->next;
 		if( node->nodeType == snNamespace )
 		{
-			// Recursively register the entities defined in the namespace
+			// Determine the name of the namespace
 			asCString nsName;
-			nsName.Assign(&script->code[node->firstChild->tokenPos], node->firstChild->tokenLength);
+
+			auto* nameNode = node->firstChild;
+			while (nameNode && nameNode->nodeType == snIdentifier)
+			{
+				if (nsName.GetLength() != 0)
+					nsName += "::";
+				nsName.Concatenate(&script->code[nameNode->tokenPos], nameNode->tokenLength);
+				nameNode = nameNode->next;
+			}
+
 			if( ns->name != "" )
 				nsName = ns->name + "::" + nsName;
 
+			// Recursively register the entities defined in the namespace
 			asSNameSpace *nsChild = engine->AddNameSpace(nsName.AddressOf());
 			RegisterTypesFromScript(node->lastChild, script, nsChild);
 		}
@@ -846,7 +856,16 @@ void asCBuilder::RegisterNonTypesFromScript(asCScriptNode *node, asCScriptCode *
 		{
 			// Determine the name of the namespace
 			asCString nsName;
-			nsName.Assign(&script->code[node->firstChild->tokenPos], node->firstChild->tokenLength);
+
+			auto* nameNode = node->firstChild;
+			while (nameNode && nameNode->nodeType == snIdentifier)
+			{
+				if (nsName.GetLength() != 0)
+					nsName += "::";
+				nsName.Concatenate(&script->code[nameNode->tokenPos], nameNode->tokenLength);
+				nameNode = nameNode->next;
+			}
+
 			if( ns->name != "" )
 				nsName = ns->name + "::" + nsName;
 
@@ -5846,7 +5865,24 @@ asSNameSpace *asCBuilder::GetNameSpaceByString(const asCString &nsName, asSNameS
 		ns = engine->nameSpaces[0];
 	else if( nsName != "" )
 	{
-		ns = engine->FindNameSpace(nsName.AddressOf());
+		asSNameSpace* insideNs = implicitNs;
+
+		ns = nullptr;
+		while (ns == nullptr && insideNs != nullptr)
+		{
+			if (insideNs == engine->nameSpaces[0])
+			{
+				ns = engine->FindNameSpace(nsName.AddressOf());
+			}
+			else
+			{
+				asCString checkNsName = insideNs->name + "::" + nsName;
+				ns = engine->FindNameSpace(checkNsName.AddressOf());
+			}
+
+			insideNs = engine->GetParentNameSpace(insideNs);
+		}
+
 		if (ns == 0 && scopeType)
 		{
 			asCString typeName;

@@ -1584,21 +1584,19 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 			}
 		}
 
-		// Check other modules we're reloading
-		for (auto& OtherModule : Modules)
+		// Make sure the unreal name is not being used
+		FString UnrealName = EnumDesc->EnumName;
+		if (UnrealName.Len() >= 2 && UnrealName[0] == 'E' && FChar::IsUpper(UnrealName[1]))
+			UnrealName = UnrealName.Mid(1);
+
+		if (UsedUnrealNames.Contains(UnrealName))
 		{
-			for (auto& OtherEnum : OtherModule.Enums)
-			{
-				if (OtherEnum.NewEnum->EnumName == EnumDesc->EnumName
-					&& EnumDesc != OtherEnum.NewEnum)
-				{
-					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, 1, FString::Printf(
-						TEXT("Enum %s in module %s already exists in module %s."),
-						*EnumDesc->EnumName, *ModuleData.NewModule->ModuleName, *OtherModule.NewModule->ModuleName));
-					ModuleData.ReloadReq = EReloadRequirement::Error;
-				}
-			}
+			FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, EnumDesc->LineNumber, FString::Printf(
+				TEXT("Name conflict: unreal name %s for script enum %s is already in use."),
+				*UnrealName, *EnumDesc->EnumName));
+			ModuleData.ReloadReq = EReloadRequirement::Error;
 		}
+		UsedUnrealNames.Add(UnrealName);
 
 		// Check if we've changed the enum
 		if (EnumData.OldEnum.IsValid())
