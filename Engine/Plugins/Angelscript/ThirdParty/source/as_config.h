@@ -358,7 +358,6 @@
 // Not implemented by default. Undefined with tested platforms.
 #define AS_NO_THISCALL_FUNCTOR_METHOD
 
-
 // Embarcadero C++Builder
 #if defined(__BORLANDC__)
  #ifndef _Windows
@@ -384,7 +383,6 @@
 	#define THISCALL_PASS_OBJECT_POINTER_ON_THE_STACK
 	#define COMPLEX_MASK (asOBJ_APP_CLASS_CONSTRUCTOR | asOBJ_APP_CLASS_DESTRUCTOR)
 	#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_CONSTRUCTOR | asOBJ_APP_CLASS_DESTRUCTOR)
-	#define STDCALL __stdcall
 	#define AS_SIZEOF_BOOL 1
 	#define AS_WINDOWS_THREADS
 	#undef THISCALL_CALLEE_POPS_HIDDEN_RETURN_POINTER
@@ -454,7 +452,6 @@
 	#endif
 
 	#define THISCALL_CALLEE_POPS_ARGUMENTS
-	#define STDCALL __stdcall
 	#define AS_SIZEOF_BOOL 1
 	#define COMPLEX_OBJS_PASSED_BY_REF
 
@@ -526,7 +523,6 @@
 	#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_CONSTRUCTOR | asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_ASSIGNMENT)
 	#define AS_SIZEOF_BOOL 1
 	#define AS_WINDOWS_THREADS
-	#define STDCALL __stdcall
 
 	// Support native calling conventions on x86, but not 64bit yet
 	#if defined(_M_IX86) && !defined(__LP64__)
@@ -565,7 +561,6 @@
 	// SN doesnt seem to like STDCALL.
 	// Maybe it can work with some fiddling, but I can't imagine linking to
 	// any STDCALL functions with a console anyway...
-	#define STDCALL
 
 	// Linux specific
 	#ifdef __linux__
@@ -618,7 +613,6 @@
 	#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_ARRAY)
 	#define AS_NO_MEMORY_H
 	#define AS_SIZEOF_BOOL 1
-	#define STDCALL __attribute__((stdcall))
 	#define ASM_AT_N_T
 
 	// PS4
@@ -635,9 +629,6 @@
 		#define SPLIT_OBJS_BY_MEMBER_TYPES
 		#define AS_LARGE_OBJS_PASSED_BY_REF
 		#define AS_LARGE_OBJ_MIN_SIZE 5
-		// STDCALL is not available on 64bit Linux
-		#undef STDCALL
-		#define STDCALL
 
 		#undef COMPLEX_MASK
 		#undef COMPLEX_RETURN_MASK
@@ -657,9 +648,6 @@
 		#define SPLIT_OBJS_BY_MEMBER_TYPES
 		#define AS_LARGE_OBJS_PASSED_BY_REF
 		#define AS_LARGE_OBJ_MIN_SIZE 8
-		// STDCALL is not available on 64bit Linux
-		#undef STDCALL
-		#define STDCALL
 
 		#undef COMPLEX_MASK
 		#undef COMPLEX_RETURN_MASK
@@ -674,9 +662,6 @@
 			#define AS_MARMALADE
 		#endif
 
-		// STDCALL is not available on Marmalade when compiled for iOS or Android
-		#undef STDCALL
-		#define STDCALL
 
 		// Marmalade doesn't seem to have proper support for
 		// atomic instructions or read/write locks
@@ -731,9 +716,6 @@
 		#undef AS_SIZEOF_BOOL
 		#if defined(__ppc__)
 			#define AS_SIZEOF_BOOL 4
-			// STDCALL is not available on PPC
-			#undef STDCALL
-			#define STDCALL
 		#else
 			#define AS_SIZEOF_BOOL 1
 		#endif
@@ -768,9 +750,6 @@
 			// iOS uses soft-float ABI
 			#define AS_SOFTFP
 
-			// STDCALL is not available on ARM
-			#undef STDCALL
-			#define STDCALL
 
 		#elif (defined(__arm64__))
 			// The IPhone 5S+ uses an ARM64 processor
@@ -779,10 +758,6 @@
 			// for 64bit ARM processors so it's necessary to turn on
 			// portability mode
 			#define AS_MAX_PORTABILITY
-
-			// STDCALL is not available on ARM
-			#undef STDCALL
-			#define STDCALL
 
 		#elif (defined(i386) || defined(__i386) || defined(__i386__)) && !defined(__LP64__)
 			// Support native calling conventions on Mac OS X + Intel 32bit CPU
@@ -806,9 +781,6 @@
 			#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_COPY_CONSTRUCTOR | asOBJ_APP_ARRAY)
 			#define AS_LARGE_OBJS_PASSED_BY_REF
 			#define AS_LARGE_OBJ_MIN_SIZE 5
-			// STDCALL is not available on 64bit Mac
-			#undef STDCALL
-			#define STDCALL
 
 		#elif (defined(__ppc__) || defined(__PPC__)) && !defined(__LP64__)
 			// Support native calling conventions on Mac OS X + PPC 32bit CPU
@@ -902,9 +874,6 @@
 			#define SPLIT_OBJS_BY_MEMBER_TYPES
 			#define AS_LARGE_OBJS_PASSED_BY_REF
 			#define AS_LARGE_OBJ_MIN_SIZE 5
-			// STDCALL is not available on 64bit Linux
-			#undef STDCALL
-			#define STDCALL
 		#elif defined(__ARMEL__) || defined(__arm__) || defined(__aarch64__) || defined(__AARCH64EL__)
 			// arm 
 
@@ -914,9 +883,6 @@
 
 				// TODO: The stack unwind on exceptions currently fails due to the assembler code in as_callfunc_arm_gcc.S
 				#define AS_NO_EXCEPTIONS
-
-				#undef STDCALL
-				#define STDCALL
 
 				#define CDECL_RETURN_SIMPLE_IN_MEMORY
 				#define STDCALL_RETURN_SIMPLE_IN_MEMORY
@@ -950,8 +916,6 @@
 		#elif defined(__mips__)
 			// mips
 			#define AS_MIPS
-			#undef STDCALL
-			#define STDCALL
 
 			#ifdef _ABIO32
 				// 32bit O32 ABI
@@ -1007,8 +971,6 @@
 			#define COMPLEX_RETURN_MASK (asOBJ_APP_CLASS_DESTRUCTOR | asOBJ_APP_CLASS_COPY_CONSTRUCTOR | asOBJ_APP_ARRAY)
 			#define AS_LARGE_OBJS_PASSED_BY_REF
 			#define AS_LARGE_OBJ_MIN_SIZE 5
-			#undef STDCALL
-			#define STDCALL
 		#else
 			#define AS_MAX_PORTABILITY
 		#endif
@@ -1037,9 +999,6 @@
 		#define THISCALL_RETURN_SIMPLE_IN_MEMORY
 		#define CDECL_RETURN_SIMPLE_IN_MEMORY
 		#define STDCALL_RETURN_SIMPLE_IN_MEMORY
-		// PS3 doesn't have STDCALL
-		#undef STDCALL
-		#define STDCALL
 
 	// Dreamcast
 	#elif defined(__SH4_SINGLE_ONLY__) && __SH4_SINGLE_ONLY__
@@ -1053,8 +1012,6 @@
 		#define THISCALL_RETURN_SIMPLE_IN_MEMORY
 		#define CDECL_RETURN_SIMPLE_IN_MEMORY
 		#define STDCALL_RETURN_SIMPLE_IN_MEMORY
-		#undef STDCALL
-		#define STDCALL
 
 	// Android
 	#elif defined(ANDROID) || defined(__ANDROID__)
@@ -1087,10 +1044,6 @@
 			#define CDECL_RETURN_SIMPLE_IN_MEMORY_MIN_SIZE 2
 			#define STDCALL_RETURN_SIMPLE_IN_MEMORY_MIN_SIZE 2
 
-			// The stdcall calling convention is not used on the arm cpu
-			#undef STDCALL
-			#define STDCALL
-
 			#undef GNU_STYLE_VIRTUAL_METHOD
 
 			#if defined(__aarch64__)
@@ -1111,8 +1064,6 @@
 			#undef AS_NO_THISCALL_FUNCTOR_METHOD
 		#elif defined(__mips__)
 			#define AS_MIPS
-			#undef STDCALL
-			#define STDCALL
 
 			#ifdef _ABIO32
 				#define AS_MIPS
@@ -1167,9 +1118,6 @@
 			#define AS_X64_GCC
 			#define HAS_128_BIT_PRIMITIVES
 			#define SPLIT_OBJS_BY_MEMBER_TYPES
-			// STDCALL is not available on 64bit Linux
-			#undef STDCALL
-			#define STDCALL
 		#else
 			#define AS_MAX_PORTABILITY
 		#endif
@@ -1209,9 +1157,6 @@
 	#endif
 	#if !defined(UNREACHABLE_RETURN)
 		#define UNREACHABLE_RETURN
-	#endif
-	#if !defined(STDCALL)
-		#define STDCALL // There is no stdcall on Solaris/SunPro/SPARC
 	#endif
 	#if !defined(asVSNPRINTF)
 		#define asVSNPRINTF(a, b, c, d) vsnprintf(a, b, c, d)

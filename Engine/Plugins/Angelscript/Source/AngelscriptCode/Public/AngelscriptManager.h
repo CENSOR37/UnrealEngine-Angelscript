@@ -897,6 +897,8 @@ struct FAngelscriptClassDesc
 		return nullptr;
 	}
 
+	TSharedPtr<FAngelscriptPropertyDesc> GetProperty(class asCString& PropName);
+
 	// Find the function descriptor by name
 	TSharedPtr<FAngelscriptFunctionDesc> GetMethod(const FString& FuncName)
 	{
@@ -1099,9 +1101,11 @@ struct FAngelscriptModuleDesc
 
 	// TestFunctions are all functions in a module which match the signature 
 	// void Test_<name>(FUnitTest& t).
-	FAngelscriptTestDesc* GetUnitTestFunction(const FString& TestFunctionName) {
+	FAngelscriptTestDesc* GetUnitTestFunction(const FString& TestFunctionName)
+	{
 		FAngelscriptTestDesc* FunctionDesc = UnitTestFunctions.Find(TestFunctionName);
-		if (FunctionDesc == nullptr) {
+		if (FunctionDesc == nullptr)
+		{
 			return nullptr;
 		}
 		return FunctionDesc;
@@ -1110,7 +1114,8 @@ struct FAngelscriptModuleDesc
 	FAngelscriptTestDesc* GetIntegrationTestFunction(const FString& TestFunctionName)
 	{
 		FAngelscriptTestDesc* FunctionDesc = IntegrationTestFunctions.Find(TestFunctionName);
-		if (FunctionDesc == nullptr) {
+		if (FunctionDesc == nullptr)
+		{
 			return nullptr;
 		}
 		return FunctionDesc;

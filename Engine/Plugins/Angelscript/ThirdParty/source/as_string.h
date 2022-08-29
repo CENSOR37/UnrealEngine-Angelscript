@@ -77,6 +77,10 @@ public:
 
 	size_t Format(const char *fmt, ...);
 
+	bool Equals(const char* str) const;
+	bool Equals(const char* str, size_t length) const;
+	bool Equals(const asCString &str) const;
+
 	int Compare(const char *str) const;
 	int Compare(const asCString &str) const;
 	int Compare(const char *str, size_t length) const;

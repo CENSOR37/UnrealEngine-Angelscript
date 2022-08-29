@@ -288,13 +288,13 @@ struct InScriptFunction
 };
 
 
-inline std::size_t GetTemplateInstanceBucket(asCObjectType* templateType, const asCArray<asCDataType>& subTypes)
+inline asQWORD GetTemplateInstanceBucket(asCObjectType* templateType, const asCArray<asCDataType>& subTypes)
 {
-	std::size_t Bucket = (std::size_t)templateType;
+	asQWORD Bucket = (asQWORD)templateType;
 	for (asUINT n = 0; n < subTypes.GetLength(); n++)
 	{
-		Bucket ^= (std::size_t)subTypes[n].GetTokenType();
-		Bucket ^= (std::size_t)subTypes[n].GetTypeInfo();
+		Bucket ^= (asQWORD)subTypes[n].GetTokenType();
+		Bucket ^= (asQWORD)subTypes[n].GetTypeInfo();
 	}
 	return Bucket;
 }
@@ -620,8 +620,6 @@ asIScriptFunction *asCScriptEngine::CreateDelegate(asIScriptFunction *func, void
 
 asCScriptEngine::asCScriptEngine()
 {
-	asCThreadManager::Prepare(0);
-
 	shuttingDown = false;
 	inDestructor = false;
 
@@ -904,8 +902,6 @@ asCScriptEngine::~asCScriptEngine()
 	for( asUINT n = 0; n < nameSpaces.GetLength(); n++ )
 		asDELETE(nameSpaces[n], asSNameSpace);
 	nameSpaces.SetLength(0);
-
-	asCThreadManager::Unprepare();
 }
 
 // interface
@@ -3262,12 +3258,16 @@ void asCScriptEngine::RemoveTemplateInstanceType(asCObjectType *t)
 	if( t->externalRefCount.get() )
 		return;
 
-	std::size_t Bucket = GetTemplateInstanceBucket(t->templateBaseType, t->templateSubTypes);
+	asQWORD Bucket = GetTemplateInstanceBucket(t->templateBaseType, t->templateSubTypes);
 
 	t->DestroyInternal();
 	templateInstanceTypes.RemoveValue(t);
 	generatedTemplateTypes.RemoveValue(t);
-	templateInstanceBuckets.RemoveFromBucket(Bucket, t);
+
+	auto* BucketArray = templateInstanceBuckets.Find(Bucket);
+	if (BucketArray != nullptr)
+		BucketArray->Remove(t);
+
 	t->ReleaseInternal();
 }
 
@@ -3276,40 +3276,43 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 {
 	asUINT n;
 
-	std::size_t Bucket = GetTemplateInstanceBucket(templateType, subTypes);
+	asQWORD Bucket = GetTemplateInstanceBucket(templateType, subTypes);
 
 	// Is there any template instance type or template specialization already with this subtype?
 	asCObjectType* existingInstance = nullptr;
-	templateInstanceBuckets.IterateBucket(Bucket, [&](asCObjectType* type) -> bool
+
+	auto* BucketArray = templateInstanceBuckets.Find(Bucket);
+	if (BucketArray != nullptr)
 	{
-		if( type &&
-			type->templateBaseType == templateType &&
-			type->templateSubTypes == subTypes )
+		for (asCObjectType* type : *BucketArray)
 		{
-			// If the template instance is generated, then the module should hold a reference
-			// to it so the config group can determine see that the template type is in use.
-			// Template specializations will be treated as normal types
-			if( requestingModule && generatedTemplateTypes.Exists(type) )
+			if( type &&
+				type->templateBaseType == templateType &&
+				type->templateSubTypes == subTypes )
 			{
-				/*if( type->module == 0 )
+				// If the template instance is generated, then the module should hold a reference
+				// to it so the config group can determine see that the template type is in use.
+				// Template specializations will be treated as normal types
+				if( requestingModule && generatedTemplateTypes.Exists(type) )
 				{
-					// Set the ownership of this template type
-					// It may be without ownership if it was previously created from application with for example GetTypeInfoByDecl
-					type->module = requestingModule;
-				}*/
-				if( !requestingModule->templateInstances.Exists(type) )
-				{
-					requestingModule->templateInstances.PushLast(type);
-					type->AddRefInternal();
+					/*if( type->module == 0 )
+					{
+						// Set the ownership of this template type
+						// It may be without ownership if it was previously created from application with for example GetTypeInfoByDecl
+						type->module = requestingModule;
+					}*/
+					if( !requestingModule->templateInstances.Exists(type) )
+					{
+						requestingModule->templateInstances.PushLast(type);
+						type->AddRefInternal();
+					}
 				}
+
+				existingInstance = type;
+				break;
 			}
-
-			existingInstance = type;
-			return true;
 		}
-
-		return false;
-	});
+	}
 
 	if (existingInstance != nullptr)
 	{
@@ -3429,7 +3432,17 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 	// a infinite recursive loop as the template instance type is requested again during the generation of the
 	// template functions.
 	templateInstanceTypes.PushLast(ot);
-	templateInstanceBuckets.AddToBucket(Bucket, ot);
+
+	if (BucketArray != nullptr)
+	{
+		BucketArray->Add(ot);
+	}
+	else
+	{
+		TArray<asCObjectType*, TInlineAllocator<2>> NewArray;
+		NewArray.Add(ot);
+		templateInstanceBuckets.Add(Bucket, MoveTemp(NewArray));
+	}
 
 	// Store the template instance types that have been created automatically by the engine from a template type
 	// The object types in templateInstanceTypes that are not also in generatedTemplateTypes are registered template specializations

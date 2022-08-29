@@ -3,7 +3,3 @@
 #pragma warning(push)
 #pragma warning(disable : 4191)
 #endif
-
-#pragma push_macro("TEXT")
-#pragma push_macro("STDCALL")
-#undef TEXT

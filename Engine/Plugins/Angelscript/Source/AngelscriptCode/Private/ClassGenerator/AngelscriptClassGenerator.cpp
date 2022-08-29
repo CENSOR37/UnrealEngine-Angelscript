@@ -2567,7 +2567,7 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FClassDat
 
 int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
 {
-	auto* ScriptType = ClassDesc->ScriptType;
+	auto* ScriptType = (asCObjectType*)ClassDesc->ScriptType;
 	if (ScriptType == nullptr)
 		return ClassDesc->CodeSuperClass->GetPropertiesSize();
 
@@ -2626,23 +2626,20 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 	};
 
 	// Add any properties from angelscript as FProperty to the class
-	for (int32 i = ScriptType->GetPropertyCount() - 1; i >= 0; --i)
+	for (int32 i = ScriptType->properties.GetLength() - 1; i >= 0; --i)
 	{
-		const char* Name;
-		int PropertyOffset;
-		int TypeId;
-
-		ScriptType->GetProperty(i, &Name, &TypeId, nullptr, nullptr, &PropertyOffset);
+		asCObjectProperty* ScriptProp = ScriptType->properties[i];
+		int PropertyOffset = ScriptProp->byteOffset;
 
 		// Don't create new UProperties for inherited properties, our superclass will have them
 		if (ScriptType->IsPropertyInherited(i))
 			continue;
 
 		// Make sure the reload for the property type has completed
-		if (!(TypeId & asTYPEID_OBJHANDLE))
-			EnsureReloaded(TypeId);
+		if (ScriptProp->type.IsObject() && !ScriptProp->type.IsReferenceType())
+			EnsureReloaded(ScriptType->engine->GetTypeIdFromDataType(ScriptProp->type));
 
-		TSharedPtr<FAngelscriptPropertyDesc> PropDesc = ClassDesc->GetProperty(ANSI_TO_TCHAR(Name));
+		TSharedPtr<FAngelscriptPropertyDesc> PropDesc = ClassDesc->GetProperty(ScriptProp->name);
 		if (PropDesc.IsValid())
 		{
 			// Add the property as an exported UPROPERTY() on the class
@@ -2651,7 +2648,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			FAngelscriptType::FPropertyParams Params;
 			Params.Struct = InStruct;
 			Params.Outer = InStruct;
-			Params.PropertyName = ANSI_TO_TCHAR(Name);
+			Params.PropertyName = FName(ScriptProp->name.AddressOf());
 
 			FProperty* NewProperty = PropertyType.CreateProperty(Params);
 

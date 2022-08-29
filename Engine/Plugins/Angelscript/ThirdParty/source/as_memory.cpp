@@ -149,11 +149,6 @@ extern "C"
 // interface
 int asSetGlobalMemoryFunctions(asALLOCFUNC_t allocFunc, asFREEFUNC_t freeFunc)
 {
-	// Clean-up thread local memory before changing the allocation routines to avoid 
-	// potential problem with trying to free memory using a different allocation
-	// routine than used when allocating it.
-	asThreadCleanup();
-
 	userAlloc = allocFunc;
 	userFree  = freeFunc;
 
@@ -171,20 +166,6 @@ int asSetAllocScriptObjectFunction(asALLOCSCRIPTOBJECTFUNC_t allocFunc, asFINISH
 int asSetResolveObjectPtrFunction(asRESOLVEOBJECTPTRFUNC_t resolveFunc)
 {
 	userResolveObjectPtr = resolveFunc;
-
-	return 0;
-}
-
-// interface
-int asResetGlobalMemoryFunctions()
-{
-	// Clean-up thread local memory before changing the allocation routines to avoid 
-	// potential problem with trying to free memory using a different allocation
-	// routine than used when allocating it.
-	asThreadCleanup();
-
-	userAlloc = nullptr;
-	userFree  = nullptr;
 
 	return 0;
 }

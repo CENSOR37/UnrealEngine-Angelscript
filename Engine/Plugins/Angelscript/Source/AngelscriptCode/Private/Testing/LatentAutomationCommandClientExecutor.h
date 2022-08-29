@@ -1,3 +1,4 @@
+#pragma once
 #include "LatentAutomationCommand.h"
 
 #include "LatentAutomationCommandClientExecutor.generated.h"

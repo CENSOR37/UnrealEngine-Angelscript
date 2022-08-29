@@ -3626,3 +3626,33 @@ float asStringScanFloat(const char *string)
 {
 	return FCStringAnsi::Atof(string);
 }
+
+static bool asStringEquals(const asCString& ASString, const FString& UnrealString)
+{
+	int32 Length = UnrealString.Len();
+	if (Length != ASString.GetLength())
+		return false;
+
+	const auto* APtr = ASString.AddressOf();
+	const auto* BPtr = *UnrealString;
+
+	for (int32 i = 0; i < Length; ++i)
+	{
+		if (APtr[i] != BPtr[i])
+			return false;
+	}
+
+	return true;
+}
+
+TSharedPtr<FAngelscriptPropertyDesc> FAngelscriptClassDesc::GetProperty(asCString& PropName)
+{
+	int32 Length = PropName.GetLength();
+	for (auto PropDesc : Properties)
+	{
+		if (asStringEquals(PropName, PropDesc->PropertyName))
+			return PropDesc;
+	}
+
+	return nullptr;
+}

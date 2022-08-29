@@ -342,6 +342,43 @@ asCString asCString::SubString(size_t in_start, size_t in_length) const
 	return tmp;
 }
 
+bool asCString::Equals(const char* str) const
+{
+	if (!str)
+		return false;
+
+	const char* A = AddressOf();
+	const char* B = str;
+	while (*A != '\0')
+	{
+		if (*A != *B)
+			return false;
+		++A;
+		++B;
+	}
+	if (*B != '\0')
+		return false;
+	return true;
+}
+
+bool asCString::Equals(const char* str, size_t in_length) const
+{
+	if (length != in_length)
+		return false;
+	if (length == 0)
+		return true;
+	return memcmp(AddressOf(), str, length) == 0;
+}
+
+bool asCString::Equals(const asCString& str) const
+{
+	if (length != str.GetLength())
+		return false;
+	if (length == 0)
+		return true;
+	return memcmp(AddressOf(), str.AddressOf(), length) == 0;
+}
+
 int asCString::Compare(const char *str) const
 {
 	return asCompareStrings(AddressOf(), length, str, strlen(str));
@@ -404,32 +441,32 @@ bool asCString::EndsWith(const char* str) const
 
 bool operator ==(const asCString &a, const char *b)
 {
-	return a.Compare(b) == 0;
+	return a.Equals(b);
 }
 
 bool operator !=(const asCString &a, const char *b)
 {
-	return a.Compare(b) != 0;
+	return !a.Equals(b);
 }
 
 bool operator ==(const asCString &a, const asCString &b)
 {
-	return a.Compare(b) == 0;
+	return a.Equals(b);
 }
 
 bool operator !=(const asCString &a, const asCString &b)
 {
-	return a.Compare(b) != 0;
+	return !a.Equals(b);
 }
 
 bool operator ==(const char *a, const asCString &b)
 {
-	return b.Compare(a) == 0;
+	return b.Equals(a);
 }
 
 bool operator !=(const char *a, const asCString &b)
 {
-	return b.Compare(a) != 0;
+	return !b.Equals(a);
 }
 
 bool operator <(const asCString &a, const asCString &b)

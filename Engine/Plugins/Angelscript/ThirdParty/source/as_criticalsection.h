@@ -43,8 +43,6 @@
 
 BEGIN_AS_NAMESPACE
 
-#ifdef AS_NO_THREADS
-
 #define DECLARECRITICALSECTION(x)
 #define ENTERCRITICALSECTION(x)
 #define LEAVECRITICALSECTION(x)
@@ -58,120 +56,6 @@ inline bool tryEnter() { return true; }
 #define ACQUIRESHARED(x)
 #define RELEASESHARED(x)
 
-#else
-
-#define DECLARECRITICALSECTION(x)  asCThreadCriticalSection x;
-#define ENTERCRITICALSECTION(x)    x.Enter()
-#define LEAVECRITICALSECTION(x)    x.Leave()
-#define TRYENTERCRITICALSECTION(x) x.TryEnter()
-
-#define DECLAREREADWRITELOCK(x)    asCThreadReadWriteLock x;
-#define ACQUIREEXCLUSIVE(x)        x.AcquireExclusive()
-#define RELEASEEXCLUSIVE(x)        x.ReleaseExclusive()
-#define ACQUIRESHARED(x)           x.AcquireShared()
-#define RELEASESHARED(x)           x.ReleaseShared()
-
-#ifdef AS_POSIX_THREADS
-
-END_AS_NAMESPACE
-#include <pthread.h>
-BEGIN_AS_NAMESPACE
-
-class asCThreadCriticalSection
-{
-public:
-	asCThreadCriticalSection();
-	~asCThreadCriticalSection();
-
-	void Enter();
-	void Leave();
-	bool TryEnter();
-
-protected:
-	pthread_mutex_t cs;
-};
-
-class asCThreadReadWriteLock
-{
-public:
-	asCThreadReadWriteLock();
-	~asCThreadReadWriteLock();
-
-	void AcquireExclusive();
-	void ReleaseExclusive();
-	bool TryAcquireExclusive();
-
-	void AcquireShared();
-	void ReleaseShared();
-	bool TryAcquireShared();
-
-protected:
-	pthread_rwlock_t lock;
-};
-
-#elif defined(AS_WINDOWS_THREADS)
-
-struct asOpaqueCRITICALSECTION { void* Opaque1[1]; long Opaque2[2]; void* Opaque3[3]; };
-
-// Undefine macros that cause problems in our code
-#undef GetObject
-#undef RegisterClass
-
-class asCThreadCriticalSection
-{
-public:
-	asCThreadCriticalSection();
-	~asCThreadCriticalSection();
-
-	void Enter();
-	void Leave();
-	bool TryEnter();
-
-protected:
-	asOpaqueCRITICALSECTION cs;
-};
-
-class asCThreadReadWriteLock
-{
-public:
-	asCThreadReadWriteLock();
-	~asCThreadReadWriteLock();
-
-	void AcquireExclusive();
-	void ReleaseExclusive();
-
-	void AcquireShared();
-	void ReleaseShared();
-
-protected:
-	// The Slim Read Write Lock object, SRWLOCK, is more efficient
-	// but it is only available from Windows Vista so we cannot use it and
-	// maintain compatibility with olders versions of Windows.
-
-	// Critical sections and semaphores are available on Windows XP and onwards.
-	// Windows XP is oldest version we support with multithreading.
-	
-	// The implementation is based on the following article, that shows
-	// how to implement a fair read/write lock that doesn't risk starving
-	// the writers:
-
-	// http://doc.qt.nokia.com/qq/qq11-mutex.html
-
-	// TODO: Allow use of SRWLOCK through configuration in as_config.h
-
-	asOpaqueCRITICALSECTION    writeLock;
-	void*              readLocks;
-};
-
-// This constant really should be a member of asCThreadReadWriteLock,
-// but it gives a compiler error on MSVC6 so I'm leaving it outside
-static const asUINT maxReaders = 10;
-
-#endif
-
-#endif
-
 END_AS_NAMESPACE
 
 #endif
-

@@ -129,11 +129,14 @@ bool FAngelscriptPreprocessor::Preprocess()
 	for (FFile& File : Files)
 		ParseIntoChunks(File);
 
-	// Put the files in the correct order to satisfy imports
-	TArray<FFile> SortedFiles;
-	for (FFile& File : Files)
-		ProcessImports(File, SortedFiles, nullptr);
-	Files = SortedFiles;
+	if (!FAngelscriptManager::bUseAutomaticImportMethod)
+	{
+		// Put the files in the correct order to satisfy explicit imports
+		TArray<FFile> SortedFiles;
+		for (FFile& File : Files)
+			ProcessImports(File, SortedFiles, nullptr);
+		Files = SortedFiles;
+	}
 
 	// Early out if there were errors during importing
 	if (bHasError)

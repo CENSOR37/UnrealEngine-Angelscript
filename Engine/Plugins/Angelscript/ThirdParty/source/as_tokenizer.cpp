@@ -177,19 +177,10 @@ bool asCTokenizer::IsWhiteSpace(const char *source, size_t sourceLength, size_t 
 
 	// Group all other white space characters into one
 	size_t n;
-	int numWsChars = (int)strlen(whiteSpace);
 	for( n = 0; n < sourceLength; n++ )
 	{
-		bool isWhiteSpace = false;
-		for( int w = 0; w < numWsChars; w++ )
-		{
-			if( source[n] == whiteSpace[w] )
-			{
-				isWhiteSpace = true;
-				break;
-			}
-		}
-		if( !isWhiteSpace )	break;
+		if (source[n] != ' ' && source[n] != '\t' && source[n] != '\r' && source[n] != '\n')
+			break;
 	}
 
 	if( n > 0 )

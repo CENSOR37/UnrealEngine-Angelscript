@@ -308,8 +308,6 @@ sTokenWord const tokenWords[] =
 
 const unsigned int numTokenWords = sizeof(tokenWords)/sizeof(sTokenWord);
 
-const char * const whiteSpace = " \t\r\n";
-
 // Some keywords that are not considered tokens by the parser
 // These only have meaning in specific situations. Outside these
 // situations they are treated as normal identifiers.

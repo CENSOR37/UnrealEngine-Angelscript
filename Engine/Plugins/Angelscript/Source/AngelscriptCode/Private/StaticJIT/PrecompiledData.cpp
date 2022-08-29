@@ -2535,7 +2535,7 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 	Engine->nameSpacesByName.EraseAll();
 	Engine->scriptModulesByName.EraseAll();
 	Engine->signatureIds.EraseAll();
-	Engine->templateInstanceBuckets.EraseAll();
+	Engine->templateInstanceBuckets.Empty();
 	Engine->allRegisteredTypesByName.EraseAll();
 	Engine->allRegisteredTypes.EraseAll();
 	Engine->templateInstanceTypes.AllocateNoConstruct(0, false);

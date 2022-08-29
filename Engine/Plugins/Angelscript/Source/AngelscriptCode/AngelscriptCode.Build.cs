@@ -8,7 +8,6 @@ namespace UnrealBuildTool.Rules
 		public AngelscriptCode(ReadOnlyTargetRules Target) : base(Target)
 		{
 			PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-			bUseUnity = false;
 
 			/* Link to libraries used in core angelscript code */
 			PublicDependencyModuleNames.AddRange(new string[]
@@ -56,10 +55,6 @@ namespace UnrealBuildTool.Rules
 			/* Link to Angelscript */
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/source");
-
-			// Include all angelscript library code inside the Unreal module, instead
-			// of relying on the library to be built externally and then linked.
-			PublicDefinitions.Add("ANGELSCRIPT_INCLUDE_LIBRARY_IN_UE=1");
 
 			/* Make sure we have a macro for debuggame */
 			if (Target.Configuration == UnrealTargetConfiguration.DebugGame)

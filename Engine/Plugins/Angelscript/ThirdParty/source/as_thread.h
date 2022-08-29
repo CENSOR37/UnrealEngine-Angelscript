@@ -47,31 +47,6 @@
 
 BEGIN_AS_NAMESPACE
 
-class asCThreadLocalData;
-
-class asCThreadManager : public asIThreadManager
-{
-public:
-	static asCThreadLocalData *GetLocalData();
-	static int CleanupLocalData();
-
-	static int  Prepare(asIThreadManager *externalThreadMgr);
-	static void Unprepare();
-
-	// This read/write lock can be used by the application to provide simple synchronization
-	DECLAREREADWRITELOCK(appRWLock)
-
-protected:
-	asCThreadManager();
-	~asCThreadManager();
-
-	// No need to use the atomic int here, as it will only be
-	// updated within the thread manager's critical section
-	int refCount;
-};
-
-//======================================================================
-
 class asIScriptContext;
 
 class asCThreadLocalData
@@ -84,10 +59,17 @@ public:
 	struct FScriptExecution* activeExecution = nullptr;
 
 protected:
+
 	friend class asCThreadManager;
 
 	asCThreadLocalData();
 	~asCThreadLocalData();
+};
+
+class asCThreadManager
+{
+public:
+   static asCThreadLocalData* GetLocalData();
 };
 
 END_AS_NAMESPACE
