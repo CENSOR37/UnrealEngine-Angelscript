@@ -8,23 +8,20 @@ class FAngelscriptSourceCodeNavigation : public ISourceCodeNavigationHandler
 public:
 	virtual bool CanNavigateToClass(const UClass* InClass) override
 	{
-		auto* ASClass = Cast<const UASClass>(InClass);
-		if (ASClass != nullptr)
-			return true;
-		return false;
-	};
+		auto ClassDesc = GetClassDesc(InClass);
+		return ClassDesc.IsValid();
+	}
 
 	virtual bool NavigateToClass(const UClass* InClass) override
 	{
-		auto* ASClass = Cast<const UASClass>(InClass);
-		if (ASClass == nullptr)
+		TSharedPtr<FAngelscriptModuleDesc> Module;
+		auto ClassDesc = GetClassDesc(InClass, &Module);
+		if (!ClassDesc.IsValid())
 			return false;
-		FString Path = ASClass->GetSourceFilePath();
-		if (Path.Len() == 0)
-			return false;
-		OpenFile(Path);
+
+		OpenModule(Module, ClassDesc->LineNumber);
 		return true;
-	};
+	}
 
 	virtual bool CanNavigateToFunction(const UFunction* InFunction) override
 	{
