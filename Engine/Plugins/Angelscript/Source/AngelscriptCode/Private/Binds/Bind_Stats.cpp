@@ -38,6 +38,11 @@ struct FScriptScopeCycleCounter
 		: Counter(StatID.StatID)
 	{
 	}
+
+	FScriptScopeCycleCounter(const UObject* Object)
+		: Counter(Object != nullptr ? Object->GetStatID() : TStatId())
+	{
+	}
 };
 
 FAngelscriptBinds::FBind Bind_Stats([]
@@ -63,6 +68,12 @@ FAngelscriptBinds::FBind Bind_Stats([]
 	[](FScriptScopeCycleCounter* Counter, const FScriptStatID& Stat)
 	{
 		new(Counter) FScriptScopeCycleCounter(Stat);
+	});
+
+	FScopeCycleCounter_.Constructor("void f(const UObject Object)",
+	[](FScriptScopeCycleCounter* Counter, const UObject* Object)
+	{
+		new(Counter) FScriptScopeCycleCounter(Object);
 	});
 
 	FScopeCycleCounter_.Destructor("void f()",

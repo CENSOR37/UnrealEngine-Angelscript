@@ -162,8 +162,13 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("FVector InverseTransformVectorNoScale(const FVector& V) const", METHOD_TRIVIAL(FTransform, InverseTransformVectorNoScale));
 
 	FTransform_.Method("FQuat TransformRotation(const FQuat& Q) const", METHOD_TRIVIAL(FTransform, TransformRotation));
-	FTransform_.Method("FQuat InverseTransformRotation(const FQuat& Q) const", METHOD_TRIVIAL(FTransform, InverseTransformRotation));
+	FTransform_.Method("FRotator TransformRotation(const FRotator& R) const", 
+	[](FTransform& Transform, const FRotator& R) 
+	{
+		return Transform.TransformRotation(R.Quaternion()).Rotator();
+	});
 
+	FTransform_.Method("FQuat InverseTransformRotation(const FQuat& Q) const", METHOD_TRIVIAL(FTransform, InverseTransformRotation));
 	FTransform_.Method("FRotator InverseTransformRotation(const FRotator& R) const", 
 	[](FTransform& Transform, const FRotator& R) 
 	{

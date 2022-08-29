@@ -319,8 +319,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(float64 F)", FUNCPR_TRIVIAL(bool, FMath::IsNaN, (double)));
 	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float64 F)", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (double)));
 
-	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrt(float64 F)", FUNC_TRIVIAL(FMath::InvSqrt<double>));
-	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrtEst(float64 F)", FUNC_TRIVIAL(FMath::InvSqrtEst<double>));
+	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrt(float64 F)", FUNCPR_TRIVIAL(double, FMath::InvSqrt, (double)));
+	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrtEst(float64 F)", FUNCPR_TRIVIAL(double, FMath::InvSqrtEst, (double)));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Fractional(float64 Value)", FUNCPR_TRIVIAL(double, FMath::Fractional, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 Frac(float64 Value)", FUNCPR_TRIVIAL(double, FMath::Frac, (double)));
@@ -328,8 +328,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(float32 F)", FUNCPR_TRIVIAL(bool, FMath::IsNaN, (float)));
 	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float32 F)", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (float)));
 
-	FAngelscriptBinds::BindGlobalFunction("float32 InvSqrt(float32 F)", FUNC_TRIVIAL(FMath::InvSqrt<float>));
-	FAngelscriptBinds::BindGlobalFunction("float32 InvSqrtEst(float32 F)", FUNC_TRIVIAL(FMath::InvSqrtEst<float>));
+	FAngelscriptBinds::BindGlobalFunction("float32 InvSqrt(float32 F)", FUNCPR_TRIVIAL(float, FMath::InvSqrt, (float)));
+	FAngelscriptBinds::BindGlobalFunction("float32 InvSqrtEst(float32 F)", FUNCPR_TRIVIAL(float, FMath::InvSqrtEst, (float)));
 
 	FAngelscriptBinds::BindGlobalFunction("float32 Fractional(float32 Value)", FUNCPR_TRIVIAL(float, FMath::Fractional, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Frac(float32 Value)", FUNCPR_TRIVIAL(float, FMath::Frac, (float)));

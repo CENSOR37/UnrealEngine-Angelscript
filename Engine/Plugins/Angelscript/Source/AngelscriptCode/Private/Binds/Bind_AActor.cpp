@@ -55,16 +55,16 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		Actor->SetActorRotation(NewRotation);
 	});
 
-	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FRotator& Rotation)",
-	[](AActor* Actor, const FVector& NewLocation, const FRotator& NewRotation)
+	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FRotator& Rotation, bool bTeleport = false)",
+	[](AActor* Actor, const FVector& NewLocation, const FRotator& NewRotation, bool bTeleport)
 	{
-		Actor->SetActorLocationAndRotation(NewLocation, NewRotation);
+		Actor->SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, TeleportFlagToEnum(bTeleport));
 	});
 
-	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FQuat& Rotation)",
-	[](AActor* Actor, const FVector& NewLocation, const FQuat& NewRotation)
+	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FQuat& Rotation, bool bTeleport = false)",
+	[](AActor* Actor, const FVector& NewLocation, const FQuat& NewRotation, bool bTeleport)
 	{
-		Actor->SetActorLocationAndRotation(NewLocation, NewRotation);
+		Actor->SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, TeleportFlagToEnum(bTeleport));
 	});
 
 	AActor_.Method("void SetActorTransform(const FTransform& NewTransform)",

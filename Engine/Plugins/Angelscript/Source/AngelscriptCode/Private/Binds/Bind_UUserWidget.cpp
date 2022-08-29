@@ -239,4 +239,18 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 			ESlateDrawEffect::None,
 			Color);
 	});
+
+	auto FSlateColor_ = FAngelscriptBinds::ExistingClass("FSlateColor");
+	FSlateColor_.ImplicitConstructor("void f(const FLinearColor& InColor)", [](FSlateColor* SlateColor, const FLinearColor& Color)
+	{
+		new (SlateColor) FSlateColor(Color);
+	});
+	FSlateColor_.ImplicitConstructor("void f(const FColor& InColor)", [](FSlateColor* SlateColor, const FColor& Color)
+	{
+		new (SlateColor) FSlateColor(Color);
+	});
+	FSlateColor_.ImplicitConstructor("void f(EStyleColor InColorTableId)", [](FSlateColor* SlateColor, EStyleColor Color)
+	{
+		new (SlateColor) FSlateColor(Color);
+	});
 });
