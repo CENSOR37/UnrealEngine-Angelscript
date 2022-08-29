@@ -379,8 +379,10 @@ struct FNameNativePtrPair
 {
 	const char* NameUTF8;
 	FNativeFuncPtr Pointer;
+// AS FIX(LV): Expose extra function pointers to be used by angelscript
 	FGenericFuncPtr DirectGenericPtr;
 	ASAutoCaller::FunctionCaller Caller;
+// END AS FIX
 };
 
 /** A struct that maps a string name to a native function */
