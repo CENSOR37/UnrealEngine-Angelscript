@@ -893,7 +893,7 @@ bool ShouldBindEngineType(UClass* Class)
 
 #if WITH_EDITOR
 	// Don't bind classes in editor modules in simulate-cooked mode
-	if (FAngelscriptManager::bSimulateCooked)
+	if (!FAngelscriptManager::bUseEditorScripts)
 	{
 		if (IsEditorOnlyClass(Class))
 			return false;
@@ -968,7 +968,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			continue;
 
 		// Don't bind editor-only stuff in simulate cooked mode
-		if (FAngelscriptManager::bSimulateCooked && Property->HasAnyPropertyFlags(CPF_EditorOnly))
+		if (!FAngelscriptManager::bUseEditorScripts && Property->HasAnyPropertyFlags(CPF_EditorOnly))
 			continue;
 
 		FAngelscriptType::FBindParams Params = GetPropertyBindParams(Property);
@@ -1190,7 +1190,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 				continue;
 
 			// Don't bind editor-only functions when we're running in simulate-cooked mode
-			if (FAngelscriptManager::bSimulateCooked)
+			if (!FAngelscriptManager::bUseEditorScripts)
 			{
 				if (Function->HasAnyFunctionFlags(FUNC_EditorOnly))
 					continue;

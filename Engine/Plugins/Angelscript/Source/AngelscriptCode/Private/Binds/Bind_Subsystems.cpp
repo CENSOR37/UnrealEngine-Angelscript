@@ -43,7 +43,7 @@ FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscriptBinds::EOrder::Late 
 #if WITH_EDITOR
 		if (Class->IsChildOf(UEditorSubsystem::StaticClass()))
 		{
-			if (!FAngelscriptManager::bSimulateCooked)
+			if (FAngelscriptManager::bUseEditorScripts)
 			{
 				FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get()"),
 					[]() -> UEditorSubsystem*

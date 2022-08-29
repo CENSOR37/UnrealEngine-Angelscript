@@ -30,8 +30,8 @@ FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 
 FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 {
-	PreprocessorFlags.Add(TEXT("EDITOR"), WITH_EDITOR && (!IsRunningCommandlet() || FAngelscriptManager::bTestErrors) && !IsRunningGame() && !IsRunningDedicatedServer());
-	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA);
+	PreprocessorFlags.Add(TEXT("EDITOR"), FAngelscriptManager::bUseEditorScripts);
+	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA && ((!IsRunningGame() && !IsRunningDedicatedServer()) || FAngelscriptManager::bUseEditorScripts));
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
 

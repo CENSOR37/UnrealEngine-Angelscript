@@ -68,6 +68,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static UObject* CurrentWorldContext;
 	static class asCThreadLocalData* GameThreadTLD;
 	static bool bSimulateCooked;
+	static bool bUseEditorScripts;
 	static bool bTestErrors;
 	static bool bIsHotReloading;
 	static bool bForcePreprocessEditorCode;

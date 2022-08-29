@@ -58,6 +58,7 @@ FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
 static FAngelscriptManager* GAngelscriptManager = nullptr;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
+bool FAngelscriptManager::bUseEditorScripts = false;
 bool FAngelscriptManager::bIsInitialCompileFinished = false;
 bool FAngelscriptManager::bScriptDevelopmentMode = false;
 bool FAngelscriptManager::bTestErrors = false;
@@ -238,6 +239,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
 	FAngelscriptManager::bForcePreprocessEditorCode = FParse::Param(FCommandLine::Get(), TEXT("as-force-preprocess-editor-code"));
+	FAngelscriptManager::bUseEditorScripts = WITH_EDITOR
+		&& ((GIsEditor && !IsRunningCommandlet()) || FAngelscriptManager::bForcePreprocessEditorCode)
+		&& !FAngelscriptManager::bSimulateCooked;
 
 	// Store the angelscript package we create everything into
 	AngelscriptPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/Angelscript")), RF_Public | RF_Standalone);
@@ -753,8 +757,7 @@ void FAngelscriptManager::FindScriptFiles(
 
 void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames)
 {
-	const bool bSkipDevelopmentScripts = (!WITH_EDITOR || FAngelscriptManager::bSimulateCooked || IsRunningGame()
-		|| IsRunningDedicatedServer());
+	const bool bSkipDevelopmentScripts = !FAngelscriptManager::bUseEditorScripts;
 	const bool bSkipEditorScripts = bSkipDevelopmentScripts;
 
 	for (auto& Path : AllRootPaths)
