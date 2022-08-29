@@ -9,6 +9,12 @@
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "AngelscriptInclude.h"
+#include "as_scriptengine.h"
+#include "as_objecttype.h"
+#include "EndAngelscriptHeaders.h"
+
 static const FName NAME_ENUM_UnderlyingType("UnderlyingType");
 struct FEnumType : FAngelscriptType
 {
@@ -102,6 +108,27 @@ struct FEnumType : FAngelscriptType
 			ByteProp->Enum = UsedEnum;
 			return ByteProp;
 		}
+	}
+
+	bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const override
+	{
+		// C++ enums have individual type instances, so we don't need to check this
+		if (Enum != nullptr)
+			return true;
+
+		// If the scriptclass is identical we don't need to check it
+		if (Usage.ScriptClass == Other.ScriptClass)
+			return true;
+
+		// Shouldn't happen, safety check
+		if (Usage.ScriptClass == nullptr || Other.ScriptClass == nullptr)
+			return false;
+
+		// Compare script enums by name, because we are likely comparing for changes during a compile
+		if (((asCTypeInfo*)Usage.ScriptClass)->name == ((asCTypeInfo*)Other.ScriptClass)->name)
+			return true;
+
+		return false;
 	}
 
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
