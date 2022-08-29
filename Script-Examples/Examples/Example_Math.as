@@ -11,7 +11,7 @@ void ExecuteExampleMath()
 	float MinimumValue = Math::Min(0.1, 1.0);
 	ensure(MinimumValue == 0.1);
 
-	float MaximumValue = Math::Min(0.1, 1.0);
+	float MaximumValue = Math::Max(0.1, 1.0);
 	ensure(MaximumValue == 1.0);
 
 	float ClampedValue = Math::Clamp(X = 2.0, Min = 0.0, Max = 0.5);
