@@ -34,6 +34,7 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA && ((!IsRunningGame() && !IsRunningDedicatedServer()) || FAngelscriptManager::bUseEditorScripts));
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
+	PreprocessorFlags.Add(TEXT("WITH_SERVER_CODE"), WITH_SERVER_CODE);
 
 	auto AngelscriptSettings = UAngelscriptSettings::StaticClass()->GetDefaultObject<UAngelscriptSettings>();
 	for (auto& Flag : AngelscriptSettings->PreprocessorFlags)
