@@ -1512,7 +1512,8 @@ static bool HasGameWorld()
 {
 	for(const FWorldContext& Context : GEngine->GetWorldContexts())
 	{
-		if(Context.World()->IsGameWorld())
+		// Context.World() can be null when running with auto login in PIE
+		if(Context.World() != nullptr && Context.World()->IsGameWorld())
 		{
 			return true;
 		}
