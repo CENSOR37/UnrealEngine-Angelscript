@@ -1084,6 +1084,117 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 
 		FMapIterator() {}
 		FMapIterator& operator=(const FMapIterator& Other) = default;
+
+		static FMapIterator Create(FScriptMap& Map)
+		{
+			auto* Ops = GetMapOperations();
+
+			FMapIterator It;
+			It.Map = &Map;
+			It.Ops = Ops;
+			It.Index = -1;
+			It.NextIndex = It.Ops->FindNextIndex(Map, -1);
+			It.bCanProceed = It.NextIndex != -1;
+
+#if AS_ITERATOR_DEBUGGING
+			GMapsBeingIterated.Add(&Map);
+#endif
+
+			return It;
+		}
+
+		static void CopyConstruct(FMapIterator& Iterator, const FMapIterator& Other)
+		{
+			Iterator = Other;
+
+#if AS_ITERATOR_DEBUGGING
+			GMapsBeingIterated.Add(Iterator.Map);
+#endif
+		}
+
+#if AS_ITERATOR_DEBUGGING
+		static void Destruct(FMapIterator& Iterator)
+		{
+			if (Iterator.Map != nullptr)
+				GMapsBeingIterated.RemoveSingle(Iterator.Map);
+		}
+#endif
+
+		FMapIterator& Assignment(const FMapIterator& Other)
+		{
+#if AS_ITERATOR_DEBUGGING
+			if (Map != nullptr)
+				GMapsBeingIterated.RemoveSingle(Map);
+			if (Other.Map != nullptr)
+				GMapsBeingIterated.Add(Other.Map);
+#endif
+
+			*this = Other;
+			return *this;
+		}
+
+		void RemoveCurrent()
+		{
+			if (!Map->IsValidIndex(Index))
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return;
+			}
+
+			Ops->RemoveAt(*Map, Index);
+		}
+
+		void* GetKey()
+		{
+			if (!Map->IsValidIndex(Index))
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return nullptr;
+			}
+
+			return Ops->GetKey(*Map, Index);
+		}
+
+		void* GetValue()
+		{
+			if (!Map->IsValidIndex(Index))
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return nullptr;
+			}
+
+			return Ops->GetValue(*Map, Index);
+		}
+
+		void SetValue(void* NewValue)
+		{
+			if (!Map->IsValidIndex(Index))
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return;
+			}
+
+			void* ValueInMap = Ops->GetValue(*Map, Index);
+			if (Ops->bValueNeedCopy)
+				Ops->ValueType.CopyValue(NewValue, ValueInMap);
+			else
+				FMemory::Memcpy(ValueInMap, NewValue, Ops->ValueSize);
+		}
+
+		FMapIterator& Proceed()
+		{
+			if (NextIndex == -1)
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return *this;
+			}
+
+			Index = NextIndex;
+			NextIndex = Ops->FindNextIndex(*Map, Index);
+
+			bCanProceed = NextIndex != -1;
+			return *this;
+		}
 	};
 
 	FBindFlags ItFlags;
@@ -1091,164 +1202,37 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<K,V>";
 
 	auto TMapIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapIterator<class K, class V>", ItFlags);
-	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)",
-	[](FMapIterator& Iterator, const FMapIterator& Other)
-	{
-		Iterator = Other;
+	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)", &FMapIterator::CopyConstruct);
 
 #if AS_ITERATOR_DEBUGGING
-		GMapsBeingIterated.Add(Iterator.Map);
-#endif
-	});
-
-#if AS_ITERATOR_DEBUGGING
-	TMapIterator_.Destructor("void f()", [](FMapIterator& Iterator)
-	{
-		if (Iterator.Map != nullptr)
-			GMapsBeingIterated.RemoveSingle(Iterator.Map);
-	});
+	TMapIterator_.Destructor("void f()", &FMapIterator::Destruct);
 #endif
 
-	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)",
-	[](FMapIterator& Iterator, const FMapIterator& Other)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (Iterator.Map != nullptr)
-			GMapsBeingIterated.RemoveSingle(Iterator.Map);
-		if (Other.Map != nullptr)
-			GMapsBeingIterated.Add(Other.Map);
-#endif
-
-		Iterator = Other;
-		return Iterator;
-	});
-
+	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)", &FMapIterator::Assignment);
 	TMapIterator_.Property("bool CanProceed", &FMapIterator::bCanProceed);
+	TMapIterator_.Method("void RemoveCurrent() const", &FMapIterator::RemoveCurrent);
+
+	TMapIterator_.Method("const K& GetKey() const", &FMapIterator::GetKey);
+	TMapIterator_.Method("V& GetValue() const", &FMapIterator::GetValue);
+	TMapIterator_.Method("void SetValue(const V& NewValue) const", &FMapIterator::SetValue);
 	
-	TMapIterator_.Method("void RemoveCurrent()", [](FMapIterator& Iterator)
-	{
-		if (!Iterator.Map->IsValidIndex(Iterator.Index))
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return;
-		}
+	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", &FMapIterator::Proceed);
 
-		Iterator.Ops->RemoveAt(*Iterator.Map, Iterator.Index);
-	});
-
-	TMapIterator_.Method("const K& GetKey() const", [](FMapIterator& Iterator) -> void*
-	{
-		if (!Iterator.Map->IsValidIndex(Iterator.Index))
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return nullptr;
-		}
-
-		return Iterator.Ops->GetKey(*Iterator.Map, Iterator.Index);
-	});
-	
-	TMapIterator_.Method("V& GetValue()", [](FMapIterator& Iterator) -> void*
-	{
-		if (!Iterator.Map->IsValidIndex(Iterator.Index))
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return nullptr;
-		}
-
-		return Iterator.Ops->GetValue(*Iterator.Map, Iterator.Index);
-	});
-	
-	TMapIterator_.Method("const V& GetValue() const", [](FMapIterator& Iterator) -> void*
-	{
-		if (!Iterator.Map->IsValidIndex(Iterator.Index))
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return nullptr;
-		}
-
-		return Iterator.Ops->GetValue(*Iterator.Map, Iterator.Index);
-	});
-
-	TMapIterator_.Method("void SetValue(const V& NewValue)", [](FMapIterator& Iterator, void* NewValue)
-	{
-		if (!Iterator.Map->IsValidIndex(Iterator.Index))
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return;
-		}
-
-		void* ValueInMap = Iterator.Ops->GetValue(*Iterator.Map, Iterator.Index);
-		if (Iterator.Ops->bValueNeedCopy)
-			Iterator.Ops->ValueType.CopyValue(NewValue, ValueInMap);
-		else
-			FMemory::Memcpy(ValueInMap, NewValue, Iterator.Ops->ValueSize);
-	});
-	
-	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", [](FMapIterator& Iterator) -> FMapIterator&
-	{
-		if (Iterator.NextIndex == -1)
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return Iterator;
-		}
-
-		Iterator.Index = Iterator.NextIndex;
-		Iterator.NextIndex = Iterator.Ops->FindNextIndex(*Iterator.Map, Iterator.Index);
-
-		Iterator.bCanProceed = Iterator.NextIndex != -1;
-		return Iterator;
-	});
-
-	TMapIterator_.Method("const TMapIterator<K,V>& Proceed() const", [](FMapIterator& Iterator) -> FMapIterator&
-	{
-		if (Iterator.NextIndex == -1)
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return Iterator;
-		}
-
-		Iterator.Index = Iterator.NextIndex;
-		Iterator.NextIndex = Iterator.Ops->FindNextIndex(*Iterator.Map, Iterator.Index);
-
-		Iterator.bCanProceed = Iterator.NextIndex != -1;
-		return Iterator;
-	});
-
-	TMap_.Method("TMapIterator<K,V> Iterator()", [](FScriptMap& Map) -> FMapIterator
-	{
-		auto* Ops = GetMapOperations();
-
-		FMapIterator It;
-		It.Map = &Map;
-		It.Ops = Ops;
-		It.Index = -1;
-		It.NextIndex = It.Ops->FindNextIndex(Map, -1);
-		It.bCanProceed = It.NextIndex != -1;
+	auto TMapConstIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapConstIterator<class K, class V>", ItFlags);
+	TMapConstIterator_.Constructor("void f(const TMapConstIterator<K,V>& Other)", &FMapIterator::CopyConstruct);
 
 #if AS_ITERATOR_DEBUGGING
-		GMapsBeingIterated.Add(&Map);
+	TMapConstIterator_.Destructor("void f()", &FMapIterator::Destruct);
 #endif
 
-		return It;
-	});
-	
-	TMap_.Method("const TMapIterator<K,V> Iterator() const", [](FScriptMap& Map) -> FMapIterator
-	{
-		auto* Ops = GetMapOperations();
+	TMapConstIterator_.Method("TMapConstIterator<K,V>& opAssign(const TMapConstIterator<K,V>& Other)", &FMapIterator::Assignment);
+	TMapConstIterator_.Property("bool CanProceed", &FMapIterator::bCanProceed);
+	TMapConstIterator_.Method("const K& GetKey() const", &FMapIterator::GetKey);
+	TMapConstIterator_.Method("const V& GetValue() const", &FMapIterator::GetValue);
+	TMapConstIterator_.Method("TMapConstIterator<K,V>& Proceed()", &FMapIterator::Proceed);
 
-		FMapIterator It;
-		It.Map = &Map;
-		It.Ops = Ops;
-		It.Index = -1;
-		It.NextIndex = It.Ops->FindNextIndex(Map, -1);
-		It.bCanProceed = It.NextIndex != -1;
-
-#if AS_ITERATOR_DEBUGGING
-		GMapsBeingIterated.Add(&Map);
-#endif
-
-		return It;
-	});
+	TMap_.Method("TMapIterator<K,V> Iterator()", &FMapIterator::Create);
+	TMap_.Method("TMapConstIterator<K,V> Iterator() const", &FMapIterator::Create);
 });
 
 bool ValidateMapOperations(asITypeInfo* TemplateType)

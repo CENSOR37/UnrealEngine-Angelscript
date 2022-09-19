@@ -1324,107 +1324,103 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<T>";
 
 	auto TArrayIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayIterator<class T>", ItFlags);
-	TArrayIterator_.Constructor("void f(TArray<T>& Array)", [](FArrayIterator& Iterator, FScriptArray& Array)
-	{
-		void* UserData = FAngelscriptManager::GetCurrentFunctionObjectType()->GetUserData();
-		check(UserData);
-
-		Iterator.Array = &Array;
-		Iterator.Stride = (uint32)(SIZE_T)UserData;
-		Iterator.Index = 0;
-		Iterator.bCanProceed = Array.Num() > 0;
-
 #if AS_ITERATOR_DEBUGGING
-		GArraysBeingIterated.Add(Iterator.Array);
-#endif
-	});
-
-#if AS_ITERATOR_DEBUGGING
-	TArrayIterator_.Destructor("void f()", [](FArrayIterator& Iterator)
-	{
-		if (Iterator.Array != nullptr)
-			GArraysBeingIterated.RemoveSingle(Iterator.Array);
-	});
+	TArrayIterator_.Destructor("void f()", &FArrayIterator::Destruct);
 #endif
 
-	TArrayIterator_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
-	{
-		*bSkipGC = true;
-
-		int32 SubTypeId = TemplateType->GetSubTypeId(0);
-		auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
-
-		void* UserData = (void*)(SIZE_T)Type.GetValueSize();
-		TemplateType->SetUserData(UserData);
-
-		return true;
-	});
-
-	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)",
-	[](FArrayIterator& Iterator, const FArrayIterator& Other)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (Other.Array != nullptr)
-			GArraysBeingIterated.Add(Other.Array);
-#endif
-
-		Iterator = Other;
-	});
-
-	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)",
-	[](FArrayIterator& Iterator, const FArrayIterator& Other)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (Iterator.Array != nullptr)
-			GArraysBeingIterated.RemoveSingle(Iterator.Array);
-		if (Other.Array != nullptr)
-			GArraysBeingIterated.Add(Other.Array);
-#endif
-
-		Iterator = Other;
-		return Iterator;
-	});
-
+	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)", &FArrayIterator::CopyConstruct);
+	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)", &FArrayIterator::Assignment);
 	TArrayIterator_.Property("bool CanProceed", &FArrayIterator::bCanProceed);
 
-	TArrayIterator_.Method("T& Proceed()", [](FArrayIterator& Iterator) -> void*
-	{
-		uint32 Num = (uint32)Iterator.Array->Num();
-		if (Iterator.Index >= Num)
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return nullptr;
-		}
-
-		uint32 RetIndex = Iterator.Index;
-		Iterator.Index += 1;
-		Iterator.bCanProceed = Iterator.Index < Num;
-
-		return (void*)((SIZE_T)Iterator.Array->GetData() + ((SIZE_T)Iterator.Stride * RetIndex));
-	});
+	TArrayIterator_.Method("T& Proceed()", &FArrayIterator::Proceed);
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayIterator_);
 
-	TArray_.Method("TArrayIterator<T> Iterator() const", [](FScriptArray& Array) -> FArrayIterator
-	{
-		auto* Ops = GetOperations();
-
-		FArrayIterator It;
-		It.Array = &Array;
-		It.Stride = (uint32)Ops->NumBytesPerElement;
-		It.Index = 0;
-		It.bCanProceed = Array.Num() > 0;
-
+	auto TArrayConstIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayConstIterator<class T>", ItFlags);
 #if AS_ITERATOR_DEBUGGING
-		GArraysBeingIterated.Add(&Array);
+	TArrayConstIterator_.Destructor("void f()", &FArrayIterator::Destruct);
 #endif
 
-		return It;
-	});
+	TArrayConstIterator_.Constructor("void f(const TArrayConstIterator<T>& Other)", &FArrayIterator::CopyConstruct);
+	TArrayConstIterator_.Method("TArrayConstIterator<T>& opAssign(const TArrayConstIterator<T>& Other)", &FArrayIterator::Assignment);
+	TArrayConstIterator_.Property("bool CanProceed", &FArrayIterator::bCanProceed);
+
+	TArrayConstIterator_.Method("const T& Proceed()", &FArrayIterator::Proceed);
+	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayConstIterator_);
+
+	TArray_.Method("TArrayIterator<T> Iterator()", &FArrayIterator::Create);
+	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
+
+	TArray_.Method("TArrayConstIterator<T> Iterator() const", &FArrayIterator::Create);
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });
 
-asIScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
+void FArrayIterator::CopyConstruct(FArrayIterator& Iterator, const FArrayIterator& Other)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (Other.Array != nullptr)
+		GArraysBeingIterated.Add(Other.Array);
+#endif
+
+	Iterator = Other;
+}
+
+FArrayIterator& FArrayIterator::Assignment(const FArrayIterator& Other)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (Array != nullptr)
+		GArraysBeingIterated.RemoveSingle(Array);
+	if (Other.Array != nullptr)
+		GArraysBeingIterated.Add(Other.Array);
+#endif
+
+	*this = Other;
+	return *this;
+}
+
+void FArrayIterator::Destruct(FArrayIterator& Iterator)
+{
+	// OBS: This does not get bound at all when iterator debugging is turned off,
+	// so don't use it for anything else.
+#if AS_ITERATOR_DEBUGGING
+	if (Iterator.Array != nullptr)
+		GArraysBeingIterated.RemoveSingle(Iterator.Array);
+#endif
+}
+
+FArrayIterator FArrayIterator::Create(FScriptArray& Array)
+{
+	auto* Ops = GetOperations();
+
+	FArrayIterator It;
+	It.Array = &Array;
+	It.Stride = (uint32)Ops->NumBytesPerElement;
+	It.Index = 0;
+	It.bCanProceed = Array.Num() > 0;
+
+#if AS_ITERATOR_DEBUGGING
+	GArraysBeingIterated.Add(&Array);
+#endif
+
+	return It;
+}
+
+void* FArrayIterator::Proceed()
+{
+	uint32 Num = (uint32)Array->Num();
+	if (Index >= Num)
+	{
+		FAngelscriptManager::Throw("Iterator out of bounds.");
+		return nullptr;
+	}
+
+	uint32 RetIndex = Index;
+	Index += 1;
+	bCanProceed = Index < Num;
+
+	return (void*)((SIZE_T)Array->GetData() + ((SIZE_T)Stride * RetIndex));
+}
+
+asCScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 {
 	auto* ObjectType = CastToObjectType(Type);
 	if (ObjectType == nullptr)
@@ -1438,7 +1434,7 @@ asIScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 	const FString ParamType = bIsObjectPointer ? MutableParam : ConstRefParam;
 	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type->GetName()) });
 	const FString CmpDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
-	return ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
+	return (asCScriptFunction*)ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
 }
 
 FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
@@ -1489,6 +1485,8 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	if (asITypeInfo* SubType = TemplateType->GetSubType())
 	{
 		Ops->CompareFunction = GetCompareFunction((asCTypeInfo*)SubType, Type.IsObjectPointer());
+		if (Ops->CompareFunction != nullptr)
+			Ops->CompareFunction->isInUse = true;
 	}
 	
 	return Ops;

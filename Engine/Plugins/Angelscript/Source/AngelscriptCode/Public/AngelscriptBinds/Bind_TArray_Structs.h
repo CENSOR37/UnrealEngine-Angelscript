@@ -11,4 +11,12 @@ struct ANGELSCRIPTCODE_API FArrayIterator
 
 	FArrayIterator() {}
 	FArrayIterator& operator=(const FArrayIterator& Other) = default;
+
+	static void CopyConstruct(FArrayIterator& Iterator, const FArrayIterator& Other);
+	static void Destruct(FArrayIterator& Iterator);
+	static FArrayIterator Create(FScriptArray& Array);
+
+	FArrayIterator& Assignment(const FArrayIterator& Other);
+	void* Proceed();
+
 };

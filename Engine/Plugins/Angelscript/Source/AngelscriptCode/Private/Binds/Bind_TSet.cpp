@@ -698,6 +698,70 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 		FSetIterator() {}
 		FSetIterator& operator=(const FSetIterator& Other) = default;
+
+		static FSetIterator Create(FScriptSet& Set)
+		{
+			auto* Ops = GetSetOperations();
+
+			FSetIterator It;
+			It.Set = &Set;
+			It.Ops = Ops;
+			It.Index = -1;
+			It.NextIndex = It.Ops->FindNextIndex(Set, -1);
+			It.bCanProceed = It.NextIndex != -1;
+
+#if AS_ITERATOR_DEBUGGING
+			GSetsBeingIterated.Add(&Set);
+#endif
+
+			return It;
+		}
+
+		static void CopyConstruct(FSetIterator& Iterator, const FSetIterator& Other)
+		{
+#if AS_ITERATOR_DEBUGGING
+			if (Other.Set != nullptr)
+				GSetsBeingIterated.Add(Other.Set);
+#endif
+
+			Iterator = Other;
+		}
+
+#if AS_ITERATOR_DEBUGGING
+		static void Destruct(FSetIterator& Iterator)
+		{
+			if (Iterator.Set != nullptr)
+				GSetsBeingIterated.RemoveSingle(Iterator.Set);
+		}
+#endif
+
+		FSetIterator& Assignment(const FSetIterator& Other)
+		{
+#if AS_ITERATOR_DEBUGGING
+			if (Set != nullptr)
+				GSetsBeingIterated.RemoveSingle(Set);
+			if (Other.Set != nullptr)
+				GSetsBeingIterated.Add(Other.Set);
+#endif
+
+			*this = Other;
+			return *this;
+		}
+
+		void* Proceed()
+		{
+			if (NextIndex == -1)
+			{
+				FAngelscriptManager::Throw("Iterator out of bounds.");
+				return nullptr;
+			}
+
+			Index = NextIndex;
+			NextIndex = Ops->FindNextIndex(*Set, Index);
+			bCanProceed = NextIndex != -1;
+
+			return Ops->GetElement(*Set, Index);
+		}
 	};
 
 	FBindFlags ItFlags;
@@ -705,73 +769,29 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	ItFlags.TemplateType = "<T>";
 
 	auto TSetIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetIterator<class T>", ItFlags);
-	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)",
-	[](FSetIterator& Iterator, const FSetIterator& Other)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (Other.Set != nullptr)
-			GSetsBeingIterated.Add(Other.Set);
-#endif
-
-		Iterator = Other;
-	});
+	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)", &FSetIterator::CopyConstruct);
 
 #if AS_ITERATOR_DEBUGGING
-	TSetIterator_.Destructor("void f()", [](FSetIterator& Iterator)
-	{
-		if (Iterator.Set != nullptr)
-			GSetsBeingIterated.RemoveSingle(Iterator.Set);
-	});
+	TSetIterator_.Destructor("void f()", &FSetIterator::Destruct);
 #endif
 
-	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)",
-	[](FSetIterator& Iterator, const FSetIterator& Other)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (Iterator.Set != nullptr)
-			GSetsBeingIterated.RemoveSingle(Iterator.Set);
-		if (Other.Set != nullptr)
-			GSetsBeingIterated.Add(Other.Set);
-#endif
-
-		Iterator = Other;
-		return Iterator;
-	});
-
+	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)", &FSetIterator::Assignment);
 	TSetIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
+	TSetIterator_.Method("T& Proceed()", &FSetIterator::Proceed);
 
-	TSetIterator_.Method("T& Proceed()", [](FSetIterator& Iterator) -> void*
-	{
-		if (Iterator.NextIndex == -1)
-		{
-			FAngelscriptManager::Throw("Iterator out of bounds.");
-			return nullptr;
-		}
-
-		Iterator.Index = Iterator.NextIndex;
-		Iterator.NextIndex = Iterator.Ops->FindNextIndex(*Iterator.Set, Iterator.Index);
-		Iterator.bCanProceed = Iterator.NextIndex != -1;
-
-		return Iterator.Ops->GetElement(*Iterator.Set, Iterator.Index);
-	});
-
-	TSet_.Method("TSetIterator<T> Iterator() const", [](FScriptSet& Set) -> FSetIterator
-	{
-		auto* Ops = GetSetOperations();
-
-		FSetIterator It;
-		It.Set = &Set;
-		It.Ops = Ops;
-		It.Index = -1;
-		It.NextIndex = It.Ops->FindNextIndex(Set, -1);
-		It.bCanProceed = It.NextIndex != -1;
+	auto TSetConstIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetConstIterator<class T>", ItFlags);
+	TSetConstIterator_.Constructor("void f(const TSetConstIterator<T>& Other)", &FSetIterator::CopyConstruct);
 
 #if AS_ITERATOR_DEBUGGING
-		GSetsBeingIterated.Add(&Set);
+	TSetConstIterator_.Destructor("void f()", &FSetIterator::Destruct);
 #endif
 
-		return It;
-	});
+	TSetConstIterator_.Method("TSetConstIterator<T>& opAssign(const TSetConstIterator<T>& Other)", &FSetIterator::Assignment);
+	TSetConstIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
+	TSetConstIterator_.Method("const T& Proceed()", &FSetIterator::Proceed);
+
+	TSet_.Method("TSetIterator<T> Iterator()", &FSetIterator::Create);
+	TSet_.Method("TSetConstIterator<T> Iterator() const", &FSetIterator::Create);
 });
 
 bool ValidateSetOperations(asITypeInfo* TemplateType)

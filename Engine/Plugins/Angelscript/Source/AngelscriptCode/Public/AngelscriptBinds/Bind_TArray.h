@@ -44,7 +44,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	int32 Alignment;
 	bool bValid = false;
 	FAngelscriptTypeUsage Type;
-	asIScriptFunction* CompareFunction = nullptr;
+	class asCScriptFunction* CompareFunction = nullptr;
 
 	bool bNeedConstruct;
 	bool bNeedDestruct;
