@@ -187,6 +187,15 @@ FORCEINLINE OutT value_as(InT InValue)
 	return (OutT&)(InValue);
 }
 
+// This function is FORCENOINLINE to work around an MSVC
+// compiler bug where the optimizer would confuse signed and unsigned integers,
+// so a integer -1 could get converted to a double of value UINT_MAX.
+template<typename OutT, typename InT>
+FORCENOINLINE OutT ConvertPrimitiveValue(InT InValue)
+{
+	return (OutT)(InValue);
+}
+
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
 #define SCRIPT_ENGINE (Execution.engine)

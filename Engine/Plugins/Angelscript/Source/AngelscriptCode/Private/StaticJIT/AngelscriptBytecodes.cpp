@@ -4170,7 +4170,7 @@ IMPL_BYTECODE_BEGIN(asBC_iTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(int*){0});", Context.VArg(0));
+		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,int>(*(int*){0});", Context.VArg(0));
 		return true;
 	}
 };
@@ -4190,7 +4190,7 @@ IMPL_BYTECODE_BEGIN(asBC_uTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(asDWORD*){0});", Context.VArg(0));
+		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asDWORD>(*(asDWORD*){0});", Context.VArg(0));
 		return true;
 	}
 };
@@ -4280,7 +4280,7 @@ IMPL_BYTECODE_BEGIN(asBC_iTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(int*){1});", Context.VArg(0), Context.VArg(1));
+		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,int>(*(int*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -4290,7 +4290,7 @@ IMPL_BYTECODE_BEGIN(asBC_uTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(asDWORD*){1});", Context.VArg(0), Context.VArg(1));
+		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asDWORD>(*(asDWORD*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -4776,7 +4776,7 @@ IMPL_BYTECODE_BEGIN(asBC_i64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(asINT64*){1});", Context.VArg(0), Context.VArg(1));
+		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asINT64>(*(asINT64*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -4786,7 +4786,7 @@ IMPL_BYTECODE_BEGIN(asBC_u64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(asQWORD*){1});", Context.VArg(0), Context.VArg(1));
+		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asQWORD>(*(asQWORD*){1});", Context.VArg(0), Context.VArg(1));
 		return true;
 	}
 };
@@ -4796,7 +4796,7 @@ IMPL_BYTECODE_BEGIN(asBC_i64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(asINT64*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asINT64>(*(asINT64*){0});", Context.VArg(0));
 		return true;
 	}
 };
@@ -4806,7 +4806,7 @@ IMPL_BYTECODE_BEGIN(asBC_u64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(asQWORD*){0});", Context.VArg(0));
+		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asQWORD>(*(asQWORD*){0});", Context.VArg(0));
 		return true;
 	}
 };
