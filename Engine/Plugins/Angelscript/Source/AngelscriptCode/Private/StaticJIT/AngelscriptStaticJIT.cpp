@@ -695,7 +695,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		return VariablesRepresented[VariableSpace - Offset];
 	};
 
-	auto RepresentStackVariable = [&](int32 Offset, const asCDataType& DataType, const asCString& VarName, bool bForceQWord = false)
+	auto RepresentStackVariable = [&](int32 Offset, const asCDataType& DataType, const asCString& VarName, bool bImplicitStackVariable = false)
 	{
 		if (LocalVariables.Contains(Offset))
 			return;
@@ -744,7 +744,15 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				LocalVar.LiteralType = CppForm.CppGenericType;
 		}
 
-		if (DataType.IsReference() && DataType.IsReferenceType())
+		if (bImplicitStackVariable)
+		{
+			MarkOffset(Offset, DataType.GetSizeInMemoryDWords());
+
+			LocalVar.bIsValue = true;
+			LocalVar.bIsTempMemoryArray = true;
+			FunctionHead += FString::Printf(TEXT("asBYTE %s[8] = {};\n"), *LocalVar.LocalName);
+		}
+		else if (DataType.IsReference() && DataType.IsReferenceType())
 		{
 			if (LocalVar.LiteralType.Len() == 0)
 				LocalVar.LiteralType = TEXT("UObject*");
@@ -753,7 +761,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			LocalVar.bIsReference = true;
 
 			FunctionHead += FString::Printf(TEXT("%s* %s = nullptr;\n"),
-				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+				*LocalVar.LiteralType, *LocalVar.LocalName);
 
 			MarkOffset(Offset, 2);
 
@@ -766,7 +774,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			LocalVar.bIsPointer = true;
 			FunctionHead += FString::Printf(TEXT("%s %s = nullptr;\n"),
-				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+				*LocalVar.LiteralType, *LocalVar.LocalName);
 
 			MarkOffset(Offset, 2);
 		}
@@ -777,7 +785,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			LocalVar.bIsReference = true;
 			FunctionHead += FString::Printf(TEXT("%s* %s = nullptr;\n"),
-				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+				*LocalVar.LiteralType, *LocalVar.LocalName);
 			LocalVar.LiteralType += TEXT("*");
 
 			MarkOffset(Offset, 2);
@@ -829,11 +837,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		else
 		{
 			FString VMType;
-			if (bForceQWord)
-			{
-				LocalVar.LiteralType = TEXT("asQWORD");
-			}
-			else switch (DataType.GetSizeInMemoryDWords())
+			switch (DataType.GetSizeInMemoryDWords())
 			{
 			case 1: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
 			case 2: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
@@ -844,7 +848,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			LocalVar.bIsValue = true;
 			FunctionHead += FString::Printf(TEXT("%s %s = {};\n"),
-				*LocalVar.LiteralType, *LocalVar.LocalName, *LocalVar.LiteralType, Offset);
+				*LocalVar.LiteralType, *LocalVar.LocalName);
 		}
 
 		LocalVariables.Add(Offset, LocalVar);
@@ -1475,7 +1479,12 @@ FString FStaticJITContext::VAddress(short VariableOffset)
 	for (auto& Elem : LocalVariables)
 	{
 		if (Elem.Key == VariableOffset)
-			return FString::Printf(TEXT("(&%s)"), *Elem.Value.LocalName);
+		{
+			if (Elem.Value.bIsTempMemoryArray)
+				return FString::Printf(TEXT("%s"), *Elem.Value.LocalName);
+			else
+				return FString::Printf(TEXT("(&%s)"), *Elem.Value.LocalName);
+		}
 	}
 
 	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)

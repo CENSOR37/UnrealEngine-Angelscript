@@ -68,6 +68,7 @@ struct FStaticJITContext
 		bool bIsReference = false;
 		bool bIsValue = false;
 		bool bIsConstant = false;
+		bool bIsTempMemoryArray = false;
 	};
 
 	TMap<int32, FVariableAsLocal> LocalVariables;
