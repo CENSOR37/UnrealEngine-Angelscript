@@ -534,10 +534,19 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		if (ReturnTypeId != asTYPEID_VOID)
 		{
 			FunctionDesc->ReturnType = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
-			if (!FunctionDesc->ReturnType.IsValid() || !FunctionDesc->ReturnType.CanCreateProperty() || !FunctionDesc->ReturnType.CanBeReturned())
+			if (!FunctionDesc->ReturnType.IsValid() || !FunctionDesc->ReturnType.CanCreateProperty() || !FunctionDesc->ReturnType.CanBeReturned() || FunctionDesc->ReturnType.bIsReference)
 			{
-				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
-					TEXT("Unknown or invalid return type to function %s in class %s."), *FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+				if (FunctionDesc->ReturnType.bIsReference)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+						TEXT("UFUNCTIONs cannot return references, function %s in class %s"), *FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+				}
+				else
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+						TEXT("Unknown or invalid return type to function %s in class %s"), *FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+				}
+
 				ClassData.ReloadReq = EReloadRequirement::Error;
 				continue;
 			}
