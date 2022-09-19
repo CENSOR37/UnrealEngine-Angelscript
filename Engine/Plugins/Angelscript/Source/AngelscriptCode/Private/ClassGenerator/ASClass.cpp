@@ -103,13 +103,13 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 			VMArgs += 2;
 		}
 
-		if (ASFunction->ReturnArgument.SizeOfVMValue == -2)
+		if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::ReturnObjectPOD)
 		{
 			check(RealFunction->DoesReturnOnStack());
 			*(void**)VMArgs = RESULT_PARAM;
 			VMArgs += 2;
 		}
-		else if (ASFunction->ReturnArgument.SizeOfVMValue == 0)
+		else if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::ReturnObjectValue)
 		{
 			check(RealFunction->DoesReturnOnStack());
 
@@ -124,9 +124,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 		for (int32 i = 0; i < ArgumentCount; ++i)
 		{
 			auto& Arg = ASFunction->Arguments[i];
-			switch (Arg.SizeOfVMValue)
+			switch (Arg.VMBehavior)
 			{
-				case -4:
+				case UASFunction::EArgumentVMBehavior::FloatExtendedToDouble:
 				{
 					float Value = 0;
 					Stack.StepCompiledIn<FProperty>(&Value);
@@ -135,7 +135,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					VMArgs += 2;
 				}
 				break;
-				case -3:
+				case UASFunction::EArgumentVMBehavior::WorldContextObject:
 				{
 					void* Ptr = nullptr;
 					Stack.StepCompiledIn<FProperty>(&Ptr);
@@ -147,7 +147,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					AS_ENSURE(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 				break;
-				case -1:
+				case UASFunction::EArgumentVMBehavior::ObjectPointer:
 				{
 					void* Ptr = nullptr;
 					Stack.StepCompiledIn<FProperty>(&Ptr);
@@ -156,7 +156,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					VMArgs += 2;
 				}
 				break;
-				case -2:
+				case UASFunction::EArgumentVMBehavior::ReferencePOD:
 				{
 					void* StackPtr = ArgStack + Arg.StackOffset;
 
@@ -166,7 +166,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					VMArgs += 2;
 				}
 				break;
-				case 0:
+				case UASFunction::EArgumentVMBehavior::Reference:
 				{
 					void* StackPtr = ArgStack + Arg.StackOffset;
 					Arg.Type.ConstructValue(StackPtr);
@@ -176,7 +176,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					VMArgs += 2;
 				}
 				break;
-				case 1:
+				case UASFunction::EArgumentVMBehavior::Value1Byte:
+				case UASFunction::EArgumentVMBehavior::Value2Byte:
+				case UASFunction::EArgumentVMBehavior::Value4Byte:
 				{
 					asDWORD Value = 0;
 					Stack.StepCompiledIn<FProperty>(&Value);
@@ -185,7 +187,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 					VMArgs += 1;
 				}
 				break;
-				case 2:
+				case UASFunction::EArgumentVMBehavior::Value8Byte:
 				{
 					asQWORD Value = 0;
 					Stack.StepCompiledIn<FProperty>(&Value);
@@ -215,28 +217,49 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 		FAngelscriptGameThreadScopeWorldContext WorldContext(NewWorldContext);
 		(JitFunction)(Execution, VMArgStart, &OutValue);
 
-		switch (ASFunction->ReturnArgument.SizeOfVMValue)
+		switch (ASFunction->ReturnArgument.VMBehavior)
 		{
-		case -4:
+		case UASFunction::EArgumentVMBehavior::ReferencePOD:
+		{
+			// Special case for value types, we need to actually copy these back into the parm struct
+			void* RetValue = (void*&)OutValue;
+
+			// We may not have a return address, if the angelscript function threw an
+			// exception for example.
+			if (RetValue != nullptr)
+				FMemory::Memcpy(RESULT_PARAM, RetValue, ASFunction->ReturnArgument.ValueBytes);
+		}
+		break;
+		case UASFunction::EArgumentVMBehavior::Reference:
+		{
+			// Special case for value types, we need to actually copy these back into the parm struct
+			void* RetValue = (void*&)OutValue;
+
+			// We may not have a return address, if the angelscript function threw an
+			// exception for example.
+			if (RetValue != nullptr)
+				ASFunction->ReturnArgument.Type.CopyValue(RetValue, RESULT_PARAM);
+		}
+		break;
+		case UASFunction::EArgumentVMBehavior::FloatExtendedToDouble:
 			*(float*)RESULT_PARAM = (float)(double&)OutValue;
 		break;
-		case -3:
+		case UASFunction::EArgumentVMBehavior::ReturnObjectPOD:
+		case UASFunction::EArgumentVMBehavior::ReturnObjectValue:
 		break;
-		case -2:
-		break;
-		case 0:
-		break;
-		case 1:
+		case UASFunction::EArgumentVMBehavior::Value1Byte:
 			*(asBYTE*)RESULT_PARAM = (asBYTE)(asDWORD&)OutValue;
 		break;
-		case 2:
+		case UASFunction::EArgumentVMBehavior::Value2Byte:
 			*(asWORD*)RESULT_PARAM = (asWORD)(asDWORD&)OutValue;
 		break;
-		case 4:
+		case UASFunction::EArgumentVMBehavior::Value4Byte:
 			*(asDWORD*)RESULT_PARAM = (asDWORD&)OutValue;
 		break;
-		case 8:
+		case UASFunction::EArgumentVMBehavior::Value8Byte:
 			*(asQWORD*)RESULT_PARAM = OutValue;
+		break;
+		case UASFunction::EArgumentVMBehavior::None:
 		break;
 		default:
 			UE_ASSUME(false);
@@ -320,7 +343,28 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCall(UASFunction* ASFunction, UObj
 
 		if (ASFunction->ReturnArgument.Property != nullptr)
 		{
-			ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+			if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::Reference)
+			{
+				void* RetValue = Context->GetReturnAddress();
+
+				// We may not have a return address, if the angelscript function threw an
+				// exception for example.
+				if (RetValue != nullptr)
+					ASFunction->ReturnArgument.Type.CopyValue(RetValue, RESULT_PARAM);
+			}
+			else if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::ReferencePOD)
+			{
+				void* RetValue = Context->GetReturnAddress();
+
+				// We may not have a return address, if the angelscript function threw an
+				// exception for example.
+				if (RetValue != nullptr)
+					FMemory::Memcpy(RESULT_PARAM, RetValue, ASFunction->ReturnArgument.ValueBytes);
+			}
+			else
+			{
+				ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+			}
 		}
 
 		for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
@@ -381,25 +425,25 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 		auto& Arg = ASFunction->Arguments[i];
 		void* ValuePtr = (void*)((SIZE_T)Parms + Arg.PosInParmStruct);
 
-		switch (Arg.SizeOfParmValue)
+		switch (Arg.ParmBehavior)
 		{
-		case 0:
+		case UASFunction::EArgumentParmBehavior::Reference:
 			// Special case for references to values in the parameter struct
 			Context->SetArgAddress(i, ValuePtr);
 		break;
-		case 1:
+		case UASFunction::EArgumentParmBehavior::Value1Byte:
 			Context->SetArgByte(i, *(asBYTE*)ValuePtr);
 		break;
-		case 2:
+		case UASFunction::EArgumentParmBehavior::Value2Byte:
 			Context->SetArgWord(i, *(asWORD*)ValuePtr);
 		break;
-		case 4:
+		case UASFunction::EArgumentParmBehavior::Value4Byte:
 			Context->SetArgDWord(i, *(asDWORD*)ValuePtr);
 		break;
-		case 8:
+		case UASFunction::EArgumentParmBehavior::Value8Byte:
 			Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
 		break;
-		case -4:
+		case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
 			// -4 Indicates an unreal float upgraded to a double in script
 			Context->SetArgDouble(i, (double)*(float*)ValuePtr);
 		break;
@@ -457,13 +501,13 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 	if (ASFunction->ReturnArgument.Property != nullptr)
 	{
 		void* RetPtr = (void*)((SIZE_T)Parms + ASFunction->ReturnArgument.PosInParmStruct);
-		switch (ASFunction->ReturnArgument.SizeOfParmValue)
+		switch (ASFunction->ReturnArgument.ParmBehavior)
 		{
-		case -1:
+		case UASFunction::EArgumentParmBehavior::ReturnObjectPointer:
 			// Special case for object pointers, these are returned in a different register
 			*(void**)RetPtr = Context->GetReturnObject();
 		break;
-		case 0:
+		case UASFunction::EArgumentParmBehavior::Reference:
 		{
 			// Special case for value types, we need to actually copy these back into the parm struct
 			void* RetValue = Context->GetReturnAddress();
@@ -471,27 +515,33 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallDirect(UASFunction* ASFunction
 			// We may not have a return address, if the angelscript function threw an
 			// exception for example.
 			if (RetValue != nullptr)
-			{
-				if (ASFunction->ReturnArgument.Type.NeedCopy())
-					ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
-				else
-					FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.Type.GetValueSize());
-			}
+				ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
 		}
 		break;
-		case 1:
+		case UASFunction::EArgumentParmBehavior::ReferencePOD:
+		{
+			// Special case for value types, we need to actually copy these back into the parm struct
+			void* RetValue = Context->GetReturnAddress();
+
+			// We may not have a return address, if the angelscript function threw an
+			// exception for example.
+			if (RetValue != nullptr)
+				FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.ValueBytes);
+		}
+		break;
+		case UASFunction::EArgumentParmBehavior::Value1Byte:
 			*(uint8*)RetPtr = Context->GetReturnByte();
 		break;
-		case 2:
+		case UASFunction::EArgumentParmBehavior::Value2Byte:
 			*(uint16*)RetPtr = Context->GetReturnWord();
 		break;
-		case 4:
+		case UASFunction::EArgumentParmBehavior::Value4Byte:
 			*(uint32*)RetPtr = Context->GetReturnDWord();
 		break;
-		case 8:
+		case UASFunction::EArgumentParmBehavior::Value8Byte:
 			*(uint64*)RetPtr = Context->GetReturnQWord();
 		break;
-		case -4:
+		case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
 			// -4 Indicates an unreal float upgraded to a double in script
 			*(float*)RetPtr = (float)Context->GetReturnDouble();
 		break;
@@ -601,24 +651,28 @@ void UASFunction::FinalizeArguments()
 		int32 AlignOffset = (Align(ArgStackSize, ArgAlign) - ArgStackSize);
 		ArgStackSize += AlignOffset;
 
+		Arg.ValueBytes = ArgSize;
 		Arg.StackOffset = ArgStackSize;
 		Arg.PosInParmStruct = Arg.Property->GetOffset_ForUFunction();
 
 		if (Arg.Type.bIsReference)
 		{
-			Arg.SizeOfParmValue = 0;
+			Arg.ParmBehavior = EArgumentParmBehavior::Reference;
 			if (Arg.Type.IsObjectPointer())
-				Arg.SizeOfVMValue = -2;
+				Arg.VMBehavior = EArgumentVMBehavior::ReferencePOD;
+			else if (Arg.Type.NeedConstruct())
+				Arg.VMBehavior = EArgumentVMBehavior::Reference;
 			else
-				Arg.SizeOfVMValue = Arg.Type.NeedConstruct() ? 0 : -2;
+				Arg.VMBehavior = EArgumentVMBehavior::ReferencePOD;
 		}
 		else if (Arg.Type.IsObjectPointer())
 		{
-			Arg.SizeOfParmValue = 8;
-			Arg.SizeOfVMValue = -1;
+			Arg.ParmBehavior = EArgumentParmBehavior::Value8Byte;
 
 			if (WorldContextIndex == i)
-				Arg.SizeOfVMValue = -3;
+				Arg.VMBehavior = EArgumentVMBehavior::WorldContextObject;
+			else
+				Arg.VMBehavior = EArgumentVMBehavior::ObjectPointer;
 		}
 		else
 		{
@@ -628,23 +682,38 @@ void UASFunction::FinalizeArguments()
 			// be converted as part of the call thunk.
 			if (Arg.Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
 			{
-				Arg.SizeOfParmValue = -4;
-				Arg.SizeOfVMValue = -4;
+				Arg.ParmBehavior = EArgumentParmBehavior::FloatExtendedToDouble;
+				Arg.VMBehavior = EArgumentVMBehavior::FloatExtendedToDouble;
 			}
 			else
 			{
-				Arg.SizeOfParmValue = Arg.Type.GetValueSize();
-
-				if (Arg.Type.GetValueSize() > 4)
-					Arg.SizeOfVMValue = 2;
-				else
-					Arg.SizeOfVMValue = 1;
+				switch (Arg.Type.GetValueSize())
+				{
+				default:
+					check(false);
+				case 1:
+					Arg.ParmBehavior = EArgumentParmBehavior::Value1Byte;
+					Arg.VMBehavior = EArgumentVMBehavior::Value1Byte;
+				break;
+				case 2:
+					Arg.ParmBehavior = EArgumentParmBehavior::Value2Byte;
+					Arg.VMBehavior = EArgumentVMBehavior::Value2Byte;
+				break;
+				case 4:
+					Arg.ParmBehavior = EArgumentParmBehavior::Value4Byte;
+					Arg.VMBehavior = EArgumentVMBehavior::Value4Byte;
+				break;
+				case 8:
+					Arg.ParmBehavior = EArgumentParmBehavior::Value8Byte;
+					Arg.VMBehavior = EArgumentVMBehavior::Value8Byte;
+				break;
+				}
 			}
 		}
 
 		if (Arg.Type.CanDestruct() && Arg.Type.NeedDestruct())
 		{
-			check(Arg.SizeOfVMValue == 0);
+			check(Arg.VMBehavior == EArgumentVMBehavior::Reference);
 			DestroyArguments.Add(Arg);
 		}
 
@@ -654,39 +723,76 @@ void UASFunction::FinalizeArguments()
 	if (ReturnArgument.Property != nullptr)
 	{
 		ReturnArgument.PosInParmStruct = ReturnArgument.Property->GetOffset_ForUFunction();
+		ReturnArgument.ValueBytes = ReturnArgument.Type.GetValueSize();
 
 		if (ReturnArgument.Type.bIsReference)
 		{
-			ReturnArgument.SizeOfParmValue = 0;
-			ReturnArgument.SizeOfVMValue = 8;
-		}
-		else if (ReturnArgument.Type.IsObjectPointer())
-		{
-			ReturnArgument.SizeOfParmValue = -1;
-			ReturnArgument.SizeOfVMValue = 8;
-		}
-		else if (ReturnArgument.Type.IsPrimitive())
-		{
-			if (ReturnArgument.Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+			if (ReturnArgument.Type.NeedCopy())
 			{
-				ReturnArgument.SizeOfParmValue = -4;
-				ReturnArgument.SizeOfVMValue = -4;
+				ReturnArgument.ParmBehavior = EArgumentParmBehavior::Reference;
+				ReturnArgument.VMBehavior = EArgumentVMBehavior::Reference;
 			}
 			else
 			{
-				ReturnArgument.SizeOfParmValue = ReturnArgument.Type.GetValueSize();
-				ReturnArgument.SizeOfVMValue = ReturnArgument.Type.GetValueSize();
+				ReturnArgument.ParmBehavior = EArgumentParmBehavior::ReferencePOD;
+				ReturnArgument.VMBehavior = EArgumentVMBehavior::ReferencePOD;
+			}
+		}
+		else if (ReturnArgument.Type.IsObjectPointer())
+		{
+			ReturnArgument.ParmBehavior = EArgumentParmBehavior::ReturnObjectPointer;
+			ReturnArgument.VMBehavior = EArgumentVMBehavior::Value8Byte;
+		}
+		else if (ReturnArgument.Type.IsPrimitive())
+		{
+			// Special case: a float property that is represented by a double argument should
+			// be converted as part of the call thunk.
+			if (ReturnArgument.Type.Type == FAngelscriptType::ScriptFloatParamExtendedToDoubleType())
+			{
+				ReturnArgument.ParmBehavior = EArgumentParmBehavior::FloatExtendedToDouble;
+				ReturnArgument.VMBehavior = EArgumentVMBehavior::FloatExtendedToDouble;
+			}
+			else
+			{
+				switch (ReturnArgument.Type.GetValueSize())
+				{
+				default:
+					check(false);
+				case 1:
+					ReturnArgument.ParmBehavior = EArgumentParmBehavior::Value1Byte;
+					ReturnArgument.VMBehavior = EArgumentVMBehavior::Value1Byte;
+				break;
+				case 2:
+					ReturnArgument.ParmBehavior = EArgumentParmBehavior::Value2Byte;
+					ReturnArgument.VMBehavior = EArgumentVMBehavior::Value2Byte;
+				break;
+				case 4:
+					ReturnArgument.ParmBehavior = EArgumentParmBehavior::Value4Byte;
+					ReturnArgument.VMBehavior = EArgumentVMBehavior::Value4Byte;
+				break;
+				case 8:
+					ReturnArgument.ParmBehavior = EArgumentParmBehavior::Value8Byte;
+					ReturnArgument.VMBehavior = EArgumentVMBehavior::Value8Byte;
+				break;
+				}
 			}
 		}
 		else
 		{
-			ReturnArgument.SizeOfParmValue = 0;
-			ReturnArgument.SizeOfVMValue = ReturnArgument.Type.NeedDestruct() ? 0 : -2;
+			if (ReturnArgument.Type.NeedCopy())
+				ReturnArgument.ParmBehavior = EArgumentParmBehavior::Reference;
+			else
+				ReturnArgument.ParmBehavior = EArgumentParmBehavior::ReferencePOD;
+
+			if (ReturnArgument.Type.NeedDestruct())
+				ReturnArgument.VMBehavior = EArgumentVMBehavior::ReturnObjectValue;
+			else
+				ReturnArgument.VMBehavior = EArgumentVMBehavior::ReturnObjectPOD;
 		}
 	}
 	else
 	{
-		ReturnArgument.SizeOfVMValue = -3;
+		ReturnArgument.VMBehavior = EArgumentVMBehavior::None;
 	}
 }
 
@@ -1276,7 +1382,7 @@ uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value1Byte);
 
 		return MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
 	}
@@ -1289,7 +1395,7 @@ uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value1Byte);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			return 0;
@@ -1319,7 +1425,7 @@ void UASFunction::OptimizedCall_FloatArg(UObject* Object, float Argument)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 4);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (asDWORD&)Argument;
 
@@ -1348,7 +1454,7 @@ void UASFunction::OptimizedCall_DoubleArg(UObject* Object, double Argument)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 8);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value8Byte);
 
 		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (asQWORD&)Argument;
 
@@ -1661,7 +1767,7 @@ void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 4);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asDWORD*)Parms;
 
@@ -1730,7 +1836,7 @@ void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 4);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asDWORD*)Parms;
 
@@ -1799,7 +1905,7 @@ void UASFunction_DoubleArg::RuntimeCallEvent(UObject* Object, void* Parms)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 8);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value8Byte);
 
 		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asQWORD*)Parms;
 
@@ -1868,7 +1974,7 @@ void UASFunction_FloatExtendedToDoubleArg::RuntimeCallEvent(UObject* Object, voi
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == -4);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::FloatExtendedToDouble);
 
 		*(double*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = (double)*(float*)Parms;
 
@@ -1937,7 +2043,7 @@ void UASFunction_QWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 8);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value8Byte);
 
 		*(asQWORD*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asQWORD*)Parms;
 
@@ -2005,7 +2111,7 @@ void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms)
 
 		check(Context->m_returnValueSize == 0);
 		check(Arguments[0].PosInParmStruct == 0);
-		check(Arguments[0].SizeOfParmValue == 1);
+		check(Arguments[0].ParmBehavior == EArgumentParmBehavior::Value1Byte);
 
 		*(asBYTE*)&Context->m_regs.stackFramePointer[AS_PTR_SIZE] = *(asBYTE*)Parms;
 
@@ -2099,7 +2205,7 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == -1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::ReturnObjectPointer);
 
 		*(UObject**)Parms = MakeRawJITCall_ReturnValue<UObject*>(Object, RealFunction);
 	}
@@ -2112,7 +2218,7 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == -1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::ReturnObjectPointer);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(UObject**)Parms = nullptr;
@@ -2174,7 +2280,7 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		*(asDWORD*)Parms = MakeRawJITCall_ReturnValue<asDWORD>(Object, RealFunction);
 	}
@@ -2187,7 +2293,7 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(asDWORD*)Parms = 0;
@@ -2249,7 +2355,7 @@ void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallEvent(UObject* Object, 
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == -4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::FloatExtendedToDouble);
 
 		*(float*)Parms = (float)MakeRawJITCall_ReturnValue<double>(Object, RealFunction);
 	}
@@ -2262,7 +2368,7 @@ void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallEvent(UObject* Object, 
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == -4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::FloatExtendedToDouble);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(float*)Parms = 0.f;
@@ -2323,7 +2429,7 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		*(float*)Parms = MakeRawJITCall_ReturnValue<float>(Object, RealFunction);
 	}
@@ -2336,7 +2442,7 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 4);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(float*)Parms = 0.f;
@@ -2397,7 +2503,7 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	if (RealFunction->jitFunction_Raw != nullptr)
 	{
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value1Byte);
 
 		*(asBYTE*)Parms = MakeRawJITCall_ReturnValue<asBYTE>(Object, RealFunction);
 	}
@@ -2410,7 +2516,7 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		Context->Execute();
 
 		check(ReturnArgument.PosInParmStruct == 0);
-		check(ReturnArgument.SizeOfParmValue == 1);
+		check(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value1Byte);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(asBYTE*)Parms = 0;

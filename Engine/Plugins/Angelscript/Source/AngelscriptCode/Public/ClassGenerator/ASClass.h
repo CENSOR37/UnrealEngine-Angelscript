@@ -100,14 +100,47 @@ public:
 	// Cached pointer to RPC _Validate function (if applicable)
 	UFunction* ValidateFunction = nullptr;
 
+	enum class EArgumentParmBehavior : uint8
+	{
+		Reference,
+		ReferencePOD,
+		Value1Byte,
+		Value2Byte,
+		Value4Byte,
+		Value8Byte,
+		FloatExtendedToDouble,
+		ReturnObjectPointer,
+	};
+
+	enum class EArgumentVMBehavior : uint8
+	{
+		FloatExtendedToDouble,
+		WorldContextObject,
+		ObjectPointer,
+
+		ReferencePOD,
+		Reference,
+
+		Value1Byte,
+		Value2Byte,
+		Value4Byte,
+		Value8Byte,
+
+		ReturnObjectValue,
+		ReturnObjectPOD,
+
+		None,
+	};
+
 	struct FArgument
 	{
 		FProperty* Property = nullptr;
 		FAngelscriptTypeUsage Type;
+		int32 ValueBytes = 0;
 		int32 StackOffset = 0;
 		int32 PosInParmStruct = 0;
-		int32 SizeOfParmValue = 0;
-		int32 SizeOfVMValue = 0;
+		EArgumentParmBehavior ParmBehavior;
+		EArgumentVMBehavior VMBehavior;
 
 		FArgument() {}
 		FArgument(FProperty* InProperty, const FAngelscriptTypeUsage& InType)
