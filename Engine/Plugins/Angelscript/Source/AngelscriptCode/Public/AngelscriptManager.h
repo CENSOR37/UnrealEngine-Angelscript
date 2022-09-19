@@ -342,6 +342,7 @@ public:
 
 #if WITH_AS_DEBUGSERVER
 	class FAngelscriptDebugServer* DebugServer = nullptr;
+	bool IsEvaluatingDebuggerWatch();
 #endif
 
 	TMap<FString, FDiagnostics> Diagnostics;

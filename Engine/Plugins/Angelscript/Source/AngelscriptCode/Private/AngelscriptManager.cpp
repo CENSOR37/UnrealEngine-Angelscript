@@ -2341,6 +2341,17 @@ void FAngelscriptManager::ResolveAllDeclaredImports()
 		ResolveDeclaredImports(Elem.Value->ScriptModule);
 }
 
+#if WITH_AS_DEBUGSERVER
+bool FAngelscriptManager::IsEvaluatingDebuggerWatch()
+{
+	if (DebugServer == nullptr)
+		return false;
+	if (DebugServer->bIsPaused)
+		return true;
+	return false;
+}
+#endif
+
 FString FAngelscriptManager::FormatDiagnostics()
 {
 	FString Str;
