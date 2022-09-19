@@ -34,7 +34,7 @@ public:
 
 	bool IsTickableWhenPaused() const override { return bTickWhilePaused; }
 	UWorld* GetTickableGameObjectWorld() const { return GetWorld(); }
-	bool IsTickable() const override { return !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject); }
+	bool IsTickable() const override { return !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeginDestroyed); }
 
 	void Tick(float DeltaTime) override;
 	TStatId GetStatId() const override;
