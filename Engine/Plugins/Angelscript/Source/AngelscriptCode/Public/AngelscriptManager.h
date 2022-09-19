@@ -949,7 +949,6 @@ struct FAngelscriptEnumDesc
 	/* Enum values to add to the enum. */
 	TArray<FName> ValueNames;
 	TArray<int32> EnumValues;
-	TArray<TPair<FString,FString>> EnumDocumentation;
 
 	/* Actual generated UEnum for this. */
 	UEnum* Enum = nullptr;
@@ -959,6 +958,9 @@ struct FAngelscriptEnumDesc
 
 	/* Line number in the file of the enum. */
 	int32 LineNumber = 1;
+
+	/* Metadata for the enum. */
+	TMap<TPair<FName, int32>, FString> Meta;
 };
 
 /**

@@ -208,6 +208,95 @@ bool FAngelscriptPreprocessor::Preprocess()
 	return !bHasError;
 }
 
+struct FSpecifier
+{
+	FName Name;
+	FString Value;
+	TArray<FSpecifier> List;
+};
+
+static TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start = 0, int32 End = -1);
+static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End = -1)
+{
+	int32 EqPos = Str.Find(TEXT("="), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
+	int32 BrPos = Str.Find(TEXT("("), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
+
+	if (EqPos >= End)
+		EqPos = -1;
+	if (BrPos >= End)
+		BrPos = -1;
+
+	FSpecifier Spec;
+
+	if (EqPos != -1 && (BrPos == -1 || BrPos > EqPos))
+	{
+		// Parse the equals sign
+		int32 EndBrPos = -1;
+		if (BrPos != -1)
+			EndBrPos = Str.Find(TEXT(")"), ESearchCase::IgnoreCase, ESearchDir::FromEnd, End);
+
+		Spec.Name = *Str.Mid(Start, EqPos-Start).TrimStartAndEnd();
+
+		if (BrPos != -1 && EndBrPos != -1 && EndBrPos > BrPos)
+		{
+			Spec.List = ParseSpecifiers(Str, BrPos+1, EndBrPos);
+		}
+		else
+		{
+			Spec.Value = Str.Mid(EqPos+1, End-EqPos-1).TrimStartAndEnd().TrimQuotes();
+		}
+	}
+	else
+	{
+		// Single term
+		Spec.Name = *Str.Mid(Start, End-Start).TrimStartAndEnd();
+	}
+
+	return Spec;
+}
+
+TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
+{
+	if (End == -1)
+		End = Str.Len();
+
+	int32 BracketDepth = 0;
+	TArray<FSpecifier> Specs;
+
+	bool bInQuotes = false;
+
+	int32 TermPos = Start;
+	for (int32 Pos = Start; Pos < End; ++Pos)
+	{
+		int16 Char = Str[Pos];
+		switch (Char)
+		{
+			case '(':
+				if(!bInQuotes)
+					BracketDepth += 1;
+			break;
+			case ')':
+				if (!bInQuotes)
+					BracketDepth -= 1;
+			break;
+			case '"':
+				bInQuotes = !bInQuotes;
+			break;
+			case ',':
+				if (BracketDepth == 0 && !bInQuotes)
+				{
+					Specs.Add(ParseSpecifier(Str, TermPos, Pos));
+					TermPos = Pos + 1;
+				}
+			break;
+		}
+	}
+
+	if (TermPos < End)
+		Specs.Add(ParseSpecifier(Str, TermPos, End));
+	return Specs;
+}
+
 void FAngelscriptPreprocessor::ProcessImports(FFile& File, TArray<FFile>& OutSortedFiles, FImportChain* PrevChain)
 {
 	if (File.bImportsResolved)
@@ -602,32 +691,6 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 	}
 }
 
-void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
-{
-	static const FRegexPattern EnumPattern(TEXT("(enum)\\s+([A-Za-z0-9_]+)"));
-
-	FRegexMatcher MatchEnum(EnumPattern, Chunk.Content);
-	if (!ensureMsgf(MatchEnum.FindNext(), TEXT("Enum code chunk did not include a valid enum declaration???")))
-		return;
-
-
-	TSharedRef<FAngelscriptEnumDesc> EnumDesc = MakeShared<FAngelscriptEnumDesc>();
-	EnumDesc->LineNumber = Chunk.FileLineNumber;
-	EnumDesc->EnumName = MatchEnum.GetCaptureGroup(2);
-	EnumDesc->Documentation = FormatCommentForToolTip(Chunk.Comment);
-
-	for (FMacro& Macro : Chunk.Macros)
-	{
-		if (Macro.Type != EMacroType::EnumValue)
-			continue;
-
-		EnumDesc->EnumDocumentation.Add(TPair<FString, FString>(
-			Macro.Name, FormatCommentForToolTip(Macro.Comment)));
-	}
-
-	File.Module->Enums.Add(EnumDesc);
-}
-
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsClass(FFile& File)
 {
 	if (File.StaticsClass.IsValid())
@@ -914,95 +977,6 @@ void FAngelscriptPreprocessor::ReplaceWithBlank(FChunk& Chunk, int32 StartPos, i
 void FAngelscriptPreprocessor::ReplaceInChunk(FChunk& Chunk, int32 StartPos, int32 EndPos, const FString& Replacement)
 {
 	Chunk.Replacements.Add({StartPos, EndPos, Replacement});
-}
-
-struct FSpecifier
-{
-	FName Name;
-	FString Value;
-	TArray<FSpecifier> List;
-};
-
-static TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start = 0, int32 End = -1);
-static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End = -1)
-{
-	int32 EqPos = Str.Find(TEXT("="), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
-	int32 BrPos = Str.Find(TEXT("("), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
-
-	if (EqPos >= End)
-		EqPos = -1;
-	if (BrPos >= End)
-		BrPos = -1;
-
-	FSpecifier Spec;
-
-	if (EqPos != -1 && (BrPos == -1 || BrPos > EqPos))
-	{
-		// Parse the equals sign
-		int32 EndBrPos = -1;
-		if (BrPos != -1)
-			EndBrPos = Str.Find(TEXT(")"), ESearchCase::IgnoreCase, ESearchDir::FromEnd, End);
-
-		Spec.Name = *Str.Mid(Start, EqPos-Start).TrimStartAndEnd();
-
-		if (BrPos != -1 && EndBrPos != -1 && EndBrPos > BrPos)
-		{
-			Spec.List = ParseSpecifiers(Str, BrPos+1, EndBrPos);
-		}
-		else
-		{
-			Spec.Value = Str.Mid(EqPos+1, End-EqPos-1).TrimStartAndEnd().TrimQuotes();
-		}
-	}
-	else
-	{
-		// Single term
-		Spec.Name = *Str.Mid(Start, End-Start).TrimStartAndEnd();
-	}
-
-	return Spec;
-}
-
-TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
-{
-	if (End == -1)
-		End = Str.Len();
-
-	int32 BracketDepth = 0;
-	TArray<FSpecifier> Specs;
-
-	bool bInQuotes = false;
-
-	int32 TermPos = Start;
-	for (int32 Pos = Start; Pos < End; ++Pos)
-	{
-		int16 Char = Str[Pos];
-		switch (Char)
-		{
-			case '(':
-				if(!bInQuotes)
-					BracketDepth += 1;
-			break;
-			case ')':
-				if (!bInQuotes)
-					BracketDepth -= 1;
-			break;
-			case '"':
-				bInQuotes = !bInQuotes;
-			break;
-			case ',':
-				if (BracketDepth == 0 && !bInQuotes)
-				{
-					Specs.Add(ParseSpecifier(Str, TermPos, Pos));
-					TermPos = Pos + 1;
-				}
-			break;
-		}
-	}
-
-	if (TermPos < End)
-		Specs.Add(ParseSpecifier(Str, TermPos, End));
-	return Specs;
 }
 
 static FName PP_NAME_BlueprintCallable("BlueprintCallable");
@@ -2266,6 +2240,74 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	}
 }
 
+void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
+{
+	static const FRegexPattern EnumPattern(TEXT("(enum)\\s+([A-Za-z0-9_]+)"));
+
+	FRegexMatcher MatchEnum(EnumPattern, Chunk.Content);
+	if (!ensureMsgf(MatchEnum.FindNext(), TEXT("Enum code chunk did not include a valid enum declaration???")))
+		return;
+
+
+	TSharedRef<FAngelscriptEnumDesc> EnumDesc = MakeShared<FAngelscriptEnumDesc>();
+	EnumDesc->LineNumber = Chunk.FileLineNumber;
+	EnumDesc->EnumName = MatchEnum.GetCaptureGroup(2);
+	EnumDesc->Documentation = FormatCommentForToolTip(Chunk.Comment);
+
+	for (FMacro& Macro : Chunk.Macros)
+	{
+		if (Macro.Type == EMacroType::EnumValue)
+		{
+			auto MetaKey = TPair<FName,int32>(PP_NAME_ToolTip, Macro.SubjectIndex);
+			if (!EnumDesc->Meta.Contains(MetaKey))
+				EnumDesc->Meta.Add(MetaKey, FormatCommentForToolTip(Macro.Comment));
+		}
+		else if (Macro.Type == EMacroType::Enum)
+		{
+			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+			for (auto& Spec : Specs)
+			{
+				if (
+					   Spec.Name == PP_NAME_Category
+					|| Spec.Name == PP_NAME_Keywords
+					|| Spec.Name == PP_NAME_ToolTip
+					|| Spec.Name == PP_NAME_DisplayName
+				){
+					EnumDesc->Meta.Add(TPair<FName,int32>(Spec.Name, INDEX_NONE), Spec.Value);
+				}
+				else if (Spec.Name == PP_NAME_Meta)
+				{
+					for (auto& Elem : Spec.List)
+					{
+						EnumDesc->Meta.Add(TPair<FName,int32>(Elem.Name, INDEX_NONE), Elem.Value);
+					}
+				}
+				else
+				{
+					MacroError(File, Macro, FString::Printf(TEXT("Unknown enum specifier %s on enum %s."),
+						*Spec.Name.ToString(), *EnumDesc->EnumName));
+					bHasError = true;
+				}
+			}
+
+			// Blank out the actual macro from the code angelscript reads
+			ReplaceWithBlankFilePos(File, Macro.MacroStartPos + Chunk.ChunkStartPos, Macro.MacroEndPos + Chunk.ChunkStartPos);
+		}
+		else if (Macro.Type == EMacroType::EnumMeta)
+		{
+			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+			for (auto& Spec : Specs)
+				EnumDesc->Meta.Add(TPair<FName,int32>(Spec.Name, Macro.SubjectIndex), Spec.Value);
+
+			// Blank out the actual macro from the code angelscript reads
+			ReplaceWithBlank(Chunk, Macro.MacroStartPos, Macro.MacroEndPos);
+		}
+	}
+
+	File.Module->Enums.Add(EnumDesc);
+}
+
+
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetClassDescFor(const FString& ClassName)
 {
 	auto* Found = PreprocessingClasses.Find(ClassName);
@@ -2407,7 +2449,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	int32 NameLiteralStart = -1;
 	int32 FormatStringStart = -1;
 	int32 LineNumber = 1;
-	int32 LastEnumValue = -1;
+	int32 EnumValueIndex = 0;
 
 	TArray<FString> NamespaceStack;
 	auto IsTopLevelScope = [&]() -> bool
@@ -2457,7 +2499,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		Chunk.Comment = ChunkComment.TrimStartAndEnd();
 		ChunkComment = TEXT("");
 
-		if (bHasClassMacro && (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct))
+		if (bHasClassMacro && (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct || ChunkType == EChunkType::Enum))
 		{
 			Chunk.Macros.Add(PendingClassMacro);
 			bHasClassMacro = false;
@@ -2482,6 +2524,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		ChunkStart = ChunkEnd;
 		if (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct)
 			ClassIfDefs.Reset();
+
+		EnumValueIndex = 0;
 	};
 
 	auto FinishMacro = [&]()
@@ -2520,27 +2564,16 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 	auto ParseEnumValue = [&]()
 	{
+		EnumValueIndex += 1;
+
 		// Don't need to parse anything if we don't have a comment, since that's all we're using this for
 		if (PrevCommentStart == -1)
 			return;
 
-		// Read the preceding enum value name
-		int32 EndOfWord = ChunkEnd-1;
-		while (EndOfWord > 0 && (File.RawCode[EndOfWord] == ' ' || File.RawCode[EndOfWord] == '\t' || File.RawCode[EndOfWord] == '\n' || File.RawCode[EndOfWord] == '\r'))
-		{
-			// We found a comma, so we've already documented this enum
-			if (File.RawCode[EndOfWord] == ',')
-				return;
-			EndOfWord -= 1;
-		}
-		int32 StartOfWord = EndOfWord;
-		while (StartOfWord > 0 && File.RawCode[StartOfWord] != ' ' && File.RawCode[StartOfWord] != '\t' && File.RawCode[StartOfWord] != '\n' && File.RawCode[StartOfWord] != '\r')
-			StartOfWord -= 1;
-
 		FMacro Macro;
 		Macro.Type = EMacroType::EnumValue;
 		Macro.Comment = File.RawCode.Mid(PrevCommentStart, PrevCommentEnd-PrevCommentStart);
-		Macro.Name = File.RawCode.Mid(StartOfWord+1, EndOfWord - StartOfWord);
+		Macro.SubjectIndex = EnumValueIndex - 1;
 
 		PrevCommentStart = -1;
 
@@ -2754,7 +2787,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case 'U':
 			if ((RawSize - ChunkEnd) >= 10
 				&& ((IsTopLevelScope() && ChunkType == EChunkType::Global)
-					|| (ScopeCount == ClassExitScope + 1 && (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct)))
+					|| (ScopeCount == ClassExitScope + 1 && (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct || ChunkType == EChunkType::Enum)))
 				&& !bInComment
 				&& !bInString
 				&& !bIsParsingMacro
@@ -2766,15 +2799,38 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					bIsParsingMacro = true;
 					ParsingMacro.Type = EMacroType::Property;
 				}
-				else if (FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UFUNCTION("), 10) == 0)
+				else if (FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UFUNCTION("), 10) == 0
+					&& (ChunkType != EChunkType::Enum))
 				{
 					bIsParsingMacro = true;
 					ParsingMacro.Type = EMacroType::Function;
 				}
-				else
+				else if (ChunkType == EChunkType::Enum
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UMETA("), 6) == 0)
+				{
+					ParsingMacro.Type = EMacroType::EnumMeta;
+
+					int32 CloseBracket = FindScopeCloseBracket(File.RawCode, ChunkEnd + 6 - 1);
+					if (CloseBracket != -1)
+					{
+						ParsingMacro.MacroStartPos = ChunkEnd;
+						ParsingMacro.MacroEndPos = CloseBracket + 1;
+						ParsingMacro.FileLineNumber = LineNumber;
+						ParsingMacro.Arguments = File.RawCode.Mid(ChunkEnd + 6, CloseBracket - ChunkEnd - 6);
+						ParsingMacro.SubjectIndex = EnumValueIndex;
+						PendingMacros.Add(ParsingMacro);
+
+						ChunkEnd = CloseBracket;
+					}
+
+					ParsingMacro = FMacro();
+					bIsParsingMacro = false;
+				}
+				else if (ChunkType == EChunkType::Global)
 				{
 					bool bIsClass = FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UCLASS("), 7) == 0;
 					bool bIsStruct = FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("USTRUCT("), 8) == 0;
+					bool bIsEnum = FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("UENUM("), 6) == 0;
 
 					if (bIsClass || bIsStruct)
 					{
@@ -2793,6 +2849,29 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							PendingClassMacro.FileLineNumber = LineNumber;
 							PendingClassMacro.Arguments = File.RawCode.Mid(ChunkEnd + Offset, CloseBracket - ChunkEnd - Offset);
 							bHasClassMacro = true;
+
+							ChunkEnd = CloseBracket;
+						}
+
+						bIsParsingMacro = false;
+					}
+					else if (bIsEnum)
+					{
+						// Immediately parse this macro, since we don't want to parse the name
+						// following it.
+						PendingClassMacro = FMacro();
+						PendingClassMacro.Type = EMacroType::Enum;
+
+						int32 CloseBracket = FindScopeCloseBracket(File.RawCode, ChunkEnd + 6 - 1);
+						if (CloseBracket != -1)
+						{
+							PendingClassMacro.MacroStartPos = ChunkEnd;
+							PendingClassMacro.MacroEndPos = CloseBracket + 1;
+							PendingClassMacro.FileLineNumber = LineNumber;
+							PendingClassMacro.Arguments = File.RawCode.Mid(ChunkEnd + 6, CloseBracket - ChunkEnd - 6);
+							bHasClassMacro = true;
+
+							ChunkEnd = CloseBracket;
 						}
 
 						bIsParsingMacro = false;
@@ -2936,7 +3015,9 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case ',':
 			if (ChunkType == EChunkType::Enum
 				&& !bInComment
-				&& !bInString)
+				&& !bInString
+				&& !bIsParsingMacro
+				&& BracketCount == 0)
 			{
 				ParseEnumValue();
 			}

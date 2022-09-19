@@ -564,7 +564,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			if (!Type.IsValid() || !Type.CanBeArgument() || !Type.CanCreateProperty())
 			{
 				FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
-					TEXT("Unknown or invalid parameter type for parameter %s to function %s in class %s."), 
+					TEXT("Unknown or invalid parameter type for parameter %s to function %s in class %s"), 
 					ANSI_TO_TCHAR(ParamName), *FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
 
 				ClassData.ReloadReq = EReloadRequirement::Error;
@@ -1620,8 +1620,7 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 			}
 
 #if WITH_EDITOR
-			if (EnumData.NewEnum->Documentation != EnumData.OldEnum->Documentation
-				|| EnumData.NewEnum->EnumDocumentation != EnumData.OldEnum->EnumDocumentation)
+			if (EnumData.NewEnum->Documentation != EnumData.OldEnum->Documentation)
 			{
 				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
 				{
@@ -1631,6 +1630,17 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 				EnumData.bNeedReload = true;
 			}
 #endif
+
+			// Check if the metadata has changed
+			if (!EnumData.NewEnum->Meta.OrderIndependentCompareEqual(EnumData.OldEnum->Meta))
+			{
+				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+				{
+					ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+					ModuleData.ReloadReqLines.AddUnique(EnumDesc->LineNumber);
+				}
+				EnumData.bNeedReload = true;
+			}
 		}
 
 		// Check if we've added the enum
@@ -3414,6 +3424,18 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 
 		if (EnumDesc->EnumValues.Num() != EnumeratorsToCopy)
 			bHasChanged = true;
+
+#if WITH_EDITOR
+		// Remove old metadata
+		for (auto& MetaElement : EnumData.OldEnum->Meta)
+		{
+			if (!EnumData.NewEnum->Meta.Contains(MetaElement.Key))
+			{
+				if (MetaElement.Key.Value < Enum->NumEnums())
+					Enum->RemoveMetaData(*MetaElement.Key.Key.ToString(), MetaElement.Key.Value);
+			}
+		}
+#endif
 	}
 	else
 	{
@@ -3445,23 +3467,36 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 
 		Enum->SetEnums(Values, UEnum::ECppForm::EnumClass);
 
-		for (auto& Elem : Values)
-			Enum->DisplayNameMap.Add(Elem.Key, FText::FromName(Elem.Key));
+		for (int32 i = 0, Count = Values.Num(); i < Count; ++i)
+		{
+			FText DisplayName;
+
+#if WITH_EDITOR
+			auto* DisplayNameMeta = EnumDesc->Meta.Find(TPair<FName,int32>(NAME_DisplayName, i));
+			if (DisplayNameMeta != nullptr)
+				DisplayName = FText::FromString(*DisplayNameMeta);
+			else
+#endif
+				DisplayName = FText::FromName(Values[i].Key);
+
+			Enum->DisplayNameMap.Add(Values[i].Key, DisplayName);
+		}
 	}
+
+#if WITH_EDITOR
+	// Add specified metadata
+	for (auto& MetaElement : EnumDesc->Meta)
+	{
+		if (MetaElement.Key.Value < Enum->NumEnums())
+			Enum->SetMetaData(*MetaElement.Key.Key.ToString(), *MetaElement.Value, MetaElement.Key.Value);
+	}
+#endif
 
 #if WITH_EDITOR
 	if (EnumDesc->Documentation.Len() != 0)
 	{
 		// Add documentation about the enum itself
 		Enum->SetMetaData(TEXT("ToolTip"), *EnumDesc->Documentation);
-	}
-
-	// Add documentation for all the enum values
-	for (auto& Pair : EnumDesc->EnumDocumentation)
-	{
-		int32 ValueIndex = Enum->GetIndexByNameString(Pair.Key);
-		if (ValueIndex != -1)
-			Enum->SetMetaData(TEXT("ToolTip"), *Pair.Value, ValueIndex);
 	}
 #endif
 
