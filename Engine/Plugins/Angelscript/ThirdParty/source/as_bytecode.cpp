@@ -1749,7 +1749,7 @@ void asCByteCode::JmpP(int var, asDWORD max)
 	if( AddInstruction() < 0 )
 		return;
 
-	asASSERT(asBCInfo[asBC_JMPP].type == asBCTYPE_rW_ARG);
+	asASSERT(asBCInfo[asBC_JMPP].type == asBCTYPE_rW_DW_ARG);
 
 	last->op       = asBC_JMPP;
 	last->size     = asBCTypeSize[asBCInfo[asBC_JMPP].type];

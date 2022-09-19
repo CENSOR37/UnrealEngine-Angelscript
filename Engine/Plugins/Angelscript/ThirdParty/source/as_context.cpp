@@ -2279,7 +2279,7 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_JMPP:
-		l_bc += 1 + (*(int*)(l_fp - asBC_SWORDARG0(l_bc)))*2;
+		l_bc += 2 + (*(int*)(l_fp - asBC_SWORDARG0(l_bc)))*2;
 		break;
 
 	case asBC_PopRPtr:

@@ -1806,7 +1806,7 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(CMPIi,		rW_DW_ARG,		0),
 	asBCINFO(CMPIf,		rW_DW_ARG,		0),
 	asBCINFO(CMPIu,		rW_DW_ARG,		0),
-	asBCINFO(JMPP,		rW_ARG,			0),
+	asBCINFO(JMPP,		rW_DW_ARG,		0),
 	asBCINFO(PopRPtr,	NO_ARG,			-AS_PTR_SIZE),
 	asBCINFO(PshRPtr,	NO_ARG,			AS_PTR_SIZE),
 	asBCINFO(STR,		W_ARG,			1+AS_PTR_SIZE),

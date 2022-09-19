@@ -3208,10 +3208,15 @@ IMPL_BYTECODE_BEGIN(asBC_JMPP)
 {
 	void PrePass(FStaticJITContext& Context) const override
 	{
+		uint32 LabelIndex = 0;
+		uint32 MaxLabel = asBC_DWORDARG(Context.BC);
+
 		for (int32 i = Context.CurrentInstructionIndex+1, Count = Context.Instructions.Num(); i < Count; ++i)
 		{
 			auto& JmpInstr = Context.Instructions[i];
 			if ((asEBCInstr)*(asBYTE*)JmpInstr.BC != asBC_JMP)
+				break;
+			if (LabelIndex > MaxLabel)
 				break;
 
 			JmpInstr.bJumpPartOfSwitch = true;
@@ -3219,6 +3224,8 @@ IMPL_BYTECODE_BEGIN(asBC_JMPP)
 				(JmpInstr.BC - Context.BC) +
 				asBC_INTARG(JmpInstr.BC) + 2,
 				/*bConditional = */true);
+
+			LabelIndex += 1;
 		}
 	}
 
@@ -3230,11 +3237,14 @@ IMPL_BYTECODE_BEGIN(asBC_JMPP)
 		Context.Line("switch(*(asDWORD*){0})", Context.VArg(0));
 		Context.Line("{");
 
-		int32 LabelIndex = 0;
+		uint32 MaxLabel = asBC_DWORDARG(Context.BC);
+		uint32 LabelIndex = 0;
 		for (int32 i = Context.CurrentInstructionIndex+1, Count = Context.Instructions.Num(); i < Count; ++i)
 		{
 			auto& JmpInstr = Context.Instructions[i];
 			if ((asEBCInstr)*(asBYTE*)JmpInstr.BC != asBC_JMP)
+				break;
+			if (LabelIndex > MaxLabel)
 				break;
 
 			Context.Line("case {0}:", LabelIndex);
