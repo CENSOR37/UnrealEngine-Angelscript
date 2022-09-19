@@ -3557,7 +3557,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 			auto* var = variables->GetVariableByOffset(oldOffset);
 
-			if (oldAlloc == newAlloc && !variableIsOnHeap[oldSlot] && !variableIsOnHeap[newSlot] && !var->isPureConstant)
+			if (oldAlloc.IsEqualExceptConst(newAlloc) && !variableIsOnHeap[oldSlot] && !variableIsOnHeap[newSlot] && !var->isPureConstant)
 			{
 				variableIsTemporary[oldSlot] = true;
 				variableIsTemporary[newSlot] = false;
