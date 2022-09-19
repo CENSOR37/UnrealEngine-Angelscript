@@ -5058,9 +5058,8 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	// Compile the initialization statement
 	asCByteCode initBC(engine);
 
-	asCArray<int> PreviousDelayedTempVariableDeallocs;
-	PreviousDelayedTempVariableDeallocs.SwapWith(DelayedTempVariableDeallocs);
 	bDelayTempVariableDeallocs = true;
+	asUINT StartIndexTempVariableDeallocs = DelayedTempVariableDeallocs.GetLength();
 
 	LineInstr(&initBC, fnode->firstChild->tokenPos);
 	if( fnode->firstChild->nodeType == snDeclaration )
@@ -5154,9 +5153,9 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	bc->Label((short)afterLabel);
 
-	for (asUINT i = 0; i < DelayedTempVariableDeallocs.GetLength(); ++i)
+	for (asUINT i = StartIndexTempVariableDeallocs; i < DelayedTempVariableDeallocs.GetLength(); ++i)
 		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
-	PreviousDelayedTempVariableDeallocs.SwapWith(DelayedTempVariableDeallocs);
+	DelayedTempVariableDeallocs.SetLength(StartIndexTempVariableDeallocs);
 
 	continueLabels.PopLast();
 	breakLabels.PopLast();
@@ -5767,6 +5766,27 @@ void asCCompiler::DestroyVariables(asCByteCode *bc)
 
 		vs = vs->parent;
 	}
+
+	for( int n = (int)DelayedTempVariableDeallocs.GetLength() - 1; n >= 0; n-- )
+	{
+		if( bc )
+		{
+			int offset = DelayedTempVariableDeallocs[n];
+
+			// We need to call the destructor on the true variable type
+			int slot = GetVariableSlot(offset);
+			asASSERT( slot >= 0 );
+			if( slot >= 0 )
+			{
+				asCDataType dt = variableAllocations[slot];
+				bool isOnHeap = variableIsOnHeap[slot];
+
+				// Call destructor
+				CallDestructor(dt, offset, isOnHeap, bc);
+			}
+		}
+	}
+
 	bc->Block(false);
 }
 
