@@ -1594,10 +1594,8 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 		}
 
 		// Make sure the unreal name is not being used
+		// NB: Enums here actually _do_ have the `E` prefix in their unreal name!
 		FString UnrealName = EnumDesc->EnumName;
-		if (UnrealName.Len() >= 2 && UnrealName[0] == 'E' && FChar::IsUpper(UnrealName[1]))
-			UnrealName = UnrealName.Mid(1);
-
 		if (UsedUnrealNames.Contains(UnrealName))
 		{
 			FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, EnumDesc->LineNumber, FString::Printf(
