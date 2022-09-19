@@ -20,6 +20,7 @@ static const FName NAME_Signature_Category("Category");
 static const FName NAME_Signature_ScriptMixin("ScriptMixin");
 static const FName NAME_Signature_NotAngelscriptProperty("NotAngelscriptProperty");
 static const FName NAME_AS_Tooltip("ScriptTooltip");
+static const FName NAME_AS_BlueprintProtected("BlueprintProtected");
 
 struct FAngelscriptFunctionSignature
 {
@@ -40,6 +41,7 @@ struct FAngelscriptFunctionSignature
 
 	bool bGlobalScope = false;
 	bool bNotAngelscriptProperty = false;
+	bool bBlueprintProtected = false;
 	FString ScriptName;
 
 	UFunction* Function;
@@ -158,6 +160,7 @@ struct FAngelscriptFunctionSignature
 			return;
 
 		bNotAngelscriptProperty = Function->HasMetaData(NAME_Signature_NotAngelscriptProperty);
+		bBlueprintProtected = Function->GetBoolMetaData(NAME_AS_BlueprintProtected);
 
 		// Figure out the namespace for static functions
 		bool bForceConst = false;
@@ -314,23 +317,27 @@ struct FAngelscriptFunctionSignature
 
 	void ModifyScriptFunction(int FunctionId)
 	{
-		if (WorldContextArgument != -1)
+		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected)
 		{
 			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
 			{
-				ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
-				ScriptFunction->hiddenArgumentDefault = "__WorldContext";
+				if (WorldContextArgument != -1)
+				{
+					ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
+					ScriptFunction->hiddenArgumentDefault = "__WorldContext";
+				}
+				
+				if (bNotAngelscriptProperty)
+				{
+					ScriptFunction->SetProperty(false);
+				}
+
+				if (bBlueprintProtected)
+				{
+					ScriptFunction->SetProtected(true);
+				}
 			}
-		}
-		
-		if (bNotAngelscriptProperty)
-		{
-			auto* ScriptFunction = (asCScriptFunction*) FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
-			if (ScriptFunction != nullptr)
-			{
-				ScriptFunction->SetProperty(false);
-			}	
 		}
 
 #if WITH_EDITOR

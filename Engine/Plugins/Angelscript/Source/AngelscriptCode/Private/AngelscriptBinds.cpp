@@ -106,14 +106,14 @@ void FAngelscriptBinds::GenericMethod(FBindString Signature, void(CDECL *Fun)(as
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), asFUNCTION(Fun), asCALL_GENERIC, nullptr);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 }
 
 void FAngelscriptBinds::BindBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_THISCALL, *(asFunctionCaller*)&Caller);
-	OnBind(FunctionId, nullptr);
+	OnBind(FunctionId, nullptr, nullptr);
 }
 
 int FAngelscriptBinds::PreviouslyBoundFunction = -1;
@@ -136,7 +136,7 @@ void FAngelscriptBinds::MarkAsImplicitConstructor()
 	}
 }
 
-void FAngelscriptBinds::OnBind(int FunctionId, void* UserData)
+void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	asCScriptFunction* ScriptFunction = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
@@ -145,6 +145,11 @@ void FAngelscriptBinds::OnBind(int FunctionId, void* UserData)
 		if (UserData != nullptr)
 		{
 			ScriptFunction->SetUserData(UserData, 0);
+		}
+
+		if (BindParams != nullptr && BindParams->bProtected)
+		{
+			ScriptFunction->SetProtected(true);
 		}
 
 		// All C++ bound functions are implicitly treated as property accessors
@@ -158,28 +163,28 @@ void FAngelscriptBinds::BindExternBehaviour(asEBehaviours Beh, FBindString Signa
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST, *(asFunctionCaller*)&Caller);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 }
 
 void FAngelscriptBinds::BindStaticBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectBehaviour(ClassName.ToCString(), Beh, Signature.ToCString(), Ptr, asCALL_CDECL, *(asFunctionCaller*)&Caller);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 }
 
 void FAngelscriptBinds::BindMethod(FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_THISCALL, *(asFunctionCaller*)&Caller, nullptr);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 }
 
 int FAngelscriptBinds::BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, ASAutoCaller::FunctionCaller Caller, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int32 FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Function, CallConv, *(asFunctionCaller*)&Caller);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 	return FunctionId;
 }
 
@@ -242,7 +247,7 @@ int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, A
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST, *(asFunctionCaller*)&Caller, nullptr);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 
 	return FunctionId;
 }
@@ -252,7 +257,7 @@ int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, c
 	auto& Manager = FAngelscriptManager::Get();
 	const asUINT Access = asCScriptFunction::GenerateExposedType(BindParams.bCanEdit, BindParams.bCanRead, BindParams.bCanWrite);
 	int FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Ptr, asCALL_CDECL_OBJFIRST, *(asFunctionCaller*)&Caller, nullptr, 0, false, Access);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, &BindParams);
 
 	return FunctionId;
 }
@@ -267,14 +272,14 @@ void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset, const
 {
 	auto& Manager = FAngelscriptManager::Get();
 	const asUINT Access = asCObjectProperty::GenerateExposedType(BindParams.bCanEdit, BindParams.bCanRead, BindParams.bCanWrite);
-	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset, 0, false, Access);
+	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset, 0, false, Access, BindParams.bProtected);
 }
 
 int FAngelscriptBinds::BindGlobalFunction(FBindString Signature, asSFuncPtr Function, ASAutoCaller::FunctionCaller Caller, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), Function, asCALL_CDECL, *(asFunctionCaller*)&Caller, nullptr);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 
 	return FunctionId;
 }
@@ -290,7 +295,7 @@ int FAngelscriptBinds::BindGlobalFunctionDirect(FBindString Signature, asSFuncPt
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), Function, CallConv, *(asFunctionCaller*)&Caller);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 
 	return FunctionId;
 }
@@ -299,7 +304,7 @@ int FAngelscriptBinds::BindGlobalGenericFunction(FBindString Signature, void(CDE
 {
 	auto& Manager = FAngelscriptManager::Get();
 	int FunctionId = Manager.Engine->RegisterGlobalFunction(Signature.ToCString(), asFUNCTION(Function), asCALL_GENERIC, nullptr, nullptr);
-	OnBind(FunctionId, UserData);
+	OnBind(FunctionId, UserData, nullptr);
 
 	return FunctionId;
 }

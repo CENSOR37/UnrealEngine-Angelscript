@@ -822,6 +822,8 @@ void FAngelscriptDebugServer::BroadcastDebugDatabase()
 
 void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 {
+	double StartTime = FPlatformTime::Seconds();
+
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;
 
 	FAngelscriptDebugDatabaseSettings DebugSettings;
@@ -883,6 +885,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		if (ScriptFunction->GetObjectType() != nullptr && ScriptFunction->IsReadOnly())
 			FuncDesc->SetBoolField(TEXT("const"), true);
+
+		if (ScriptFunction->GetObjectType() != nullptr && ScriptFunction->IsProtected())
+			FuncDesc->SetBoolField(TEXT("protected"), true);
 
 		if (((asCScriptFunction*)ScriptFunction)->IsSetterAndOnlyValidDuringInitDefaults())
 			FuncDesc->SetBoolField(TEXT("defaultsonly"), true);
@@ -1029,14 +1034,21 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
 			PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
 
+			int Flags = 0;
 			if ((ObjProp->Writeable() || ObjProp->Readable()) && !ObjProp->Editable())
-				PropDesc.Add(MakeShared<FJsonValueString>(TEXT("NoEdit")));
+				Flags |= 0x1;
 			else if (!(ObjProp->Writeable() || ObjProp->Readable()) && ObjProp->Editable())
-				PropDesc.Add(MakeShared<FJsonValueString>(TEXT("EditOnly")));
+				Flags |= 0x2;
+			if (ObjProp->isProtected)
+				Flags |= 0x4;
+			if (Flags != 0)
+				PropDesc.Add(MakeShared<FJsonValueNumber>(Flags));
 
 			const FString& Doc = FAngelscriptDocs::GetUnrealDocumentationForProperty(ClassTypeId, Offset);
 
-			if (Doc.Len() != 0)
+			// TODO: Remove the Flags check here once we can be reasonably certain everyone has updated vscode extension versions
+			// It's needed because older versions of the vscode extension assume that the second input is a string
+			if (Doc.Len() != 0 || Flags != 0)
 				PropDesc.Add(MakeShared<FJsonValueString>(Doc));
 
 			UnsentCount += 1;
@@ -1284,6 +1296,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseFinished, Message);
 
 	SendAssetDatabase(Client);
+
+	double EndTime = FPlatformTime::Seconds();
+	UE_LOG(Angelscript, Log, TEXT("Sending debug database took %.3g seconds"), (EndTime - StartTime));
 }
 
 void AddAssetToMessage(FAngelscriptAssetDatabase& Message, const FAssetData& AssetData)

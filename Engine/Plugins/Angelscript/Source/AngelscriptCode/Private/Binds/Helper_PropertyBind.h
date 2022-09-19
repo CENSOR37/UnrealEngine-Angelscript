@@ -12,6 +12,7 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 	static const FName NAME_ScriptReadOnly("ScriptReadOnly");
 	static const FName NAME_ScriptReadWrite("ScriptReadWrite");
 	static const FName NAME_NotInAngelscript("NotInAngelscript");
+	static const FName NAME_BlueprintProtected("BlueprintProtected");
 
 	FAngelscriptType::FBindParams Params;
 
@@ -39,6 +40,7 @@ inline FAngelscriptType::FBindParams GetPropertyBindParams(FProperty* Property)
 		Params.bCanRead = false;
 		Params.bCanWrite = false;
 		Params.bCanEdit = false;
+		Params.bProtected = Property->GetBoolMetaData(NAME_BlueprintProtected);
 
 		// Since a lot of unreal components have visibility set only on components, but exposed sup params
 		// We need to make the component editable and readwrite to be able to change the params as expected

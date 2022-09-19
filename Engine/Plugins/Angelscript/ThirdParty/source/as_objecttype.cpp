@@ -220,6 +220,32 @@ bool asCObjectType::IsShadowing(const asITypeInfo *objType) const
 	return false;
 }
 
+bool asCObjectType::DerivesOrShadows(const asITypeInfo *objType) const
+{
+	if( this == objType )
+		return true;
+
+	asCObjectType* base = derivedFrom;
+	while( base )
+	{
+		if( base == objType )
+			return true;
+
+		base = base->derivedFrom;
+	}
+
+	base = (asCObjectType*)shadowType;
+	while( base )
+	{
+		if( base == objType )
+			return true;
+
+		base = (asCObjectType*)base->shadowType;
+	}
+
+	return false;
+}
+
 // interface
 int asCObjectType::GetSubTypeId(asUINT subtypeIndex) const
 {

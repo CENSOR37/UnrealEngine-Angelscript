@@ -13686,13 +13686,16 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				if( prop )
 				{
 					// Is the property access allowed?
-					if( (prop->isPrivate || prop->isProtected) && (!outFunc || outFunc->objectType != ctx->type.dataType.GetTypeInfo()) )
+					if( prop->isPrivate && (!outFunc || outFunc->objectType != ctx->type.dataType.GetTypeInfo()) )
 					{
 						asCString msg;
-						if( prop->isPrivate )
-							msg.Format(TXT_PRIVATE_PROP_ACCESS_s, name.AddressOf());
-						else
-							msg.Format(TXT_PROTECTED_PROP_ACCESS_s, name.AddressOf());
+						msg.Format(TXT_PRIVATE_PROP_ACCESS_s, name.AddressOf());
+						Error(msg, node);
+					}
+					else if( prop->isProtected && (!outFunc || !outFunc->objectType || !outFunc->objectType->DerivesOrShadows(ctx->type.dataType.GetTypeInfo())) )
+					{
+						asCString msg;
+						msg.Format(TXT_PROTECTED_PROP_ACCESS_s, name.AddressOf());
 						Error(msg, node);
 					}
 
@@ -16646,7 +16649,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		asASSERT(type);
 
-		if (!(type == outFunc->objectType || (outFunc->objectType && outFunc->objectType->DerivesFrom(type))))
+		if (!(type == outFunc->objectType || (outFunc->objectType && outFunc->objectType->DerivesOrShadows(type))))
 		{
 			asCString msg;
 			msg.Format(TXT_PROTECTED_METHOD_CALL_s, descr->GetDeclarationStr().AddressOf());

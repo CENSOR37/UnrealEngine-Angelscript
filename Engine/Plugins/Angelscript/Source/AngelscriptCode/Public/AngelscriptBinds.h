@@ -440,7 +440,7 @@ private:
 
 	void MarkAsImplicitConstructor();
 
-	static void OnBind(int FunctionId, void* UserData);
+	static void OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams);
 	static int PreviouslyBoundFunction;
 
 	friend struct FAngelscriptManager;
