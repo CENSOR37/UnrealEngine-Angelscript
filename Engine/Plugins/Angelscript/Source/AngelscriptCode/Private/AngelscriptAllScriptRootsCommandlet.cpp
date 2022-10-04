@@ -16,7 +16,7 @@ int32 UAngelscriptAllScriptRootsCommandlet::Main(const FString& Params)
 	}
 	Result << TEXT(']');
 
-	printf("{ \"AngelscriptScriptRoots\": %S}\n", *Result);
+	UE_LOG(Angelscript, Display, TEXT("{ \"AngelscriptScriptRoots\": %s}\n"), *Result);
 
 	return 0;
 }
