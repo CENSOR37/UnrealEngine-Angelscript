@@ -22,9 +22,6 @@
 #include "BlueprintEditorModule.h"
 #include "BlutilityMenuExtensions.h"
 
-// HAZE FIX(LV): Check non-blueprint action utility classes
-#include "Engine/BlueprintGeneratedClass.h"
-// END HAZE FIX
 #include "IBlutilityModule.h"
 
 #define LOCTEXT_NAMESPACE "BlutilityContentBrowserExtensions"
@@ -53,7 +50,9 @@ public:
 			TSet<UAssetActionUtility*> AssetClasses;
 			for (TObjectIterator<UClass> AssetActionClassIt; AssetActionClassIt; ++AssetActionClassIt)
 			{
-				if (AssetActionClassIt->IsChildOf(UAssetActionUtility::StaticClass()) && UAssetActionUtility::StaticClass()->GetFName() != AssetActionClassIt->GetFName() && AssetActionClassIt->ClassGeneratedBy == nullptr)
+				// AS FIX (PG): Don't allow invalid classes to be registered
+				if (AssetActionClassIt->IsChildOf(UAssetActionUtility::StaticClass()) && !AssetActionClassIt->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists) && AssetActionClassIt->ClassGeneratedBy == nullptr)
+				// END AS FIX
 				{
 					AssetClasses.Add(Cast<UAssetActionUtility>(AssetActionClassIt->GetDefaultObject()));
 				}
