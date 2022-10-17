@@ -690,12 +690,45 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 
 			compilingMemberInitializationOffset = -1;
 
-			if (bCompilingStruct && prop->type.IsObjectHandle() && initNode == nullptr)
+			// Primitive and object pointer memmbers in structs should always be zero initialized, or we can get bad behavior
+			if (bCompilingStruct && initNode == nullptr)
 			{
-				bc->Instr(asBC_PshNull);
-				bc->InstrSHORT(asBC_PshVPtr, 0);
-				bc->InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
-				bc->InstrPTR(asBC_REFCPY, prop->type.GetTypeInfo());
+				if (prop->type.IsObjectHandle())
+				{
+					bc->Instr(asBC_PshNull);
+					bc->InstrSHORT(asBC_PshVPtr, 0);
+					bc->InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
+					bc->InstrPTR(asBC_REFCPY, prop->type.GetTypeInfo());
+				}
+				else if (prop->type.IsPrimitive())
+				{
+					int tempOffset = AllocateVariable(prop->type, true);
+					bc->InstrSHORT(asBC_PshVPtr, 0);
+					bc->InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
+					bc->InstrSHORT(asBC_PopRPtr, 0);
+
+					switch (prop->type.GetSizeInMemoryBytes())
+					{
+					case 1:
+						bc->InstrSHORT_B(asBC_SetV1, (short)tempOffset, 0);
+						bc->InstrSHORT(asBC_WRTV1, (short)tempOffset);
+					break;
+					case 2:
+						bc->InstrSHORT_W(asBC_SetV2, (short)tempOffset, 0);
+						bc->InstrSHORT(asBC_WRTV2, (short)tempOffset);
+					break;
+					case 4:
+						bc->InstrSHORT_DW(asBC_SetV4, (short)tempOffset, 0);
+						bc->InstrSHORT(asBC_WRTV4, (short)tempOffset);
+					break;
+					case 8:
+						bc->InstrSHORT_QW(asBC_SetV8, (short)tempOffset, 0);
+						bc->InstrSHORT(asBC_WRTV8, (short)tempOffset);
+					break;
+					}
+
+					ReleaseTemporaryVariable(tempOffset, bc);
+				}
 			}
 
 			script = origScript;
