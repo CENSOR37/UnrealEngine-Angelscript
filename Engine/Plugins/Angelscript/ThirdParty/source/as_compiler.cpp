@@ -3005,10 +3005,19 @@ bool asCCompiler::CompileAutoType(asCDataType &type, asCExprContext &compiledCtx
 			newType.MakeReference(bAllowRef ? type.IsReference() : false);
 
 			// Handle const qualifier on auto
-			if (type.IsReadOnly())
-				newType.MakeReadOnly(true);
-			else if (!newType.IsObjectHandle() && !newType.IsReference())
+			if (newType.IsObjectHandle())
+			{
 				newType.MakeReadOnly(false);
+				if (type.IsReadOnly())
+					newType.MakeHandleToConst(true);
+			}
+			else
+			{
+				if (type.IsReadOnly())
+					newType.MakeReadOnly(true);
+				else if (!newType.IsReference())
+					newType.MakeReadOnly(false);
+			}
 
 			// Handle reference/value stuff
 			if (!newType.IsObjectHandle())
@@ -3030,6 +3039,14 @@ bool asCCompiler::CompileAutoType(asCDataType &type, asCExprContext &compiledCtx
 			if (newType.GetTypeInfo() && 
 				(newType.GetTypeInfo()->flags & asOBJ_IMPLICIT_HANDLE))
 				newType.MakeHandle(true);
+
+			if (type.HasAutoConstRef() && !newType.IsReference())
+			{
+				if (newType.IsNonPrimitiveValueType())
+					newType.MakeReference(true);
+				newType.MakeReadOnly(true);
+				newType.SetAutoConstRef(false);
+			}
 
 			type = newType;
 			return true;
@@ -3056,6 +3073,24 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 	if (node && node->nodeType == snUndefined && node->tokenType == ttAmp)
 	{
 		type.MakeReference(true);
+		node = node->next;
+	}
+	if (node && node->tokenType == ttIdentifier && script->TokenEquals(node->tokenPos, node->tokenLength, AUTO_CONSTREF_TOKEN))
+	{
+		if (type.IsAuto())
+		{
+			type.SetAutoConstRef(true);
+		}
+		else
+		{
+			if (!type.IsReference())
+			{
+				if (type.IsNonPrimitiveValueType())
+					type.MakeReference(true);
+				type.MakeReadOnly(true);
+			}
+		}
+
 		node = node->next;
 	}
 

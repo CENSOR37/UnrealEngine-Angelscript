@@ -1588,6 +1588,8 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage1(FAngelscriptPrecompiled
 void FAngelscriptPrecompiledModule::ApplyToModule_Stage2(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
 {
 	asCModule* Module = (asCModule*)InModule;
+	Context.ScriptRelativeFilename = &ScriptRelativeFilename;
+	Context.ScriptSectionIdx = -1;
 
 	// Process properties for all classes we created
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
@@ -1623,6 +1625,8 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage2(FAngelscriptPrecompiled
 void FAngelscriptPrecompiledModule::ApplyToModule_Stage3(FAngelscriptPrecompiledData& Context, asIScriptModule* InModule) const
 {
 	asCModule* Module = (asCModule*)InModule;
+	Context.ScriptRelativeFilename = &ScriptRelativeFilename;
+	Context.ScriptSectionIdx = -1;
 
 	// Do pre-processing on all classes
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)

@@ -3326,11 +3326,28 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 		bool bSingleLine = (FinalGroup != TEXT("{"));
 
 		FString StoreType = MatchFor.GetCaptureGroup(2);
-
-		// If we're iterating with auto, turn it into auto& for performance reasons
 		StoreType.TrimStartAndEndInline();
-		if (StoreType.StartsWith("auto "))
-			StoreType = TEXT("auto& ") + StoreType.Mid(5);
+
+		int32 StartOfName = StoreType.Len() - 1;
+		while (StartOfName >= 0)
+		{
+			int16 Char = StoreType[StartOfName];
+			if ((Char >= 'a' && Char <= 'z')
+				|| (Char >= 'A' && Char <= 'Z')
+				|| (Char >= '0' && Char <= '9')
+				|| Char == '_')
+			{
+				--StartOfName;
+				continue;
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		// If the iterator type is a struct, we should always use a const ref here for performance reasons
+		StoreType = StoreType.Mid(0, StartOfName) + TEXT(" __auto_constref_type") + StoreType.Mid(StartOfName);
 
 		NewCode += FString::Printf(
 			TEXT("for%s(auto _Iterator = %s.Iterator();")

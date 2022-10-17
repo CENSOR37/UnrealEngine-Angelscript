@@ -82,6 +82,8 @@ public:
 	void MakeUnresolvedObject(bool b) { isUnresolvedObject = b; }
 	void SetIfHandleThenConst(bool b) { ifHandleThenConst = b; }
 	bool HasIfHandleThenConst() const { return ifHandleThenConst; }
+	void SetAutoConstRef(bool b) { autoConstRef = b; }
+	bool HasAutoConstRef() const { return autoConstRef; }
 
 	bool IsTemplate()             const;
 	bool IsScriptObject()         const;
@@ -112,6 +114,7 @@ public:
 	bool IsFloatExtendedToDouble()     const { return isFloatExtendedToDouble; }
 
 	bool IsReferenceType() const;
+	bool IsNonPrimitiveValueType() const;
 
 	bool IsObjectConst()    const;
 
@@ -163,6 +166,7 @@ protected:
 	bool isAuto:1;
 	bool isHandleToAsHandleType:1; // Used by the compiler to know how to initialize the object
 	bool ifHandleThenConst:1; // Used when creating template instances to determine if a handle should be const or not
+	bool autoConstRef:1;
 	bool isUnresolvedObject:1; // Used when object pointers need to be resolved before use
 	bool isErrorDataType:1; // Used when the datatype was replaced because of a lookup error
 	bool isFloatExtendedToDouble : 1;

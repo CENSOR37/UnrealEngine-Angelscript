@@ -6374,9 +6374,29 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 		asCString str;
 		str.Assign(&file->code[n->tokenPos], n->tokenLength);
 		if (str == IF_HANDLE_TOKEN)
+		{
 			dt.SetIfHandleThenConst(true);
+		}
 		else if (str == HANDLE_ONLY_TOKEN)
+		{
 			dt.MakeHandle(true);
+		}
+		else if (str == AUTO_CONSTREF_TOKEN)
+		{
+			if (dt.IsAuto())
+			{
+				dt.SetAutoConstRef(true);
+			}
+			else
+			{
+				if (!dt.IsReference())
+				{
+					if (dt.IsNonPrimitiveValueType())
+						dt.MakeReference(true);
+					dt.MakeReadOnly(true);
+				}
+			}
+		}
 		else
 		{
 			// TODO: Should give error if not currently parsing template registration

@@ -324,6 +324,7 @@ const char * const ABSTRACT_TOKEN  = "abstract";
 const char * const FUNCTION_TOKEN  = "function";
 const char * const IF_HANDLE_TOKEN = "if_handle_then_const";
 const char * const HANDLE_ONLY_TOKEN = "handle_only";
+const char * const AUTO_CONSTREF_TOKEN = "__auto_constref_type";
 const char * const EXTERNAL_TOKEN  = "external";
 const char * const PROPERTY_TOKEN  = "property";
 const char * const MIXIN_TOKEN  = "mixin";

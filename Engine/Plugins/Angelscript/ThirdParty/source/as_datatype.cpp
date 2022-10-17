@@ -57,6 +57,7 @@ asCDataType::asCDataType()
 	isConstHandle          = false;
 	isHandleToAsHandleType = false;
 	ifHandleThenConst      = false;
+	autoConstRef      = false;
 	isUnresolvedObject     = false;
 	isErrorDataType        = false;
 	isFloatExtendedToDouble = false;
@@ -73,6 +74,7 @@ asCDataType::asCDataType(const asCDataType &dt)
 	isConstHandle          = dt.isConstHandle;
 	isHandleToAsHandleType = dt.isHandleToAsHandleType;
 	ifHandleThenConst      = dt.ifHandleThenConst;
+	autoConstRef      = dt.autoConstRef;
 	isUnresolvedObject     = dt.isUnresolvedObject;
 	isErrorDataType     = dt.isErrorDataType;
 	isFloatExtendedToDouble = dt.isFloatExtendedToDouble;
@@ -271,6 +273,7 @@ asCDataType &asCDataType::operator =(const asCDataType &dt)
 	isAuto                 = dt.isAuto;
 	isHandleToAsHandleType = dt.isHandleToAsHandleType;
 	ifHandleThenConst      = dt.ifHandleThenConst;
+	autoConstRef      = dt.autoConstRef;
 	isUnresolvedObject     = dt.isUnresolvedObject;
 	isErrorDataType     = dt.isErrorDataType;
 
@@ -744,6 +747,13 @@ bool asCDataType::IsReferenceType() const
 	if (typeInfo == 0)
 		return false;
 	return (typeInfo->GetFlags() & asOBJ_REF) != 0;
+}
+
+bool asCDataType::IsNonPrimitiveValueType() const
+{
+	if (typeInfo == 0)
+		return false;
+	return (typeInfo->GetFlags() & asOBJ_VALUE) != 0;
 }
 
 void asSAccessSpecifier::GetAllowedAccess(bool bAccessedFromDerivedType, asCScriptFunction* accessFromFunction, bool& Read, bool& Write, bool& Edit)
