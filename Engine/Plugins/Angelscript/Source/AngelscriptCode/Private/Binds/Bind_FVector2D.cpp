@@ -188,11 +188,6 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector2D_ = FAngelscriptBinds::ExistingClass("FVector2D");
-	FVector2D_.Constructor("void f(const FVector& Other)", [](FVector2D* Address, const FVector& Other)
-	{
-		new(Address) FVector2D(Other);
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 	
 	FVector2D_.Constructor("void f(const FVector2f& Other)", [](FVector2D* Address, const FVector2f& Other)
 	{

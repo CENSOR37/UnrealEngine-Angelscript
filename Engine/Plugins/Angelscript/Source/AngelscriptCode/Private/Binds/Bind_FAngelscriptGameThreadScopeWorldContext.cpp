@@ -9,11 +9,9 @@ FAngelscriptBinds::FBind Bind_FAngelscriptGameThreadScopeWorldContext(FAngelscri
 	{
 		new(Address) FAngelscriptGameThreadScopeWorldContext(WorldContext);
 	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Bind_, "FAngelscriptGameThreadScopeWorldContext");
 
 	Bind_.Destructor("void f()", [](FAngelscriptGameThreadScopeWorldContext& Scope)
 	{
 		Scope.~FAngelscriptGameThreadScopeWorldContext();
 	});
-	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Bind_, "FAngelscriptGameThreadScopeWorldContext");
 });

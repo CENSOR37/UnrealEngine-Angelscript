@@ -31,8 +31,26 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
 	AActor_.Method("bool IsHidden() const", METHOD_TRIVIAL(AActor, IsHidden));
 
-	AActor_.Method("void SetActorRelativeTransform(FTransform NewTransform)",
-	[](AActor* Actor, FTransform NewTransform)
+	AActor_.Method("void SetActorRelativeLocation(const FVector& NewRelativeLocation)",
+	[](AActor* Actor, const FVector& NewRelativeLocation)
+	{
+		Actor->SetActorRelativeLocation(NewRelativeLocation);
+	});
+	
+	AActor_.Method("void SetActorRelativeRotation(const FRotator& NewRelativeRotation)",
+	[](AActor* Actor, const FRotator& NewRelativeRotation)
+	{
+		Actor->SetActorRelativeRotation(NewRelativeRotation);
+	});
+
+	AActor_.Method("void SetActorRelativeRotation(const FQuat& NewRelativeRotation)",
+	[](AActor* Actor, const FQuat& NewRelativeRotation)
+	{
+		Actor->SetActorRelativeRotation(NewRelativeRotation);
+	});
+	
+	AActor_.Method("void SetActorRelativeTransform(const FTransform& NewTransform)",
+	[](AActor* Actor, const FTransform& NewTransform)
 	{
 		Actor->SetActorRelativeTransform(NewTransform);
 	});

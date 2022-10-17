@@ -8,12 +8,14 @@
 
 struct FGetBox3f
 {
-	static UScriptStruct* Get()
-	{
-		static UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CoreUObject.Box3f"));
-		return ScriptStruct;
-	}
+	static UScriptStruct* Get();
 };
+
+UScriptStruct* FGetBox3f::Get()
+{
+	static UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CoreUObject.Box3f"));
+	return ScriptStruct;
+}
 
 struct FBox3fType : TAngelscriptCoreStructType<FBox3f, FGetBox3f>
 {

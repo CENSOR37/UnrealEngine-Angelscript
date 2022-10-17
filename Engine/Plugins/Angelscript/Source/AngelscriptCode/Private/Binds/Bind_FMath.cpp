@@ -87,8 +87,11 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	);
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Clamp(float64 X, float64 Min, float64 Max)", FUNC_TRIVIAL(FMath::Clamp<double>));
+	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
 	FAngelscriptBinds::BindGlobalFunction("float32 Clamp(float32 X, float32 Min, float32 Max)", FUNC_TRIVIAL(FMath::Clamp<float>));
+	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Clamp<int32>));
+	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Wrap(float64 X, float64 Min, float64 Max)", FUNC_TRIVIAL(FMath::Wrap<double>));
 	FAngelscriptBinds::BindGlobalFunction("float32 Wrap(float32 X, float32 Min, float32 Max)", FUNC_TRIVIAL(FMath::Wrap<float>));
@@ -211,7 +214,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpConstantTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpConstantTo));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpTo));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RotatorFromAxisAndAngle(FVector Axis, float32 Angle)", FUNC_TRIVIAL(UKismetMathLibrary::RotatorFromAxisAndAngle));
-
+	
+	FAngelscriptBinds::BindGlobalFunction("FVector RandomPointInBoundingBox(const FVector& Center, const FVector& HalfSize)", FUNC_TRIVIAL(UKismetMathLibrary::RandomPointInBoundingBox));
+	
 	// Helper function for lerping rotators using shortest path
 	FAngelscriptBinds::BindGlobalFunction("FRotator LerpShortestPath(const FRotator& A, const FRotator& B, float64 Alpha)",
 	[](const FRotator& A, const FRotator& B, double Alpha) -> FRotator

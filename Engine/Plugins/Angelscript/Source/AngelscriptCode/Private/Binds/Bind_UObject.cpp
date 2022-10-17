@@ -221,6 +221,11 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 			return Subclasses;
 		});
 	}
+
+	UClass_.Method("bool IsAbstract() const", [](UClass* Class)
+	{
+		return Class->HasAnyClassFlags(CLASS_Abstract);
+	});
 });
 
 static UObject* GetASConstructionScriptObject()

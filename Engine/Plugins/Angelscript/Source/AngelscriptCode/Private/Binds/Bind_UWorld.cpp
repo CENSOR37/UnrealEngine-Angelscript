@@ -55,6 +55,10 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return World->GetLevelScriptActor();
 	});
+	UWorld_.Method("ULevel GetPersistentLevel() const", [](UWorld* World) -> ULevel*
+	{
+		return World->PersistentLevel;
+	});
 
 	UWorld_.Property("EWorldType WorldType", &UWorld::WorldType);
 

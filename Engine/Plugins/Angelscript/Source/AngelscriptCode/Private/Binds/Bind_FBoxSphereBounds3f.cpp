@@ -8,12 +8,14 @@
 
 struct FGetBoxSphereBounds3f
 {
-	static UScriptStruct* Get()
-	{
-		static UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CoreUObject.BoxSphereBounds3f"));
-		return ScriptStruct;
-	}
+	static UScriptStruct* Get();
 };
+
+UScriptStruct* FGetBoxSphereBounds3f::Get()
+{
+	static UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CoreUObject.BoxSphereBounds3f"));
+	return ScriptStruct;
+}
 
 struct FBoxSphereBounds3fType : TAngelscriptCoreStructType<FBoxSphereBounds3f, FGetBoxSphereBounds3f>
 {

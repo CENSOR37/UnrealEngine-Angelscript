@@ -341,9 +341,15 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 		FAngelscriptBinds::FNamespace ns("FVector");
 		FAngelscriptBinds::BindGlobalVariable("const FVector ZeroVector", &FVector::ZeroVector);
 		FAngelscriptBinds::BindGlobalVariable("const FVector OneVector", &FVector::OneVector);
+		
 		FAngelscriptBinds::BindGlobalVariable("const FVector UpVector", &FVector::UpVector);
+		FAngelscriptBinds::BindGlobalVariable("const FVector DownVector", &FVector::DownVector);
+		
 		FAngelscriptBinds::BindGlobalVariable("const FVector ForwardVector", &FVector::ForwardVector);
+		FAngelscriptBinds::BindGlobalVariable("const FVector BackwardVector", &FVector::BackwardVector);
+		
 		FAngelscriptBinds::BindGlobalVariable("const FVector RightVector", &FVector::RightVector);
+		FAngelscriptBinds::BindGlobalVariable("const FVector LeftVector", &FVector::LeftVector);
 	}
 
 	FToStringHelper::Register(TEXT("FVector"), [](void* Ptr, FString& Str)
@@ -414,5 +420,4 @@ FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late
 		new(Address) FVector(Other);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
-
 });
