@@ -183,6 +183,10 @@ private:
 	void DoFullReload(FModuleData& Module, FEnumData& Enum);
 	void DoFullReload(FModuleData& Module, FDelegateData& DelegateData);
 
+#if WITH_EDITOR
+	void CopyClassInheritedMetaData(UClass* SuperClass, UClass* NewClass);
+#endif
+
 	void SoftReloadFunction(UFunction* Function);
 	void SoftReloadType(FAngelscriptTypeUsage& Usage);
 

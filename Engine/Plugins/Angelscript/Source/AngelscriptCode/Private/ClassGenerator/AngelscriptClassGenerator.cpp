@@ -3031,9 +3031,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	NewClass->SetSuperStruct(SuperClass);
 
 #if WITH_EDITOR
-	UMetaData::CopyMetadata(SuperClass, NewClass);
-	NewClass->RemoveMetaData(TEXT("ToolTip"));
-	NewClass->RemoveMetaData(TEXT("ShortToolTip"));
+	CopyClassInheritedMetaData(SuperClass, NewClass);
 
 	if (!ClassDesc->bIsStaticsClass)
 	{
@@ -3389,6 +3387,44 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		AddedClasses.Add(NewClass);
 	}
 }
+
+#if WITH_EDITOR
+static const TArray<FName> InheritedCategoryKeywords = {
+	"ShowCategories",
+	"AutoExpandCategories",
+	"AutoCollapseCategories",
+	"PrioritizeCategories",
+	"HideCategories"
+};
+static const TArray<FName> InheritedMetaData = {
+	"HideFunctions",
+	"SparseClassDataTypes"
+};
+static const FName NAME_IgnoreCategoryKeywords("IgnoreCategoryKeywordsInSubclasses");
+void FAngelscriptClassGenerator::CopyClassInheritedMetaData(UClass* SuperClass, UClass* NewClass)
+{
+	auto* SuperMeta = UMetaData::GetMapForObject(SuperClass);
+	if (SuperMeta != nullptr)
+	{
+		if (!SuperClass->HasMetaData(NAME_IgnoreCategoryKeywords))
+		{
+			for (FName MetaName : InheritedCategoryKeywords)
+			{
+				FString* MetaValue = SuperMeta->Find(MetaName);
+				if (MetaValue != nullptr)
+					NewClass->SetMetaData(MetaName, **MetaValue);
+			}
+		}
+
+		for (FName MetaName : InheritedMetaData)
+		{
+			FString* MetaValue = SuperMeta->Find(MetaName);
+			if (MetaValue != nullptr)
+				NewClass->SetMetaData(MetaName, **MetaValue);
+		}
+	}
+}
+#endif
 
 void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData& EnumData)
 {
