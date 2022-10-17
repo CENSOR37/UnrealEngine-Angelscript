@@ -1,5 +1,5 @@
 /*
- * This is an example of an object that simple moves left
+ * This is an example of an object that simply moves left
  * and right over time. Several features of script classes
  * are used here, and this is an easy way to demonstrate
  * hot reload as well by changing the behavior.
@@ -7,24 +7,29 @@
 
 class AExampleMovingObject : AActor
 {
-	/* Properties set to DefaultComponent will be
-	   created as components on the class automatically,
-	   without it, it would just be a reference to any
-	   component. Setting RootComponent makes this component
-	   the default root for this class. */
+	/**
+	 * Properties set to DefaultComponent will be
+	 * created as components on the class automatically.
+	 * Without this, it would just be a reference to any component.
+	 * Setting RootComponent makes this component the default root for this class.
+	 */
 	UPROPERTY(DefaultComponent, RootComponent)
 	UStaticMeshComponent Mesh;
 
-	/* The 'default' keyword is used to set properties on subobjects or
-	   parent classes. This is equivalent to setting them in the constructor in C++. */
+	/**
+	 * The 'default' keyword is used to set properties on subobjects or
+	 * parent classes. This is equivalent to setting them in the constructor in C++.
+	 */
 	// Default value for property on component:
 	default Mesh.RelativeLocation = FVector(0.0, 0.0, 0.0);
 	// Default value for property on parent class:
 	default bReplicates = true;
 
-	/* Setting the Attach specifier allows you to determine
-	   where a default component gets attached in the hierarchy
-	   without having to code it manually. */
+	/**
+	 * Setting the Attach specifier determines
+	 * where a default component gets attached in the hierarchy
+	 * without having to code it manually.
+	 */
 	UPROPERTY(DefaultComponent, Attach = Mesh)
 	UBillboardComponent Billboard;
 	default Billboard.SetHiddenInGame(false);
