@@ -285,8 +285,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 	FAngelscriptStaticJIT* StaticJIT = nullptr;
 
 	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
-	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data")) && !IsRunningCommandlet() && !WITH_EDITOR;
 	bScriptDevelopmentMode = GIsEditor || FParse::Param(FCommandLine::Get(), TEXT("as-development-mode"));
+	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data"))
+		&& !IsRunningCommandlet() && !WITH_EDITOR && !bScriptDevelopmentMode;
 
 	// Wait with the plugin script roots until we know we need them
 	AllRootPaths = MakeAllScriptRoots(/*bOnlyProjectRoot =*/ true);
@@ -2346,7 +2347,7 @@ bool FAngelscriptManager::IsEvaluatingDebuggerWatch()
 {
 	if (DebugServer == nullptr)
 		return false;
-	if (DebugServer->bIsPaused)
+	if (DebugServer->bIsEvaluatingDebuggerWatch)
 		return true;
 	return false;
 }
@@ -3040,6 +3041,11 @@ FString GetScriptStack()
 
 void LogAngelscriptException(const ANSICHAR* ExceptionString)
 {
+#if WITH_AS_DEBUGSERVER
+	if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+		return;
+#endif
+
 	TGuardValue<bool> LineReentry(GAngelscriptLineReentry, true);
 
 	if (ExceptionString == nullptr)

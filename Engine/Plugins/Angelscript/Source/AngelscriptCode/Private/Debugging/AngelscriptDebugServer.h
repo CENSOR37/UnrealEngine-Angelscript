@@ -328,6 +328,7 @@ class FAngelscriptDebugServer
 public:
 	bool bBreakNextScriptLine = false;
 	bool bIsPaused = false;
+	bool bIsEvaluatingDebuggerWatch = false;
 	bool bIsDebugging = false;
 	int32 PokeSocketCounter = 0;
 

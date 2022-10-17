@@ -16,6 +16,11 @@ static void ASDebugBreak()
 	if (!GDebugBreaksEnabled)
 		return;
 
+#if WITH_AS_DEBUGSERVER
+	if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+		return;
+#endif
+
 	volatile TArray<FString> ScriptCallstack = FAngelscriptManager::GetAngelscriptCallstack();
 	if (FAngelscriptManager::TryBreakpointAngelscriptDebugging())
 		return;
@@ -73,6 +78,12 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
 	"bool ensure(bool Condition)", [](bool Condition) -> bool
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return Condition;
+#endif
+
+#if DO_CHECK
 		if (!Condition)
 		{
 			FString Position = FAngelscriptManager::GetAngelscriptExecutionPosition();
@@ -82,6 +93,8 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 				ASDebugBreak();
 			}
 		}
+#endif
+
 		return Condition;
 	}));
 
@@ -89,6 +102,11 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	"bool ensure(bool Condition, const FString& Message)",
 	[](bool Condition, const FString& Message) -> bool
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return Condition;
+#endif
+
 #if DO_CHECK
 		if (!Condition)
 		{
@@ -106,6 +124,11 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
 	"bool ensureAlways(bool Condition)", [](bool Condition) -> bool
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return Condition;
+#endif
+
 #if DO_CHECK
 		if (!Condition)
 		{
@@ -121,6 +144,11 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	"bool ensureAlways(bool Condition, const FString& Message)",
 	[](bool Condition, const FString& Message) -> bool
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return Condition;
+#endif
+
 #if DO_CHECK
 		if (!Condition)
 		{
@@ -135,6 +163,11 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	FAngelscriptBinds::CompileOutAsCheck(FAngelscriptBinds::BindGlobalFunction(
 	"void check(bool Condition)", [](bool Condition) -> void
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return;
+#endif
+
 #if DO_CHECK
 		if (!Condition)
 		{
@@ -149,6 +182,11 @@ FAngelscriptBinds::FBind Bind_Debugging([]
 	"void check(bool Condition, const FString& Message)",
 	[](bool Condition, const FString& Message) -> void
 	{
+#if WITH_AS_DEBUGSERVER
+		if (FAngelscriptManager::Get().IsEvaluatingDebuggerWatch())
+			return;
+#endif
+
 #if DO_CHECK
 		if (!Condition)
 		{

@@ -1510,6 +1510,8 @@ static void ParseExpression(TArray<FExprElem>& Arr, const FString& Expr)
 
 bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerValue& CurrentValue, int32* InOutFrame, TArray<FDebuggerValue>* OutInnerValues)
 {
+	TGuardValue<bool> ScopeEvaluateWatch(bIsEvaluatingDebuggerWatch, true);
+
 	int32 Frame = 0;
 	if (InOutFrame != nullptr)
 		Frame = *InOutFrame;
@@ -1718,6 +1720,8 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 
 bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerScope& Scope)
 {
+	TGuardValue<bool> ScopeEvaluateWatch(bIsEvaluatingDebuggerWatch, true);
+
 	int32 Frame;
 	FDebuggerValue CurrentValue;
 	TArray<FDebuggerValue> InnerValues;
