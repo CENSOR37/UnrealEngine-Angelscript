@@ -57,6 +57,12 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 			"void GetBlueprintCDOsByParentClass(UClass Class, TArray<UObject>& OutAssets)",
 			[](UClass* Class, TArray<UObject*>& OutAssets) -> void {
 
+			if (Class == nullptr)
+			{
+				FAngelscriptManager::Throw("A null Class was passed to GetBlueprintCDOsByParentClass.");
+				return;
+			}
+
 			IAssetRegistry& AssetRegistry = GetAssetRegistry();
 
 			// Use the asset registry to get the set of all class names deriving from Base
