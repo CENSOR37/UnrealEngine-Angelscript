@@ -8,6 +8,7 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
+#include "Engine/UserDefinedEnum.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
@@ -92,7 +93,7 @@ struct FEnumType : FAngelscriptType
 		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
 		check(UsedEnum);
 
-		if (UsedEnum->GetCppForm() == UEnum::ECppForm::EnumClass)
+		if (UsedEnum->GetCppForm() == UEnum::ECppForm::EnumClass || UsedEnum->IsA<UUserDefinedEnum>())
 		{
 			auto* EnumProp = new FEnumProperty(Params.Outer, Params.PropertyName, RF_Public);
 			auto* ByteProp = new FByteProperty(EnumProp, NAME_ENUM_UnderlyingType, RF_Public);
