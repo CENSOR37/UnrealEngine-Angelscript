@@ -1060,7 +1060,11 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		int32 MethodCount = ScriptType->GetMethodCount();
 		for (int32 MethodIndex = 0; MethodIndex < MethodCount; ++MethodIndex)
 		{
-			auto* ScriptFunction = ScriptType->GetMethodByIndex(MethodIndex);
+			auto* ScriptFunction = (asCScriptFunction*)ScriptType->GetMethodByIndex(MethodIndex);
+			if (ScriptFunction == nullptr)
+				continue;
+			if (ScriptFunction->traits.GetTrait(asTRAIT_DEPRECATED))
+				continue;
 
 			auto FuncDesc = MakeFuncDesc(ScriptFunction);
 			if (FuncDesc.IsValid())
@@ -1074,7 +1078,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		for (int32 BehIndex = 0; BehIndex < BehCount; ++BehIndex)
 		{
 			asEBehaviours BehType;
-			auto* ScriptFunction = ScriptType->GetBehaviourByIndex(BehIndex, &BehType);
+			auto* ScriptFunction = (asCScriptFunction*)ScriptType->GetBehaviourByIndex(BehIndex, &BehType);
+			if (ScriptFunction->traits.GetTrait(asTRAIT_DEPRECATED))
+				continue;
 
 			if ((ScriptType->GetFlags() & asOBJ_REF) != 0)
 			{
@@ -1158,7 +1164,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 	struct FNS
 	{
-		TArray<asIScriptFunction*> Functions;
+		TArray<asCScriptFunction*> Functions;
 		TArray<int32> Variables;
 		TArray<TPair<FString,FString>> Enums;
 		FString Keywords;
@@ -1169,7 +1175,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	int32 GlobalFuncCount = ScriptEngine->GetGlobalFunctionCount();
 	for (int32 GlobalFuncIndex = 0; GlobalFuncIndex < GlobalFuncCount; ++GlobalFuncIndex)
 	{
-		asIScriptFunction* Func = ScriptEngine->GetGlobalFunctionByIndex(GlobalFuncIndex);
+		asCScriptFunction* Func = (asCScriptFunction*)ScriptEngine->GetGlobalFunctionByIndex(GlobalFuncIndex);
+		if (Func->traits.GetTrait(asTRAIT_DEPRECATED))
+			continue;
 		NSFunctions.FindOrAdd(ANSI_TO_TCHAR(Func->GetNamespace())).Functions.Add(Func);
 	}
 

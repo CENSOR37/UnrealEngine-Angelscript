@@ -297,4 +297,12 @@ FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOr
 				OutComponents.Add(Comp);
 		}
 	});
+
+#if WITH_EDITOR
+	// Small hack: We want to have GetSocketQuaternion in script, but the BP version is deprecated.
+	// To avoid having two binds, one deprecated and one manual, we mark the function as not bound automatically here:
+	UFunction* Function_GetSocketQuaternion = FindObject<UFunction>(nullptr, TEXT("/Script/Engine.SceneComponent:GetSocketQuaternion"));
+	if (Function_GetSocketQuaternion != nullptr)
+		Function_GetSocketQuaternion->SetMetaData(TEXT("NotInAngelscript"), TEXT("true"));
+#endif
 });

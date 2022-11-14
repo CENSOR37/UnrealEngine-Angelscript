@@ -2995,6 +2995,19 @@ asIScriptFunction *asCScriptEngine::GetGlobalFunctionByDecl(const char *decl) co
 	return 0;
 }
 
+void asCScriptEngine::DeprecateGlobalFunctionsByName(const char *name, const char* deprecationMessage)
+{
+	auto& Indices = registeredGlobalFuncs.GetIndexes(defaultNamespace, name);
+	for (uint32 i = 0; i < Indices.GetLength(); ++i)
+	{
+		auto* ScriptFunction = registeredGlobalFuncs.Get(Indices[i]);
+		ScriptFunction->traits.SetTrait(asTRAIT_DEPRECATED, true);
+#if WITH_EDITOR
+		ScriptFunction->deprecationMessage = deprecationMessage;
+#endif
+	}
+}
+
 
 asCTypeInfo *asCScriptEngine::GetRegisteredType(const asCString &type, asSNameSpace *ns) const
 {

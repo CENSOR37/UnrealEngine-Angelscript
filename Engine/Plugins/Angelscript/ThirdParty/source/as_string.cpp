@@ -278,6 +278,11 @@ size_t asCString::GetLength() const
 	return length;
 }
 
+void asCString::Clear()
+{
+	Allocate(0, false);
+}
+
 // Returns the length
 size_t asCString::Format(const char *format, ...)
 {

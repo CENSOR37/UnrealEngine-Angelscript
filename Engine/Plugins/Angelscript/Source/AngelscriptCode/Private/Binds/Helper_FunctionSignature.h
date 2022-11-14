@@ -21,6 +21,8 @@ static const FName NAME_Signature_ScriptMixin("ScriptMixin");
 static const FName NAME_Signature_NotAngelscriptProperty("NotAngelscriptProperty");
 static const FName NAME_AS_Tooltip("ScriptTooltip");
 static const FName NAME_AS_BlueprintProtected("BlueprintProtected");
+static const FName NAME_Function_DeprecatedFunction("DeprecatedFunction");
+static const FName NAME_Function_DeprecationMessage("DeprecationMessage");
 
 struct FAngelscriptFunctionSignature
 {
@@ -43,6 +45,11 @@ struct FAngelscriptFunctionSignature
 	bool bNotAngelscriptProperty = false;
 	bool bBlueprintProtected = false;
 	FString ScriptName;
+
+#if WITH_EDITOR
+	bool bDeprecated = false;
+	FString DeprecationMessage;
+#endif
 
 	UFunction* Function;
 
@@ -161,6 +168,10 @@ struct FAngelscriptFunctionSignature
 
 		bNotAngelscriptProperty = Function->HasMetaData(NAME_Signature_NotAngelscriptProperty);
 		bBlueprintProtected = Function->GetBoolMetaData(NAME_AS_BlueprintProtected);
+
+		bDeprecated = Function->HasMetaData(NAME_Function_DeprecatedFunction);
+		if (bDeprecated)
+			DeprecationMessage = Function->GetMetaData(NAME_Function_DeprecationMessage);
 
 		// Figure out the namespace for static functions
 		bool bForceConst = false;
@@ -317,7 +328,11 @@ struct FAngelscriptFunctionSignature
 
 	void ModifyScriptFunction(int FunctionId)
 	{
-		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected)
+		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected
+#if WITH_EDITOR
+			|| bDeprecated
+#endif
+)
 		{
 			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
@@ -337,6 +352,14 @@ struct FAngelscriptFunctionSignature
 				{
 					ScriptFunction->SetProtected(true);
 				}
+
+#if WITH_EDITOR
+				if (bDeprecated)
+				{
+					ScriptFunction->traits.SetTrait(asTRAIT_DEPRECATED, true);
+					ScriptFunction->deprecationMessage = TCHAR_TO_UTF8(*DeprecationMessage);
+				}
+#endif
 			}
 		}
 

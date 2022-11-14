@@ -90,6 +90,7 @@ public:
 	virtual asUINT             GetGlobalFunctionCount() const;
 	virtual asIScriptFunction *GetGlobalFunctionByIndex(asUINT index) const;
 	virtual asIScriptFunction *GetGlobalFunctionByDecl(const char *declaration) const;
+	void DeprecateGlobalFunctionsByName(const char *name, const char* deprecationMessage);
 
 	// Global properties
 	virtual int    RegisterGlobalProperty(const char *declaration, void *pointer);

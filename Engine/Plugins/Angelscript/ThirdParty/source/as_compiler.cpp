@@ -16745,6 +16745,19 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		}
 	}
 
+	// Show deprecation messages
+	if (descr->traits.GetTrait(asTRAIT_DEPRECATED))
+	{
+		asCString deprecationMessage;
+#if WITH_EDITOR
+		deprecationMessage = descr->deprecationMessage;
+#endif
+
+		asCString msg;
+		msg.Format("%s is deprecated: %s", descr->GetName(), deprecationMessage.AddressOf());
+		Warning(msg, ctx->exprNode);
+	}
+
 	if (descr->accessSpecifier != nullptr && descr->objectType != outFunc->GetObjectType() && descr->objectType != nullptr)
 	{
 		bool bIsDerivedClass = (outFunc->objectType && outFunc->objectType->DerivesFrom(descr->objectType));

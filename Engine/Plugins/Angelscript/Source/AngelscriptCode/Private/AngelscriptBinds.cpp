@@ -136,6 +136,17 @@ void FAngelscriptBinds::MarkAsImplicitConstructor()
 	}
 }
 
+void FAngelscriptBinds::DeprecatePreviousBind(const ANSICHAR* DeprecationMessage)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_DEPRECATED, true);
+#if WITH_EDITOR
+		Function->deprecationMessage = DeprecationMessage;
+#endif
+	}
+}
+
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();
@@ -212,10 +223,12 @@ int FAngelscriptBinds::CompileOutIfNoLog(int FunctionId)
 
 int FAngelscriptBinds::CompileOutAsEnsure(int FunctionId)
 {
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+	Function->traits.SetTrait(asTRAIT_NODISCARD, true);
+
 	if (UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
-		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
 		Function->compileOutType = asECompileOutType::ReplaceWithFirstParam;
 	}
 	return FunctionId;

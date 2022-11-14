@@ -12,7 +12,6 @@ extern void RegisterBlueprintEventByScriptName(UClass* Class, const FString& Scr
 
 // Bind a native function to angelscript, provided all
 // argument and return types are known as FAngelscriptTypes.
-static const FName NAME_Function_DeprecatedFunction("DeprecatedFunction");
 static const FName NAME_Function_NotInAngelscript("NotInAngelscript");
 static const FName NAME_Function_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
 void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
@@ -20,10 +19,6 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 #if !AS_USE_BIND_DB
 	// Don't bind functions that aren't native
 	if (!Function->HasAnyFunctionFlags(FUNC_Native))
-		return;
-
-	// Don't bind functions that are deprecated
-	if (Function->HasMetaData(NAME_Function_DeprecatedFunction))
 		return;
 
 	// Specifically excluded functions are not bound

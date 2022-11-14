@@ -58,6 +58,8 @@ public:
 	void   SetLength(size_t len);
 	size_t GetLength() const;
 
+	void Clear();
+
 	void Concatenate(const char *str, size_t length);
 	asCString &operator +=(const asCString &);
 	asCString &operator +=(const char *);

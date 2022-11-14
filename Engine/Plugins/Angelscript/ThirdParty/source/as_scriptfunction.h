@@ -112,6 +112,8 @@ enum asEFuncTrait
 	asTRAIT_IMPLICITCONSTRUCTOR = 0x400,
 	asTRAIT_MIXIN = 0x800,
 	asTRAIT_LOCAL = 0x1000,
+	asTRAIT_NODISCARD = 0x2000,
+	asTRAIT_DEPRECATED = 0x4000,
 };
 
 enum class asECompileOutType
@@ -385,6 +387,10 @@ public:
 	mutable bool                 gcFlag;
 	bool                         dontCleanUpOnException : 1;
 	bool                         isInUse : 1;
+
+#if WITH_EDITOR
+	asCString deprecationMessage;
+#endif
 
 };
 
