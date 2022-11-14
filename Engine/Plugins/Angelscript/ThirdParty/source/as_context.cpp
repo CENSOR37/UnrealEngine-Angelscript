@@ -452,7 +452,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 		// otherwise something is wrong with the way it is being updated
 		asASSERT( IsNested() || m_stackIndex > 0 || (m_regs.stackPointer == m_stackBlocks[0] + m_stackBlockSize) );
 
-		m_regs.stackFramePointer = m_regs.stackPointer - m_argumentsSize - m_returnValueSize;
+		m_regs.stackFramePointer = (asDWORD*)((asPWORD)(m_regs.stackPointer - m_argumentsSize - m_returnValueSize) & ~(16 - 1));
 	}
 	else
 	{
