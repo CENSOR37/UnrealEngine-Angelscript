@@ -1420,6 +1420,23 @@ void* FArrayIterator::Proceed()
 	return (void*)((SIZE_T)Array->GetData() + ((SIZE_T)Stride * RetIndex));
 }
 
+void FArrayIterator::AddArrayToIteratorDebugging(void* Array)
+{
+#if AS_ITERATOR_DEBUGGING
+	GArraysBeingIterated.Add(Array);
+#endif
+}
+
+void FArrayIterator::VerifyArrayIteratorDebuggingModification(void* Array)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (GArraysBeingIterated.Contains(Array))
+	{
+		FAngelscriptManager::Throw("TArray is being modified during for loop iteration");
+	}
+#endif
+}
+
 asCScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 {
 	auto* ObjectType = CastToObjectType(Type);

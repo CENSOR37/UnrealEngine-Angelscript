@@ -36,11 +36,27 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	{
 		Actor->SetActorRelativeLocation(NewRelativeLocation);
 	});
+
+	AActor_.Method("FVector GetActorRelativeLocation() const",
+	[](AActor* Actor) -> FVector
+	{
+		if (auto* RootComp = Actor->GetRootComponent())
+			return RootComp->GetRelativeLocation();
+		return FVector::ZeroVector;
+	});
 	
 	AActor_.Method("void SetActorRelativeRotation(const FRotator& NewRelativeRotation)",
 	[](AActor* Actor, const FRotator& NewRelativeRotation)
 	{
 		Actor->SetActorRelativeRotation(NewRelativeRotation);
+	});
+
+	AActor_.Method("FRotator GetActorRelativeRotation() const",
+	[](AActor* Actor) -> FRotator
+	{
+		if (auto* RootComp = Actor->GetRootComponent())
+			return RootComp->GetRelativeRotation();
+		return FRotator::ZeroRotator;
 	});
 
 	AActor_.Method("void SetActorRelativeRotation(const FQuat& NewRelativeRotation)",
@@ -53,6 +69,14 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	[](AActor* Actor, const FTransform& NewTransform)
 	{
 		Actor->SetActorRelativeTransform(NewTransform);
+	});
+
+	AActor_.Method("FTransform GetActorRelativeTransform() const",
+	[](AActor* Actor) -> FTransform
+	{
+		if (auto* RootComp = Actor->GetRootComponent())
+			return RootComp->GetRelativeTransform();
+		return FTransform::Identity;
 	});
 
 	AActor_.Method("void SetActorLocation(const FVector& NewLocation)",
@@ -272,7 +296,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 
 		if (!ComponentClass->IsChildOf(SubClass))
 		{
-			FAngelscriptManager::Throw("Class specified to GetAllActorsOfClass is not a child of array element class.");
+			FAngelscriptManager::Throw("Class specified to GetComponentsByClass is not a child of array element class.");
 			return;
 		}
 
