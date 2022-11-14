@@ -249,7 +249,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	virtual bool CanBeTemplateSubType() const override { return false; }
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
-	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override { return false; }
+	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override { return false; }
 
 	virtual bool HasReferences(const FAngelscriptTypeUsage& Usage) const override
 	{

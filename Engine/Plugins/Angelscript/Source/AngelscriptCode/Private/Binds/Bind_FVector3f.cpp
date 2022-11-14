@@ -24,9 +24,9 @@ struct FVector3fType : TAngelscriptVariantStructType<FVector3f>
 	bool NeedConstruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
 	bool NeedDestruct(const FAngelscriptTypeUsage& Usage) const override { return false; }
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FStructProperty* StructProp = CastField<FStructProperty>(Property);
+		const FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 		if (StructProp->Struct == GetStruct(Usage))

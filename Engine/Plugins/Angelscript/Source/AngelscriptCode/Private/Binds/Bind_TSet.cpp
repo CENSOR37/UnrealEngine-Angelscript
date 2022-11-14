@@ -310,6 +310,18 @@ struct FAngelscriptSetType : public FAngelscriptType
 		return SetProp;
 	}
 
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
+	{
+		if (Usage.SubTypes.Num() != 1)
+			return false;
+
+		const FSetProperty* SetProp = CastField<FSetProperty>(Property);
+		if (SetProp == nullptr)
+			return false;
+
+		return Usage.SubTypes[0].MatchesProperty(SetProp->ElementProp, FAngelscriptType::EPropertyMatchType::InContainer);
+	}
+
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].CanCopy()

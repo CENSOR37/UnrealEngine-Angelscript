@@ -134,16 +134,16 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		return false;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FObjectProperty* ObjectProp = CastField<FObjectProperty>(Property);
+		const FObjectProperty* ObjectProp = CastField<FObjectProperty>(Property);
 		if (ObjectProp == nullptr)
 			return false;
 		if (ObjectProp->HasAnyPropertyFlags(CPF_UObjectWrapper))
 			return false;
 
 #if ENGINE_MAJOR_VERSION >= 5
-		FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
+		const FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
 		if (ObjectPtrProp != nullptr)
 			return false;
 #endif
@@ -1327,9 +1327,9 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 		return Property;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FClassProperty* ClassProp = CastField<FClassProperty>(Property);
+		const FClassProperty* ClassProp = CastField<FClassProperty>(Property);
 		if (ClassProp == nullptr)
 			return false;
 		if ((ClassProp->PropertyFlags & CPF_UObjectWrapper) == 0)
@@ -1749,9 +1749,9 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 		return Property;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
+		const FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
 		if (ObjectPtrProp == nullptr)
 			return false;
 		if ((ObjectPtrProp->PropertyFlags & CPF_UObjectWrapper) == 0)

@@ -174,7 +174,7 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 		return false;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
@@ -685,7 +685,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		return false;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FMulticastInlineDelegateProperty>(Property);
 		if (DelegateProp == nullptr)
@@ -915,7 +915,7 @@ struct FScriptSparseDelegateType : public FAngelscriptType
 		return false;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		auto* DelegateProp = CastField<FMulticastSparseDelegateProperty>(Property);
 		if (DelegateProp == nullptr)

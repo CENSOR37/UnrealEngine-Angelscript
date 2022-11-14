@@ -84,7 +84,7 @@ struct TAngelscriptPODPropertyType : public TAngelscriptPODType<typename Propert
 {
 	typedef typename PropertyType::TCppType NativeType;
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}

@@ -137,7 +137,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	};
 
 	// Whether this type implements the specified FProperty
-	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const { return false; }
+	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const { return false; }
 
 	// Whether this supports created a FProperty for the type
 	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const { return false; }
@@ -423,7 +423,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	FORCEINLINE FProperty* CreateProperty(const FAngelscriptType::FPropertyParams& Params) const { return Type->CreateProperty(*this, Params); }
 
 	// Whether this type implements the specified FProperty
-	FORCEINLINE bool MatchesProperty(FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const { return Type.IsValid() && Type->MatchesProperty(*this, Property, MatchType); }
+	FORCEINLINE bool MatchesProperty(const FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const { return Type.IsValid() && Type->MatchesProperty(*this, Property, MatchType); }
 
 	// Whether we need to emit any reference info
 	FORCEINLINE bool HasReferences() const { return Type.IsValid() && Type->HasReferences(*this); }

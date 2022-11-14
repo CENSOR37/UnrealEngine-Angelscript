@@ -440,6 +440,19 @@ struct FAngelscriptMapType : public FAngelscriptType
 		return MapProp;
 	}
 
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
+	{
+		if (Usage.SubTypes.Num() != 2)
+			return false;
+
+		const FMapProperty* MapProp = CastField<FMapProperty>(Property);
+		if (MapProp == nullptr)
+			return false;
+
+		return Usage.SubTypes[0].MatchesProperty(MapProp->GetKeyProperty(), FAngelscriptType::EPropertyMatchType::InContainer)
+		&& Usage.SubTypes[1].MatchesProperty(MapProp->GetValueProperty(), FAngelscriptType::EPropertyMatchType::InContainer);
+	}
+
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return Usage.SubTypes.Num() == 2

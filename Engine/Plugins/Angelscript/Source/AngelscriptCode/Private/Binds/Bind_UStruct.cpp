@@ -192,9 +192,9 @@ struct FUStructType : FAngelscriptType
 		return false;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FStructProperty* StructProp = CastField<FStructProperty>(Property);
+		const FStructProperty* StructProp = CastField<FStructProperty>(Property);
 		if (StructProp == nullptr)
 			return false;
 

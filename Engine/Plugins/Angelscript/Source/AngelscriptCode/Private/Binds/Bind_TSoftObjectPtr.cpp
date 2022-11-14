@@ -179,9 +179,9 @@ struct FSoftObjectPtrType : public FBaseSoftReferenceType
 		return ObjectProp;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FSoftObjectProperty* ObjProp = CastField<FSoftObjectProperty>(Property);
+		const FSoftObjectProperty* ObjProp = CastField<FSoftObjectProperty>(Property);
 		if (ObjProp == nullptr)
 			return false;
 		return true;
@@ -217,9 +217,9 @@ struct FSoftClassPtrType : public FBaseSoftReferenceType
 		return ClassProp;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		FSoftClassProperty* ClassProp = CastField<FSoftClassProperty>(Property);
+		const FSoftClassProperty* ClassProp = CastField<FSoftClassProperty>(Property);
 		if (ClassProp == nullptr)
 			return false;
 		return true;

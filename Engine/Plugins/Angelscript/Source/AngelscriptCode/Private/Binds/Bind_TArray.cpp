@@ -90,12 +90,12 @@ FProperty* FAngelscriptArrayType::CreateProperty(const FAngelscriptTypeUsage& Us
 	return ArrayProp;
 }
 
-bool FAngelscriptArrayType::MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const
+bool FAngelscriptArrayType::MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const
 {
 	if (Usage.SubTypes.Num() != 1)
 		return false;
 
-	FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property);
+	const FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property);
 	if (ArrayProp == nullptr)
 		return false;
 

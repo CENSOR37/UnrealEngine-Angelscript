@@ -29,7 +29,7 @@ struct TPrimitiveAngelscriptType : public TAngelscriptPODType<NativeType>
 		return Property;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, FAngelscriptType::EPropertyMatchType MatchType) const override
 	{
 		return Property->IsA<PropertyType>();
 	}
@@ -392,7 +392,7 @@ struct FUInt8Type : TIntegralAngelscriptType<uint8, FByteProperty>
 		return TEXT("uint8");
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		if (auto* ByteProp = CastField<FByteProperty>(Property))
 		{
@@ -424,7 +424,7 @@ struct FUnrealFloatParamExtendedToDoubleType : TNumericAngelscriptType<float, FF
 		return true;
 	}
 
-	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, FProperty* Property, EPropertyMatchType MatchType) const override
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
 		// A BlueprintEvent in C++ that has a float return or argument can be overridden with a double in script
 		if (!Usage.bIsReference)
