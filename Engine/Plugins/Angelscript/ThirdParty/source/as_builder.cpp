@@ -3288,7 +3288,7 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 					msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
 					WriteError(msg, decl->script, decl->node);
 				}
-				else if (hasBaseClass && ot->GetMethodByIndex(j, false)->IsProperty() && !ot->GetMethodByIndex(j, true)->IsProperty())
+				else if (hasBaseClass && ot->GetMethodByIndex(j, false)->IsProperty() != ot->GetMethodByIndex(j, true)->IsProperty())
 				{
 					asCString msg;
 					msg.Format(TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));

@@ -505,6 +505,9 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 				asCString getName = AS_GET_PREFIX + name;
 				outFunc->objectType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
 				{
+					if (!getterFunc->IsProperty())
+						return false;
+
 					bool isValidGetter = true;
 					for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 					{
@@ -3234,6 +3237,9 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 
 					objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
 					{
+						if (!getterFunc->IsProperty())
+							return false;
+
 						bool isValidGetter = true;
 						for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 						{
@@ -3254,6 +3260,9 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 
 					objType->FindMethodUntil(setName.AddressOf(), [&](asCScriptFunction* setterFunc)
 					{
+						if (!setterFunc->IsProperty())
+							return false;
+
 						bool isValidSetter = true;
 						for (asUINT i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
 						{

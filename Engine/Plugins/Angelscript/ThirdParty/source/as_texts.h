@@ -161,7 +161,7 @@
 #define TXT_METHOD_CANNOT_OVERRIDE_s                "Method '%s' declared as final and cannot be overridden"
 #define TXT_METHOD_CANT_HAVE_NAME_OF_CLASS          "The method cannot be named with the class name"
 #define TXT_METHOD_s_DOES_NOT_OVERRIDE              "Method '%s' marked as override but does not replace any base class or interface method"
-#define TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY      "Method '%s' marked as override and property but the base class or interface method is not marked as property"
+#define TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY      "Method '%s' marked as override but does not match the 'property' specifier with the base class"
 #define TXT_METHOD_s_s_HAS_NO_RETURN_TYPE           "Method '%s::%s' is missing the return type, nor is it the same name as object to be a constructor"
 #define TXT_METHOD_s_NOT_ACCESSABLE                 "Accessor function '%s' is bound for a property that is Editable but not Blueprint accessible. Function can only be used inside default statements."
 #define TXT_MISSING_IMPLEMENTATION_OF_s             "Missing implementation of '%s'"
