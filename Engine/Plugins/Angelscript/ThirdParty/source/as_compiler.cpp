@@ -5499,6 +5499,13 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 			}
 		}
 
+		// If the root expression has nodiscard, but we aren't using it, warn
+		if (expr.exprNode && expr.noDiscardFunction.GetLength() != 0)
+		{
+			asCString str;
+			str.Format("Result of nodiscard function %s() is unused", expr.noDiscardFunction.AddressOf());
+			Warning(str, expr.exprNode);
+		}
 
 		// If we get here and there is still an unprocessed property
 		// accessor, then process it as a get access. Don't call if there is
@@ -5659,13 +5666,13 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 
 			// The expression must not have any deferred expressions, because the evaluation
 			// of these cannot be done without keeping the reference which is not safe
-			if( expr.deferredParams.GetLength() )
+			/*if( expr.deferredParams.GetLength() )
 			{
 				// Clean up the potential deferred parameters
 				ProcessDeferredParams(&expr);
 				Error(TXT_REF_CANT_BE_RETURNED_DEFERRED_PARAM, rnode);
 				return;
-			}
+			}*/
 
 			// Make sure the expression isn't using any local variables that
 			// will need to be cleaned up before the function completes
@@ -5702,7 +5709,7 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 			// the reference into the register. This will
 			// be done before the expression is evaluated.
 			DestroyVariables(bc);
-
+			ProcessDeferredParams(&expr);
 
 			// For primitives the reference is already in the register,
 			// but for non-primitives the reference is on the stack so we
@@ -5716,7 +5723,6 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 				expr.bc.Instr(asBC_PopRPtr);
 			}
 
-			// There are no temporaries to release so we're done
 		}
 		else // if( !v->type.IsReference() )
 		{
@@ -11368,7 +11374,7 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 		// All &out arguments must be deferred, except if the argument is clean, in which case the actual reference was passed in to the function
 		// If deferAll is set all objects passed by reference or handle must be deferred
 		if( (descr->parameterTypes[n].IsReference() && (descr->inOutFlags[n] & asTM_OUTREF) && !args[n]->isCleanArg) ||
-			(descr->parameterTypes[n].IsObject() && deferAll && (descr->parameterTypes[n].IsReference() || descr->parameterTypes[n].IsObjectHandle())) )
+			(descr->parameterTypes[n].IsObject() && deferAll && descr->parameterTypes[n].IsReference()) )
 		{
 			asASSERT( !(descr->parameterTypes[n].IsReference() && (descr->inOutFlags[n] == asTM_OUTREF) && !args[n]->isCleanArg) || args[n]->origExpr );
 
@@ -16921,6 +16927,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		builder->MarkDependency(descr, ctx->exprNode, script);
 	}
 
+	if (descr->returnType.GetTokenType() != ttVoid && descr->traits.GetTrait(asTRAIT_NODISCARD))
+		ctx->noDiscardFunction = descr->GetName();
+
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
 	{
 		int returnOffset = 0;
@@ -17419,11 +17428,12 @@ void asCExprContext::Clear()
 	property_const = false;
 	property_handle = false;
 	property_ref = false;
-	methodName = "";
-	enumValue = "";
+	methodName.Clear();
+	enumValue.Clear();
 	isVoidExpression = false;
 	isCleanArg = false;
 	isAnonymousInitList = false;
+	noDiscardFunction.Clear();
 }
 
 bool asCExprContext::IsClassMethod() const
@@ -17509,6 +17519,7 @@ void asCExprContext::Merge(asCExprContext *after)
 	isVoidExpression = after->isVoidExpression;
 	isCleanArg = after->isCleanArg;
 	isAnonymousInitList = after->isAnonymousInitList;
+	noDiscardFunction = after->noDiscardFunction;
 
 	after->property_arg = 0;
 

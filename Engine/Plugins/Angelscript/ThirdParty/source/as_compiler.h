@@ -174,6 +174,7 @@ struct asCExprContext
 	asCString methodName;
 	asCString enumValue;
 	bool isAnonymousInitList; // Set to true if the expression is an init list for which the type has not yet been determined
+	asCString noDiscardFunction;
 };
 
 struct asSOverloadCandidate
