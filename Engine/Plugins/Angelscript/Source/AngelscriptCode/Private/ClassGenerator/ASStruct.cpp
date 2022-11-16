@@ -29,6 +29,17 @@ struct FASStructOps : UASStruct::ICppStructOps
 		SetFromStruct(InStruct);
 	}
 
+	virtual FCapabilities GetCapabilities() const
+	{
+		FCapabilities Capabilities;
+		FMemory::Memzero(Capabilities);
+		Capabilities.HasDestructor = true;
+		Capabilities.HasCopy = true;
+		Capabilities.HasIdentical = (EqualsFunction != nullptr);
+
+		return Capabilities;
+	}
+
 	void SetFromStruct(UASStruct* InStruct)
 	{
 		check(InStruct == Struct);
@@ -60,16 +71,6 @@ struct FASStructOps : UASStruct::ICppStructOps
 		}
 	}
 
-	bool HasNoopConstructor() override
-	{
-		return false;
-	}
-
-	bool HasZeroConstructor() override
-	{
-		return false;
-	}
-
 	void Construct(void *Dest) override
 	{
 		if (ScriptType == nullptr)
@@ -99,11 +100,6 @@ struct FASStructOps : UASStruct::ICppStructOps
 		Construct(Dest);
 	}
 
-	bool HasDestructor() override
-	{
-		return true;
-	}
-
 	void Destruct(void *Dest) override
 	{
 		if (ScriptType == nullptr)
@@ -116,11 +112,6 @@ struct FASStructOps : UASStruct::ICppStructOps
 		ScriptObject->CallDestructor(ScriptType);
 	}
 
-	bool HasCopy() override
-	{
-		return true;
-	}
-
 	bool Copy(void* Dest, void const* Src, int32 ArrayDim) override
 	{
 		if (ScriptType == nullptr)
@@ -130,11 +121,6 @@ struct FASStructOps : UASStruct::ICppStructOps
 		auto* SourceObject = (asCScriptObject*)(Src);
 		DestObject->PerformCopy(SourceObject, ScriptType, ScriptType);
 		return true;
-	}
-
-	bool HasIdentical() override
-	{
-		return EqualsFunction != nullptr;
 	}
 
 	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult) override
@@ -154,123 +140,23 @@ struct FASStructOps : UASStruct::ICppStructOps
 		return true;
 	}
 
-	bool HasSerializer() override
-	{
-		return false;
-	}
+	virtual bool Serialize(FArchive& Ar, void *Data) { return false; }
+	virtual bool Serialize(FStructuredArchive::FSlot Slot, void *Data) { return false; }
+	virtual void PostSerialize(const FArchive& Ar, void *Data) {}
 
-	bool Serialize(FArchive& Ar, void *Data) override
-	{
-		return false;
-	}
+	virtual bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) { return false; }
+	virtual bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data) { return false; }
+	virtual bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, class UObject* Parent, int32 PortFlags, class UObject* ExportRootScope) { return false; }
+	virtual bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) { return false; }
+	virtual bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) { return false; }
+	virtual bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) { return false; }
 
-	bool HasPostSerialize() override
-	{
-		return false;
-	}
+	virtual void PostScriptConstruct(void *Data) {}
+	virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) {}
 
-	void PostSerialize(const FArchive& Ar, void *Data) override
-	{
-	}
+	virtual uint32 GetStructTypeHash(const void* Src) { return 0; }
 
-	bool HasNetSerializer() override
-	{
-		return false;
-	}
-
-	bool HasNetSharedSerialization() override
-	{
-		return false;
-	}
-
-	bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) override
-	{
-		return false;
-	}
-
-	bool HasNetDeltaSerializer()
-	{
-		return false;
-	}
-
-	bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data) override
-	{
-		return false;
-	}
-
-	bool HasPostScriptConstruct() override
-	{
-		return false;
-	}
-
-	void PostScriptConstruct(void *Data) override
-	{
-	}
-
-	bool IsPlainOldData() override
-	{
-		return false;
-	}
-
-	bool HasExportTextItem() override
-	{
-		return false;
-	}
-
-	bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, class UObject* Parent, int32 PortFlags, class UObject* ExportRootScope) override
-	{
-		return false;
-	}
-
-	bool HasImportTextItem() override
-	{
-		return false;
-	}
-
-	bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) override
-	{
-		return false;
-	}
-
-	bool HasAddStructReferencedObjects() override
-	{
-		return false;
-	}
-
-	virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() override
-	{
-		return nullptr;
-	}
-
-	bool HasSerializeFromMismatchedTag() override
-	{
-		return false;
-	}
-
-	bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) override
-	{
-		return false;
-	}
-
-	bool HasGetTypeHash() override
-	{
-		return false;
-	}
-
-	uint32 GetStructTypeHash(const void* Src) override
-	{
-		return 0;
-	}
-
-	EPropertyFlags GetComputedPropertyFlags() const override
-	{
-		return CPF_None;
-	}
-
-	bool IsAbstract() const override
-	{
-		return false;
-	}
+	virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() { return nullptr; }
 
 	void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignmentOperator, bool& OutHasCopyConstructor) const
 	{
@@ -280,39 +166,9 @@ struct FASStructOps : UASStruct::ICppStructOps
 		OutHasCopyConstructor    = true;
 	}
 
-	bool HasStructuredSerializer() override
-	{
-		return false;
-	}
-
-	bool HasStructuredSerializeFromMismatchedTag() override
-	{
-		return false;
-	}
-
-	bool Serialize(FStructuredArchive::FSlot Slot, void *Data) override
-	{
-		return false;
-	}
-
-	bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) override
-	{
-		return false;
-	}
-
-	bool IsUECoreType() override
-	{
-		return false;
-	}
-
-	bool IsUECoreVariant() override
-	{
-		return false;
-	}
-
-	void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) override
-	{
-	}
+#if WITH_EDITOR
+	virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const { return true; }
+#endif
 };
 
 UASStruct::UASStruct(const FObjectInitializer& ObjectInitializer)

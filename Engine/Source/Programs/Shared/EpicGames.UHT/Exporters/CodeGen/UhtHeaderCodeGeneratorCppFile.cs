@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices.ObjectiveC;
 using System.Text;
 using EpicGames.Core;
 using EpicGames.UHT.Types;
@@ -1660,6 +1662,44 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			return builder;
 		}
 
+// AS FIX (LV): Angelscript support
+		private static string GetOriginalCppDeclaration(UhtProperty? Property)
+		{
+			if (Property == null)
+				return "";
+			if (Property.IsStaticArray)
+				return "";
+			if (Property is UhtInterfaceProperty)
+				return "";
+
+			bool bIsRef = Property.PropertyFlags.HasFlag(EPropertyFlags.ImplementationNonConstRef);
+			bool bIsConst = Property.PropertyFlags.HasFlag(EPropertyFlags.ImplementationConstRef);
+
+			StringBuilder builder = new();
+			if (bIsConst)
+				builder.Append("const ");
+
+			if (Property is UhtByteProperty ByteProp && ByteProp.PropertyFlags.HasFlag(EPropertyFlags.ImplementationEnumAsByte))
+			{
+				builder.Append("TEnumAsByte<");
+				builder.Append(ByteProp.Enum.CppType);
+				builder.Append(">");
+			}
+			else
+			{
+				Property.AppendText(builder, UhtPropertyTextType.GenericFunctionArgOrRetVal);
+			}
+
+			bool bPtrConst = Property.MetaData.ContainsKey("PointerConst");
+			if (bPtrConst)
+				builder.Append(" const");
+			if (bIsRef)
+				builder.Append("&");
+
+			return builder.ToString();
+		}
+// END AS FIX
+
 		private static StringBuilder AppendNatives(StringBuilder builder, UhtClass classObj)
 		{
 			builder.Append("\tvoid ").Append(classObj.SourceName).Append("::StaticRegisterNatives").Append(classObj.SourceName).Append("()\r\n");
@@ -1687,6 +1727,86 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 					foreach (UhtFunction function in sortedFunctions)
 					{
+// AS FIX (LV): Angelscript support
+						bool bBindMethodPtr = true;
+						string GenericPtrStr = "";
+
+						string ReturnStr;
+						if (function.HasReturnProperty)
+						{
+							ReturnStr = GetOriginalCppDeclaration(function.ReturnProperty);
+							if (ReturnStr.Length == 0)
+								bBindMethodPtr = false;
+						}
+						else
+						{
+							ReturnStr = "void";
+						}
+
+						int ParmCount = 0;
+						string ParamStr = "(";
+
+						foreach (UhtType Child in function.Children)
+						{
+							if (Child is UhtProperty Property)
+							{
+								if (!Property.PropertyFlags.HasFlag(EPropertyFlags.Parm))
+									continue;
+								if (Property.PropertyFlags.HasFlag(EPropertyFlags.ReturnParm))
+									continue;
+
+								if (ParmCount != 0)
+									ParamStr += ", ";
+								ParmCount += 1;
+
+								string ParamType = GetOriginalCppDeclaration(Property);
+								if (ParamType.Length == 0)
+									bBindMethodPtr = false;
+								else
+									ParamStr += ParamType;
+							}
+						}
+
+						ParamStr += ")";
+						if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.DeclaredConst))
+							ParamStr += "const";
+
+						string FunctionImpl = function.CppImplName;
+						if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
+						{
+							// Static methods should be exposed as function pointers directly
+							GenericPtrStr += "ERASE_FUNCTION_PTR(&";
+							GenericPtrStr += classObj.SourceName;
+							GenericPtrStr += "::";
+							GenericPtrStr += FunctionImpl;
+							GenericPtrStr += ",";
+							GenericPtrStr += ParamStr;
+							GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+							GenericPtrStr += ReturnStr;
+							GenericPtrStr += "))";
+						}
+						else
+						{
+							// Instance methods should be exposed through method type erasure
+							GenericPtrStr += "ERASE_METHOD_PTR(";
+							GenericPtrStr += classObj.SourceName;
+							GenericPtrStr += ",";
+							GenericPtrStr += FunctionImpl;
+							GenericPtrStr += ",";
+							GenericPtrStr += ParamStr;
+							GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+							GenericPtrStr += ReturnStr;
+							GenericPtrStr += "))";
+						}
+
+						// Custom thunks not supported for export
+						if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.CustomThunk))
+							bBindMethodPtr = false;
+						if (classObj.NativeInterface != null)
+							bBindMethodPtr = false;
+						if (!bBindMethodPtr)
+							GenericPtrStr = "ERASE_NO_FUNCTION()";
+
 						blockEmitter.Set(function.FunctionFlags.HasAnyFlags(EFunctionFlags.EditorOnly));
 						builder
 							.Append("\t\t\t{ ")
@@ -1695,8 +1815,11 @@ namespace EpicGames.UHT.Exporters.CodeGen
 							.AppendClassSourceNameOrInterfaceName(classObj)
 							.Append("::exec")
 							.Append(function.EngineName)
+							.Append(", ")
+							.Append(GenericPtrStr)
 							.Append(" },\r\n");
 					}
+// END AS FIX
 
 					// This will close the block if we have one that isn't editor only
 					blockEmitter.Set(allEditorOnly);

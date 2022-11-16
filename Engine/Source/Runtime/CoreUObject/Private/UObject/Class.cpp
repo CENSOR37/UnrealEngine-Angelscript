@@ -6820,12 +6820,6 @@ UScriptStruct* TBaseStructure<FBox>::Get()
 	return ScriptStruct;
 }
 
-UScriptStruct* TBaseStructure<FIntVector>::Get()
-{
-	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("IntVector"));
-	return ScriptStruct;
-}
-
 UScriptStruct* TBaseStructure<FBoxSphereBounds>::Get()
 {
 	static auto ScriptStruct = StaticGetBaseStructureInternal(TEXT("BoxSphereBounds"));

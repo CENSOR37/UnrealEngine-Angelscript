@@ -1457,7 +1457,6 @@ public:
 		}
 
 #if WITH_EDITOR
-
 		virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const override
 		{
 			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithCanEditChange)
@@ -1469,9 +1468,10 @@ public:
 				return false;
 			}
 		}
+#endif // WITH_EDITOR
 
 // HAZE FIX(LV): Angelscript
-		void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignmentOperator, bool& OutHasCopyConstructor) const
+		virtual void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignmentOperator, bool& OutHasCopyConstructor) const override
 		{
 			OutHasConstructor        = std::is_default_constructible<CPPSTRUCT>::value && !std::is_trivially_default_constructible<CPPSTRUCT>::value;
 			OutHasDestructor         = std::is_destructible<CPPSTRUCT>::value          && !std::is_trivially_destructible<CPPSTRUCT>::value;
@@ -1479,8 +1479,6 @@ public:
 			OutHasCopyConstructor    = std::is_copy_constructible<CPPSTRUCT>::value    && !std::is_trivially_copy_constructible<CPPSTRUCT>::value;
 		}
 // END HAZE FIX
-=======
-#endif // WITH_EDITOR
 	};
 
 	/** Template for noexport classes to autoregister before main starts **/
@@ -4000,11 +3998,6 @@ template<> struct TBaseStructure<FGuid>
 // HAZE-FIX (SW) More base structs
 
 template<> struct TBaseStructure<FBox>
-{
-	COREUOBJECT_API static UScriptStruct* Get();
-};	
-
-template<> struct TBaseStructure<FIntVector>
 {
 	COREUOBJECT_API static UScriptStruct* Get();
 };	

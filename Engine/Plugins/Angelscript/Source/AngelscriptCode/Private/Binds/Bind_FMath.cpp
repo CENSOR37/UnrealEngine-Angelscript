@@ -116,7 +116,8 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float32 RadiansToDegrees(const float32& RadVal)", FUNC_TRIVIAL(FMath::RadiansToDegrees<float>));
 	FAngelscriptBinds::BindGlobalFunction("float32 DegreesToRadians(const float32& DegVal)", FUNC_TRIVIAL(FMath::DegreesToRadians<float>));
 
-	FAngelscriptBinds::BindGlobalFunction("float32 ClampAngle(float32 AngleDegrees, float32 MinAngleDegrees, float32 MaxAngleDegrees)", FUNC_TRIVIAL(FMath::ClampAngle));
+	FAngelscriptBinds::BindGlobalFunction("float32 ClampAngle(float32 AngleDegrees, float32 MinAngleDegrees, float32 MaxAngleDegrees)", FUNC_TRIVIAL(FMath::ClampAngle<float>));
+	FAngelscriptBinds::BindGlobalFunction("float64 ClampAngle(float64 AngleDegrees, float64 MinAngleDegrees, float64 MaxAngleDegrees)", FUNC_TRIVIAL(FMath::ClampAngle<double>));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 FindDeltaAngleDegrees(float64 A1, float64 A2)", FUNCPR_TRIVIAL(double, FMath::FindDeltaAngleDegrees, (double, double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 FindDeltaAngleRadians(float64 A1, float64 A2)", FUNCPR_TRIVIAL(double, FMath::FindDeltaAngleRadians, (double, double)));
@@ -297,25 +298,25 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FSphere3f ComputeBoundingSphereForCone(const FVector3f& ConeOrigin, const FVector3f& ConeDirection, float32 ConeRadius, float32 CosConeAngle, float32 SinConeAngle)",
 		FUNCPR_TRIVIAL(FSphere3f, FMath::ComputeBoundingSphereForCone, (const FVector3f&, const FVector3f&, float, float, float)));
 
-	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::TruncToInt, (double)));
+	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::TruncToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float32 F)", FUNCPR_TRIVIAL(int32, FMath::TruncToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 TruncToFloat(float64 F)", FUNCPR_TRIVIAL(double, FMath::RoundToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 TruncToDouble(float64 F)", FUNCPR_TRIVIAL(double, FMath::TruncToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 TruncToFloat(float32 F)", FUNCPR_TRIVIAL(float, FMath::TruncToFloat, (float)));
 
-	FAngelscriptBinds::BindGlobalFunction("int32 RoundToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::RoundToInt, (double)));
+	FAngelscriptBinds::BindGlobalFunction("int32 RoundToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::RoundToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 RoundToInt(float32 F)", FUNCPR_TRIVIAL(int32, FMath::RoundToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 RoundToFloat(float64 F)", FUNCPR_TRIVIAL(double, FMath::RoundToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 RoundToFloat(float32 F)", FUNCPR_TRIVIAL(float, FMath::RoundToFloat, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 RoundToDouble(float64 F)", FUNCPR_TRIVIAL(double, FMath::RoundToDouble, (double)));
 
-	FAngelscriptBinds::BindGlobalFunction("int32 FloorToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::FloorToInt, (double)));
+	FAngelscriptBinds::BindGlobalFunction("int32 FloorToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::FloorToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 FloorToInt(float32 F)", FUNCPR_TRIVIAL(int32, FMath::FloorToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 FloorToFloat(float64 F)", FUNCPR_TRIVIAL(double, FMath::FloorToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 FloorToDouble(float64 F)", FUNCPR_TRIVIAL(double, FMath::FloorToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 FloorToFloat(float32 F)", FUNCPR_TRIVIAL(float, FMath::FloorToFloat, (float)));
 
-	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::CeilToInt, (double)));
+	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float64 F)", FUNCPR_TRIVIAL(int32, FMath::CeilToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float32 F)", FUNCPR_TRIVIAL(int32, FMath::CeilToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 CeilToDouble(float64 F)", FUNCPR_TRIVIAL(double, FMath::CeilToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 CeilToFloat(float64 F)", FUNCPR_TRIVIAL(double, FMath::CeilToFloat, (double)));

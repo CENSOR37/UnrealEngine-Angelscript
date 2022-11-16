@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
 using System.Collections.Generic;
@@ -1178,6 +1178,17 @@ namespace EpicGames.Core
 		/// </summary>
 		SkipSerialization = 0x0080000000000000,
 
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+		ImplementationConstRef			= 0x1000000000000000,
+		ImplementationNonConstRef		= 0x2000000000000000,
+		ImplementationEnumAsByte		= 0x4000000000000000,
+		ImplementationFScriptInterface	= 0x8000000000000000,
+		RuntimeGenerated				= 0x0100000000000000,
+		WorldContext					= 0x0200000000000000,
+
+		NeverDisallow = ImplementationConstRef | ImplementationNonConstRef | ImplementationEnumAsByte | ImplementationFScriptInterface,
+		AlwaysPropagate = ImplementationEnumAsByte | ImplementationFScriptInterface,
+
 		/// <summary>
 		/// All Native Access Specifier flags
 		/// </summary>
@@ -1191,22 +1202,23 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Flags that are propagated to properties inside array container
 		/// </summary>
-		PropagateToArrayInner =	ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper,
+		PropagateToArrayInner =	ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | AlwaysPropagate,
 
 		/// <summary>
 		/// Flags that are propagated to value properties inside map container
 		/// </summary>
-		PropagateToMapValue = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit,
+		PropagateToMapValue = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit | AlwaysPropagate,
 
 		/// <summary>
 		/// Flags that are propagated to key properties inside map container
 		/// </summary>
-		PropagateToMapKey = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit,
+		PropagateToMapKey = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit | AlwaysPropagate,
 
 		/// <summary>
 		/// Flags that are propagated to properties inside set container
 		/// </summary>
-		PropagateToSetElement = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit,
+		PropagateToSetElement = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit | AlwaysPropagate,
+// END HAZE FIX
 
 		/// <summary>
 		/// The flags that should never be set on interface properties

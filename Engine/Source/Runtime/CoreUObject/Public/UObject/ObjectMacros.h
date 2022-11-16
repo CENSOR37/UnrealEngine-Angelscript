@@ -456,8 +456,8 @@ enum EPropertyFlags : uint64
 	CPF_ImplementationNonConstRef		= 0x2000000000000000,
 	CPF_ImplementationEnumAsByte		= 0x4000000000000000,
 	CPF_ImplementationFScriptInterface	= 0x8000000000000000,
-	CPF_RuntimeGenerated				= 0x0000002000000000,
-	CPF_WorldContext					= 0x0000000000001000,
+	CPF_RuntimeGenerated				= 0x0100000000000000,
+	CPF_WorldContext					= 0x0200000000000000,
 // END HAZE FIX
 };
 

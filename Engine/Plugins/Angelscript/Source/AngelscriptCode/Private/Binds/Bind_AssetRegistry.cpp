@@ -1,8 +1,8 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
-#include "IAssetRegistry.h"
-#include "AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Blueprint.h"
 #include "Internationalization/Regex.h"
 

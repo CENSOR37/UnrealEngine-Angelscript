@@ -354,7 +354,16 @@ namespace EpicGames.UHT.Types
 					enumObj = outer.FindType(UhtFindOptions.Enum | UhtFindOptions.SourceName, tokenList, tokenReader) as UhtEnum;
 				})
 				.Require('>');
-			return enumObj != null ? new UhtByteProperty(propertySettings, UhtPropertyIntType.None, enumObj) : null;
+// AS FIX (LV): Angelscript support
+			if (enumObj != null)
+			{
+				UhtByteProperty byteProp = new UhtByteProperty(propertySettings, UhtPropertyIntType.None, enumObj);
+				byteProp.PropertyFlags |= EPropertyFlags.ImplementationEnumAsByte;
+				return byteProp;
+			}
+
+			return null;
+// END AS FIX
 		}
 		#endregion
 	}

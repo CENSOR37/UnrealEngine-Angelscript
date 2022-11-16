@@ -90,7 +90,7 @@ void UAngelscriptAbilityTask::BP_SetAbilitySystemComponent(UAbilitySystemCompone
 
 UAbilitySystemComponent* UAngelscriptAbilityTask::BP_GetAbilitySystemComponent()
 {
-	return AbilitySystemComponent;
+	return AbilitySystemComponent.Get();
 }
 
 FGameplayAbilitySpecHandle UAngelscriptAbilityTask::BP_GetAbilitySpecHandle(bool bInOwnerFinished) const

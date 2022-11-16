@@ -19,6 +19,16 @@ namespace EpicGames.UHT.Parsers
 	[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
 	public static class UhtFunctionSpecifiers
 	{
+
+// AS FIX (LV): Angelscript support
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		private static void ScriptCallableSpecifier(UhtSpecifierContext specifierContext)
+		{
+			UhtFunction function = (UhtFunction)specifierContext.Type;
+			function.MetaData.Add("ScriptCallable", "");
+		}
+// END AS FIX
+
 		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
 		private static void BlueprintAuthorityOnlySpecifier(UhtSpecifierContext specifierContext)
 		{

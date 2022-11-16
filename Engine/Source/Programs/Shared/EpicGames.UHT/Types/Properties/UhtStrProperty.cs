@@ -123,6 +123,11 @@ namespace EpicGames.UHT.Types
 
 						// We record here that we encountered a const reference, because we need to remove that information from flags for code generation purposes.
 						property.RefQualifier = UhtPropertyRefQualifier.ConstRef;
+
+						// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+						property.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+						property.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+						// END HAZE FIX
 					}
 					else
 					{
@@ -131,6 +136,10 @@ namespace EpicGames.UHT.Types
 
 						// And we record here that we encountered a non-const reference here too.
 						property.RefQualifier = UhtPropertyRefQualifier.NonConstRef;
+
+						// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+						property.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+						// END HAZE FIX
 					}
 				}
 			}

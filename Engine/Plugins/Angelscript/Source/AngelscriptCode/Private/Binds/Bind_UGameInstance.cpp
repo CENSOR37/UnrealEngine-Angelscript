@@ -9,9 +9,10 @@ FAngelscriptBinds::FBind Bind_UGameInstance(FAngelscriptBinds::EOrder::Late, [] 
 #if !WITH_ANGELSCRIPT_HAZE
 	UGameInstance_.Method("ULocalPlayer CreateInitialPlayer(FString& OutError)", METHOD_TRIVIAL(UGameInstance, CreateInitialPlayer));
 
-	UGameInstance_.Method("ULocalPlayer CreateLocalPlayer(int32 ControllerId, FString& OutError, bool bSpawnPlayerController)", METHOD_TRIVIAL(UGameInstance, CreateLocalPlayer));
+	UGameInstance_.Method("ULocalPlayer CreateLocalPlayer(int32 ControllerId, FString& OutError, bool bSpawnPlayerController)", METHODPR_TRIVIAL(ULocalPlayer*, UGameInstance, CreateLocalPlayer, (int32, FString&, bool)));
+	UGameInstance_.Method("ULocalPlayer CreateLocalPlayer(FPlatformUserId UserId, FString& OutError, bool bSpawnPlayerController)", METHODPR_TRIVIAL(ULocalPlayer*, UGameInstance, CreateLocalPlayer, (FPlatformUserId, FString&, bool)));
 
-	UGameInstance_.Method("int32 AddLocalPlayer(ULocalPlayer NewPlayer, int32 ControllerId)", METHOD_TRIVIAL(UGameInstance, AddLocalPlayer));
+	UGameInstance_.Method("int32 AddLocalPlayer(ULocalPlayer NewPlayer, FPlatformUserId UserId)", METHODPR_TRIVIAL(int32, UGameInstance, AddLocalPlayer, (ULocalPlayer*, FPlatformUserId)));
 
 	UGameInstance_.Method("bool RemoveLocalPlayer(ULocalPlayer ExistingPlayer)", METHOD_TRIVIAL(UGameInstance, RemoveLocalPlayer));
 

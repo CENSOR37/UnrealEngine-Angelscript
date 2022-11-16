@@ -527,6 +527,23 @@ namespace EpicGames.UHT.Parsers
 							UhtToken tokenCopy = new();
 							topScope.TokenReader.SkipDeclaration(ref tokenCopy);
 						}
+
+						// HAZE FIX(LV): Flag for worldcontext arguments so we can send them nicely
+						if (function.MetaData.ContainsKey("WorldContext"))
+						{
+							string WorldContextArgName = function.MetaData.GetValueOrDefault("WorldContext");
+							foreach (UhtType Child in function.Children)
+							{
+								if (Child is UhtProperty Property)
+								{
+									if (Property.SourceName == WorldContextArgName)
+									{
+										Property.PropertyFlags |= EPropertyFlags.WorldContext;
+									}
+								}
+							}
+						}
+						// END HAZE FIX
 					}
 				}
 				return UhtParseResult.Handled;
@@ -553,7 +570,9 @@ namespace EpicGames.UHT.Parsers
 
 			bool isNetFunc = function.FunctionFlags.HasAnyFlags(EFunctionFlags.Net);
 			UhtPropertyCategory propertyCategory = isNetFunc ? UhtPropertyCategory.ReplicatedParameter : UhtPropertyCategory.RegularParameter;
-			EPropertyFlags disallowFlags = ~(EPropertyFlags.ParmFlags | EPropertyFlags.AutoWeak | EPropertyFlags.RepSkip | EPropertyFlags.UObjectWrapper | EPropertyFlags.NativeAccessSpecifiers);
+// AS FIX (LV): Angelscript support
+			EPropertyFlags disallowFlags = ~(EPropertyFlags.ParmFlags | EPropertyFlags.AutoWeak | EPropertyFlags.RepSkip | EPropertyFlags.UObjectWrapper | EPropertyFlags.NativeAccessSpecifiers) & ~EPropertyFlags.NeverDisallow;
+// END AS FIX
 
 			UhtAdvancedDisplayParameterHandler advancedDisplay = new(topScope.ScopeType.MetaData);
 
@@ -608,8 +627,11 @@ namespace EpicGames.UHT.Parsers
 								}
 							}
 
+// AS FIX (LV): Angelscript support
 							// allow exec functions to be added to the metaData, this is so we can have default params for them.
-							bool storeCppDefaultValueInMetaData = function.FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec);
+							bool storeCppDefaultValueInMetaData = function.FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec)
+								|| function.MetaData.ContainsKey("ScriptCallable");
+// END AS FIX
 							if (defaultValueTokens.Count > 0 && storeCppDefaultValueInMetaData)
 							{
 								property.DefaultValueTokens = defaultValueTokens;

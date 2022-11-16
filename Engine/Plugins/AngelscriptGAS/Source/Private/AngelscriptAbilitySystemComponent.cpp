@@ -1,5 +1,6 @@
 #include "AngelscriptAbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
+#include "AbilitySystemLog.h"
 #include "GameplayCueManager.h"
 
 UAngelscriptAbilitySystemComponent::UAngelscriptAbilitySystemComponent()
@@ -318,7 +319,7 @@ UObject* UAngelscriptAbilitySystemComponent::GetAbilitySpecSourceObject(FGamepla
 		return nullptr;
 	}
 
-	return Spec->SourceObject;
+	return Spec->SourceObject.Get();
 }
 
 FGameplayAbilitySpecHandle UAngelscriptAbilitySystemComponent::BP_GiveAbility(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject)

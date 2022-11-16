@@ -723,6 +723,9 @@ namespace EpicGames.UHT.Parsers
 				{
 					outProperty.MetaData.Add(UhtNames.NativeConst, "");
 					outProperty.PropertyFlags |= EPropertyFlags.ConstParm;
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					outProperty.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+// END HAZE FIX
 				}
 			}
 
@@ -764,6 +767,10 @@ namespace EpicGames.UHT.Parsers
 				{
 					outProperty.RefQualifier = UhtPropertyRefQualifier.NonConstRef;
 				}
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+				outProperty.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+// END HAZE FIX
 			}
 
 			if (!isTemplate)
@@ -1022,6 +1029,9 @@ namespace EpicGames.UHT.Parsers
 				{
 					propertySettings.PropertyFlags |= EPropertyFlags.ConstParm;
 					propertySettings.MetaData.Add(UhtNames.NativeConst, "");
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+// END HAZE FIX
 				}
 			}
 
@@ -1299,6 +1309,10 @@ namespace EpicGames.UHT.Parsers
 			if (tokenReader.TryOptional("const"))
 			{
 				propertySettings.MetaData.Add(UhtNames.NativeConst, "");
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+				propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+// END HAZE FIX
 			}
 
 			UhtFindOptions findOptions = UhtFindOptions.DelegateFunction | UhtFindOptions.Enum | UhtFindOptions.Class | UhtFindOptions.ScriptStruct;
@@ -1364,6 +1378,10 @@ namespace EpicGames.UHT.Parsers
 				if (tokenReader.TryOptional("const"))
 				{
 					propertySettings.MetaData.Add(UhtNames.NativeConst, "");
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+// END HAZE FIX
 				}
 				tokenReader.Require('*');
 
@@ -1374,6 +1392,10 @@ namespace EpicGames.UHT.Parsers
 				if (propertySettings.PropertyCategory == UhtPropertyCategory.Member)
 				{
 					tokenReader.TryOptional("const");
+
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					propertySettings.MetaData.Add("PointerConst", "");
+// END HAZE FIX
 				}
 
 				propertySettings.PointerType = UhtPointerType.Native;

@@ -90,7 +90,6 @@ struct TAngelscriptCppType : public FAngelscriptType
 
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
 	{
-#if PLATFORM_COMPILER_HAS_IF_CONSTEXPR
 		if constexpr (TModels<CGetTypeHashable, NativeType>::Value)
 		{
 			return GetTypeHash(*(NativeType*)Address);
@@ -99,9 +98,6 @@ struct TAngelscriptCppType : public FAngelscriptType
 		{
 			return 0;
 		}
-#else
-		return GetTypeHashOrNot<NativeType>((NativeType*)Address);
-#endif
 	}
 
 	FASDebugValue* CreateDebugValue(const FAngelscriptTypeUsage& Usage, FDebugValuePrototype& Values, int32 Offset) const override

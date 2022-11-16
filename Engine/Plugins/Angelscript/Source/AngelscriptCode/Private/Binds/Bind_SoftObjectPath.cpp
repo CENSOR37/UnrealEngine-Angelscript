@@ -7,12 +7,6 @@
 FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [] {
 	auto SoftObjectPath_ = FAngelscriptBinds::ExistingClass("FSoftObjectPath");
 
-	SoftObjectPath_.Constructor("void f(FName Path)",
-	[](void* Memory, FName Path)
-	{
-		new (Memory) FSoftObjectPath(Path);
-	});
-
 	SoftObjectPath_.Constructor("void f(const FString& Path)",
 	[](void* Memory, const FString& Path)
 	{
