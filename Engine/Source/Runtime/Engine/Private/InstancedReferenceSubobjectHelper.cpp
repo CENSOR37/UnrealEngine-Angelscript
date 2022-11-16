@@ -249,21 +249,30 @@ void FFindInstancedReferenceSubobjectHelper::Duplicate(UObject* OldObject, UObje
 					const bool bNotHandledYet = !ReferenceReplacementMap.Contains(Obj);
 					if (bKeptByOld && bNotHandledYet)
 					{
+						// This name may have been taken by an instanced subobject, since we're copying from
+						// an object we want to recreate it here with a duplicate of the old object. I'm 
+						// using a rename call here to reserve the name for ourself. These objects come from
+						// FObjectInitializer::InstanceSubobjects()
+						UObject* ExistingObject = StaticFindObjectFast(UObject::StaticClass(), NewObject, Obj->GetFName());
+						if (ExistingObject)
+						{
 // AS FIX (LV):
 // We need to make sure we clear the loading flags from any subobject that we're going to overwrite
 // It's going to get discarded anyway, and the linker will complain otherwise.
-						UObject* OverwriteObject = StaticFindObjectFast(nullptr, NewObject, Obj->GetFName());
-						if (OverwriteObject != nullptr)
-						{
-							OverwriteObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad);
-						}
+							ExistingObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad);
 // END AS FIX
+
+							ExistingObject->Rename(
+								nullptr,
+								GetTransientPackage(),
+								REN_DoNotDirty | REN_DontCreateRedirectors | REN_ForceNoResetLoaders | REN_NonTransactional);
+						}
 
 						UObject* NewEditInlineSubobject = StaticDuplicateObject(Obj, NewObject, Obj->GetFName());
 						ReferenceReplacementMap.Add(Obj, NewEditInlineSubobject);
 
 						// NOTE: we cannot patch OldObject's linker table here, since we don't 
-						//       know the relation between the  two objects (one could be of a 
+						//       know the relation between the two objects (one could be of a 
 						//       super class, and the other a child)
 
 						// We also need to make sure to fixup any properties here

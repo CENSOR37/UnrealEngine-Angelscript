@@ -22,6 +22,8 @@ VARIABLE_SPECIFIER(EditFixedSize)
 VARIABLE_SPECIFIER(EditInline)
 VARIABLE_SPECIFIER(EditInstanceOnly)
 VARIABLE_SPECIFIER(Export)
+VARIABLE_SPECIFIER(FieldNotify)
+VARIABLE_SPECIFIER(Getter)
 VARIABLE_SPECIFIER(GlobalConfig)
 VARIABLE_SPECIFIER(Instanced)
 VARIABLE_SPECIFIER(Interp)
@@ -39,6 +41,7 @@ VARIABLE_SPECIFIER(SaveGame)
 VARIABLE_SPECIFIER(ScriptEditOnly) // HAZE FIX(Tyko): Script-only access specifiers
 VARIABLE_SPECIFIER(ScriptReadOnly) // HAZE FIX(LV): Script-only access specifiers
 VARIABLE_SPECIFIER(ScriptReadWrite) // HAZE FIX(LV): Script-only access specifiers
+VARIABLE_SPECIFIER(Setter)
 VARIABLE_SPECIFIER(SimpleDisplay)
 VARIABLE_SPECIFIER(SkipSerialization)
 VARIABLE_SPECIFIER(TextExportTransient)
