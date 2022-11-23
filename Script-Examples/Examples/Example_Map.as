@@ -40,12 +40,12 @@ void ExecuteExampleMap()
 	if (LocalStringToIntMap.Contains("ChangeThis"))
 	{
 		int& Value = LocalStringToIntMap["ChangeThis"];
-		ensure(Value == 5);
+		check(Value == 5);
 
 		// The [] operator returns a reference, so you can set the value this way as well
 		LocalStringToIntMap["ChangeThis"] = 12;
-		ensure(LocalStringToIntMap["ChangeThis"] == 12);
-		ensure(Value == 12); // Since it's an int&
+		check(LocalStringToIntMap["ChangeThis"] == 12);
+		check(Value == 12); // Since it's an int&
 	}
 
 	// Looping over elements can be done with a range-based loop.
@@ -62,16 +62,16 @@ void ExecuteExampleMap()
 		if (Element.Key == "ChangeThis")
 			Element.Value = 27;
 	}
-	ensure(LocalStringToIntMap["ChangeThis"] == 27);
+	check(LocalStringToIntMap["ChangeThis"] == 27);
 
 	// The FindOrAdd function will return a reference, initially set to default value
 	int& Value = LocalStringToIntMap.FindOrAdd("Newb");
-	ensure(Value == 0);
+	check(Value == 0);
 	Value = 9;
-	ensure(LocalStringToIntMap["Newb"] == 9);
+	check(LocalStringToIntMap["Newb"] == 9);
 	// Alternatively you can just do
 	LocalStringToIntMap.FindOrAdd("Noob") = 21;
-	ensure(LocalStringToIntMap["Noob"] == 21);
+	check(LocalStringToIntMap["Noob"] == 21);
 
 	// Remove everything from the map that was in there
 	LocalStringToIntMap.Empty();
