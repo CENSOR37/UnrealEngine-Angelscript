@@ -133,10 +133,15 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		*  a register, but angelscript thinks it should go on the stack.
 		*/
 
+		int Size;
 		auto* Ops = StructType->GetCppStructOps();
+		if (Ops != nullptr)
+			Size = Ops->GetSize();
+		else
+			Size = StructType->GetPropertiesSize();
 		if (Flags.Alignment == -1)
-			Flags.Alignment = StructType->GetMinAlignment() ;
-		return ValueClass(Name, Flags, Ops->GetSize());
+			Flags.Alignment = StructType->GetMinAlignment();
+		return ValueClass(Name, Flags, Size);
 	}
 
 	static FAngelscriptBinds ValueClass(FBindString Name, SIZE_T Size, FBindFlags Flags)

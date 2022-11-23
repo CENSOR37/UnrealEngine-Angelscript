@@ -238,7 +238,7 @@ struct FUStructType : FAngelscriptType
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
 	{
 		auto* Ops = GetOps(Usage);
-		return Ops->GetStructTypeHash(Address);
+		return Ops != nullptr && Ops->GetStructTypeHash(Address);
 	}
 
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
@@ -259,7 +259,7 @@ struct FUStructType : FAngelscriptType
 			return true;
 
 		auto* Ops = GetOps(Usage);
-		return !Ops->HasNoopConstructor() || UsedStruct->GetPropertiesSize() > Ops->GetSize();
+		return Ops == nullptr || !Ops->HasNoopConstructor() || UsedStruct->GetPropertiesSize() > Ops->GetSize();
 	}
 
 	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
@@ -631,106 +631,142 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 	const ANSICHAR* AnsiTypeName = FScriptFunctionNativeForm::AllocateAnsiTypeName(TypeName);
 #endif
 
-	// Bind constructor
-	if (Ops->HasNoopConstructor())
+	if (Ops != nullptr)
 	{
-		Binds.Constructor("void f()", [](void* Ptr) {});
-		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
-	}
-	else if (Ops->HasZeroConstructor())
-	{
-		Binds.Constructor("void f()", [](void* Ptr)
-		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			FMemory::Memzero(Ptr, Ops->GetSize());
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
-	}
-	else
-	{
-		Binds.Constructor("void f()", [](void* Ptr)
-		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			Ops->Construct(Ptr);
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
-	}
-
-	// Bind destructor
-	if (Ops->HasDestructor())
-	{
-		Binds.Destructor("void f()", [](void* Ptr)
-		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			Ops->Destruct(Ptr);
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
-	}
-	else
-	{
-		Binds.Destructor("void f()", [](void* Ptr) {});
-		SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
-	}
-
-	// Bind copy operations
-	FString CopyConstructDecl = FString::Printf(TEXT("void f(const %s& Other)"), *TypeName);
-	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *TypeName, *TypeName);
-	if (Ops->IsPlainOldData())
-	{
-		Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
-		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			FMemory::Memcpy(Destination, Source, Ops->GetSize());
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
-
-		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
-		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			FMemory::Memcpy(Destination, Source, Ops->GetSize());
-			return Destination;
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
-	}
-	else if (Ops->HasCopy())
-	{
+		// Bind constructor
 		if (Ops->HasNoopConstructor())
 		{
-			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
-			{
-				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-				Ops->Copy(Destination, Source, 1);
-			}, Ops);
+			Binds.Constructor("void f()", [](void* Ptr) {});
 			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 		else if (Ops->HasZeroConstructor())
 		{
-			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+			Binds.Constructor("void f()", [](void* Ptr)
 			{
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-				FMemory::Memzero(Destination, Ops->GetSize());
-				Ops->Copy(Destination, Source, 1);
+				FMemory::Memzero(Ptr, Ops->GetSize());
 			}, Ops);
 			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 		else
 		{
-			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+			Binds.Constructor("void f()", [](void* Ptr)
 			{
 				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-				Ops->Construct(Destination);
-				Ops->Copy(Destination, Source, 1);
+				Ops->Construct(Ptr);
 			}, Ops);
 			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
 
+		// Bind destructor
+		if (Ops->HasDestructor())
+		{
+			Binds.Destructor("void f()", [](void* Ptr)
+			{
+				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+				Ops->Destruct(Ptr);
+			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
+		}
+		else
+		{
+			Binds.Destructor("void f()", [](void* Ptr) {});
+			SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
+		}
+
+		// Bind copy operations
+		FString CopyConstructDecl = FString::Printf(TEXT("void f(const %s& Other)"), *TypeName);
+		FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *TypeName, *TypeName);
+		if (Ops->IsPlainOldData())
+		{
+			Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+			{
+				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+				FMemory::Memcpy(Destination, Source, Ops->GetSize());
+			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
+
+			Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
+			{
+				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+				FMemory::Memcpy(Destination, Source, Ops->GetSize());
+				return Destination;
+			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
+		}
+		else if (Ops->HasCopy())
+		{
+			if (Ops->HasNoopConstructor())
+			{
+				Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+				{
+					UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+					Ops->Copy(Destination, Source, 1);
+				}, Ops);
+				SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
+			}
+			else if (Ops->HasZeroConstructor())
+			{
+				Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+				{
+					UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+					FMemory::Memzero(Destination, Ops->GetSize());
+					Ops->Copy(Destination, Source, 1);
+				}, Ops);
+				SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
+			}
+			else
+			{
+				Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+				{
+					UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+					Ops->Construct(Destination);
+					Ops->Copy(Destination, Source, 1);
+				}, Ops);
+				SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
+			}
+
+			Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
+			{
+				UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
+				Ops->Copy(Destination, Source, 1);
+				return Destination;
+			}, Ops);
+			SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
+		}
+	}
+	else
+	{
+		// Bind constructor
+		Binds.Constructor("void f()", [](void* Ptr)
+		{
+			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
+			Struct->InitializeStruct(Ptr);
+		}, Struct);
+
+		// Bind destructor
+		Binds.Destructor("void f()", [](void* Ptr)
+		{
+			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
+			Struct->DestroyStruct(Ptr);
+		}, Struct);
+
+		// Bind copy operations
+		FString CopyConstructDecl = FString::Printf(TEXT("void f(const %s& Other)"), *TypeName);
+		Binds.Constructor(CopyConstructDecl, [](void* Destination, void* Source)
+		{
+			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
+			Struct->InitializeStruct(Destination);
+			Struct->CopyScriptStruct(Destination, Source);
+		}, Struct);
+
+		FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *TypeName, *TypeName);
 		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
 		{
-			UScriptStruct::ICppStructOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct::ICppStructOps>();
-			Ops->Copy(Destination, Source, 1);
+			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
+			Struct->CopyScriptStruct(Destination, Source);
 			return Destination;
-		}, Ops);
-		SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
+		}, Struct);
 	}
 }
 
@@ -850,10 +886,6 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 	if (Struct == nullptr)
 		return false;
 
-	// Only bind native classes
-	if (!(Struct->StructFlags & STRUCT_Native))
-		return false;
-
 	// Don't bind any base types we've already bound manually
 	if ((Struct->StructFlags & STRUCT_NoExport))
 	{
@@ -894,6 +926,12 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (Struct == TBaseStructure<FBoxSphereBounds>::Get())
 			return false;
 		if (Struct == FGetBoxSphereBounds3f::Get())
+			return false;
+	}
+	else
+	{
+		// Only bind native structs, not checking for NoExport because those are always from C++ (but might not have the native flag)
+		if (!(Struct->StructFlags & STRUCT_Native))
 			return false;
 	}
 	
@@ -959,7 +997,6 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 		FString TypeName = Type->GetAngelscriptTypeName();
 		auto Binds = FAngelscriptBinds::ExistingClass(TypeName);
-		auto* Ops = Struct->GetCppStructOps();
 
 		BindStructBehaviors(Binds, TypeName, Struct);
 
