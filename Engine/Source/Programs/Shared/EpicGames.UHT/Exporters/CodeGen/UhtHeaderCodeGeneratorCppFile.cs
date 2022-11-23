@@ -1679,7 +1679,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			if (bIsConst)
 				builder.Append("const ");
 
-			if (Property is UhtByteProperty ByteProp && ByteProp.PropertyFlags.HasFlag(EPropertyFlags.ImplementationEnumAsByte))
+			if (Property is UhtByteProperty ByteProp && ByteProp.Enum != null && ByteProp.PropertyFlags.HasFlag(EPropertyFlags.ImplementationEnumAsByte))
 			{
 				builder.Append("TEnumAsByte<");
 				builder.Append(ByteProp.Enum.CppType);
@@ -1730,80 +1730,95 @@ namespace EpicGames.UHT.Exporters.CodeGen
 // AS FIX (LV): Angelscript support
 						bool bBindMethodPtr = true;
 						string GenericPtrStr = "";
-
-						string ReturnStr;
-						if (function.HasReturnProperty)
-						{
-							ReturnStr = GetOriginalCppDeclaration(function.ReturnProperty);
-							if (ReturnStr.Length == 0)
-								bBindMethodPtr = false;
-						}
-						else
-						{
-							ReturnStr = "void";
-						}
-
-						int ParmCount = 0;
-						string ParamStr = "(";
-
-						foreach (UhtType Child in function.Children)
-						{
-							if (Child is UhtProperty Property)
-							{
-								if (!Property.PropertyFlags.HasFlag(EPropertyFlags.Parm))
-									continue;
-								if (Property.PropertyFlags.HasFlag(EPropertyFlags.ReturnParm))
-									continue;
-
-								if (ParmCount != 0)
-									ParamStr += ", ";
-								ParmCount += 1;
-
-								string ParamType = GetOriginalCppDeclaration(Property);
-								if (ParamType.Length == 0)
-									bBindMethodPtr = false;
-								else
-									ParamStr += ParamType;
-							}
-						}
-
-						ParamStr += ")";
-						if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.DeclaredConst))
-							ParamStr += "const";
-
-						string FunctionImpl = function.CppImplName;
-						if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
-						{
-							// Static methods should be exposed as function pointers directly
-							GenericPtrStr += "ERASE_FUNCTION_PTR(&";
-							GenericPtrStr += classObj.SourceName;
-							GenericPtrStr += "::";
-							GenericPtrStr += FunctionImpl;
-							GenericPtrStr += ",";
-							GenericPtrStr += ParamStr;
-							GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
-							GenericPtrStr += ReturnStr;
-							GenericPtrStr += "))";
-						}
-						else
-						{
-							// Instance methods should be exposed through method type erasure
-							GenericPtrStr += "ERASE_METHOD_PTR(";
-							GenericPtrStr += classObj.SourceName;
-							GenericPtrStr += ",";
-							GenericPtrStr += FunctionImpl;
-							GenericPtrStr += ",";
-							GenericPtrStr += ParamStr;
-							GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
-							GenericPtrStr += ReturnStr;
-							GenericPtrStr += "))";
-						}
+						string ReturnStr = "";
+						string ParamStr = "";
 
 						// Custom thunks not supported for export
 						if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.CustomThunk))
 							bBindMethodPtr = false;
 						if (classObj.NativeInterface != null)
 							bBindMethodPtr = false;
+
+						if (bBindMethodPtr)
+						{
+							if (function.HasReturnProperty)
+							{
+								ReturnStr = GetOriginalCppDeclaration(function.ReturnProperty);
+								if (ReturnStr.Length == 0)
+									bBindMethodPtr = false;
+							}
+							else
+							{
+								ReturnStr = "void";
+							}
+						}
+
+						int ParmCount = 0;
+						if (bBindMethodPtr)
+						{
+							ParamStr = "(";
+
+							foreach (UhtType Child in function.Children)
+							{
+								if (Child is UhtProperty Property)
+								{
+									if (!Property.PropertyFlags.HasFlag(EPropertyFlags.Parm))
+										continue;
+									if (Property.PropertyFlags.HasFlag(EPropertyFlags.ReturnParm))
+										continue;
+
+									if (ParmCount != 0)
+										ParamStr += ", ";
+									ParmCount += 1;
+
+									string ParamType = GetOriginalCppDeclaration(Property);
+									if (ParamType.Length == 0)
+										bBindMethodPtr = false;
+									else
+										ParamStr += ParamType;
+								}
+							}
+
+							ParamStr += ")";
+							if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.DeclaredConst))
+								ParamStr += "const";
+						}
+
+						if (bBindMethodPtr)
+						{
+							string FunctionImpl = function.CppImplName;
+							if (function.FunctionFlags.HasFlag(EFunctionFlags.Event))
+								FunctionImpl = function.SourceName;
+
+							if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
+							{
+								// Static methods should be exposed as function pointers directly
+								GenericPtrStr += "ERASE_FUNCTION_PTR(&";
+								GenericPtrStr += classObj.SourceName;
+								GenericPtrStr += "::";
+								GenericPtrStr += FunctionImpl;
+								GenericPtrStr += ",";
+								GenericPtrStr += ParamStr;
+								GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+								GenericPtrStr += ReturnStr;
+								GenericPtrStr += "))";
+							}
+							else
+							{
+								// Instance methods should be exposed through method type erasure
+								GenericPtrStr += "ERASE_METHOD_PTR(";
+								GenericPtrStr += classObj.SourceName;
+								GenericPtrStr += ",";
+								GenericPtrStr += FunctionImpl;
+								GenericPtrStr += ",";
+								GenericPtrStr += ParamStr;
+								GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+								GenericPtrStr += ReturnStr;
+								GenericPtrStr += "))";
+							}
+						}
+
+
 						if (!bBindMethodPtr)
 							GenericPtrStr = "ERASE_NO_FUNCTION()";
 
