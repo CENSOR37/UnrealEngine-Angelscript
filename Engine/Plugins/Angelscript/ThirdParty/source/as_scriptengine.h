@@ -356,7 +356,7 @@ public:
 	// This list will contain all instances of templates, both registered specialized
 	// types and those automacially instantiated from scripts
 	asCArray<asCObjectType *>      templateInstanceTypes; // increases ref count
-	TMap<asQWORD, TArray<asCObjectType*, TInlineAllocator<2>>> templateInstanceBuckets;
+	TMap<uint64, TArray<asCObjectType*, TInlineAllocator<2>>> templateInstanceBuckets;
 
 	// Store information about list patterns
 	asCArray<asCObjectType *>      listPatternTypes; // increases ref count
