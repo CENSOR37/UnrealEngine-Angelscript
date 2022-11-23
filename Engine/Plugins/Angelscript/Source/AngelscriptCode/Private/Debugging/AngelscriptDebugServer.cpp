@@ -8,8 +8,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Policies/CondensedJsonPrintPolicy.h" 
 
-#include "IAssetRegistry.h"
-#include "AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "AngelscriptSettings.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -1315,10 +1315,10 @@ void AddAssetToMessage(FAngelscriptAssetDatabase& Message, const FAssetData& Ass
 	FString NativeClassName;
 	if (AssetData.GetTagValue(FBlueprintTags::NativeParentClassPath, NativeClassName))
 	{
-		if (NativeClassName.StartsWith("ASClass'/Script/Angelscript."))
+		if (NativeClassName.StartsWith("/Script/AngelscriptCode.ASClass'/Script/Angelscript."))
 		{
 			FString AssetPath = AssetData.PackageName.ToString();
-			FString ClassName = FPackageName::ObjectPathToObjectName(NativeClassName.Mid(8, NativeClassName.Len() - 9));
+			FString ClassName = FPackageName::ObjectPathToObjectName(NativeClassName.Mid(32, NativeClassName.Len() - 33));
 
 			Message.Assets.Emplace(MoveTemp(AssetPath));
 			Message.Assets.Emplace(MoveTemp(ClassName));
@@ -1328,7 +1328,7 @@ void AddAssetToMessage(FAngelscriptAssetDatabase& Message, const FAssetData& Ass
 	{
 		// Send any actual instances of a script class (data assets)
 		Message.Assets.Emplace(AssetData.PackageName.ToString());
-		Message.Assets.Emplace(AssetData.AssetClass.ToString());
+		Message.Assets.Emplace(AssetData.AssetClassPath.GetAssetName().ToString());
 	}
 }
 
