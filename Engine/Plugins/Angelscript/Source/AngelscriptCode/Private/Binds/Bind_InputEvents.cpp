@@ -63,6 +63,8 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FKeyEvent_.Method("bool IsRightCommandDown() const", &FKeyEvent::IsRightCommandDown);
 	FKeyEvent_.Method("bool AreCapsLocked() const", &FKeyEvent::AreCapsLocked);
 	FKeyEvent_.Method("uint32 GetUserIndex() const", &FKeyEvent::GetUserIndex);
+	FKeyEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FKeyEvent::GetPlatformUserId);
+	FKeyEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FKeyEvent::GetInputDeviceId);
 
 	FKeyEvent_.Method("FKey GetKey() const", &FKeyEvent::GetKey);
 	FKeyEvent_.Method("uint32 GetCharacter() const", &FKeyEvent::GetCharacter);
@@ -84,6 +86,8 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("bool IsRightCommandDown() const", &FPointerEvent::IsRightCommandDown);
 	FPointerEvent_.Method("bool AreCapsLocked() const", &FPointerEvent::AreCapsLocked);
 	FPointerEvent_.Method("uint32 GetUserIndex() const", &FPointerEvent::GetUserIndex);
+	FPointerEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FPointerEvent::GetPlatformUserId);
+	FPointerEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FPointerEvent::GetInputDeviceId);
 
 	FPointerEvent_.Method("const FVector2D& GetScreenSpacePosition() const", &FPointerEvent::GetScreenSpacePosition);
 	FPointerEvent_.Method("const FVector2D& GetLastScreenSpacePosition() const", &FPointerEvent::GetLastScreenSpacePosition);
@@ -227,6 +231,8 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FNavigationEvent_.Method("bool IsRightCommandDown() const", &FNavigationEvent::IsRightCommandDown);
 	FNavigationEvent_.Method("bool AreCapsLocked() const", &FNavigationEvent::AreCapsLocked);
 	FNavigationEvent_.Method("uint32 GetUserIndex() const", &FNavigationEvent::GetUserIndex);
+	FNavigationEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FNavigationEvent::GetPlatformUserId);
+	FNavigationEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FNavigationEvent::GetInputDeviceId);
 
 	FNavigationEvent_.Method("EUINavigation GetNavigationType() const", &FNavigationEvent::GetNavigationType);
 	FNavigationEvent_.Method("ENavigationGenesis GetNavigationGenesis() const", &FNavigationEvent::GetNavigationGenesis);
@@ -234,6 +240,8 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	auto FAnalogInputEvent_ = FAngelscriptBinds::ExistingClass("FAnalogInputEvent");
 	FAnalogInputEvent_.Method("float32 GetAnalogValue() const", &FAnalogInputEvent::GetAnalogValue);
 	FAnalogInputEvent_.Method("uint32 GetUserIndex() const", &FAnalogInputEvent::GetUserIndex);
+	FAnalogInputEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FAnalogInputEvent::GetPlatformUserId);
+	FAnalogInputEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FAnalogInputEvent::GetInputDeviceId);
 	FAnalogInputEvent_.Method("FKey GetKey() const", &FAnalogInputEvent::GetKey);
 	FAnalogInputEvent_.Method("uint32 GetKeyCode() const", &FAnalogInputEvent::GetKeyCode);
 
@@ -257,6 +265,8 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FCharacterEvent_.Method("bool IsRightCommandDown() const", &FCharacterEvent::IsRightCommandDown);
 	FCharacterEvent_.Method("bool AreCapsLocked() const", &FCharacterEvent::AreCapsLocked);
 	FCharacterEvent_.Method("uint32 GetUserIndex() const", &FCharacterEvent::GetUserIndex);
+	FCharacterEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FCharacterEvent::GetPlatformUserId);
+	FCharacterEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FCharacterEvent::GetInputDeviceId);
 
 	FCharacterEvent_.Method("uint16 GetCharacter() const", &FCharacterEvent::GetCharacter);
 	FCharacterEvent_.Method("FString GetString() const", [](const FCharacterEvent& Event) -> FString

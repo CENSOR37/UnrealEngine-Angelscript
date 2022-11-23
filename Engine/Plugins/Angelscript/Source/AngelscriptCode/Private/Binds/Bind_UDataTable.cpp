@@ -94,7 +94,7 @@ static void ForEachMatchingProperty(const FDataTableCategoryHandle* CategoryHand
 		auto RowContentsAsBinary = static_cast<uint8*>(FMemory_Alloca(Property->GetSize()));
 		Property->InitializeValue(RowContentsAsBinary);
 
-		if (Property->ImportText(*CategoryHandle->RowContents.ToString(), RowContentsAsBinary, PPF_None, nullptr))
+		if (Property->ImportText_Direct(*CategoryHandle->RowContents.ToString(), RowContentsAsBinary, nullptr, PPF_None))
 		{
 			for (FConstDataTableIter RowIt = DataTable->GetRowMap().CreateConstIterator(); RowIt; ++RowIt)
 			{

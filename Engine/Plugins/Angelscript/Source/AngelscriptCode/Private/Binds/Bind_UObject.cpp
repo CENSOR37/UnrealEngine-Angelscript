@@ -11,8 +11,8 @@
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptSettings.h"
 
-#include "IAssetRegistry.h"
-#include "AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 
 #include "ClassGenerator/ASClass.h"
 #include "Engine/SimpleConstructionScript.h"
