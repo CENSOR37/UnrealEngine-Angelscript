@@ -3406,13 +3406,17 @@ void FAngelscriptClassGenerator::CopyClassInheritedMetaData(UClass* SuperClass, 
 	auto* SuperMeta = UMetaData::GetMapForObject(SuperClass);
 	if (SuperMeta != nullptr)
 	{
+		// Need to copy, because calling SetMetaData could invalidate the SuperMeta pointer,
+		// because it adds a new entry into the metadata map for the new class object.
+		TArray<TPair<FName, FString>, TInlineAllocator<8>> CopiedMetaData;
+
 		if (!SuperClass->HasMetaData(NAME_IgnoreCategoryKeywords))
 		{
 			for (FName MetaName : InheritedCategoryKeywords)
 			{
 				FString* MetaValue = SuperMeta->Find(MetaName);
 				if (MetaValue != nullptr)
-					NewClass->SetMetaData(MetaName, **MetaValue);
+					CopiedMetaData.Add(TPair<FName, FString>{MetaName, *MetaValue});
 			}
 		}
 
@@ -3420,8 +3424,11 @@ void FAngelscriptClassGenerator::CopyClassInheritedMetaData(UClass* SuperClass, 
 		{
 			FString* MetaValue = SuperMeta->Find(MetaName);
 			if (MetaValue != nullptr)
-				NewClass->SetMetaData(MetaName, **MetaValue);
+				CopiedMetaData.Add(TPair<FName, FString>{MetaName, *MetaValue});
 		}
+
+		for (auto& MetaPair : CopiedMetaData)
+			NewClass->SetMetaData(MetaPair.Key, *MetaPair.Value);
 	}
 }
 #endif
