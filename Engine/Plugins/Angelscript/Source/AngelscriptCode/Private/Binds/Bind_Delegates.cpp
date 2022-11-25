@@ -422,6 +422,9 @@ void DeclareDelegate(UDelegateFunction* Function)
 {
 	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
+	auto& BindDB = FAngelscriptBindDatabase::Get();
+	BindDB.BoundDelegateFunctions.Add(Function);
+
 	FAngelscriptType::Register(MakeShared<FScriptDelegateType>(Decl, Function));
 
 	FBindFlags BindFlags;
@@ -756,6 +759,9 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 	if (FAngelscriptType::GetByAngelscriptTypeName(Decl).IsValid())
 		return;
 
+	auto& BindDB = FAngelscriptBindDatabase::Get();
+	BindDB.BoundDelegateFunctions.Add(Function);
+
 	FAngelscriptType::Register(MakeShared<FMulticastScriptDelegateType>(Decl, Function));
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>(Decl, FBindFlags());
@@ -949,6 +955,9 @@ void DeclareSparseDelegate(USparseDelegateFunction* Function)
 	FString Decl = CreateAngelscriptNameForDelegate(Function);
 
 	FAngelscriptType::Register(MakeShared<FScriptSparseDelegateType>(Decl, Function));
+
+	auto& BindDB = FAngelscriptBindDatabase::Get();
+	BindDB.BoundDelegateFunctions.Add(Function);
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FSparseDelegate>(Decl, FBindFlags());
 	Delegate_.Constructor("void f()", [](FSparseDelegate* Delegate)
@@ -1186,7 +1195,6 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate bindings"));
-	auto& BindDB = FAngelscriptBindDatabase::Get();
 
 	for (UDelegateFunction* Function : TObjectRange<UDelegateFunction>())
 	{
@@ -1198,8 +1206,6 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 			DeclareMulticastDelegateOperations(Function);
 		else
 			DeclareDelegateOperations(Function);
-
-		BindDB.BoundDelegateFunctions.Add(Function);
 	}
 
 	// A way to look up the delegate signature from an arbitrary script delegate type,
