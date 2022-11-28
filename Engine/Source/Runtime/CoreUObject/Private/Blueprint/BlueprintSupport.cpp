@@ -285,7 +285,9 @@ bool FBlueprintSupport::IsInBlueprintPackage(UObject* LoadedObj)
 		{
 			if (UClass* PkgClass = Cast<UClass>(PkgObj))
 			{
-				bHasBlueprintClass = PkgClass && PkgClass->HasAnyClassFlags(CLASS_CompiledFromBlueprint);
+// AS FIX(LV): Script classes have the compiled from blueprint flag but are not blueprints for the purpose of this check
+				bHasBlueprintClass = PkgClass && PkgClass->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !PkgClass->bIsScriptClass;
+// END AS FIX
 				return false; // break
 			}
 
@@ -2445,16 +2447,19 @@ bool UObject::IsInBlueprint() const
  	while (TestObject)
  	{
  		const UClass *ClassObject = dynamic_cast<const UClass*>(TestObject);
-		if (ClassObject && ClassObject->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+// AS FIX(LV): Script classes have the compiled from blueprint flag but are not blueprints for the purpose of this check
+		if (ClassObject && ClassObject->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && !ClassObject->bIsScriptClass)
  		{
  			return true;
  		}
 		else if (TestObject->HasAnyFlags(RF_ClassDefaultObject) 
 			&& TestObject->GetClass() 
-			&& TestObject->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+			&& TestObject->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
+			&& !TestObject->GetClass()->bIsScriptClass)
  		{
  			return true;
  		}
+// END AS FIX
  		TestObject = TestObject->GetOuter();
  	}
 
