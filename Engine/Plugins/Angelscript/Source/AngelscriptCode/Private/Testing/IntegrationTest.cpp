@@ -323,15 +323,6 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 		FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
 	}
 
-	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
-	if (Settings->bThrottleCPUWhenNotForeground)
-	{
-		UE_LOG(Angelscript, Error, TEXT(
-			"bThrottleCPUWhenNotForeground is set: integration tests will run at 3 FPS in headless mode. "
-			"Please uncheck \"Use less CPU when in Background\" in Editor Preferences > Editor Performance "
-			"or edit the relevant .ini files."));
-	}
-
 	// Don't trigger breakpoints on ensures since tests intentionally trigger ensures all the time.
 	if (!GetDefault<UAngelscriptTestSettings>()->bEnableDebugBreaksInTests)
 	{
