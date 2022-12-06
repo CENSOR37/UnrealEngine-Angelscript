@@ -124,6 +124,20 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
+			"bool GetDependencies(FName PackageName, const FAssetRegistryDependencyOptions& DependencyOptions, TArray<FName>& OutDependencies)",
+			[](FName PackageName, const FAssetRegistryDependencyOptions& DependencyOptions, TArray<FName>& OutDependencies) -> bool {
+				return GetAssetRegistry().K2_GetDependencies(PackageName, DependencyOptions, OutDependencies);
+			}
+		);
+
+		FAngelscriptBinds::BindGlobalFunction(
+			"bool GetReferencers(FName PackageName, const FAssetRegistryDependencyOptions& ReferenceOptions, TArray<FName>& OutReferencers)",
+			[](FName PackageName, const FAssetRegistryDependencyOptions& ReferenceOptions, TArray<FName>& OutReferencers) -> bool {
+				return GetAssetRegistry().K2_GetReferencers(PackageName, ReferenceOptions, OutReferencers);
+			}
+		);
+
+		FAngelscriptBinds::BindGlobalFunction(
 			"void AssetCreated(UObject NewAsset)",
 			[](UObject* NewAsset) -> void {
 				GetAssetRegistry().AssetCreated(NewAsset);
