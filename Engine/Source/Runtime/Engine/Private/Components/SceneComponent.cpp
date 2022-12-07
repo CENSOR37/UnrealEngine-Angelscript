@@ -2105,16 +2105,22 @@ bool USceneComponent::AttachToComponent(USceneComponent* Parent, const FAttachme
 
 		OnAttachmentChanged();
 
-		// Preserve order of previous attachment if valid (in case we're doing a reattach operation inside a loop that might assume the AttachChildren order won't change)
-		// Don't do this if updating attachment from replication to avoid overwriting addresses in AttachChildren that may be unmapped
-		if(LastAttachIndex != INDEX_NONE && !bNetUpdateAttachment)
+// AS FIX(LV): During angelscript reloads, we swap the attachment to the new instance of the parent, but it will have already copied the child,
+//             so we are already in the AttachChildren list. Make sure we don't add duplicates here.
+		if (!Parent->AttachChildren.Contains(this))
 		{
-			Parent->AttachChildren.Insert(this, LastAttachIndex);
+			// Preserve order of previous attachment if valid (in case we're doing a reattach operation inside a loop that might assume the AttachChildren order won't change)
+			// Don't do this if updating attachment from replication to avoid overwriting addresses in AttachChildren that may be unmapped
+			if(LastAttachIndex != INDEX_NONE && !bNetUpdateAttachment)
+			{
+				Parent->AttachChildren.Insert(this, LastAttachIndex);
+			}
+			else
+			{
+				Parent->AttachChildren.AddUnique(this);
+			}
 		}
-		else
-		{
-			Parent->AttachChildren.Add(this);
-		}
+// END AS FIX
 
 		Parent->ModifiedAttachChildren();
 		AddToCluster(Parent, true);
