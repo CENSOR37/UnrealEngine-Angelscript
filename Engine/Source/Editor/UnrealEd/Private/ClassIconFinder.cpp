@@ -119,6 +119,22 @@ const UClass* FClassIconFinder::GetIconClassForAssetData(const FAssetData& InAss
 
 		return FindObject<UClass>(nullptr, *InAssetData.GetObjectPathString());
 	}
+
+// AS FIX (LV): Script classes use their asset type as well
+	if (auto* MetaClass = Cast<UClass>(AssetClass))
+	{
+		auto* ClassAsset = FindObject<UClass>(nullptr, *InAssetData.GetObjectPathString());
+		if (ClassAsset != nullptr && ClassAsset->bIsScriptClass)
+		{
+			if (bOutIsClassType)
+			{
+				*bOutIsClassType = true;
+			}
+
+			return ClassAsset;
+		}
+	}
+// END AS FIX
 	
 	static const FName IgnoreClassThumbnail(TEXT("IgnoreClassThumbnail"));
 	if ( (AssetClass->IsChildOf<UBlueprint>() || AssetClass->IsChildOf<UClass>()) &&
