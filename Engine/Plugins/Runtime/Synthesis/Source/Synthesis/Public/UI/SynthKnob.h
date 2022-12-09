@@ -10,17 +10,24 @@
 #include "UObject/ObjectMacros.h"
 #include "Styling/SlateTypes.h"
 #include "Widgets/SWidget.h"
+// AS FIX(AOOSG): Add a Slider.h include.
+// Fix redefining some delegates that already exist in the Slider.h header file. Caused compile errors when transpiling
+// Angelscript code.
+#include "Components/Slider.h"
+// END AS FIX
 #include "Components/TextBlock.h"
 #include "Components/Widget.h"
 #include "Components/ContentWidget.h"
 #include "SynthKnob.generated.h"
 
 
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnMouseCaptureBeginEvent);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnMouseCaptureEndEvent);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnControllerCaptureBeginEvent);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnControllerCaptureEndEvent);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnFloatValueChangedEvent, float, Value);
+// AS FIX(AOOSG): Removed delegates that are already defined in Slider.h
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnMouseCaptureBeginEvent);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnMouseCaptureEndEvent);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnControllerCaptureBeginEvent);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnControllerCaptureEndEvent);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnFloatValueChangedEvent, float, Value);
+// END AS FIX
 
 
 /**
