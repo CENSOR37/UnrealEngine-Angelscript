@@ -196,9 +196,21 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
-	static FGameplayTagContainer GetDynamicAssetTags(const FGameplayEffectSpec& Spec) 
+	static const FGameplayTagContainer GetDynamicAssetTags(const FGameplayEffectSpec& Spec)
 	{
-		return Spec.DynamicAssetTags; 
+		return Spec.GetDynamicAssetTags(); 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static void AddDynamicAssetTag(FGameplayEffectSpec& Spec, const FGameplayTag& TagToAdd)
+	{
+		Spec.AddDynamicAssetTag(TagToAdd); 
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	static void AppendDynamicAssetTags(FGameplayEffectSpec& Spec, const FGameplayTagContainer& ContainerToAdd)
+	{
+		Spec.AppendDynamicAssetTags(ContainerToAdd);
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
