@@ -46,7 +46,7 @@ public:
 
 	/** Returns enum to use for ability binds. E.g., "Ability1"-"Ability9" input commands will be bound to ability activations inside the AbiltiySystemComponent */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
-	FName EnumName;
+	FTopLevelAssetPath EnumName;
 
 	/** If >=0, Confirm is bound to an entry in the enum */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input Bind Data")
@@ -60,7 +60,7 @@ public:
 	FAngelscriptInputBindData()
 		: ConfirmTargetCommand(NAME_None)
 		, CancelTargetCommand(NAME_None)
-		, EnumName(NAME_None)
+		, EnumName(nullptr)
 		, ConfirmTargetInputID(-1)
 		, CancelTargetInputID(-1)
 	{

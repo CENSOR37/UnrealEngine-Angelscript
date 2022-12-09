@@ -74,7 +74,7 @@ UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeS
 	UAngelscriptAttributeSet* NewAttributeSetSubObject = NewObject<UAngelscriptAttributeSet>(GetOwner(), AttributeSetClass);
 	if (NewAttributeSetSubObject)
 	{
-		GetSpawnedAttributes_Mutable().Add(NewAttributeSetSubObject);
+		AddSpawnedAttribute(NewAttributeSetSubObject);
 		bIsNetDirty = true;
 	}
 	
@@ -426,7 +426,7 @@ APlayerController* UAngelscriptAbilitySystemComponent::GetPlayerController() con
 
 void UAngelscriptAbilitySystemComponent::BindInput(UInputComponent* InputComponent, FAngelscriptInputBindData BindData)
 {
-	FGameplayAbilityInputBinds InputBinds(BindData.ConfirmTargetCommand.ToString(), BindData.CancelTargetCommand.ToString(), BindData.EnumName.ToString(), BindData.ConfirmTargetInputID, BindData.CancelTargetInputID);
+	FGameplayAbilityInputBinds InputBinds(BindData.ConfirmTargetCommand.ToString(), BindData.CancelTargetCommand.ToString(), BindData.EnumName, BindData.ConfirmTargetInputID, BindData.CancelTargetInputID);
 	BindAbilityActivationToInputComponent(InputComponent, InputBinds);
 }
 
