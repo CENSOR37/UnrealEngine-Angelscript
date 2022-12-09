@@ -47,6 +47,7 @@ namespace UnrealBuildTool.Rules
 				{
 					"UnrealEd",
 					"EditorSubsystem",
+					"UMGEditor",
 				});
 			}
 

@@ -5,6 +5,9 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Blueprint.h"
 #include "Internationalization/Regex.h"
+#if WITH_EDITOR
+#include "WidgetBlueprint.h"
+#endif
 
 IAssetRegistry& GetAssetRegistry()
 {
@@ -101,6 +104,52 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 			}
 		}
 		);
+
+#if WITH_EDITOR
+		// Gets the all Widget Blueprint CDOs for a given ParentClass.
+		FAngelscriptBinds::BindGlobalFunction(
+			"void GetWidgetBlueprintCDOsByParentClass(UClass Class, TArray<UObject>& OutAssets)",
+			[](UClass* Class, TArray<UObject*>& OutAssets) -> void {
+
+				IAssetRegistry& AssetRegistry = GetAssetRegistry();
+
+				// Use the asset registry to get the set of all class names deriving from Base
+				TSet< FName > DerivedNames;
+				TArray<FName> BaseNames;
+				FName BaseClassName = Class->GetFName();
+				BaseNames.Add(BaseClassName);
+				TSet<FName> Excluded;
+
+				AssetRegistry.GetDerivedClassNames(BaseNames, Excluded, DerivedNames);
+
+				TArray< FAssetData > AssetList;
+				AssetRegistry.GetAssetsByClass(UWidgetBlueprint::StaticClass()->GetFName(), AssetList);
+				// Iterate over retrieved blueprint assets
+				for (const FAssetData& Asset : AssetList)
+				{
+					// Get the the class this blueprint generates (this is stored as a full path)
+					FString AssetClassName;
+					if (Asset.GetTagValue(FBlueprintTags::GeneratedClassPath, AssetClassName))
+					{
+						// Convert path to just the name part
+						const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(AssetClassName);
+						const FString ClassName = FPackageName::ObjectPathToObjectName(ClassObjectPath);
+
+						// Check if this class is in the derived set
+						if (DerivedNames.Contains(*ClassName))
+						{
+							UWidgetBlueprint* Blueprint = Cast<UWidgetBlueprint>(Asset.GetAsset());
+							UObject* BlueprintDefaultSubObject = Blueprint->GeneratedClass->GetDefaultObject();
+							if (BlueprintDefaultSubObject != nullptr)
+							{
+								OutAssets.Add(BlueprintDefaultSubObject);
+							}
+						}
+					}
+				}
+			}
+		);
+#endif
 
 		FAngelscriptBinds::BindGlobalFunction(
 			"bool GetAssetsByTags(const TArray<FName>& AssetTags, TArray<FAssetData>& OutAssetData)",
