@@ -1005,7 +1005,9 @@ public:
 	const TSet<FKey>& GetPressedButtons() const { return *PressedButtons; }
 
 	/** We override the assignment operator to allow generated code to compile with the const ref member. */
-	void operator=( const FPointerEvent& Other )
+// AS FIX(AOOSG): Transpiled code expects this pointer to be returned from assignment.
+	FPointerEvent& operator=( const FPointerEvent& Other )
+// END AS FIX
 	{
 		FInputEvent::operator=( Other );
 
@@ -1025,6 +1027,10 @@ public:
 		bIsDirectionInvertedFromDevice = Other.bIsDirectionInvertedFromDevice;
 		bIsTouchForceChanged = Other.bIsTouchForceChanged;
 		bIsTouchFirstMove = Other.bIsTouchFirstMove;
+
+// AS FIX(AOOSG): Transpiled code expects this pointer to be returned from assignment.
+		return *this;
+// END AS FIX
 	}
 
 	virtual FText ToText() const override;
