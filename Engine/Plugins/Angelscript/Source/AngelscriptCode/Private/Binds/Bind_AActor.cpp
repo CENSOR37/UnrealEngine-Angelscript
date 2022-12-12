@@ -308,6 +308,18 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 				OutComponents.Add(Comp);
 		}
 	});
+
+	AActor_.Method("APawn GetActorInstigator() const",
+	[](const AActor* Actor) -> APawn*
+	{
+		return Actor->GetInstigator();
+	});
+		
+	AActor_.Method("AController GetActorInstigatorController() const",
+	[](const AActor* Actor) -> AController*
+	{
+		return Actor->GetInstigatorController();
+	});
 });
 
 FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
