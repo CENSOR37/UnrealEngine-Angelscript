@@ -66,6 +66,10 @@
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
+// AS FIX (PG): Open Angelscript source file when shift-clicking on a script action
+#include "SourceCodeNavigation.h"
+// END AS FIX
+
 class IToolkitHost;
 
 #define LOCTEXT_NAMESPACE "BlutilityMenuExtensions"
@@ -308,6 +312,12 @@ void FBlutilityMenuExtensions::OpenEditorForUtility(const FFunctionAndUtil& Func
 			BlueprintEditor->JumpToHyperlink(FunctionAndUtil.Function, false);
 		}
 	}
+	// AS FIX (PG): Open Angelscript source file when shift-clicking on a script action
+	else if (Cast<UObject>(FunctionAndUtil.Util)->GetClass()->bIsScriptClass)
+	{
+		FSourceCodeNavigation::NavigateToClass(Cast<UObject>(FunctionAndUtil.Util)->GetClass());
+	}
+	// END AS FIX
 }
 
 void FBlutilityMenuExtensions::ExtractFunctions(TMap<class IEditorUtilityExtension*, TSet<int32>>& Utils, TMap<FString, TArray<FFunctionAndUtil>>& OutCategoryFunctions)
