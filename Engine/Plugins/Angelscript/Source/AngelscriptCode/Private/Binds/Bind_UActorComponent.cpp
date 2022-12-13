@@ -29,13 +29,11 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 	if (WithName != NAME_None)
 	{
 		// Throw an exception if we've already created a component with this name before, or things will go wrong
-		for (UActorComponent* Comp : InActor->GetComponents())
+		auto* ExistingObject = FindObjectFast<UObject>(InActor, WithName);
+		if (ExistingObject != nullptr)
 		{
-			if (Comp != nullptr && Comp->GetFName() == WithName)
-			{
-				FAngelscriptManager::Throw("Cannot create component: component with this name already exists.");
-				return nullptr;
-			}
+			FAngelscriptManager::Throw("Cannot create component: object with this name already exists.");
+			return nullptr;
 		}
 	}
 
