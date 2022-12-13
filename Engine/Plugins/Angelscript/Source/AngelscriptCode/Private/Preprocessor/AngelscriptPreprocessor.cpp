@@ -1957,6 +1957,9 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		PropDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
 
 	bool bHadShowOnActor = false;
+	bool bHadRootComponent = false;
+	bool bHadAttachment = false;
+	bool bIsDefaultComponent = false;
 
 #if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
@@ -2156,6 +2159,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			PropDesc->bBlueprintWritable = false;
 			PropDesc->bBlueprintReadable = true;
 			PropDesc->bInstancedReference = true;
+			bIsDefaultComponent = true;
 
 			//PropDesc->Meta.Add(PP_NAME_Category, TEXT("DefaultComponents"));
 			PropDesc->Meta.Add(PP_NAME_EditInlineDefaults, TEXT("true"));
@@ -2174,14 +2178,23 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			|| Spec.Name == PP_NAME_Keywords
 			|| Spec.Name == PP_NAME_ToolTip
 			|| Spec.Name == PP_NAME_DisplayName
-			|| Spec.Name == PP_NAME_Attach
-			|| Spec.Name == PP_NAME_AttachSocket
 			|| Spec.Name == PP_NAME_EditInline
-			|| Spec.Name == PP_NAME_RootComponent
 			|| Spec.Name == PP_NAME_ExposeOnSpawn
 			|| Spec.Name == PP_NAME_EditFixedSize
 			|| Spec.Name == PP_NAME_BlueprintProtected
 		){
+			PropDesc->Meta.Add(Spec.Name, Spec.Value);
+		}
+		else if (Spec.Name == PP_NAME_RootComponent)
+		{
+			bHadRootComponent = true;
+			PropDesc->Meta.Add(Spec.Name, Spec.Value);
+		}
+		else if (
+			  Spec.Name == PP_NAME_Attach
+			|| Spec.Name == PP_NAME_AttachSocket
+		){
+			bHadAttachment = true;
 			PropDesc->Meta.Add(Spec.Name, Spec.Value);
 		}
 		else if (Spec.Name == PP_NAME_Meta)
@@ -2237,6 +2250,20 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	{
 		MacroError(File, Macro, TEXT("ShowOnActor can only be used on default components in actors"));
 		bHasError = true;
+	}
+
+	if (!bIsDefaultComponent)
+	{
+		if (bHadAttachment)
+		{
+			MacroError(File, Macro, TEXT("Attachments can only be specified on DefaultComponents"));
+			bHasError = true;
+		}
+		if (bHadRootComponent)
+		{
+			MacroError(File, Macro, TEXT("RootComponent can only be specified on DefaultComponents"));
+			bHasError = true;
+		}
 	}
 }
 
