@@ -422,8 +422,15 @@ struct FUStructType : FAngelscriptType
 			bool bMetaDebuggable = false;
 #endif
 
-			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit) && !bMetaDebuggable)
-				continue;
+			if (Struct != nullptr)
+			{
+				if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible) && (!Property->HasAnyPropertyFlags(CPF_Edit)
+				 || Property->HasAllPropertyFlags(CPF_DisableEditOnInstance | CPF_DisableEditOnTemplate))
+					&& !bMetaDebuggable)
+				{
+					continue;
+				}
+			}
 
 			// Can't bind static arrays. SAD!
 			if (Property->ArrayDim != 1)
@@ -463,8 +470,8 @@ struct FUStructType : FAngelscriptType
 					VarValue.Name = ANSI_TO_TCHAR(PropName);
 					if (!FoundProperties.Contains(VarValue.Name))
 					{
-						Scope.Values.Add(MoveTemp(VarValue));
 						FoundProperties.Add(VarValue.Name);
+						Scope.Values.Add(MoveTemp(VarValue));
 						bHasMembers = true;
 					}
 				}
@@ -548,8 +555,16 @@ struct FUStructType : FAngelscriptType
 #else
 			bool bMetaDebuggable = false;
 #endif
-			if (Struct != nullptr && !Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit) && !bMetaDebuggable)
-				continue;
+
+			if (Struct != nullptr)
+			{
+				if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible) && (!Property->HasAnyPropertyFlags(CPF_Edit)
+				 || Property->HasAllPropertyFlags(CPF_DisableEditOnInstance | CPF_DisableEditOnTemplate))
+					&& !bMetaDebuggable)
+				{
+					continue;
+				}
+			}
 
 			FString PropertyName = Property->GetName();
 			if (bMetaDebuggable)
