@@ -315,7 +315,11 @@ void FBlutilityMenuExtensions::OpenEditorForUtility(const FFunctionAndUtil& Func
 	// AS FIX (PG): Open Angelscript source file when shift-clicking on a script action
 	else if (Cast<UObject>(FunctionAndUtil.Util)->GetClass()->bIsScriptClass)
 	{
-		FSourceCodeNavigation::NavigateToClass(Cast<UObject>(FunctionAndUtil.Util)->GetClass());
+		const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(FunctionAndUtil.Function);
+		if (!bFoundFunction)
+		{
+			FSourceCodeNavigation::NavigateToClass(Cast<UObject>(FunctionAndUtil.Util)->GetClass());
+		}
 	}
 	// END AS FIX
 }
