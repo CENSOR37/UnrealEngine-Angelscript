@@ -3357,6 +3357,9 @@ void AngelscriptLoopDetectionCallback(asCContext* Context)
 	float MaximumScriptExecutionTime = UAngelscriptSettings::Get().EditorMaximumScriptExecutionTime;
 	if (MaximumScriptExecutionTime > 0)
 	{
+		if (Context->m_loopDetectionExclusionCounter != 0)
+			return;
+
 		// Loop detection triggers every 100,000 executed lines of script code or so,
 		// and should kill script functions that run for too long.
 		// Note that loop detection won't happen in release builds.
@@ -3380,16 +3383,25 @@ void AngelscriptLoopDetectionCallback(asCContext* Context)
 FAngelscriptExcludeScopeFromLoopTimeout::FAngelscriptExcludeScopeFromLoopTimeout()
 {
 	Context = (asCContext*)asGetActiveContext();
-	StartTime = FPlatformTime::Seconds();
+	if (Context != nullptr)
+	{
+		Context->m_loopDetectionExclusionCounter += 1;
+		StartTime = FPlatformTime::Seconds();
+	}
 }
 
 FAngelscriptExcludeScopeFromLoopTimeout::~FAngelscriptExcludeScopeFromLoopTimeout()
 {
-	if (Context != nullptr && Context->m_loopDetectionTimer != -1.0)
+	if (Context != nullptr)
 	{
+		Context->m_loopDetectionExclusionCounter -= 1;
+
 		// If the scope took 1 second we remove 1 second from the timeout
-		double NowTime = FPlatformTime::Seconds();
-		Context->m_loopDetectionTimer = FMath::Min(Context->m_loopDetectionTimer + (NowTime - StartTime), NowTime);
+		if (Context->m_loopDetectionExclusionCounter == 0 && Context->m_loopDetectionTimer != -1.0)
+		{
+			double NowTime = FPlatformTime::Seconds();
+			Context->m_loopDetectionTimer = FMath::Min(Context->m_loopDetectionTimer + (NowTime - StartTime), NowTime);
+		}
 	}
 }
 #endif

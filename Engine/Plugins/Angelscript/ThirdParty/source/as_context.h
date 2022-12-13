@@ -216,6 +216,7 @@ public:
 	asLineCallback m_loopDetectionCallback = nullptr;
 	double m_loopDetectionTimer = -1.0;
 	int m_loopDetectionCounter = 0;
+	int m_loopDetectionExclusionCounter = 0;
 
 	bool                       m_exceptionCallback;
 	asSSystemFunctionInterface m_exceptionCallbackFunc;
