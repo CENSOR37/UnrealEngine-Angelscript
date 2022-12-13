@@ -383,8 +383,8 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 					VarValue.Name = ANSI_TO_TCHAR(PropName);
 					if (!FoundProperties.Contains(VarValue.Name))
 					{
-						Scope.Values.Add(MoveTemp(VarValue));
 						FoundProperties.Add(VarValue.Name);
+						Scope.Values.Add(MoveTemp(VarValue));
 					}
 				}
 			}
@@ -432,7 +432,12 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 		for (TFieldIterator<FProperty> It(ObjClass); It; ++It)
 		{
 			FProperty* Property = *It;
-			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
+			if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible) && (!Property->HasAnyPropertyFlags(CPF_Edit)
+			 || Property->HasAllPropertyFlags(CPF_DisableEditOnInstance | CPF_DisableEditOnTemplate)))
+			{
+				continue;
+			}
+			if (FoundProperties.Contains(Property->GetName()))
 				continue;
 
 			// Can't bind static arrays. SAD!
