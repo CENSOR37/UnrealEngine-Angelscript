@@ -421,6 +421,10 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	  "void __PostLiteralAssetSetup(UObject Asset)",
 	[](UObject* Asset)
 	{
+		// Tell the loading system the literal asset exists
+		NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *Asset->GetName(), ENotifyRegistrationType::NRT_NoExportObject,
+			ENotifyRegistrationPhase::NRP_Finished, nullptr, false, Asset);
+
 		FAngelscriptCodeModule::GetPostLiteralAssetSetup().Broadcast(Asset);
 	});
 

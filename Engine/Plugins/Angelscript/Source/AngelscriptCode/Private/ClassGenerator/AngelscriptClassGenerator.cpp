@@ -2525,6 +2525,10 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 	ScriptType->SetUserData(NewStruct);
 	NewStruct->SetPropertiesSize(ScriptType->GetSize());
 
+	// Tell the loading system the struct exists
+	NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *UnrealName, ENotifyRegistrationType::NRT_Struct,
+		ENotifyRegistrationPhase::NRP_Finished, nullptr, false, NewStruct);
+
 	ClassDesc->Struct = NewStruct;
 	ClassData.ReplacedStruct = ReplacedStruct;
 }
@@ -2554,6 +2558,10 @@ void FAngelscriptClassGenerator::CreateFullReloadDelegate(FModuleData& Module, F
 	DelegateDesc->Function = Function;
 	if (DelegateDesc->ScriptType)
 		DelegateDesc->ScriptType->SetUserData(Function);
+
+	// Tell the loading system the delegate exists
+	NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *FunctionName.ToString(), ENotifyRegistrationType::NRT_Struct,
+		ENotifyRegistrationPhase::NRP_Finished, nullptr, false, Function);
 }
 
 void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FClassData& ClassData)
@@ -3495,6 +3503,10 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 #if WITH_EDITOR
 		Enum->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
 #endif
+
+		// Tell the loading system the enum exists
+		NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *EnumDesc->EnumName, ENotifyRegistrationType::NRT_Enum,
+			ENotifyRegistrationPhase::NRP_Finished, nullptr, false, Enum);
 	}
 
 	if (bHasChanged)
@@ -4618,6 +4630,10 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 		FinalizeComponentClass(ClassDesc);
 	else
 		FinalizeObjectClass(ClassDesc);
+
+	// Tell the loading system the class exists
+	NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *NewClass->GetName(), ENotifyRegistrationType::NRT_Class,
+		ENotifyRegistrationPhase::NRP_Finished, nullptr, false, NewClass);
 }
 
 void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc)
