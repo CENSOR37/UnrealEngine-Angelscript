@@ -169,7 +169,7 @@ FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrde
 
 	FTransform3f_.Method("bool EqualsNoScale(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
 
-	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, Equals, (const FTransform3f&, float) const));
 
 	FTransform3f_.Method("FVector3f GetLocation() const", METHOD_TRIVIAL(FTransform3f, GetLocation));
 

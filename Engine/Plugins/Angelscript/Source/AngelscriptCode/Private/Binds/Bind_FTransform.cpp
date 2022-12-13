@@ -185,7 +185,7 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 
 	FTransform_.Method("bool EqualsNoScale(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, EqualsNoScale, (const FTransform&, double) const));
 
-	FTransform_.Method("bool Equals(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, EqualsNoScale, (const FTransform&, double) const));
+	FTransform_.Method("bool Equals(const FTransform& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform, Equals, (const FTransform&, double) const));
 
 	FTransform_.Method("FVector GetLocation() const", METHOD_TRIVIAL(FTransform, GetLocation));
 
