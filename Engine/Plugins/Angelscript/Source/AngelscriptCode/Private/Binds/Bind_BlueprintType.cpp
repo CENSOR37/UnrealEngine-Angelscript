@@ -2255,6 +2255,11 @@ FAngelscriptBinds::FBind Bind_TWeakObjectPtr((int32)FAngelscriptBinds::EOrder::L
 	{
 		return Ptr->Get();
 	});
+
+	TWeakObjectPtr_.Method("bool IsValid() const", [](TWeakObjectPtr<UObject>* Ptr)
+	{
+		return Ptr->IsValid();
+	});
 });
 
 static void BindUClassLookup()

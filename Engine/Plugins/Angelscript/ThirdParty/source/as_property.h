@@ -104,7 +104,7 @@ public:
 	}
 };
 
-class asCGlobalProperty
+class ANGELSCRIPTCODE_API asCGlobalProperty
 {
 public:
 	asCGlobalProperty();

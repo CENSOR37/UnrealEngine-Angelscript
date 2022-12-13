@@ -333,8 +333,12 @@ void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThi
 {
 	if (InThis->HasAnyFlags(RF_ClassDefaultObject))
 		return;
+	if (GEditor == nullptr)
+		return;
 
 	UAssetEditorSubsystem* SubSystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	if (SubSystem == nullptr)
+		return;
 
 	TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
 	Collector.AddReferencedObjects(OpenAssets);

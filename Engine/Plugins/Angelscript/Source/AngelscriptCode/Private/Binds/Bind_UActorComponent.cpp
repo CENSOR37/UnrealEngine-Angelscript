@@ -202,6 +202,11 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 		Component->bIsEditorOnly = bEditorOnly;
 	});
 
+	Binds.Method("EComponentCreationMethod GetComponentCreationMethod() const", [](const UActorComponent* Component) -> EComponentCreationMethod
+	{
+		return Component->CreationMethod;
+	});
+
 	Binds.Method("void SetIsVisualizationComponent(bool Value)", [](UActorComponent* Component, bool bVisualization)
 	{
 #if WITH_EDITOR

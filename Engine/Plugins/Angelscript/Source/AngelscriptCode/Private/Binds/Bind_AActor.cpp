@@ -309,6 +309,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		}
 	});
 
+#if !WITH_ANGELSCRIPT_HAZE
 	AActor_.Method("APawn GetActorInstigator() const",
 	[](const AActor* Actor) -> APawn*
 	{
@@ -320,6 +321,7 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	{
 		return Actor->GetInstigatorController();
 	});
+#endif
 });
 
 FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
