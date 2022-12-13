@@ -49,15 +49,37 @@ FORCEINLINE static UActorComponent* ASAddComponent(UClass* ComponentClass, AActo
 	if (!ensure(Component))
 		return nullptr;
 
-	struct FHelper_PostCreateBlueprintComponent : public AActor
+	// If this is the editor world and we aren't running a construction script,
+	// we must be doing editor tooling, and we want to add it as an instance component instead
+	bool bAddAsInstanceComponent = false;
+
+#if WITH_EDITOR
+	auto* World = InActor->GetWorld();
+	if (World != nullptr && !World->IsGameWorld())
 	{
-		void Helper_PostCreateBlueprintComponent(UActorComponent* Component)
+		if (!InActor->IsRunningUserConstructionScript())
 		{
-			// I regret nothing.
-			PostCreateBlueprintComponent(Component);
+			bAddAsInstanceComponent = true;
 		}
-	};
-	((FHelper_PostCreateBlueprintComponent*)InActor)->Helper_PostCreateBlueprintComponent(Component);
+	}
+#endif
+
+	if (bAddAsInstanceComponent)
+	{
+		InActor->AddInstanceComponent(Component);
+	}
+	else
+	{
+		struct FHelper_PostCreateBlueprintComponent : public AActor
+		{
+			void Helper_PostCreateBlueprintComponent(UActorComponent* Component)
+			{
+				// I regret nothing.
+				PostCreateBlueprintComponent(Component);
+			}
+		};
+		((FHelper_PostCreateBlueprintComponent*)InActor)->Helper_PostCreateBlueprintComponent(Component);
+	}
 
 	FAngelscriptCodeModule::GetComponentCreated().ExecuteIfBound(Component);
 	Component->OnComponentCreated();
