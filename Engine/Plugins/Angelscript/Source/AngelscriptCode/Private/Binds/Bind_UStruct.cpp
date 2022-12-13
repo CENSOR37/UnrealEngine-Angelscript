@@ -238,7 +238,9 @@ struct FUStructType : FAngelscriptType
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
 	{
 		auto* Ops = GetOps(Usage);
-		return Ops != nullptr && Ops->GetStructTypeHash(Address);
+		if (Ops == nullptr)
+			return 0;
+		return Ops->GetStructTypeHash(Address);
 	}
 
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
