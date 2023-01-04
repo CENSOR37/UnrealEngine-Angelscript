@@ -2144,6 +2144,20 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	if (!bShouldSwapInModules || bHadCompileErrors)
 		return bFullReloadRequired ? ECompileResult::ErrorNeedFullReload : ECompileResult::Error;
 
+	for (auto Module : Modules)
+	{
+		if (FAngelscriptManager::Get().bIsInitialCompileFinished)
+		{
+			// Avoid discovering tests if Asset Manager has not finised scanning.
+			// Test discovery will be performed after initial scan is completed.
+			if (bCompletedAssetScan)
+			{
+				DiscoverUnitTests(*Module, Module->UnitTestFunctions);
+				DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
+			}
+		}
+	}
+
 	FAngelscriptCompilationDelegate& PostCompileDelegate = FAngelscriptCodeModule::GetPostCompile();
 	if (PostCompileDelegate.IsBound())
 		PostCompileDelegate.Broadcast();
@@ -2310,17 +2324,6 @@ void FAngelscriptManager::CompileModule_Globals_Stage4(ECompileType CompileType,
 
 	check(!Module->bCompileError);
 	ScriptModule->ResetGlobalVars(0);
-
-	if (FAngelscriptManager::Get().bIsInitialCompileFinished)
-	{
-		// Avoid discovering tests if Asset Manager has not finised scanning.
-		// Test discovery will be performed after initial scan is completed.
-		if (bCompletedAssetScan)
-		{
-			DiscoverUnitTests(*Module, Module->UnitTestFunctions);
-			DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
-		}
-	}
 
 #if WITH_AS_COVERAGE
 	if (CodeCoverage != nullptr && !Module->bCompileError)
