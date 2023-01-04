@@ -1,5 +1,4 @@
 // An AI Behavior Tree Decorator written in Angelscript
-UCLASS()
 class UBTDecorator_ExampleDecorator : UBTDecorator_BlueprintBase
 {
 	default NodeName = "Example Decorator";
@@ -27,7 +26,6 @@ class UBTDecorator_ExampleDecorator : UBTDecorator_BlueprintBase
 
 
 // An AI Behavior Tree Service written in Angelscript
-UCLASS()
 class UBTService_ExampleService : UBTService_BlueprintBase
 {
 	default NodeName = "Example Service";
@@ -54,7 +52,6 @@ class UBTService_ExampleService : UBTService_BlueprintBase
 
 
 // An AI Behavior Tree Task written in Angelscript
-UCLASS()
 class UBTTask_ExampleTask : UBTTask_BlueprintBase
 {
 	default NodeName = "Example Task";

@@ -36,4 +36,4 @@ class AExampleFormatString : AActor
 		// But the 'n' specifier prints only the name of the value:
 		Print(f"{ESlateVisibility::Collapsed :n}"); // "Collapsed"
 	}
-}
+};

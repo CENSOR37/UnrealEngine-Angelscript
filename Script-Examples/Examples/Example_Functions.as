@@ -44,7 +44,7 @@ class AExampleFunctionActorType : AActor
 	{
 		Log("Blueprint did not override this event.");
 	}
-}
+};
 
 
 /**

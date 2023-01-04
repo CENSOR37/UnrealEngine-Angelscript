@@ -82,5 +82,4 @@ class AExamplePropertySpecifierActor : AActor
 	UPROPERTY(meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	float ExampleClampedValue;
 
-}
-   
+};   
