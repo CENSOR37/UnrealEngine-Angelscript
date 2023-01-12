@@ -816,10 +816,17 @@ void UASClass::GetLifetimeScriptReplicationList(TArray<FLifetimeProperty>& OutLi
 
 UClass* UASClass::GetMostUpToDateClass()
 {
+#if !AS_CAN_HOTRELOAD
+	return this;
+#else
 	if (NewerVersion == nullptr)
 		return this;
-	else
-		return NewerVersion;
+
+	UASClass* NewerClass = NewerVersion;
+	while (NewerClass->NewerVersion != nullptr)
+		NewerClass = NewerClass->NewerVersion;
+	return NewerClass;
+#endif
 }
 
 UASClass* UASClass::GetFirstASClass(UClass* Class)

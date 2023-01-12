@@ -17,7 +17,17 @@ public:
 
 	UScriptStruct* GetNewestVersion() override
 	{
-		return NewerVersion == nullptr ? this : NewerVersion->GetNewestVersion();
+#if !AS_CAN_HOTRELOAD
+		return this;
+#else
+		if (NewerVersion == nullptr)
+			return this;
+
+		UASStruct* NewerStruct = NewerVersion;
+		while (NewerStruct->NewerVersion != nullptr)
+			NewerStruct = NewerStruct->NewerVersion;
+		return NewerStruct;
+#endif
 	}
 
 	FGuid GetCustomGuid() const override
