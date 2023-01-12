@@ -435,7 +435,7 @@ void AActor::ResetInheritedComponentAttachment()
 			USceneComponent* InstanceOfArchetypeAttach = nullptr;
 			if (ArchetypeAttach != nullptr)
 			{
-				InstanceOfArchetypeAttach = Cast<USceneComponent>(Actor->GetDefaultSubobjectByName(ArchetypeAttach->GetFName()));
+				InstanceOfArchetypeAttach = FindObjectFast<USceneComponent>(Actor, ArchetypeAttach->GetFName());
 				check(InstanceOfArchetypeAttach != nullptr);
 			}
 
@@ -482,7 +482,7 @@ void AActor::ResetInheritedComponentAttachment()
 			auto* ArchetypeRoot = Archetype->GetRootComponent();
 			if (ArchetypeRoot != nullptr)
 			{
-				auto* InstanceOfArchetypeRoot = Cast<USceneComponent>(GetDefaultSubobjectByName(ArchetypeRoot->GetFName()));
+				auto* InstanceOfArchetypeRoot = FindObjectFast<USceneComponent>(this, ArchetypeRoot->GetFName());
 				if (InstanceOfArchetypeRoot != nullptr && RootComponent != InstanceOfArchetypeRoot)
 					RootComponent = InstanceOfArchetypeRoot;
 			}
@@ -532,7 +532,7 @@ void AActor::ResetInheritedComponentAttachment()
 		if (!ObjProp->PropertyClass->IsChildOf(UActorComponent::StaticClass()))
 			continue;
 
-		UObject* FoundComp = GetDefaultSubobjectByName(Prop->GetFName());
+		UObject* FoundComp = FindObjectFast<UObject>(this, Prop->GetFName());
 		if (FoundComp == nullptr)
 			continue;
 
@@ -1057,7 +1057,7 @@ void AActor::Serialize(FArchive& Ar)
 				auto* ArchetypeRoot = Archetype->GetRootComponent();
 				if (ArchetypeRoot != nullptr)
 				{
-					auto* InstanceOfArchetypeRoot = Cast<USceneComponent>(GetDefaultSubobjectByName(ArchetypeRoot->GetFName()));
+					auto* InstanceOfArchetypeRoot = FindObjectFast<USceneComponent>(this, ArchetypeRoot->GetFName());
 					if (InstanceOfArchetypeRoot != nullptr && RootComponent != InstanceOfArchetypeRoot)
 					{
 						RootComponent = InstanceOfArchetypeRoot;
