@@ -192,13 +192,21 @@ void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const 
 		NewTabManager->SetAllowWindowMenuBar(true);
 		this->TabManager = NewTabManager;
 
+// HAZE FIX(LV): Don't capture raw object pointers in lambda
+		TArray<TWeakObjectPtr<UObject>> WeakObjectsToEdit;
+		for (UObject* Object : ObjectsToEdit)
+			WeakObjectsToEdit.Add(Object);
+
 		NewMajorTab->SetContent
 		( 
 			SAssignNew( NewStandaloneHost, SStandaloneAssetEditorToolkitHost, NewTabManager, AppIdentifier )
-			.IsEnabled_Lambda([ObjectsToEdit]()
+			.IsEnabled_Lambda([WeakObjectsToEdit]()
 				{
-					for (const UObject* Object : ObjectsToEdit)
+					for (const TWeakObjectPtr<UObject> WeakObject : WeakObjectsToEdit)
 					{
+						const UObject* Object = WeakObject.Get();
+						if (Object == nullptr)
+							continue;
 						if (const IInterface_AsyncCompilation* AsyncAsset = Cast<IInterface_AsyncCompilation>(Object))
 						{
 							if (AsyncAsset->IsCompiling())
@@ -212,6 +220,7 @@ void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const 
 			.OnRequestClose(this, &FAssetEditorToolkit::OnRequestClose)
 			.OnClose(this, &FAssetEditorToolkit::OnClose)
 		);
+// END HAZE FIX
 
 		// Assign our toolkit host before we setup initial content.  (Important: We must cache this pointer here as SetupInitialContent
 		// will callback into the toolkit host.)
