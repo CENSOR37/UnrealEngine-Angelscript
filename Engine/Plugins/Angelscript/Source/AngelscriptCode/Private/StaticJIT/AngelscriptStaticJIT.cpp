@@ -424,8 +424,12 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		}
 		else
 		{
-			ParmAlign = ScriptFunction->parameterTypes[i].GetAlignment();
-			ParmSize = ScriptFunction->parameterTypes[i].GetSizeInMemoryBytes();
+			// In the parameters struct, references are just values, so remove the reference flag from the type before we get its alignment.
+			auto ActualValueType = ScriptFunction->parameterTypes[i];
+			ActualValueType.MakeReference(false);
+
+			ParmAlign = ActualValueType.GetAlignment();
+			ParmSize = ActualValueType.GetSizeInMemoryBytes();
 		}
 
 		ParmsOffset = Align(ParmsOffset, ParmAlign);
