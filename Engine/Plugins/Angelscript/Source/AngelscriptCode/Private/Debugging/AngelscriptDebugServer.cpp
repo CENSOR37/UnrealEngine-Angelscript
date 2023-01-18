@@ -1351,6 +1351,9 @@ void FAngelscriptDebugServer::BindAssetRegistry()
 		{
 			if (ClientsThatWantDebugDatabase.Num() == 0)
 				return;
+			// Skip external actor packages 
+			if ((AssetData.PackageFlags & PKG_ContainsMapData) != 0)
+				return;
 			FAngelscriptAssetDatabase UpdateMessage;
 			AddAssetToMessage(UpdateMessage, AssetData);
 
@@ -1360,6 +1363,9 @@ void FAngelscriptDebugServer::BindAssetRegistry()
 		AssetRegistry.OnAssetRemoved().AddLambda([this](const FAssetData& AssetData)
 		{
 			if (ClientsThatWantDebugDatabase.Num() == 0)
+				return;
+			// Skip external actor packages 
+			if ((AssetData.PackageFlags & PKG_ContainsMapData) != 0)
 				return;
 			FAngelscriptAssetDatabase UpdateMessage;
 			UpdateMessage.Assets.Emplace(AssetData.PackageName.ToString());
@@ -1371,6 +1377,9 @@ void FAngelscriptDebugServer::BindAssetRegistry()
 		AssetRegistry.OnAssetRenamed().AddLambda([this](const FAssetData& AssetData, const FString& OldObjectPath)
 		{
 			if (ClientsThatWantDebugDatabase.Num() == 0)
+				return;
+			// Skip external actor packages 
+			if ((AssetData.PackageFlags & PKG_ContainsMapData) != 0)
 				return;
 			FAngelscriptAssetDatabase UpdateMessage;
 			UpdateMessage.Assets.Emplace(OldObjectPath);
@@ -1428,6 +1437,9 @@ void FAngelscriptDebugServer::SendAssetDatabase(FSocket* Client)
 	FAngelscriptAssetDatabase Message;
 	AssetRegistry.EnumerateAllAssets([&](const FAssetData& AssetData) -> bool
 	{
+		// Skip external actor packages
+		if ((AssetData.PackageFlags & PKG_ContainsMapData) != 0)
+			return true;
 		AddAssetToMessage(Message, AssetData);
 		if (Message.Assets.Num() > 50)
 		{
