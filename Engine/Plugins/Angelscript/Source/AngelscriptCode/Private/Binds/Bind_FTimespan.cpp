@@ -58,6 +58,17 @@ FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
 	FTimespan_.Method("FTimespan opMod(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator%, (const FTimespan&) const));
 	FTimespan_.Method("FTimespan& opModAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator%=, (const FTimespan&)));
 
+	FTimespan_.Method("int opCmp(const FTimespan& Other) const",
+	[](const FTimespan& Timespan, const FTimespan& Other) -> int32
+	{
+		if (Timespan < Other)
+			return -1;
+		else if (Timespan > Other)
+			return 1;
+		else
+			return 0;
+	});
+
 	FTimespan_.Method("bool opEquals(const FTimespan& Other) const", METHODPR_TRIVIAL(bool, FTimespan, operator==, (const FTimespan&) const));
 
 	FTimespan_.Method("int32 GetDays() const", METHODPR_TRIVIAL(int32, FTimespan, GetDays, ()const));
