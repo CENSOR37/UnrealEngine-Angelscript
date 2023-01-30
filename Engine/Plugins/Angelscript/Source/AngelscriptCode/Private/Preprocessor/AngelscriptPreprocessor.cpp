@@ -42,6 +42,7 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 		PreprocessorFlags.Add(Flag, true);
 	}
 
+	bDefaultFunctionBlueprintCallable = AngelscriptSettings->bDefaultFunctionBlueprintCallable;
 	DefaultPropertyEditSpecifier = AngelscriptSettings->DefaultPropertyEditSpecifier;
 	DefaultPropertyEditSpecifierForStructs = AngelscriptSettings->DefaultPropertyEditSpecifierForStructs;
 	DefaultPropertyBlueprintSpecifier = AngelscriptSettings->DefaultPropertyBlueprintSpecifier;
@@ -1032,8 +1033,7 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 		bHasError = true;
 	}
 
-	// UFUNCTIONs are blueprintcallable by default
-	FunctionDesc->bBlueprintCallable = true;
+	FunctionDesc->bBlueprintCallable = bDefaultFunctionBlueprintCallable;
 	FunctionDesc->FunctionName = Macro.Name;
 	FunctionDesc->ScriptFunctionName = Macro.Name;
 

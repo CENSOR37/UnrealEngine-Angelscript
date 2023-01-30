@@ -59,6 +59,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptMathNamespace MathNamespace = EAngelscriptMathNamespace::Math;
 
+	/* Whether UFUNCTION()s should be BlueprintCallable by default without explicit BlueprintCallable specifier. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bDefaultFunctionBlueprintCallable = true;
+
 	/* Default Edit access specifier for script UPROPERTY()s without explicit Edit specifier on classes. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier = EAngelscriptPropertyEditSpecifier::EditAnywhere;

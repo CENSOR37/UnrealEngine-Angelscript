@@ -162,6 +162,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	bool bIsPreprocessed = false;
 	bool bHasError = false;
 
+	bool bDefaultFunctionBlueprintCallable;
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier;
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifierForStructs;
 	EAngelscriptPropertyBlueprintSpecifier DefaultPropertyBlueprintSpecifier;
