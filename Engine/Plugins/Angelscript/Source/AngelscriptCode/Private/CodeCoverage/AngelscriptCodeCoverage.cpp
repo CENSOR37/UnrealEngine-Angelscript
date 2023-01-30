@@ -196,7 +196,10 @@ bool FAngelscriptCodeCoverage::WriteCoverageSummaries(const FString& OutputDir) 
 		}
 	}
 	ComputeCoverage(Root);
-
+	if (!WriteTopLevelCoverageJson(Root, OutputDir))
+	{
+		UE_LOG(Angelscript, Warning, TEXT("Failed writing code coverage JSON"));
+	}
 	return WriteCoverageSummaryHtml(Root, OutputDir);
 }
 

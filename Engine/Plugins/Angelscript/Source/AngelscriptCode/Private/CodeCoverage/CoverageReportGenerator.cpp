@@ -3,6 +3,9 @@
 #include "AngelscriptManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 const TCHAR COVERAGE_HTML_HEAD[] = TEXT(
 	"<html>\n"
@@ -249,6 +252,54 @@ bool WriteCoverageSummaryHtml(FCoverageNode& Node, const FString& OutputDir)
 
 	if (!FFileHelper::SaveStringToFile(FString::Printf(COVERAGE_SUMMARY_HTML_FOOTER, *Now), *OutputFile,
 			FFileHelper::EEncodingOptions::AutoDetect, &IFileManager::Get(), EFileWrite::FILEWRITE_Append))
+	{
+		UE_LOG(Angelscript, Error, TEXT("Failed writing %s"), *OutputFile);
+		return false;
+	}
+
+	return true;
+}
+
+TSharedRef<FJsonObject> CountsToJson(FCoverageCounts Counts)
+{
+	auto Json = MakeShared<FJsonObject>();
+
+	if (Counts.NumExecutableLines > 0)
+	{
+		Json->SetNumberField(TEXT("coverage_pct"), (float) Counts.NumLinesHit / Counts.NumExecutableLines * 100);
+	}
+	else
+	{
+		Json->SetNumberField(TEXT("coverage_pct"), 0.0f);
+	}
+	Json->SetNumberField(TEXT("lines_hit"), Counts.NumLinesHit);
+	Json->SetNumberField(TEXT("lines_total"), Counts.NumExecutableLines);
+
+	return Json;
+}
+
+bool WriteTopLevelCoverageJson(FCoverageNode& Root, const FString& OutputDir)
+{
+	auto Json = MakeShared<FJsonObject>();
+	Json->SetObjectField(TEXT("total"), CountsToJson(Root.Counts));
+
+	for (const TPair<FString, FCoverageNode*>& Child : Root.Children)
+	{
+		auto NodeJson = MakeShared<FJsonObject>();
+		Json->SetObjectField(Child.Key, CountsToJson(Child.Value->Counts));
+	}
+
+	FString JsonString;
+	auto JsonWriter = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&JsonString, 0);
+	if (!FJsonSerializer::Serialize(Json, JsonWriter, true))
+	{
+		UE_LOG(Angelscript, Error, TEXT("Failed serializing coverage JSON"));
+		return false;
+	}
+
+	FString OutputFile = FPaths::Combine(OutputDir, TEXT("coverage_summary.json"));
+	if (!FFileHelper::SaveStringToFile(JsonString, *OutputFile,
+			FFileHelper::EEncodingOptions::AutoDetect, &IFileManager::Get(), EFileWrite::FILEWRITE_None))
 	{
 		UE_LOG(Angelscript, Error, TEXT("Failed writing %s"), *OutputFile);
 		return false;

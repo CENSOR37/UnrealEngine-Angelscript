@@ -57,3 +57,6 @@ FCoverageCounts ComputeCoverage(FCoverageNode& Node);
 // Writes out index.html files for all directories. You must call ComputeCoverage first so
 // the hit counts for dirs are initialized.
 bool WriteCoverageSummaryHtml(FCoverageNode& Node, const FString& OutputDir);
+
+// Writes out coverage for the top level dirs + the total.
+bool WriteTopLevelCoverageJson(FCoverageNode& Root, const FString& OutputDir);
