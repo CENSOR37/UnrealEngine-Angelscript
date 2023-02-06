@@ -2,9 +2,10 @@
 
 #include "Modules/ModuleManager.h"
 #include "AssetToolsModule.h"
+#include "IAssetTools.h"
+#include "UObject/ObjectRedirector.h"
 
 #include "AssetToolsStatics.generated.h"
-
 
 /**
  * Creates an AssetTools:: namespace in script with static functions that
@@ -31,5 +32,35 @@ public:
 	{
 		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 		return AssetToolsModule.Get().CreateAsset(AssetName, PackagePath, AssetClass, Factory, CallingContext);
+	}
+
+	/**
+	 * Fix up references to the specified redirectors.
+	 * 
+	 * @param bCheckoutDialogPrompt indicates whether to prompt the user with files checkout dialog or silently attempt to checkout all necessary files.
+	 */
+	UFUNCTION(ScriptCallable)
+	static void FixupReferencers(const TArray<UObject*>& Objects, bool bCheckoutDialogPrompt, ERedirectFixupMode FixupMode)
+	{
+		// Transform Objects array to ObjectRedirectors array
+		TArray<UObjectRedirector*> Redirectors;
+		for (UObject* Object : Objects)
+		{
+			if (Object != nullptr && Object->IsA<UObjectRedirector>())
+			{
+				Redirectors.Add(CastChecked<UObjectRedirector>(Object));			
+			}
+		}
+
+		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
+		return AssetToolsModule.Get().FixupReferencers(Redirectors, bCheckoutDialogPrompt, FixupMode);
+	}
+
+	/** Returns whether redirectors are being fixed up. */
+	UFUNCTION(ScriptCallable)
+	bool IsFixupReferencersInProgress() const
+	{
+		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
+		return AssetToolsModule.Get().IsFixupReferencersInProgress();
 	}
 };

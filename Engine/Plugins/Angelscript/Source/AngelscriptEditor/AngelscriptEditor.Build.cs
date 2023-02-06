@@ -22,6 +22,7 @@ namespace UnrealBuildTool.Rules
 				"DirectoryWatcher",
 				"Slate",
 				"SlateCore",
+				"AssetTools",
 			});
 
 			PrivateDependencyModuleNames.AddRange(new string[]
