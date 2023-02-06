@@ -280,14 +280,17 @@ TSharedRef<FJsonObject> CountsToJson(FCoverageCounts Counts)
 
 bool WriteTopLevelCoverageJson(FCoverageNode& Root, const FString& OutputDir)
 {
-	auto Json = MakeShared<FJsonObject>();
-	Json->SetObjectField(TEXT("total"), CountsToJson(Root.Counts));
-
+	TArray<TSharedPtr<FJsonValue>> Directories;
 	for (const TPair<FString, FCoverageNode*>& Child : Root.Children)
 	{
-		auto NodeJson = MakeShared<FJsonObject>();
-		Json->SetObjectField(Child.Key, CountsToJson(Child.Value->Counts));
+		auto Node = CountsToJson(Child.Value->Counts);
+		Node->SetStringField(TEXT("name"), Child.Key);
+		Directories.Add(TSharedPtr<FJsonValue>(MakeShared<FJsonValueObject>(Node)));
 	}
+
+	auto Json = MakeShared<FJsonObject>();
+	Json->SetObjectField(TEXT("total"), CountsToJson(Root.Counts));
+	Json->SetArrayField(TEXT("coverage"), Directories);
 
 	FString JsonString;
 	auto JsonWriter = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&JsonString, 0);
