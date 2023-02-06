@@ -197,8 +197,8 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 
 	{
 		FAngelscriptBinds::FNamespace ns("UClass");
-		FAngelscriptBinds::BindGlobalFunction("TArray<UClass> GetAllSubclassesOf(UClass Class)",
-		[](UClass* ParentClass) -> TArray<UClass*>
+		FAngelscriptBinds::BindGlobalFunction("TArray<UClass> GetAllSubclassesOf(UClass Class, bool bIncludeAbstractClasses = false)",
+		[](UClass* ParentClass, bool bIncludeAbstractClasses) -> TArray<UClass*>
 		{
 			TArray<UClass*> Subclasses;
 			if (ParentClass == nullptr)
@@ -209,7 +209,9 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 				UClass* Class = *ClassIt;
 				if (!ensure(Class))
 					continue;
-				if (Class->HasAnyClassFlags(CLASS_Deprecated | CLASS_NewerVersionExists | CLASS_Abstract))
+				if (Class->HasAnyClassFlags(CLASS_Deprecated | CLASS_NewerVersionExists))
+					continue;
+				if (!bIncludeAbstractClasses && Class->HasAnyClassFlags(CLASS_Abstract))
 					continue;
 
 				if (!Class->IsChildOf(ParentClass))
