@@ -47,6 +47,10 @@ namespace UnrealBuildTool.Rules
 				{
 					"UnrealEd",
 					"EditorSubsystem",
+				});
+
+				PrivateDependencyModuleNames.AddRange(new string[]
+				{
 					"UMGEditor",
 				});
 			}
