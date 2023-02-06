@@ -56,7 +56,9 @@ FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrder::Late, []
 
 	FGuid_.Method("bool IsValid() const", METHOD_TRIVIAL(FGuid, IsValid));
 
-	FGuid_.Method("FString ToString(EGuidFormats Format = EGuidFormats::Digits) const", METHODPR_TRIVIAL(FString, FGuid, ToString, (EGuidFormats Format) const));
+	FGuid_.Method("FString ToString() const", [](const FGuid& Guid) { return Guid.ToString(); });
+
+	FGuid_.Method("FString ToString(EGuidFormats Format) const", METHODPR_TRIVIAL(FString, FGuid, ToString, (EGuidFormats Format) const));
 
 	FGuid_.Method("uint32 GetTypeHash() const",
 	[](const FGuid& Guid)
