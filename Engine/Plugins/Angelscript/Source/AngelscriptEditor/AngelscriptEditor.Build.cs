@@ -29,6 +29,7 @@ namespace UnrealBuildTool.Rules
 			{
 				"Projects",
 				"GameplayTags",
+				"Settings",
 			});
 		}
 	}

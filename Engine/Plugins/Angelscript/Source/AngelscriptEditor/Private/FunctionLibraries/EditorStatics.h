@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Editor.h"
+#include "ISettingsModule.h"
+#include "Modules/ModuleManager.h"
 
 #include "EditorStatics.generated.h"
 
@@ -47,6 +49,15 @@ public:
 			{
 				GEditor->edactDuplicateSelected(CurrentLevel, bOffsetLocations);
 			}
+		}
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void OpenSettings(const FName& ContainerName, const FName& CategoryName, const FName& SectionName)
+	{
+		if (ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings"))
+		{
+			SettingsModule->ShowViewer(ContainerName, CategoryName, SectionName);
 		}
 	}
 };
