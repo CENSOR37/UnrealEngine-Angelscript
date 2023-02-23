@@ -186,8 +186,29 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 		return Left + Right;
 	});
 
-	FString_.Method("int16& opIndex(uint Index)", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
-	FString_.Method("const int16& opIndex(uint Index) const", METHODPR_TRIVIAL(TCHAR&, FString, operator[], (int32)));
+	FString_.Method("int16& opIndex(int32 Index)", [](FString& String, int32 Index) -> TCHAR&
+	{
+		if (!String.IsValidIndex(Index))
+		{
+			FAngelscriptManager::Throw("String index out of bounds.");
+			static TCHAR InvalidChar;
+			return InvalidChar;
+		}
+
+		return String[Index];
+	});
+
+	FString_.Method("const int16& opIndex(int32 Index) const", [](const FString& String, int32 Index) -> const TCHAR&
+	{
+		if (!String.IsValidIndex(Index))
+		{
+			FAngelscriptManager::Throw("String index out of bounds.");
+			static TCHAR InvalidChar;
+			return InvalidChar;
+		}
+
+		return String[Index];
+	});
 
 	FString_.Method("FString& Append(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, Append, (const FString&)));
 	FString_.Method("FString& AppendChar(int16 Character)", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
