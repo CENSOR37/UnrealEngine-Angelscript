@@ -1220,7 +1220,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 						// If the child is also being destroyed during GC, don't reattach it to anything
 						if (Child->HasAnyInternalFlags(SkipFlags))
 						{
-							Child->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
+// AS FIX (LV): Hot reloads can cause components to have a null attachment here, in which case DetachFromComponent won't remove it from the AttachChildren list
+							if (Child->GetAttachParent() == this)
+								Child->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
+							else
+								AttachChildren.Pop(false);
+// END AS FIX
 						}
 						else if (Child->GetAttachParent() == this)
 						{
