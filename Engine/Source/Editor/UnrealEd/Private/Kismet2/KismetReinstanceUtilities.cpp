@@ -1979,6 +1979,16 @@ static void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*&
 			// their construction scripts re-ran (since we've just 
 			// replaced a component they own)
 			OwnersToRerunConstructionScript.Add(OwningActor);
+
+// AS FIX(LV): References to this component on the actor need to be replaced immediately,
+//             this is because the actor itself might be getting reinstanced _as well_, in which
+//             case we want to reinstance it with the *new* component, not with the *old* component!
+			TMap<UObject*, UObject*> ComponentReplacementMap;
+			ComponentReplacementMap.Add(OldObject, Component);
+			FArchiveReplaceObjectRef<UObject> ReplaceComponentRefInActor(
+				OwningActor, ComponentReplacementMap,
+				EArchiveReplaceObjectFlags::IgnoreOuterRef | EArchiveReplaceObjectFlags::IgnoreArchetypeRef);
+// END AS FIX
 		}
 
 		if (bWasRegistered)
