@@ -5,6 +5,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Blueprint.h"
 #include "Internationalization/Regex.h"
+#include "Helper_ToString.h"
+
 #if WITH_EDITOR
 #include "WidgetBlueprint.h"
 #endif
@@ -17,6 +19,34 @@ IAssetRegistry& GetAssetRegistry()
 
 FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 {
+	auto FTopLevelAssetPath_ = FAngelscriptBinds::ExistingClass("FTopLevelAssetPath");
+	FTopLevelAssetPath_.Constructor("void f(const UObject AssetObject)", [](FTopLevelAssetPath* Memory, const UObject* AssetObject)
+	{
+		new(Memory) FTopLevelAssetPath(AssetObject);
+	});
+	FTopLevelAssetPath_.Constructor("void f(const FString& AssetPath)", [](FTopLevelAssetPath* Memory, const FString& AssetPath)
+	{
+		new(Memory) FTopLevelAssetPath(AssetPath);
+	});
+	FTopLevelAssetPath_.Constructor("void f(const FName& PackageName, const FName& AssetName)", [](FTopLevelAssetPath* Memory, const FName& PackageName, const FName& AssetName)
+	{
+		new(Memory) FTopLevelAssetPath(PackageName, AssetName);
+	});
+	FTopLevelAssetPath_.Method("bool IsValid() const", &FTopLevelAssetPath::IsValid);
+	FTopLevelAssetPath_.Method("bool IsNull() const", &FTopLevelAssetPath::IsNull);
+	FTopLevelAssetPath_.Method("void Reset()", &FTopLevelAssetPath::Reset);
+	FTopLevelAssetPath_.Method("bool opEquals(const FTopLevelAssetPath& Other) const", &FTopLevelAssetPath::operator==);
+	FTopLevelAssetPath_.Method("FTopLevelAssetPath& opAssign(const FString& AssetPath)", [](FTopLevelAssetPath* Self, const FString& AssetPath) -> FTopLevelAssetPath*
+	{
+		*Self = AssetPath;
+		return Self;
+	});
+
+	FToStringHelper::Register(TEXT("FTopLevelAssetPath"), [](void* Ptr, FString& Str)
+	{
+		Str += ((FTopLevelAssetPath*)Ptr)->ToString();
+	});
+
 	{
 		FAngelscriptBinds::FNamespace ns("AssetRegistry");
 
@@ -49,9 +79,9 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
-			"bool GetAssetsByClass(FName ClassName, TArray<FAssetData>& OutAssetData, bool bSearchSubClasses = false)",
-			[](FName ClassName, TArray<FAssetData>& OutAssetData, bool bSearchSubClasses = false) -> bool {
-				return GetAssetRegistry().GetAssetsByClass(ClassName, OutAssetData, bSearchSubClasses);
+			"bool GetAssetsByClass(const FTopLevelAssetPath& ClassPath, TArray<FAssetData>& OutAssetData, bool bSearchSubClasses = false)",
+			[](const FTopLevelAssetPath& ClassPath, TArray<FAssetData>& OutAssetData, bool bSearchSubClasses = false) -> bool {
+				return GetAssetRegistry().GetAssetsByClass(ClassPath, OutAssetData, bSearchSubClasses);
 			}
 		);
 
@@ -69,16 +99,15 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 			IAssetRegistry& AssetRegistry = GetAssetRegistry();
 
 			// Use the asset registry to get the set of all class names deriving from Base
-			TSet< FName > DerivedNames;
-			TArray<FName> BaseNames;
-			FName BaseClassName = Class->GetFName();
-			BaseNames.Add(BaseClassName);
-			TSet<FName> Excluded;
+			TSet< FTopLevelAssetPath > DerivedNames;
+			TArray<FTopLevelAssetPath> BaseNames;
+			BaseNames.Add(FTopLevelAssetPath(Class));
+			TSet<FTopLevelAssetPath> Excluded;
 
 			AssetRegistry.GetDerivedClassNames(BaseNames, Excluded, DerivedNames);
 
 			TArray< FAssetData > AssetList;
-			AssetRegistry.GetAssetsByClass(UBlueprint::StaticClass()->GetFName(), AssetList);
+			AssetRegistry.GetAssetsByClass(FTopLevelAssetPath(UBlueprint::StaticClass()), AssetList);
 			// Iterate over retrieved blueprint assets
 			for (const FAssetData& Asset : AssetList)
 			{
@@ -88,10 +117,9 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 				{
 					// Convert path to just the name part
 					const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(AssetClassName);
-					const FString ClassName = FPackageName::ObjectPathToObjectName(ClassObjectPath);
 
 					// Check if this class is in the derived set
-					if (DerivedNames.Contains(*ClassName))
+					if (DerivedNames.Contains(FTopLevelAssetPath(ClassObjectPath)))
 					{
 						UBlueprint* Blueprint = Cast<UBlueprint>(Asset.GetAsset());
 						UObject* BlueprintDefaultSubObject = Blueprint->GeneratedClass->GetDefaultObject();
@@ -114,16 +142,15 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 				IAssetRegistry& AssetRegistry = GetAssetRegistry();
 
 				// Use the asset registry to get the set of all class names deriving from Base
-				TSet< FName > DerivedNames;
-				TArray<FName> BaseNames;
-				FName BaseClassName = Class->GetFName();
-				BaseNames.Add(BaseClassName);
-				TSet<FName> Excluded;
+				TSet< FTopLevelAssetPath > DerivedNames;
+				TArray<FTopLevelAssetPath> BaseNames;
+				BaseNames.Add(FTopLevelAssetPath(Class));
+				TSet<FTopLevelAssetPath> Excluded;
 
 				AssetRegistry.GetDerivedClassNames(BaseNames, Excluded, DerivedNames);
 
 				TArray< FAssetData > AssetList;
-				AssetRegistry.GetAssetsByClass(UWidgetBlueprint::StaticClass()->GetFName(), AssetList);
+				AssetRegistry.GetAssetsByClass(FTopLevelAssetPath(UWidgetBlueprint::StaticClass()), AssetList);
 				// Iterate over retrieved blueprint assets
 				for (const FAssetData& Asset : AssetList)
 				{
@@ -133,10 +160,9 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 					{
 						// Convert path to just the name part
 						const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(AssetClassName);
-						const FString ClassName = FPackageName::ObjectPathToObjectName(ClassObjectPath);
 
 						// Check if this class is in the derived set
-						if (DerivedNames.Contains(*ClassName))
+						if (DerivedNames.Contains(FTopLevelAssetPath(ClassObjectPath)))
 						{
 							UWidgetBlueprint* Blueprint = Cast<UWidgetBlueprint>(Asset.GetAsset());
 							UObject* BlueprintDefaultSubObject = Blueprint->GeneratedClass->GetDefaultObject();
@@ -159,8 +185,8 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
-			"FAssetData GetAssetByObjectPath(const FName ObjectPath, bool bIncludeOnlyOnDiskAssets = false)",
-			[](const FName ObjectPath, bool bIncludeOnlyOnDiskAssets = false) -> FAssetData {
+			"FAssetData GetAssetByObjectPath(const FSoftObjectPath& ObjectPath, bool bIncludeOnlyOnDiskAssets = false)",
+			[](const FSoftObjectPath& ObjectPath, bool bIncludeOnlyOnDiskAssets = false) -> FAssetData {
 				return GetAssetRegistry().GetAssetByObjectPath(ObjectPath, bIncludeOnlyOnDiskAssets);
 			}
 		);
