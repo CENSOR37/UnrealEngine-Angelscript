@@ -2195,6 +2195,10 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 	OldToNewInstanceMap.Add(OldActor, NewActor);
 }
 
+// AS FIX(LV): Do reference replacement on structs in the same pass as classes
+UNREALED_API TMap<UObject*, UObject*> GAngelscriptAdditionalReplacementObjects;
+// END AS FIX
+
 // AS FIX(LV): Don't put duplicates and old classes into this list
 void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, UClass*>& InOldToNewClassMap, UObject* InOriginalCDO, TSet<UObject*>* ObjectsThatShouldUseOldStuff, bool bClassObjectReplaced, bool bPreserveRootComponent, bool bArchetypesAreUpToDate, const TSet<UObject*>* InstancesThatShouldUseOldClass, bool bReplaceClassReferences, bool bReplaceReferencesToOldClasses)
 // END AS FIX
@@ -2539,6 +2543,12 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(TMap<UClass*, U
 
 			FReplaceReferenceHelper::IncludeCDO(OldClass, NewClass, OldToNewInstanceMap, SourceObjects, nullptr);
 			FReplaceReferenceHelper::IncludeClass(OldClass, NewClass, OldToNewInstanceMap, SourceObjects, ObjectsReplaced);
+		}
+
+		for (TPair<UObject*, UObject*> AdditionalReplace : GAngelscriptAdditionalReplacementObjects)
+		{
+			OldToNewInstanceMap.Add(AdditionalReplace.Key, AdditionalReplace.Value);
+			SourceObjects.Add(AdditionalReplace.Key);
 		}
 	}
 // END AS FIX
