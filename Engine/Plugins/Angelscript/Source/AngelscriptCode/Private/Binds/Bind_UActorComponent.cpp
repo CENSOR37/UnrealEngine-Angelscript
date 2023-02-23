@@ -281,7 +281,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 
 			// UActorComponent::Get(Actor)
 			{
-				FString FuncDecl = FString::Printf(TEXT("%s Get(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
+				FString FuncDecl = FString::Printf(TEXT("%s Get(const AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
 				[](AActor* OnActor, const FName& WithName) -> UActorComponent*
 				{
@@ -387,7 +387,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 		}
 	}
 
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetComponentByClass(AActor Actor, UClass Class, ?& OutComponent, const FName& WithName)",
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetComponentByClass(const AActor Actor, UClass Class, ?& OutComponent, const FName& WithName)",
 	[](AActor* OnActor, UClass* ComponentClass, UActorComponent*& OutComponent, int TypeId, const FName& WithName)
 	{
 		OutComponent = ASGetComponent(OnActor, ComponentClass, WithName);
@@ -399,7 +399,7 @@ FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late 
 		OutComponent = ASGetOrCreateComponent(OnActor, ComponentClass, WithName);
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllComponentsByClass(AActor Actor, UClass Class, ?& OutComponents)",
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllComponentsByClass(const AActor Actor, UClass Class, ?& OutComponents)",
 	[](AActor* OnActor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents, int TypeId)
 	{
 		ASGetAllComponents(OnActor, ComponentClass, OutComponents);
