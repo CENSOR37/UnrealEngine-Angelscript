@@ -1302,6 +1302,33 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_NATIVE_TARRAY_NUM(TArray_);
 
+	TArray_.Method("int Max() const", [](FScriptArray& Arr) -> int32
+	{
+		return Arr.ArrayMax;
+	});
+
+	TArray_.Method("int64 GetAllocatedSize() const", [](FScriptArray& Arr) -> int64
+	{
+		auto* Ops = GetOperations();
+		return Arr.ArrayMax * Ops->NumBytesPerElement;
+	});
+
+	TArray_.Method("bool IsEmpty() const", [](FScriptArray& Arr) -> bool
+	{
+		return Arr.IsEmpty();
+	});
+
+	TArray_.Method("int GetSlack() const", [](FScriptArray& Arr) -> int32
+	{
+		return Arr.ArrayMax - Arr.ArrayNum;
+	});
+
+	TArray_.Method("void Shrink()", [](FScriptArray& Arr)
+	{
+		auto* Ops = GetOperations();
+		return Arr.Shrink(Ops->NumBytesPerElement, Ops->Alignment);
+	});
+
 	auto ArrayType = MakeShared<FAngelscriptArrayType>();
 	FAngelscriptType::Register(ArrayType);
 	FAngelscriptType::RegisterTypeFinder([ArrayType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
