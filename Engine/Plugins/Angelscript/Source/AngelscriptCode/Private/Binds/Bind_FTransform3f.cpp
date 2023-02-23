@@ -119,7 +119,7 @@ FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrde
 
 	FTransform3f_.Method("void ScaleTranslation(const FVector3f& InScale3D)", METHODPR_TRIVIAL(void, FTransform3f, ScaleTranslation, (const FVector3f&)));
 	FTransform3f_.Method("void ScaleTranslation(const float32& Scale)", METHODPR_TRIVIAL(void, FTransform3f, ScaleTranslation, (const float&)));
-	FTransform3f_.Method("void RemoveScaling(float32 Tolerance=SMALL_NUMBER)", METHODPR_TRIVIAL(void, FTransform3f, RemoveScaling, (float)));
+	FTransform3f_.Method("void RemoveScaling(float32 Tolerance=_SMALL_NUMBER_flt)", METHODPR_TRIVIAL(void, FTransform3f, RemoveScaling, (float)));
 
 	FTransform3f_.Method("void SetToRelativeTransform(const FTransform3f& Other)", METHOD_TRIVIAL(FTransform3f, SetToRelativeTransform));
 	
@@ -165,11 +165,11 @@ FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrde
 
 	FTransform3f_.Method("bool IsRotationNormalized() const", METHOD_TRIVIAL(FTransform3f, IsRotationNormalized));
 
-	FTransform3f_.Method("bool TranslationEquals(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, TranslationEquals, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool TranslationEquals(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, TranslationEquals, (const FTransform3f&, float) const));
 
-	FTransform3f_.Method("bool EqualsNoScale(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool EqualsNoScale(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
 
-	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FTransform3f, Equals, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, Equals, (const FTransform3f&, float) const));
 
 	FTransform3f_.Method("FVector3f GetLocation() const", METHOD_TRIVIAL(FTransform3f, GetLocation));
 

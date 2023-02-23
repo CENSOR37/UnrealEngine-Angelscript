@@ -129,7 +129,7 @@ FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::EOrder::Early, []
 	FVector2f_.Method("float32 opIndex(int32 Index) const", METHODPR_TRIVIAL(float, FVector2f, operator[], (int32) const));
 
 	FVector2f_.Method("bool opEquals(const FVector2f& Other) const", METHODPR_TRIVIAL(bool, FVector2f, operator==, (const FVector2f&) const));
-	FVector2f_.Method("bool Equals(const FVector2f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2f, Equals));
+	FVector2f_.Method("bool Equals(const FVector2f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector2f, Equals));
 
 	FVector2f_.Method("float32 CrossProduct(const FVector2f& Other) const", FUNC_TRIVIAL(FVector2f::CrossProduct));
 	FVector2f_.Method("float32 DotProduct(const FVector2f& Other) const", FUNC_TRIVIAL(FVector2f::DotProduct));
@@ -142,11 +142,11 @@ FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::EOrder::Early, []
 	FVector2f_.Method("float32 Size() const", METHOD_TRIVIAL(FVector2f, Size));
 	FVector2f_.Method("float32 SizeSquared() const", METHOD_TRIVIAL(FVector2f, SizeSquared));
 
-	FVector2f_.Method("bool IsNearlyZero(float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2f, IsNearlyZero));
+	FVector2f_.Method("bool IsNearlyZero(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector2f, IsNearlyZero));
 	FVector2f_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector2f, IsZero));
 
-	FVector2f_.Method("void Normalize(float32 Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector2f, Normalize));
-	FVector2f_.Method("FVector2f GetSafeNormal(float32 Tolerance = SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2f, GetSafeNormal));
+	FVector2f_.Method("void Normalize(float32 Tolerance = _SMALL_NUMBER_flt)", METHOD_TRIVIAL(FVector2f, Normalize));
+	FVector2f_.Method("FVector2f GetSafeNormal(float32 Tolerance = _SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector2f, GetSafeNormal));
 
 	FVector2f_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FVector2f, ContainsNaN));
 	FVector2f_.Method("FVector2f GetSignVector() const", METHOD_TRIVIAL(FVector2f, GetSignVector));

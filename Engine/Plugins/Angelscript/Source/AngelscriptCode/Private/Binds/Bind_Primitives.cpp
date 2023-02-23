@@ -521,6 +521,17 @@ static double AS_THRESH_VECTOR_NORMALIZED = THRESH_VECTOR_NORMALIZED;
 static double AS_THRESH_NORMALS_ARE_PARALLEL = THRESH_NORMALS_ARE_PARALLEL;
 static double AS_THRESH_NORMALS_ARE_ORTHOGONAL = THRESH_NORMALS_ARE_ORTHOGONAL;
 
+static float AS_PI_flt = PI;
+static float AS_HALF_PI_flt = HALF_PI;
+static float AS_TWO_PI_flt = 2.f*PI;
+static float AS_SMALL_NUMBER_flt = SMALL_NUMBER;
+static float AS_KINDA_SMALL_NUMBER_flt = KINDA_SMALL_NUMBER;
+static float AS_BIG_NUMBER_flt = BIG_NUMBER;
+static float AS_EULERS_NUMBER_flt = EULERS_NUMBER;
+static float AS_THRESH_VECTOR_NORMALIZED_flt = THRESH_VECTOR_NORMALIZED;
+static float AS_THRESH_NORMALS_ARE_PARALLEL_flt = THRESH_NORMALS_ARE_PARALLEL;
+static float AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt = THRESH_NORMALS_ARE_ORTHOGONAL;
+
 static float AS_NAN_flt = NAN;
 static double AS_NAN_dbl = NAN;
 
@@ -608,6 +619,17 @@ FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, [
 	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
 	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
 	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 _EULERS_NUMBER_flt", &AS_EULERS_NUMBER_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _PI_flt", &AS_PI_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _HALF_PI_flt", &AS_HALF_PI_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _TWO_PI_flt", &AS_TWO_PI_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _SMALL_NUMBER_flt", &AS_SMALL_NUMBER_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _KINDA_SMALL_NUMBER_flt", &AS_KINDA_SMALL_NUMBER_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _BIG_NUMBER_flt", &AS_BIG_NUMBER_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_VECTOR_NORMALIZED_flt", &AS_THRESH_VECTOR_NORMALIZED_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_NORMALS_ARE_PARALLEL_flt", &AS_THRESH_NORMALS_ARE_PARALLEL_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_NORMALS_ARE_ORTHOGONAL_flt", &AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt);
 
 	FToStringHelper::Register(TEXT("int8"), [](void* Ptr, FString& Str)
 	{

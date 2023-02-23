@@ -120,10 +120,10 @@ FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::EOrder::Early, []
 
 	FRotator3f_.Method("bool opEquals(const FRotator3f& R) const", METHOD_TRIVIAL(FRotator3f, operator==));
 
-	FRotator3f_.Method("bool IsNearlyZero(float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FRotator3f, IsNearlyZero));
+	FRotator3f_.Method("bool IsNearlyZero(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, IsNearlyZero));
 	FRotator3f_.Method("bool IsZero() const", METHOD_TRIVIAL(FRotator3f, IsZero));
 
-	FRotator3f_.Method("bool Equals(const FRotator3f& R, float32 Tolerance=KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FRotator3f, Equals));
+	FRotator3f_.Method("bool Equals(const FRotator3f& R, float32 Tolerance=_KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, Equals));
 	FRotator3f_.Method("FRotator3f GetInverse() const", METHOD_TRIVIAL(FRotator3f, GetInverse));
 
 	FRotator3f_.Method("FRotator3f Clamp() const", METHOD_TRIVIAL(FRotator3f, Clamp));

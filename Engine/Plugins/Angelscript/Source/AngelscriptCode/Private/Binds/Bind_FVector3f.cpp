@@ -166,15 +166,15 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	FVector3f_.Method("float32 opIndex(int32 Index) const", METHODPR_TRIVIAL(float, FVector3f, operator[], (int32) const));
 
 	FVector3f_.Method("bool opEquals(const FVector3f& Other) const", METHODPR_TRIVIAL(bool, FVector3f, operator==, (const FVector3f&) const));
-	FVector3f_.Method("bool Equals(const FVector3f& Other, float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector3f, Equals));
+	FVector3f_.Method("bool Equals(const FVector3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector3f, Equals));
 
 
 	FVector3f_.Method("FVector3f CrossProduct(const FVector3f& Other) const", FUNC_TRIVIAL(FVector3f::CrossProduct));
 	FVector3f_.Method("float32 DotProduct(const FVector3f& Other) const", FUNC_TRIVIAL(FVector3f::DotProduct));
 
-	FVector3f_.Method("bool AllComponentsEqual(float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector3f, AllComponentsEqual));
+	FVector3f_.Method("bool AllComponentsEqual(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector3f, AllComponentsEqual));
 
-	FVector3f_.Method("bool Parallel(const FVector3f& Normal2, float32 ParallelCosineThreshold = THRESH_NORMALS_ARE_PARALLEL) const", FUNC_TRIVIAL(FVector3f::Parallel));
+	FVector3f_.Method("bool Parallel(const FVector3f& Normal2, float32 ParallelCosineThreshold = _THRESH_NORMALS_ARE_PARALLEL_flt) const", FUNC_TRIVIAL(FVector3f::Parallel));
 	SCRIPT_BIND_DOCUMENTATION(
 	 "* See if two normal vectors are nearly parallel, meaning the angle between them is close to 0 degrees. \n"
 	 "* @param  Normal1 First normalized vector.\n"
@@ -183,7 +183,7 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	 "* @return true if vectors are nearly parallel, false otherwise. \n"
 	)
 
-	FVector3f_.Method("bool Coincident(const FVector3f& Normal2, float32 ParallelCosineThreshold = THRESH_NORMALS_ARE_PARALLEL) const", FUNC_TRIVIAL(FVector3f::Coincident));
+	FVector3f_.Method("bool Coincident(const FVector3f& Normal2, float32 ParallelCosineThreshold = _THRESH_NORMALS_ARE_PARALLEL_flt) const", FUNC_TRIVIAL(FVector3f::Coincident));
 	SCRIPT_BIND_DOCUMENTATION(
 	 "* See if two normal vectors are coincident (nearly parallel and point in the same direction).\n"
 	 "* @param  Normal1 First normalized vector.\n"
@@ -192,7 +192,7 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	 "* @return true if vectors are coincident (nearly parallel and point in the same direction), false otherwise.\n"
 	)
 
-	FVector3f_.Method("bool Orthogonal(const FVector3f& Normal2, float32 OrthogonalCosineThreshold = THRESH_NORMALS_ARE_ORTHOGONAL) const", FUNC_TRIVIAL(FVector3f::Orthogonal));
+	FVector3f_.Method("bool Orthogonal(const FVector3f& Normal2, float32 OrthogonalCosineThreshold = _THRESH_NORMALS_ARE_ORTHOGONAL_flt) const", FUNC_TRIVIAL(FVector3f::Orthogonal));
 	SCRIPT_BIND_DOCUMENTATION(
 	 "* See if two normal vectors are nearly orthogonal (perpendicular), meaning the angle between them is close to 90 degrees.\n"
 	 "* @param  Normal1 First normalized vector.\n"
@@ -236,10 +236,10 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 		return FVector3f::PointPlaneProject(Vector, PlaneBase, PlaneNormal);
 	});
 
-	FVector3f_.Method("bool IsNearlyZero(float32 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector3f, IsNearlyZero));
+	FVector3f_.Method("bool IsNearlyZero(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector3f, IsNearlyZero));
 	FVector3f_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector3f, IsZero));
 
-	FVector3f_.Method("bool Normalize(float32 Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector3f, Normalize));
+	FVector3f_.Method("bool Normalize(float32 Tolerance = _SMALL_NUMBER_flt)", METHOD_TRIVIAL(FVector3f, Normalize));
 	FVector3f_.Method("bool IsNormalized() const", METHOD_TRIVIAL(FVector3f, IsNormalized));
 
 	FVector3f_.Method("void ToDirectionAndLength(FVector3f& OutDir, float32& OutLength) const", METHODPR_TRIVIAL(void, FVector3f, ToDirectionAndLength, (FVector3f&, float&) const));
@@ -265,8 +265,8 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 
 	FVector3f_.Method("FVector3f RotateAngleAxis(float32 AngleDeg, const FVector3f& Axis) const", METHOD_TRIVIAL(FVector3f, RotateAngleAxis));
 
-	FVector3f_.Method("FVector3f GetSafeNormal(float32 Tolerance = SMALL_NUMBER, const FVector3f& ResultIfZero = FVector3f::ZeroVector) const", METHOD_TRIVIAL(FVector3f, GetSafeNormal));
-	FVector3f_.Method("FVector3f GetSafeNormal2D(float32 Tolerance = SMALL_NUMBER, const FVector3f& ResultIfZero = FVector3f::ZeroVector) const", METHOD_TRIVIAL(FVector3f, GetSafeNormal2D));
+	FVector3f_.Method("FVector3f GetSafeNormal(float32 Tolerance = _SMALL_NUMBER_flt, const FVector3f& ResultIfZero = FVector3f::ZeroVector) const", METHOD_TRIVIAL(FVector3f, GetSafeNormal));
+	FVector3f_.Method("FVector3f GetSafeNormal2D(float32 Tolerance = _SMALL_NUMBER_flt, const FVector3f& ResultIfZero = FVector3f::ZeroVector) const", METHOD_TRIVIAL(FVector3f, GetSafeNormal2D));
 
 
 	FVector3f_.Method("float32 CosineAngle2D(FVector3f B) const", METHOD_TRIVIAL(FVector3f, CosineAngle2D));
@@ -289,7 +289,7 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	FVector3f_.Method("void UnwindEuler() const", METHOD_TRIVIAL(FVector3f, UnwindEuler));
 	FVector3f_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FVector3f, ContainsNaN));
 
-	FVector3f_.Method("bool IsUnit(float32 LengthSquaredTolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector3f, IsUnit));
+	FVector3f_.Method("bool IsUnit(float32 LengthSquaredTolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector3f, IsUnit));
 
 	FVector3f_.Method("float32 HeadingAngle() const", METHOD_TRIVIAL(FVector3f, HeadingAngle));
 	FVector3f_.Method("bool PointsAreSame(const FVector3f& P2) const", FUNC_TRIVIAL(FVector3f::PointsAreSame));
