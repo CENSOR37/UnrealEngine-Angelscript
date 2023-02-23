@@ -7,6 +7,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
+#include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
 namespace
