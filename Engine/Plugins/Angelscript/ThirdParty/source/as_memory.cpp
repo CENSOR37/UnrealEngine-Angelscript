@@ -117,8 +117,6 @@ bool isAligned(const void* const pointer, asUINT alignment)
 // MSVC let's us choose between a couple of different initialization orders.
 #pragma warning(disable: 4073)
 #pragma init_seg(lib)
-asALLOCFUNC_t userAlloc = nullptr;
-asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
 asRESOLVEOBJECTPTRFUNC_t userResolveObjectPtr = nullptr;
@@ -132,8 +130,6 @@ asFREEALIGNEDFUNC_t  userFreeAligned  = alignedFree;
 #endif
 #else
 // Other compilers will just have to rely on luck.
-asALLOCFUNC_t userAlloc = nullptr;
-asFREEFUNC_t  userFree  = nullptr;
 asALLOCSCRIPTOBJECTFUNC_t userAllocScriptObject = nullptr;
 asFINISHCONSTRUCTOBJECTFUNC_t userFinishConstructObject = nullptr;
 asRESOLVEOBJECTPTRFUNC_t userResolveObjectPtr = nullptr;
@@ -147,14 +143,6 @@ extern "C"
 {
 
 // interface
-int asSetGlobalMemoryFunctions(asALLOCFUNC_t allocFunc, asFREEFUNC_t freeFunc)
-{
-	userAlloc = allocFunc;
-	userFree  = freeFunc;
-
-	return 0;
-}
-
 int asSetAllocScriptObjectFunction(asALLOCSCRIPTOBJECTFUNC_t allocFunc, asFINISHCONSTRUCTOBJECTFUNC_t finishFunc)
 {
 	userAllocScriptObject = allocFunc;
@@ -173,13 +161,13 @@ int asSetResolveObjectPtrFunction(asRESOLVEOBJECTPTRFUNC_t resolveFunc)
 // interface
 void *asAllocMem(size_t size)
 {
-	return asNEWARRAY(asBYTE, size);
+	return FMemory::Malloc(size, alignof(asBYTE));
 }
 
 // interface
 void asFreeMem(void *mem)
 {
-	asDELETEARRAY(mem);
+	FMemory::Free(mem);
 }
 
 } // extern "C"
@@ -195,62 +183,7 @@ asCMemoryMgr::~asCMemoryMgr()
 
 void asCMemoryMgr::FreeUnusedMemory()
 {
-	// It's necessary to protect the scriptNodePool from multiple 
-	// simultaneous accesses, as the parser is used by several methods
-	// that can be executed simultaneously.
-	int n;
-	for( n = 0; n < (signed)scriptNodePool.GetLength(); n++ )
-		userFree(scriptNodePool[n]);
-	scriptNodePool.Allocate(0, false);
-
-	// The engine already protects against multiple threads 
-	// compiling scripts simultaneously so this pool doesn't have 
-	// to be protected again.
-	for( n = 0; n < (signed)byteInstructionPool.GetLength(); n++ )
-		userFree(byteInstructionPool[n]);
-	byteInstructionPool.Allocate(0, false);
 }
-
-void *asCMemoryMgr::AllocScriptNode()
-{
-	if( scriptNodePool.GetLength() )
-	{
-		void *tRet = scriptNodePool.PopLast();
-		return tRet;
-	}
-
-	return userAlloc(sizeof(asCScriptNode), alignof(asCScriptNode));
-}
-
-void asCMemoryMgr::FreeScriptNode(void *ptr)
-{
-	// Pre allocate memory for the array to avoid slow growth
-	if( scriptNodePool.GetLength() == 0 )
-		scriptNodePool.Allocate(100, 0);
-
-	scriptNodePool.PushLast(ptr);
-}
-
-#ifndef AS_NO_COMPILER
-
-void *asCMemoryMgr::AllocByteInstruction()
-{
-	if( byteInstructionPool.GetLength() )
-		return byteInstructionPool.PopLast();
-
-	return userAlloc(sizeof(asCByteInstruction), alignof(asCByteInstruction));
-}
-
-void asCMemoryMgr::FreeByteInstruction(void *ptr)
-{
-	// Pre allocate memory for the array to avoid slow growth
-	if( byteInstructionPool.GetLength() == 0 )
-		byteInstructionPool.Allocate(100, 0);
-
-	byteInstructionPool.PushLast(ptr);
-}
-
-#endif // AS_NO_COMPILER
 
 END_AS_NAMESPACE
 

@@ -401,6 +401,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 	// Match a type usage to an angelscript DataType
 	static FAngelscriptTypeUsage FromDataType(const class asCDataType& DataType);
 
+	// Match a type usage to a FProperty
+	static FAngelscriptTypeUsage FromClass(UClass* Class);
+
 	// Get the actual string we should pass to angelscript for this type
 	FString GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode Mode = FAngelscriptType::EAngelscriptDeclarationMode::Generic) const;
 

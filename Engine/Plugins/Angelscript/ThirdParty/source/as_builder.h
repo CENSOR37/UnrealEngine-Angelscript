@@ -69,6 +69,12 @@ struct sFunctionDescription
 	bool                 isExistingShared;
 };
 
+struct sFactoryDescription
+{
+	asCScriptCode       *script;
+	int funcId;
+};
+
 struct sGlobalVariableDescription
 {
 	asCScriptCode     *script;
@@ -109,8 +115,10 @@ struct sClassDeclaration
 	bool           isExistingShared;
 	bool           isFinal;
 	bool           isTidy;
-	bool           isResolving;
-	bool           hasResolved;
+	bool           isResolving = false;
+	bool           hasResolved = false;
+	bool           isLayouting = false;
+	bool           hasLayouted = false;
 	bool           evaluatedDestructor = false;
 
 	asCArray<sPropertyInitializer> propInits;
@@ -138,6 +146,8 @@ struct sMixinClass
 class asCBuilder
 {
 public:
+	FMemStackBase MemStack;
+
 	asCBuilder(asCScriptEngine *engine, asCModule *module);
 	~asCBuilder();
 
@@ -155,10 +165,13 @@ public:
 	int AddCode(const char *name, const char *code, int codeLength, int lineOffset, int sectionIdx, bool makeCopy);
 
 	int CompileFunction(const char *sectionName, const char *code, int lineOffset, asDWORD compileFlags, asCScriptFunction **outFunc);
-	int CompileGlobalVar(const char *sectionName, const char *code, int lineOffset);
 
 	// First stage of building, generate type information for all classes declared in this module
+	int BuildParallelParseScripts();
 	int BuildGenerateTypes();
+	int BuildLayoutClasses();
+	void BuildAllocateGlobalVariables();
+	int BuildLayoutFunctions();
 
 	// Second stage of building, generate methods and function declarations using the type information we already have
 	int BuildGenerateFunctions();
@@ -203,6 +216,7 @@ public:
 	int numWarnings;
 	bool silent;
 	bool scriptsParsed = false;
+	bool bValueDependenciesAreHard = false;
 
 	asCScriptEngine *engine;
 	asCModule       *module;
@@ -247,6 +261,7 @@ public:
 	void               RegisterNonTypesFromScript(asCScriptNode *node, asCScriptCode *script, asSNameSpace *ns);
 	void               CreateDefaultDestructors();
 	void               CompileFunctions();
+	void               RegisterGlobalVariables();
 	void               CompileGlobalVariables();
 	int                GetEnumValueFromType(asCEnumType *type, const char *name, asCDataType &outDt, asDWORD &outValue);
 	int                GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outValue, asSNameSpace *ns);
@@ -255,19 +270,28 @@ public:
 	asCScriptFunction *GetFunctionDescription(int funcId);
 	void               GetFunctionDescriptions(const char *name, asCArray<int> &funcs, asSNameSpace *ns, bool lookForMixins = false);
 	void               GetObjectMethodDescriptions(const char *name, asCObjectType *objectType, asCArray<int> &methods, bool objIsConst, const asCString &scope = "", asCScriptNode *errNode = 0, asCScriptCode *script = 0);
-	void               EvaluateTemplateInstances(asUINT startIdx, bool keepSilent);
+	void               EvaluateTemplateInstances(bool keepSilent);
 
 	int                RegisterAccessSpecifier(asCScriptNode* node, asCScriptCode* file, asCObjectType* object);
 
 	bool EnsureClassCompiled(asITypeInfo* TypeInfo);
 	void CompileClass(sClassDeclaration* classDecl);
 
+	bool EnsureClassLayouted(asITypeInfo* TypeInfo);
+	void LayoutClass(sClassDeclaration* classDecl);
+
+	void LayoutFunction(sFunctionDescription* funcDecl);
+
+	void MarkDependency(asCModule* DependencyModule, asCScriptNode* node, asCScriptCode* script);
 	void MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script);
 	void MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script);
 	void MarkDependency(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script);
+	void MarkStructuralDependency(asCTypeInfo* UserTypeInfo, asCTypeInfo* DependentOnTypeInfo, asCScriptNode* node, asCScriptCode* script);
+	void MarkHardValueDependency(asCModule* DependencyModule, asCScriptNode* node, asCScriptCode* script);
 
 	asCArray<asCScriptCode *>                  scripts;
 	asCArray<sFunctionDescription *>           functions;
+	asCArray<sFactoryDescription>           factories;
 	asCSymbolTable<sGlobalVariableDescription> globVariables;
 	asCArray<sClassDeclaration *>              classDeclarations;
 	asCArray<sClassDeclaration *>              interfaceDeclarations;

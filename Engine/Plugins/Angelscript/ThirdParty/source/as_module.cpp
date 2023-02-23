@@ -88,10 +88,6 @@ asCModule::~asCModule()
 						engine->cleanModuleFuncs[c].cleanFunc(this);
 			}
 		}
-
-		// The module must have been discarded before it is deleted
-		asASSERT( !engine->scriptModules.Exists(this) );
-		engine->discardedModules.RemoveValue(this);
 	}
 }
 
@@ -107,27 +103,12 @@ void asCModule::Discard()
 	// pile, it is possible that another thread might discard it while we are still in here. So no
 	// further access to members may be done after that
 	asCScriptEngine *lEngine = engine;
+	discarded = true;
 
 	// Instead of deleting the module immediately, move it to the discarded pile
 	// This will turn it invisible to the application, yet keep it alive until all
 	// external references to its entities have been released.
-	lEngine->scriptModules.RemoveValue(this);
-	lEngine->discardedModules.PushLast(this);
 	lEngine->scriptModulesByName.Remove(this);
-
-	// Allow the engine to go over the list of discarded modules to see what can be cleaned up at this moment.
-	// Don't do this if the engine is already shutting down, as it will be done explicitly by the engine itself with error reporting
-	if( !lEngine->shuttingDown )
-	{
-		if( lEngine->ep.autoGarbageCollect )
-			lEngine->GarbageCollect();
-		else
-		{
-			// GarbageCollect calls DeleteDiscardedModules, so no need
-			// to call it again if we already called GarbageCollect
-			lEngine->DeleteDiscardedModules();
-		}
-	}
 }
 
 // interface
@@ -602,29 +583,6 @@ bool asCModule::HasExternalReferences(bool shuttingDown)
 		}
 	}
 
-	for (asUINT n = 0; n < templateInstances.GetLength(); n++)
-	{
-		asCObjectType *obj = templateInstances[n];
-		if (obj && obj->externalRefCount.get())
-		{
-			// If the template can be moved to another module then this is not a reason to keep the module alive
-			if (obj->IsShared() && engine->FindNewOwnerForSharedType(obj, this) != this)
-				continue;
-
-			if (!shuttingDown)
-				return true;
-			else
-			{
-				asCString msg;
-				msg.Format(TXT_EXTRNL_REF_TO_MODULE_s, name.AddressOf());
-				engine->WriteMessage("", 0, 0, asMSGTYPE_WARNING, msg.AddressOf());
-
-				msg.Format(TXT_PREV_TYPE_IS_NAMED_s, templateInstances[n]->GetName());
-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, msg.AddressOf());
-			}
-		}
-	}
-
 	return false;
 }
 
@@ -664,24 +622,10 @@ void asCModule::InternalReset()
 	bindInformations.SetLength(0);
 
 	// Free declared types, including classes, typedefs, and enums
-	for( n = 0; n < templateInstances.GetLength(); n++ )
-	{
-		asCObjectType *type = templateInstances[n];
-		if( engine->FindNewOwnerForSharedType(type, this) != this )
-		{
-			// The type is owned by another module, just release our reference
-			type->ReleaseInternal();
-			continue;
-		}
+	for(asCObjectType* TemplateInstance : templateInstances)
+		TemplateInstance->ReleaseInternal();
+	templateInstances.Empty();
 
-		// Orphan the template instance
-		type->module = 0;
-
-		// No other module is holding the template type
-		//engine->RemoveTemplateInstanceType(type);
-		type->ReleaseInternal();
-	}
-	templateInstances.SetLength(0);
 	for( n = 0; n < classTypes.GetLength(); n++ )
 	{
 		asCObjectType *type = classTypes[n];
@@ -799,7 +743,7 @@ void asCModule::InternalReset()
 	while( globIt )
 	{
 		if ((*globIt)->refCount.get() == 1)
-			engine->RemoveGlobalProperty(*globIt);
+			engine->RemoveGlobalProperty((*globIt)->id);
 		(*globIt)->Release();
 		globIt++;
 	}
@@ -1293,10 +1237,6 @@ int asCModule::AddScriptFunction(int sectionIdx, int declaredAt, int id, const a
 	scriptFunctions.PushLast(func);
 	engine->AddScriptFunction(func);
 
-	// Compute the signature id
-	if( objType )
-		func->ComputeSignatureId();
-	func->CalculateParameterOffsets();
 
 	// Add reference
 	if( isGlobalFunction )
@@ -1612,7 +1552,7 @@ asCGlobalProperty *asCModule::AllocateGlobalProperty(const char *propName, const
 	prop->AllocateMemory();
 
 	// Make an entry in the address to variable map
-	engine->varAddressMap.Insert(prop->GetAddressOfValue(), prop);
+	engine->varAddressMap.Add(prop->GetAddressOfValue(), prop);
 
 	// Store the variable in the module scope
 	scriptGlobals.Put(prop);
@@ -1697,71 +1637,6 @@ int asCModule::LoadByteCode(asIBinaryStream *in, bool *wasDebugInfoStripped)
 	engine->BuildCompleted();
 
 	return r;
-}
-
-// interface
-int asCModule::CompileGlobalVar(const char *sectionName, const char *code, int lineOffset)
-{
-#ifdef AS_NO_COMPILER
-	UNUSED_VAR(sectionName);
-	UNUSED_VAR(code);
-	UNUSED_VAR(lineOffset);
-	return asNOT_SUPPORTED;
-#else
-	// Validate arguments
-	if( code == 0 )
-		return asINVALID_ARG;
-
-	// Only one thread may build at one time
-	// TODO: It should be possible to have multiple threads perform compilations
-	int r = engine->RequestBuild();
-	if( r < 0 )
-		return r;
-
-	// Prepare the engine
-	engine->PrepareEngine();
-	if( engine->configFailed )
-	{
-		engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_INVALID_CONFIGURATION);
-		engine->BuildCompleted();
-		return asINVALID_CONFIGURATION;
-	}
-
-	// Compile the global variable and add it to the module scope
-	asCBuilder varBuilder(engine, this);
-	asCString str = code;
-	r = varBuilder.CompileGlobalVar(sectionName, str.AddressOf(), lineOffset);
-
-	engine->BuildCompleted();
-
-	// Initialize the variable
-	if( r >= 0 && engine->ep.initGlobalVarsAfterBuild )
-	{
-		// Clear the memory
-		asCGlobalProperty *prop = scriptGlobals.GetLast();
-		if( prop )
-		{
-			memset(prop->GetAddressOfValue(), 0, sizeof(asDWORD)*prop->type.GetSizeOnStackDWords());
-
-			if( prop->GetInitFunc() )
-			{
-				// Call the init function for the global variable
-				asIScriptContext *ctx = 0;
-				r = engine->CreateContext(&ctx, true);
-				if( r < 0 )
-					return r;
-
-				r = ctx->Prepare(prop->GetInitFunc());
-				if( r >= 0 )
-					r = ctx->Execute();
-
-				ctx->Release();
-			}
-		}
-	}
-
-	return r;
-#endif
 }
 
 // interface
@@ -1970,5 +1845,968 @@ void asCModule::RemoveTypesAndGlobalsFromEngineAvailability()
 	}
 }
 
-END_AS_NAMESPACE
+void asCModule::CollectUpdatedTypeReferences(asCModule* OldModule, asModuleReferenceUpdateMap& OutUpdateMap)
+{
+	OutUpdateMap.Modules.Add(OldModule, this);
 
+	// Match each old class to a new class
+	for (int ClassIndex = 0, ClassCount = OldModule->classTypes.GetLength(); ClassIndex < ClassCount; ++ClassIndex)
+	{
+		asCObjectType* OldClass = OldModule->classTypes[ClassIndex];
+		asCObjectType* NewClass = nullptr;
+
+		allLocalTypes.FindAllUntil(
+			OldClass->name.AddressOf(),
+			[&](asCTypeInfo* Type) -> bool
+			{
+				if ((Type->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0)
+					return false;
+
+				if (Type->nameSpace == OldClass->nameSpace)
+				{
+					NewClass = (asCObjectType*)Type;
+					return true;
+				}
+
+				return false;
+			});
+
+		if (NewClass != nullptr)
+		{
+			OutUpdateMap.Types.Add(OldClass, NewClass);
+		}
+	}
+
+	// Match each old enum to a new enum
+	for (int EnumIndex = 0, EnumCount = OldModule->enumTypes.GetLength(); EnumIndex < EnumCount; ++EnumIndex)
+	{
+		asCEnumType* OldEnum = OldModule->enumTypes[EnumIndex];
+		asCEnumType* NewEnum = nullptr;
+
+		allLocalTypes.FindAllUntil(
+			OldEnum->name.AddressOf(),
+			[&](asCTypeInfo* Type) -> bool
+			{
+				if ((Type->GetFlags() & asOBJ_ENUM) == 0)
+					return false;
+
+				if (Type->nameSpace == OldEnum->nameSpace)
+				{
+					NewEnum = (asCEnumType*)Type;
+					return true;
+				}
+
+				return false;
+			});
+
+		if (NewEnum != nullptr)
+		{
+			OutUpdateMap.Types.Add(OldEnum, NewEnum);
+		}
+	}
+}
+
+static bool IsSameTypeInfoForReferenceUpdate(asModuleReferenceUpdateMap& OutUpdateMap, asCTypeInfo* Old, asCTypeInfo* New)
+{
+	if (Old == New)
+		return true;
+	if (Old == nullptr)
+		return New == nullptr;
+	else if (New == nullptr)
+		return false;
+
+	asCTypeInfo** Replacement = OutUpdateMap.Types.Find(Old);
+	if (Replacement == nullptr)
+	{
+		// If this is a template type we still need to check if all template subtypes are the same,
+		// because we haven't recreated a new template instance yet, but we probably will.
+		if ((Old->flags & asOBJ_TEMPLATE) != 0 && (New->flags & asOBJ_TEMPLATE) != 0)
+		{
+			asCObjectType* OldTemplate = (asCObjectType*)Old;
+			asCObjectType* NewTemplate = (asCObjectType*)New;
+
+			if (OldTemplate->templateBaseType != NewTemplate->templateBaseType)
+				return false;
+			if (OldTemplate->templateSubTypes.GetLength() != NewTemplate->templateSubTypes.GetLength())
+				return false;
+
+			for (int i = 0, Count = OldTemplate->templateSubTypes.GetLength(); i < Count; ++i)
+			{
+				if (!OldTemplate->templateSubTypes[i].IsEqualExceptTypeInfo(NewTemplate->templateSubTypes[i]))
+					return false;
+				if (!IsSameTypeInfoForReferenceUpdate(OutUpdateMap, OldTemplate->templateSubTypes[i].GetTypeInfo(), NewTemplate->templateSubTypes[i].GetTypeInfo()))
+					return false;
+			}
+
+			return true;
+		}
+
+		return false;
+	}
+	return *Replacement == New;
+}
+
+void asCModule::DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUpdateMap& OutUpdateMap, bool& OutHadStructuralChanges)
+{
+	auto IsSameTypeInfo = [&](asCTypeInfo* Old, asCTypeInfo* New) -> bool
+	{
+		return IsSameTypeInfoForReferenceUpdate(OutUpdateMap, Old, New);
+	};
+
+	auto IsSameDataType = [&](const asCDataType& Old, const asCDataType& New) -> bool
+	{
+		if (!Old.IsEqualExceptTypeInfo(New))
+			return false;
+
+		if (!IsSameTypeInfoForReferenceUpdate(OutUpdateMap, Old.GetTypeInfo(), New.GetTypeInfo()))
+			return false;
+
+		return true;
+	};
+
+	auto IsSameFunctionSignature = [&](asCScriptFunction* Old, asCScriptFunction* New) -> bool
+	{
+		if (Old->parameterTypes.GetLength() != New->parameterTypes.GetLength())
+			return false;
+		if (Old->parameterNames.GetLength() != New->parameterNames.GetLength())
+			return false;
+		if (Old->defaultArgs.GetLength() != New->defaultArgs.GetLength())
+			return false;
+		if (Old->traits.traits != New->traits.traits)
+			return false;
+		if (!IsSameDataType(Old->returnType, New->returnType))
+			return false;
+
+		for (int i = 0, Count = Old->parameterTypes.GetLength(); i < Count; ++i)
+		{
+			if (!IsSameDataType(Old->parameterTypes[i], New->parameterTypes[i]))
+				return false;
+			if (Old->inOutFlags[i] != New->inOutFlags[i])
+				return false;
+		}
+
+		for (int i = 0, Count = Old->parameterNames.GetLength(); i < Count; ++i)
+		{
+			if (Old->parameterNames[i] != New->parameterNames[i])
+				return false;
+		}
+
+		for (int i = 0, Count = Old->defaultArgs.GetLength(); i < Count; ++i)
+		{
+			if (Old->defaultArgs[i] != nullptr)
+			{
+				if (New->defaultArgs[i] == nullptr)
+					return false;
+				if (*Old->defaultArgs[i] != *New->defaultArgs[i])
+					return false;
+			}
+			else
+			{
+				if (New->defaultArgs[i] != nullptr)
+					return false;
+			}
+		}
+
+		if (Old->accessSpecifier != nullptr)
+		{
+			if (New->accessSpecifier == nullptr)
+				return false;
+
+			if (Old->accessSpecifier->name != New->accessSpecifier->name)
+				return false;
+		}
+		else
+		{
+			if (New->accessSpecifier != nullptr)
+				return false;
+		}
+
+		return true;
+	};
+
+	// Match each old class to a new class
+	for (int ClassIndex = 0, ClassCount = OldModule->classTypes.GetLength(); ClassIndex < ClassCount; ++ClassIndex)
+	{
+		asCObjectType* OldClass = OldModule->classTypes[ClassIndex];
+		asCObjectType* NewClass = (asCObjectType*)OutUpdateMap.Types.FindRef(OldClass);
+
+		if (NewClass == nullptr)
+		{
+			OutHadStructuralChanges = true;
+			continue;
+		}
+
+		// If something about the class has changed, mark it as a structural change
+		if (OldClass->shadowType != NewClass->shadowType
+			|| !IsSameTypeInfo(OldClass->derivedFrom, NewClass->derivedFrom)
+			|| OldClass->flags != NewClass->flags
+		)
+		{
+			OutHadStructuralChanges = true;
+		}
+
+		// Match all functions in the methods list, this will be either non-virtuals (structs), or virtual stubs
+		int OldLocalMethodCount = 0;
+		auto MatchFunctionId = [&](int FunctionId)
+		{
+			if (FunctionId == 0)
+				return;
+			asCScriptFunction* OldFunction = engine->scriptFunctions[FunctionId];
+			if (OldFunction->objectType != OldClass)
+				return;
+
+			OldLocalMethodCount += 1;
+
+			check(OldFunction->funcType == asEFuncType::asFUNC_SCRIPT);
+			asCScriptFunction* NewFunction = nullptr;
+
+			NewClass->methodTable.FindAllUntil(
+				OldFunction->name.AddressOf(),
+				[&](asCScriptFunction* Function) -> bool
+				{
+					if (Function->objectType != NewClass)
+						return false;
+
+					if (!IsSameFunctionSignature(OldFunction, Function))
+						return false;
+
+					NewFunction = Function;
+					return true;
+				});
+
+			if (NewFunction != nullptr)
+			{
+				OutUpdateMap.Functions.Add(OldFunction, NewFunction);
+			}
+			else
+			{
+				OutHadStructuralChanges = true;
+			}
+		};
+
+		for (int FunctionIndex = 0, FunctionCount = OldClass->methods.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
+		{
+			MatchFunctionId(OldClass->methods[FunctionIndex]);
+		}
+
+		if (NewClass->methods.GetLength() != OldLocalMethodCount)
+			OutHadStructuralChanges = true;
+
+		// Match constructors
+		if (OldClass->beh.constructors.GetLength() == NewClass->beh.constructors.GetLength())
+		{
+			for (int i = 0, Count = OldClass->beh.constructors.GetLength(); i < Count; ++i)
+			{
+				asCScriptFunction* OldFunction = engine->scriptFunctions[OldClass->beh.constructors[i]];
+				asCScriptFunction* NewFunction = engine->scriptFunctions[NewClass->beh.constructors[i]];
+
+				if (IsSameFunctionSignature(OldFunction, NewFunction))
+				{
+					OutUpdateMap.Functions.Add(OldFunction, NewFunction);
+				}
+				else
+				{
+					OutHadStructuralChanges = true;
+				}
+			}
+		}
+		else
+		{
+			OutHadStructuralChanges = true;
+		}
+
+		// Match factories
+		if (OldClass->beh.factories.GetLength() == NewClass->beh.factories.GetLength())
+		{
+			for (int i = 0, Count = OldClass->beh.factories.GetLength(); i < Count; ++i)
+			{
+				asCScriptFunction* OldFunction = engine->scriptFunctions[OldClass->beh.factories[i]];
+				asCScriptFunction* NewFunction = engine->scriptFunctions[NewClass->beh.factories[i]];
+
+				if (IsSameFunctionSignature(OldFunction, NewFunction))
+				{
+					OutUpdateMap.Functions.Add(OldFunction, NewFunction);
+				}
+				else
+				{
+					OutHadStructuralChanges = true;
+				}
+			}
+		}
+		else
+		{
+			OutHadStructuralChanges = true;
+		}
+
+		// Match destructor
+		if (OldClass->beh.destruct != 0)
+		{
+			if (NewClass->beh.destruct == 0)
+			{
+				// If the old class had a destructor, we _must_ also have a destructor, or
+				// all our replacement stuff goes out the window. We don't have the information about
+				// parent properties to fix this yet, so we just add it always, right now
+				sClassDeclaration* classDecl = nullptr;
+				for (asUINT n = 0; n < builder->classDeclarations.GetLength(); n++)
+				{
+					if (builder->classDeclarations[n]->typeInfo == NewClass)
+					{
+						classDecl = builder->classDeclarations[n];
+						break;
+					}
+				}
+
+				builder->AddDefaultDestructor(NewClass, classDecl->script);
+				check(NewClass->beh.destruct != 0)
+			}
+
+			asCScriptFunction* OldFunction = engine->scriptFunctions[OldClass->beh.destruct];
+			asCScriptFunction* NewFunction = engine->scriptFunctions[NewClass->beh.destruct];
+
+			OutUpdateMap.Functions.Add(OldFunction, NewFunction);
+		}
+		else
+		{
+			if (NewClass->beh.destruct != 0)
+				OutHadStructuralChanges = true;
+		}
+
+		// Match all the properties
+		if (OldClass->localProperties.GetLength() != NewClass->localProperties.GetLength())
+			OutHadStructuralChanges = true;
+
+		for (int PropertyIndex = 0, PropertyCount = OldClass->localProperties.GetLength(); PropertyIndex < PropertyCount; ++PropertyIndex)
+		{
+			asCObjectProperty* OldProperty = OldClass->localProperties[PropertyIndex];
+
+			asCObjectProperty* NewProperty = nullptr;
+			NewClass->propertyTable.FindAllUntil(
+				OldProperty->name.AddressOf(),
+				[&](asCObjectProperty* Property) -> bool
+				{
+					if (OldProperty->isPrivate != Property->isPrivate)
+						return false;
+					if (OldProperty->isProtected != Property->isProtected)
+						return false;
+
+					if (!IsSameDataType(OldProperty->type, Property->type))
+						return false;
+
+					if (OldProperty->accessSpecifier != nullptr)
+					{
+						if (Property->accessSpecifier == nullptr)
+							return false;
+
+						if (OldProperty->accessSpecifier->name != Property->accessSpecifier->name)
+							return false;
+					}
+					else
+					{
+						if (Property->accessSpecifier != nullptr)
+							return false;
+					}
+
+					NewProperty = Property;
+					return true;
+				});
+
+			if (NewProperty != nullptr)
+			{
+				OutUpdateMap.ObjectProperties.Add(OldProperty, NewProperty);
+				OutUpdateMap.NewObjectPropertiesByOldTypeIdAndOldOffset.Add(
+					TPair<int, int>(OldClass->GetTypeId(), OldProperty->byteOffset), NewProperty);
+			}
+			else
+			{
+				OutHadStructuralChanges = true;
+			}
+		}
+
+		// Check if any access specifiers have changed
+		for (int AccessSpecifierIndex = 0, AccessSpecifierCount = OldClass->accessSpecifiers.GetLength(); AccessSpecifierIndex < AccessSpecifierCount; ++AccessSpecifierIndex)
+		{
+			asSAccessSpecifier* OldAccessSpecifier = OldClass->accessSpecifiers[AccessSpecifierIndex];
+			asSAccessSpecifier* NewAccessSpecifier = NewClass->GetAccessSpecifier(OldAccessSpecifier->name.AddressOf());
+
+			if (NewAccessSpecifier != nullptr)
+			{
+				if (OldAccessSpecifier->bIsPrivate != NewAccessSpecifier->bIsPrivate)
+					OutHadStructuralChanges = true;
+				if (OldAccessSpecifier->bIsProtected != NewAccessSpecifier->bIsProtected)
+					OutHadStructuralChanges = true;
+				if (OldAccessSpecifier->bAnyReadOnly != NewAccessSpecifier->bAnyReadOnly)
+					OutHadStructuralChanges = true;
+				if (OldAccessSpecifier->bAnyEditDefaults != NewAccessSpecifier->bAnyEditDefaults)
+					OutHadStructuralChanges = true;
+
+				if (OldAccessSpecifier->permissions.GetLength() != NewAccessSpecifier->permissions.GetLength())
+				{
+					OutHadStructuralChanges = true;
+				}
+				else
+				{
+					for (int i = 0, Count = OldAccessSpecifier->permissions.GetLength(); i < Count; ++i)
+					{
+						auto& OldPermission = OldAccessSpecifier->permissions[i];
+						auto& NewPermission = NewAccessSpecifier->permissions[i];
+
+						if (OldPermission.accessName != NewPermission.accessName
+							|| OldPermission.bInherited != NewPermission.bInherited
+							|| OldPermission.bReadOnly != NewPermission.bReadOnly
+							|| OldPermission.bEditDefaults != NewPermission.bEditDefaults)
+						{
+							OutHadStructuralChanges = true;
+							break;
+						}
+					}
+				}
+			}
+			else
+			{
+				OutHadStructuralChanges = true;
+			}
+		}
+	}
+
+	// Match each old enum to a new enum
+	for (int EnumIndex = 0, EnumCount = OldModule->enumTypes.GetLength(); EnumIndex < EnumCount; ++EnumIndex)
+	{
+		asCEnumType* OldEnum = OldModule->enumTypes[EnumIndex];
+		asCEnumType* NewEnum = (asCEnumType*)OutUpdateMap.Types.FindRef(OldEnum);
+
+		if (NewEnum == nullptr)
+		{
+			OutHadStructuralChanges = true;
+			continue;
+		}
+
+		// If the enum has changed, this is a structural change
+		// TODO: This runs _before_ the enum receives its values, so we need to fix that!
+		if (OldEnum->enumValues.GetLength() == NewEnum->enumValues.GetLength())
+		{
+			for (int i = 0, Count = OldEnum->enumValues.GetLength(); i < Count; ++i)
+			{
+				if (OldEnum->enumValues[i]->value != NewEnum->enumValues[i]->value
+					|| OldEnum->enumValues[i]->name != NewEnum->enumValues[i]->name)
+				{
+					OutHadStructuralChanges = true;
+					break;
+				}
+			}
+		}
+		else
+		{
+			OutHadStructuralChanges = true;
+		}
+	}
+
+	// Match global functions
+	for (int FunctionIndex = 0, FunctionCount = OldModule->globalFunctions.GetSize(); FunctionIndex < FunctionCount; ++FunctionIndex)
+	{
+		asCScriptFunction* OldFunction = OldModule->globalFunctions.Get(FunctionIndex);
+		if (OldFunction == nullptr)
+			continue;
+
+		asCScriptFunction* NewFunction = nullptr; 
+		const asCArray<asUINT>& MatchingIndices = globalFunctions.GetIndexes(
+			OldFunction->nameSpace, OldFunction->name
+		);
+
+		for (int i = 0, Count = MatchingIndices.GetLength(); i < Count; ++i)
+		{
+			asCScriptFunction* Function = globalFunctions.Get(MatchingIndices[i]);
+			if (Function == nullptr)
+				continue;
+
+			if (!IsSameFunctionSignature(OldFunction, Function))
+				continue;
+
+			NewFunction = Function;
+			break;
+		}
+
+		if (NewFunction != nullptr)
+		{
+			OutUpdateMap.Functions.Add(OldFunction, NewFunction);
+		}
+		else
+		{
+			OutHadStructuralChanges = true;
+		}
+	}
+
+	// Match global properties
+	for (int GlobalIndex = 0, GlobalCount = OldModule->scriptGlobals.GetSize(); GlobalIndex < GlobalCount; ++GlobalIndex)
+	{
+		asCGlobalProperty* OldGlobal = OldModule->scriptGlobals.Get(GlobalIndex);
+		if (OldGlobal == nullptr)
+			continue;
+
+		asCGlobalProperty* NewGlobal = nullptr; 
+		const asCArray<asUINT>& MatchingIndices = scriptGlobals.GetIndexes(
+			OldGlobal->nameSpace, OldGlobal->name
+		);
+
+		for (int i = 0, Count = MatchingIndices.GetLength(); i < Count; ++i)
+		{
+			asCGlobalProperty* Global = scriptGlobals.Get(MatchingIndices[i]);
+			if (Global == nullptr)
+				continue;
+			if (!IsSameDataType(OldGlobal->type, Global->type))
+				continue;
+
+			NewGlobal = Global;
+			break;
+		}
+
+		if (NewGlobal != nullptr)
+		{
+			OutUpdateMap.GlobalProperties.Add(OldGlobal, NewGlobal);
+		}
+		else
+		{
+			OutHadStructuralChanges = true;
+		}
+	}
+}
+
+static void UpdateReferenceInTypeInfo(const asModuleReferenceUpdateMap& UpdateMap, asCTypeInfo*& TypeInfo, bool bHoldsRefCount)
+{
+	if (TypeInfo == nullptr)
+		return;
+	if (TypeInfo->module == nullptr)
+		return;
+	asCTypeInfo* Replacement = UpdateMap.Types.FindRef(TypeInfo);
+	if (Replacement == nullptr)
+	{
+		check(TypeInfo->module->ReloadNewModule == nullptr);
+		return;
+	}
+	if (bHoldsRefCount)
+	{
+		Replacement->AddRefInternal();
+		if (TypeInfo != nullptr)
+			TypeInfo->ReleaseInternal();
+	}
+	TypeInfo = Replacement;
+}
+
+static void UpdateReferenceInDataType(const asModuleReferenceUpdateMap& UpdateMap, asCDataType& DataType, bool bHoldsRefCount)
+{
+	if (asCTypeInfo* TypeInfo = DataType.GetTypeInfo())
+	{
+		if (TypeInfo->module == nullptr)
+			return;
+		asCTypeInfo* Replacement = UpdateMap.Types.FindRef(TypeInfo);
+		if (Replacement == nullptr)
+		{
+			check(TypeInfo->module->ReloadNewModule == nullptr);
+			return;
+		}
+
+		if (bHoldsRefCount)
+		{
+			Replacement->AddRefInternal();
+			if (TypeInfo != nullptr)
+				TypeInfo->ReleaseInternal();
+		}
+
+		DataType.SetTypeInfo(Replacement);
+	}
+}
+
+static void UpdateReferenceInFunctionPointer(const asModuleReferenceUpdateMap& UpdateMap, asCScriptFunction*& Function, bool bHoldsRefCount)
+{
+	if (Function == nullptr)
+		return;
+	if (Function->module == nullptr)
+	{
+		if (Function->objectType == nullptr)
+			return;
+		if ((Function->objectType->flags & asOBJ_TEMPLATE) == 0)
+			return;
+	}
+
+	asCScriptFunction* Replacement = UpdateMap.Functions.FindRef(Function);
+	if (Replacement == nullptr)
+	{
+		checkSlow(Function->module == nullptr || Function->module->ReloadNewModule == nullptr);
+		return;
+	}
+
+	if (bHoldsRefCount)
+	{
+		Replacement->AddRefInternal();
+		if (Function != nullptr)
+			Function->ReleaseInternal();
+	}
+
+	Function = Replacement;
+}
+
+void asCModule::UpdateReferencesInReflectionDataOnly(const asModuleReferenceUpdateMap& UpdateMap)
+{
+	auto UpdateTypeInfo = [&](asCTypeInfo*& TypeInfo, bool bHoldsRefCount)
+	{
+		UpdateReferenceInTypeInfo(UpdateMap, TypeInfo, bHoldsRefCount);
+	};
+
+	auto UpdateDataType = [&](asCDataType& DataType, bool bHoldsRefCount)
+	{
+		UpdateReferenceInDataType(UpdateMap, DataType, bHoldsRefCount);
+	};
+
+	auto UpdateModule = [&](asCModule*& Module)
+	{
+		asCModule* Replacement = UpdateMap.Modules.FindRef(Module);
+		if (Replacement == nullptr)
+		{
+			check(Module->ReloadNewModule == nullptr);
+			return;
+		}
+
+		Module = Replacement;
+	};
+
+	auto UpdateFunction = [&](asCScriptFunction*& Function, bool bHoldsRefCount)
+	{
+		UpdateReferenceInFunctionPointer(UpdateMap, Function, bHoldsRefCount);
+	};
+
+	auto UpdateFunctionId = [&](int FunctionId, bool bHoldsRefCount)
+	{
+		asCScriptFunction* Function = engine->scriptFunctions[FunctionId];
+		if (Function == nullptr)
+			return;
+		if (Function->module == nullptr)
+		{
+			if (Function->objectType == nullptr)
+				return;
+			if ((Function->objectType->flags & asOBJ_TEMPLATE) == 0)
+				return;
+		}
+
+		asCScriptFunction* Replacement = UpdateMap.Functions.FindRef(Function);
+		if (Replacement == nullptr)
+		{
+			checkSlow(Function->module == nullptr || Function->module->ReloadNewModule == nullptr);
+			return;
+		}
+
+		if (bHoldsRefCount)
+		{
+			Replacement->AddRefInternal();
+			if (Function != nullptr)
+				Function->ReleaseInternal();
+		}
+
+		Function = Replacement;
+	};
+
+	auto UpdateFunctionSignature = [&](asCScriptFunction* Function)
+	{
+		bool bHoldingReferences = (Function->scriptData != nullptr && Function->scriptData->byteCode.GetLength() != 0);
+		UpdateDataType(Function->returnType, bHoldingReferences);
+		for (int i = 0, Count = Function->parameterTypes.GetLength(); i < Count; ++i)
+			UpdateDataType(Function->parameterTypes[i], bHoldingReferences);
+	};
+
+	for (int ClassIndex = 0, ClassCount = classTypes.GetLength(); ClassIndex < ClassCount; ++ClassIndex)
+	{
+		asCObjectType* Class = classTypes[ClassIndex];
+		if (Class->derivedFrom != nullptr)
+			UpdateTypeInfo((asCTypeInfo*&)Class->derivedFrom, true);
+
+		for (int FunctionIndex = 0, FunctionCount = Class->methods.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
+		{
+			UpdateFunctionId(Class->methods[FunctionIndex], true);
+
+			asCScriptFunction* Function = engine->scriptFunctions[Class->methods[FunctionIndex]];
+			if (Function->objectType == Class)
+				UpdateFunctionSignature(Function);
+		}
+
+		// Update constructors
+		for (int i = 0, Count = Class->beh.constructors.GetLength(); i < Count; ++i)
+		{
+			asCScriptFunction* Function = engine->scriptFunctions[Class->beh.constructors[i]];
+			UpdateFunctionSignature(Function);
+		}
+
+		// Update factories
+		for (int i = 0, Count = Class->beh.factories.GetLength(); i < Count; ++i)
+		{
+			asCScriptFunction* Function = engine->scriptFunctions[Class->beh.factories[i]];
+			UpdateFunctionSignature(Function);
+		}
+
+		// Update destructor
+		if (Class->beh.destruct != 0)
+		{
+			asCScriptFunction* Function = engine->scriptFunctions[Class->beh.destruct];
+			UpdateFunctionSignature(Function);
+		}
+		
+		UpdateFunctionId(Class->beh.construct, true);
+		UpdateFunctionId(Class->beh.copyconstruct, true);
+		UpdateFunctionId(Class->beh.destruct, true);
+		UpdateFunctionId(Class->beh.copy, true);
+		UpdateFunctionId(Class->beh.factory, true);
+		UpdateFunctionId(Class->beh.copyfactory, true);
+
+		// Local properties should replace their type
+		for (int PropertyIndex = 0, PropertyCount = Class->localProperties.GetLength(); PropertyIndex < PropertyCount; ++PropertyIndex)
+		{
+			asCObjectProperty* Property = Class->localProperties[PropertyIndex];
+			UpdateDataType(Property->type, true);
+		}
+	}
+
+	// Update global functions
+	for (int FunctionIndex = 0, FunctionCount = globalFunctions.GetSize(); FunctionIndex < FunctionCount; ++FunctionIndex)
+	{
+		asCScriptFunction* Function = globalFunctions.Get(FunctionIndex);
+		if (Function == nullptr)
+			continue;
+
+		UpdateFunctionSignature(Function);
+	}
+
+	// Update global properties
+	for (int GlobalIndex = 0, GlobalCount = scriptGlobals.GetSize(); GlobalIndex < GlobalCount; ++GlobalIndex)
+	{
+		asCGlobalProperty* Global = scriptGlobals.Get(GlobalIndex);
+		if (Global == nullptr)
+			continue;
+
+		UpdateDataType(Global->type, false);
+	}
+
+	// Global properties that are currently being compiled need to be updated too
+	if (builder != nullptr)
+	{
+		asCSymbolTable<sGlobalVariableDescription>::iterator it = builder->globVariables.List();
+		for( ; it; it++ )
+		{
+			sGlobalVariableDescription* gvar = *it;
+			UpdateDataType(gvar->datatype, false);
+		}
+	}
+
+	// Update module references
+	auto OldDependencies = MoveTemp(moduleDependencies);
+	moduleDependencies.Reset();
+	moduleDependencies.Reserve(OldDependencies.Num());
+
+	for (const auto& DependencyElem : OldDependencies)
+	{
+		asCModule* DependencyModule = DependencyElem.Key;
+		UpdateModule(DependencyModule);
+
+		moduleDependencies.Add(DependencyModule, DependencyElem.Value);
+	}
+
+	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
+		UpdateModule(importedModules[i]);
+}
+
+void asCModule::UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMap& UpdateMap)
+{
+	auto UpdateTypeId = [&](int& TypeId)
+	{
+		if (TypeId == 0)
+			return;
+		if (TypeId <= asTYPEID_LAST_PRIMITIVE)
+			return;
+
+		asCTypeInfo* TypeInfo = (asCTypeInfo*)engine->GetTypeInfoById(TypeId);
+		asDWORD Flags = TypeId & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);
+
+		UpdateReferenceInTypeInfo(UpdateMap, TypeInfo, false);
+		TypeId = TypeInfo->GetTypeId() | Flags;
+	};
+
+	auto UpdateFunctionId = [&](int& FunctionId, bool bHoldsReference)
+	{
+		asCScriptFunction* Function = engine->scriptFunctions[FunctionId];
+		UpdateReferenceInFunctionPointer(UpdateMap, Function, bHoldsReference);
+		FunctionId = Function->GetId();
+	};
+
+	auto UpdateGlobalVariablePointer = [&](void*& GlobalPointer)
+	{
+		void* Replacement = UpdateMap.GlobalVariablePointers.FindRef(GlobalPointer);
+		if (Replacement != nullptr)
+			GlobalPointer = Replacement;
+	};
+
+	for (int FunctionIndex = 0, FunctionCount = scriptFunctions.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
+	{
+		asCScriptFunction* Function = scriptFunctions[FunctionIndex];
+		if (Function == nullptr)
+			continue;
+
+		asCScriptFunction::ScriptFunctionData* scriptData = Function->scriptData;
+		if (scriptData == nullptr)
+			continue;
+
+		for (int n = 0, Count = scriptData->objVariableTypes.GetLength(); n < Count; ++n)
+		{
+			UpdateReferenceInTypeInfo(UpdateMap, scriptData->objVariableTypes[n], true);
+		}
+
+		for (int n = 0, Count = scriptData->variables.GetLength(); n < Count; ++n)
+		{
+			UpdateReferenceInDataType(UpdateMap, scriptData->variables[n]->type, false);
+		}
+
+		// Go through the byte code and replace references to all resources used by the function
+		asCArray<asDWORD>& bc = scriptData->byteCode;
+		for( asUINT n = 0; n < bc.GetLength(); n += asBCTypeSize[asBCInfo[*(asBYTE*)&bc[n]].type] )
+		{
+			switch( *(asBYTE*)&bc[n] )
+			{
+			case asBC_TYPEID:
+			case asBC_Cast:
+				UpdateTypeId((int&)asBC_DWORDARG(&bc[n]));
+				break;
+
+			case asBC_ADDSi:
+			case asBC_LoadThisR:
+			case asBC_LoadRObjR:
+			case asBC_LoadVObjR:
+			{
+				// For ADDSi, we should also make sure we update the offset being used if the type has changed,
+				// because the property might be somewhere else now!
+				int& TypeId = (int&)asBC_INTARG(&bc[n]);
+				short& Offset = (short&)asBC_SWORDARG0(&bc[n]);
+
+				asCTypeInfo* OldTypeInfo = (asCTypeInfo*)engine->GetTypeInfoById(TypeId);
+				if (OldTypeInfo != nullptr && OldTypeInfo->module != nullptr)
+				{
+					asDWORD Flags = TypeId & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);
+					asCTypeInfo* NewTypeInfo = UpdateMap.Types.FindRef(OldTypeInfo);
+
+					if (NewTypeInfo != OldTypeInfo)
+					{
+						asCObjectProperty* NewProperty = UpdateMap.NewObjectPropertiesByOldTypeIdAndOldOffset.FindRef(
+							TPair<int,int>(OldTypeInfo->GetTypeId(), Offset)
+						);
+						if (NewProperty != nullptr)
+						{
+							Offset = NewProperty->byteOffset;
+							TypeId = NewTypeInfo->GetTypeId() | Flags;
+						}
+					}
+				}
+			}
+			break;
+
+			// Object types
+			case asBC_OBJTYPE:
+			case asBC_FREE:
+				UpdateReferenceInTypeInfo(UpdateMap, (asCTypeInfo*&)asBC_PTRARG(&bc[n]), true);
+			break;
+
+			case asBC_CopyScript:
+			case asBC_FinConstruct:
+				UpdateReferenceInTypeInfo(UpdateMap, (asCTypeInfo*&)asBC_PTRARG(&bc[n]), false);
+			break;
+
+			// Object type and function
+			case asBC_ALLOC:
+			{
+				UpdateReferenceInTypeInfo(UpdateMap, (asCTypeInfo*&)asBC_PTRARG(&bc[n]), true);
+
+				int& funcId = (int&)asBC_INTARG(&bc[n]+AS_PTR_SIZE);
+				UpdateFunctionId(funcId, true);
+			}
+			break;
+
+			// Global variables
+			case asBC_PGA:
+			case asBC_PshGPtr:
+			case asBC_LDG:
+			case asBC_PshG4:
+			case asBC_LdGRdR4:
+			case asBC_CpyGtoV4:
+			case asBC_CpyVtoG4:
+			case asBC_SetG4:
+			{
+				void*& gvarPtr = (void*&)asBC_PTRARG(&bc[n]);
+				UpdateGlobalVariablePointer(gvarPtr);
+			}
+			break;
+
+			// System functions
+			case asBC_CALLSYS:
+			case asBC_FuncPtr:
+				UpdateReferenceInFunctionPointer(UpdateMap, (asCScriptFunction*&)asBC_PTRARG(&bc[n]), true);
+			break;
+
+			case asBC_Thiscall1:
+				UpdateReferenceInFunctionPointer(UpdateMap, (asCScriptFunction*&)asBC_PTRARG(&bc[n]), false);
+			break;
+
+			// Functions
+			case asBC_CALL:
+			case asBC_CALLINTF:
+			{
+				int& funcId = (int&)asBC_INTARG(&bc[n]);
+				UpdateFunctionId(funcId, true);
+			}
+			break;
+			}
+		}
+	}
+}
+
+void asModuleReferenceUpdateMap::BuildReverseMap(asModuleReferenceUpdateMap& OutReverseMap)
+{
+	TMap<int, int> OldToNewTypeId;
+	OldToNewTypeId.Reserve(Types.Num());
+
+	for (auto Elem : Modules)
+	{
+		OutReverseMap.Modules.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : Types)
+	{
+		OldToNewTypeId.Add(Elem.Key->GetTypeId(), Elem.Value->GetTypeId());
+		OutReverseMap.Types.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : Functions)
+	{
+		OutReverseMap.Functions.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : ObjectProperties)
+	{
+		OutReverseMap.ObjectProperties.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : GlobalProperties)
+	{
+		OutReverseMap.GlobalProperties.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : GlobalVariablePointers)
+	{
+		OutReverseMap.GlobalVariablePointers.Add(Elem.Value, Elem.Key);
+	}
+
+	for (auto Elem : NewObjectPropertiesByOldTypeIdAndOldOffset)
+	{
+		OutReverseMap.NewObjectPropertiesByOldTypeIdAndOldOffset.Add(
+			TPair<int, int>(
+				OldToNewTypeId.FindChecked(Elem.Key.Key),
+				Elem.Value->byteOffset
+			),
+			OutReverseMap.ObjectProperties.FindChecked(Elem.Value)
+		);
+	}
+}
+
+END_AS_NAMESPACE

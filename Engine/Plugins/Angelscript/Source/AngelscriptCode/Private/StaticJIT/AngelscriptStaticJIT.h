@@ -311,7 +311,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 	};
 
 	TMap<asCScriptFunction*, FGenerateFunction> FunctionsToGenerate;
-	TMap<asCScriptFunction*, TArray<asCScriptFunction*>> FunctionImplementationMap;
+	TSet<asCScriptFunction*> FunctionsWithVirtualOverrides;
 
 	asCScriptFunction* DevirtualizeFunction(asCScriptFunction* VirtualFunction);
 	bool IsFunctionAlwaysJIT(asCScriptFunction* VirtualFunction);

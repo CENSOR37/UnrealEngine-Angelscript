@@ -341,6 +341,7 @@ struct FAngelscriptFunctionSignature
 				{
 					ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
 					ScriptFunction->hiddenArgumentDefault = "__WorldContext";
+					ScriptFunction->traits.SetTrait(asTRAIT_USES_WORLDCONTEXT, true);
 				}
 				
 				if (bNotAngelscriptProperty)

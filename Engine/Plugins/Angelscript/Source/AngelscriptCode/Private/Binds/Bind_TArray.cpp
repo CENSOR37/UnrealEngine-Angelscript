@@ -588,11 +588,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		Arr.~FScriptArray();
 	});
 
-	TArray_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TArray_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
-		return ValidateArrayOperations(TemplateType) != nullptr;
+		return ValidateArrayOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
 	TArray_.Method("T& opIndex(int Index)", [](FScriptArray& Arr, int32 Index) -> void*
@@ -1478,10 +1477,10 @@ asCScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 	const FString ParamType = bIsObjectPointer ? MutableParam : ConstRefParam;
 	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type->GetName()) });
 	const FString CmpDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
-	return (asCScriptFunction*)ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl), true);
+	return (asCScriptFunction*)ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl));
 }
 
-FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
+FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)
 {
 	FArrayOperations* Ops = (FArrayOperations*)TemplateType->GetUserData();
 	if (Ops != nullptr)
@@ -1495,6 +1494,8 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 	// We don't allow containers of templated types,
 	if (!Type.CanBeTemplateSubType())
 	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Containers cannot be nested in other containers";
 		return nullptr;
 	}
 		
@@ -1503,11 +1504,15 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 
 	if (!Type.IsValid())
 	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Subtype could not be found";
 		return nullptr;
 	}
 
 	if (!(Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy()))
 	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Subtype cannot be constructed or copied";
 		return nullptr;
 	}
 	
@@ -1523,6 +1528,8 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType)
 
 	if (!Ops->bValid)
 	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Subtype is an empty struct";
 		return nullptr;
 	}
 	

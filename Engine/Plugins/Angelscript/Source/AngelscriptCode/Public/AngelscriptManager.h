@@ -247,6 +247,12 @@ private:
 	TMap<FString, TSharedRef<struct FAngelscriptModuleDesc>> ActiveModules;
 	TMap<asIScriptModule*, TSharedPtr<struct FAngelscriptModuleDesc>> ModulesByScriptModule;
 
+#if AS_CAN_HOTRELOAD
+	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptClassDesc>>> ActiveClassesByName;
+	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptEnumDesc>>> ActiveEnumsByName;
+	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptDelegateDesc>>> ActiveDelegatesByName;
+#endif
+
 	/* Global context pool of contexts that don't belong to a thread right now. */
 	friend struct FAngelscriptPooledContextBase;
 	friend struct FAngelscriptContextPool;
@@ -269,10 +275,10 @@ private:
 	FHotReloadTestRunner* HotReloadTestRunner = nullptr;
 
 	/* Files that we tried to reload before, but failed to compile, that we should retry later. */
-	TArray<FFilenamePair> PreviouslyFailedReloadFiles;
+	TSet<FFilenamePair> PreviouslyFailedReloadFiles;
 
 	/* Files that we soft reloaded but that we need to do a full reload on once we are able. */
-	TArray<FFilenamePair> QueuedFullReloadFiles;
+	TSet<FFilenamePair> QueuedFullReloadFiles;
 
 	double NextHotReloadCheck = -1.0;
 
@@ -283,6 +289,7 @@ private:
 	void ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModule);
 
 	bool CheckFunctionImportsForNewModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
+	void UpdateScriptReferencesInUnrealData(struct asModuleReferenceUpdateMap& UpdateMap, TSharedRef<FAngelscriptModuleDesc> Module);
 
 	void ResolveAllDeclaredImports();
 	void ResolveDeclaredImports(class asIScriptModule* Module);
@@ -345,6 +352,7 @@ public:
 	bool IsEvaluatingDebuggerWatch();
 #endif
 
+	FCriticalSection CompilationLock;
 	TMap<FString, FDiagnostics> Diagnostics;
 	bool bDiagnosticsDirty = false;
 	bool bIgnoreCompileErrorDiagnostics = false;
@@ -880,7 +888,7 @@ struct FAngelscriptClassDesc
 	TMap<FName, FString> Meta;
 
 	/* Composable class */
-	TSharedPtr<FAngelscriptClassDesc> ComposeOntoClass;
+	FString ComposeOntoClass;
 
 	/* This will be set when the class resides in a namespace that is NOT the modules default namespace. */
 	TOptional<FString> Namespace;
@@ -1053,10 +1061,11 @@ struct FAngelscriptModuleDesc
 #endif
 
 	/* Internal angelscript data that get set during compilation. */
-	asIScriptModule* ScriptModule = nullptr;
+	class asCModule* ScriptModule = nullptr;
 	const struct FAngelscriptPrecompiledModule* PrecompiledData = nullptr;
 	bool bCompileError = false;
 	bool bLoadedPrecompiledCode = false;
+	bool bModuleSwapInError = false;
 
 	/* All unit tests in this module. Maps function name -> function description struct. */
 	TMap<FString, FAngelscriptTestDesc> UnitTestFunctions;

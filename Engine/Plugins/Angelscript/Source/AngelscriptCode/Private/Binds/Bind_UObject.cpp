@@ -112,27 +112,25 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 
 		auto& Manager = FAngelscriptManager::Get();
 		asCObjectType* ScriptType = (asCObjectType*)Manager.Engine->GetTypeInfoById(TypeId);
+		checkSlow(ScriptType != nullptr);
 
 		// Structs cannot be cast to uobjects
 		if (ScriptType->GetFlags() & asOBJ_VALUE)
 			return;
 
-		check(ScriptType != nullptr);
-
 		UClass* AssociatedClass = (UClass*)ScriptType->GetUserData();
-
-		check(AssociatedClass != nullptr);
+		checkSlow(AssociatedClass != nullptr);
 
 		// The cast is valid if the script type we're casting to
 		// has a UClass associated with it that is one of the
 		// parent classes of our UObject.
-		bool bCastIsValid = false;
 		if (Object->IsA(AssociatedClass))
-			bCastIsValid = true;
-
-		if (bCastIsValid)
 		{
 			*(UObject**)OutAddress = Object;
+		}
+		else
+		{
+			*(UObject**)OutAddress = nullptr;
 		}
 	});
 	SCRIPT_TRIVIAL_NATIVE_UOBJECT_CAST(UObject_, TEXT("?"), false);

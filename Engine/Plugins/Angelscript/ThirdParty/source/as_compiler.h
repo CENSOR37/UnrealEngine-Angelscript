@@ -100,7 +100,6 @@ struct asCExprValue
 	bool  isVariable : 1;
 	bool  isExplicitHandle : 1;
 	bool  isRefToLocal : 1; // The reference may be to a local variable
-	bool  isRefSafe : 1; // the life-time of the ref is guaranteed for the duration of the access
 	bool  isAppBindProperty : 1; // whether this is a property bound from a C++ bind that we're accessing
 	bool  constantHasBackingDouble : 1;
 	short dummy : 7;
@@ -142,7 +141,7 @@ struct asSDeferredParam
 // the current bytecode, ambiguous symbol names, property accessors, etc.
 struct asCExprContext
 {
-	asCExprContext(asCScriptEngine *engine);
+	asCExprContext(asCBuilder* builder);
 	~asCExprContext();
 	void Clear();
 	bool IsClassMethod() const;
@@ -226,7 +225,7 @@ enum EConvCost
 class asCCompiler
 {
 public:
-	asCCompiler(asCScriptEngine *engine);
+	asCCompiler(asCBuilder* builder);
 	~asCCompiler();
 
 	int CompileFunction(asCBuilder *builder, asCScriptCode *script, asCArray<asCString> &parameterNames, asCScriptNode *func, asCScriptFunction *outFunc, sClassDeclaration *classDecl);
@@ -309,9 +308,9 @@ protected:
 	bool CompileRefCast(asCExprContext *ctx, const asCDataType &to, bool isExplicit, asCScriptNode *node, bool generateCode = true);
 	asUINT MatchArgument(asCArray<int> &funcs, asCArray<asSOverloadCandidate> &matches, const asCExprContext *argExpr, int paramNum, bool allowObjectConstruct = true, bool resolvedArgument = false);
 	int  MatchArgument(asCScriptFunction *desc, const asCExprContext *argExpr, int paramNum, bool allowObjectConstruct = true);
-	void PerformFunctionCall(int funcId, asCExprContext *out, bool isConstructor = false, asCArray<asCExprContext*> *args = 0, asCObjectType *objTypeForConstruct = 0, bool useVariable = false, int varOffset = 0, int funcPtrVar = 0);
+	void PerformFunctionCall(int funcId, asCExprContext *out, bool isConstructor = false, asCArray<asCExprContext*> *args = 0, asCObjectType *objTypeForConstruct = 0, bool useVariable = false, int varOffset = 0, int funcPtrVar = 0, bool virtualCall = true);
 	void MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args, bool addOneToOffset);
-	void MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0);
+	void MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0, bool virtualCall = true);
 	void PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
 	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
 	void ProcessDeferredParams(asCExprContext *ctx);
@@ -421,6 +420,7 @@ protected:
 	bool isProcessingDeferredParams;
 	int  noCodeOutput;
 	bool allowEditPropertyAccess;
+	bool warnOnWorldContextUsage = false;
 	int compilingMemberInitializationOffset = -1;
 	int counterHoldDeferredParams = 0;
 

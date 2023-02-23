@@ -351,7 +351,27 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 		if (EnumProperty != nullptr)
 		{
 			Usage.Type = FAngelscriptType::GetByData(EnumProperty->Enum);
-			if (EnumProperty->GetUnderlyingProperty()->IsA<FByteProperty>())
+			if (!Usage.Type.IsValid())
+			{
+				if (EnumProperty->Enum != nullptr && EnumProperty->Enum->GetOutermost() == FAngelscriptManager::GetPackage())
+				{
+					// TODO: Right now this is never triggered from a context where performance matters,
+					// so we just look up the enum by name. If this changes we might want to do this mapping
+					// in a more optimized way.
+					auto* ScriptEnum = FAngelscriptManager::Get().Engine->allScriptDeclaredTypes.FindFirst(
+						TCHAR_TO_ANSI(*EnumProperty->Enum->GetName())
+					);
+					if (ScriptEnum != nullptr)
+					{
+						Usage.Type = FAngelscriptType::GetScriptEnum();
+						Usage.ScriptClass = ScriptEnum;
+						return true;
+					}
+				}
+
+				return false;
+			}
+			else if (EnumProperty->GetUnderlyingProperty()->IsA<FByteProperty>())
 			{
 				Usage.TypeIndex = 1;
 				return true;
@@ -371,8 +391,31 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 		if (ByteProperty != nullptr && ByteProperty->Enum != nullptr)
 		{
 			Usage.Type = FAngelscriptType::GetByData(ByteProperty->Enum);
-			Usage.TypeIndex = 1;
-			return true;
+			if (!Usage.Type.IsValid())
+			{
+				if (ByteProperty->Enum != nullptr && ByteProperty->Enum->GetOutermost() == FAngelscriptManager::GetPackage())
+				{
+					// TODO: Right now this is never triggered from a context where performance matters,
+					// so we just look up the enum by name. If this changes we might want to do this mapping
+					// in a more optimized way.
+					auto* ScriptEnum = FAngelscriptManager::Get().Engine->allScriptDeclaredTypes.FindFirst(
+						TCHAR_TO_ANSI(*ByteProperty->Enum->GetName())
+					);
+					if (ScriptEnum != nullptr)
+					{
+						Usage.Type = FAngelscriptType::GetScriptEnum();
+						Usage.ScriptClass = ScriptEnum;
+						return true;
+					}
+				}
+
+				return false;
+			}
+			else
+			{
+				Usage.TypeIndex = 1;
+				return true;
+			}
 		}
 		return false;
 	});

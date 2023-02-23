@@ -57,7 +57,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 			{
 				FString StructName = ANSI_TO_TCHAR(ScriptType->GetName());
 				FString EqualsDecl = FString::Printf(TEXT("bool opEquals(const %s&) const"), *StructName);
-				EqualsFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*EqualsDecl), true);
+				EqualsFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*EqualsDecl));
 			}
 			else
 			{

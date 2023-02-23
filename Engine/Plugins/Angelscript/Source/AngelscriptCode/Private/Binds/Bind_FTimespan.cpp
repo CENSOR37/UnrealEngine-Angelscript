@@ -7,7 +7,6 @@
 FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 	Flags.bPOD = true;
 
 	auto FTimespan_ = FAngelscriptBinds::ValueClass<FTimespan>("FTimespan", Flags);

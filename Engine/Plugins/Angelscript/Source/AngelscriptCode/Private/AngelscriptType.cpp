@@ -244,7 +244,9 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 	}
 
 	if (!Usage.Type.IsValid())
+	{
 		Usage.Type = FAngelscriptType::GetByProperty(Property, false);
+	}
 
 	if (Property->HasAnyPropertyFlags(CPF_ConstParm | CPF_ImplementationConstRef))
 		Usage.bIsConst = true;
@@ -282,6 +284,23 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromDataType(const asCDataType& Dat
 	Type.bIsReference = DataType.IsReference();
 	Type.bIsConst = DataType.IsReadOnly();
 	return Type;
+}
+
+FAngelscriptTypeUsage FAngelscriptTypeUsage::FromClass(UClass* Class)
+{
+	FAngelscriptTypeUsage Usage;
+	Usage.Type = FAngelscriptType::GetByClass(Class);
+	if (!Usage.Type.IsValid())
+	{
+		UASClass* ASClass = Cast<UASClass>(Class);
+		if (ASClass != nullptr && ASClass->ScriptTypePtr != nullptr)
+		{
+			Usage.Type = FAngelscriptType::GetScriptObject();
+			Usage.ScriptClass = (asITypeInfo*)ASClass->ScriptTypePtr;
+		}
+	}
+
+	return Usage;
 }
 
 FAngelscriptTypeUsage FAngelscriptTypeUsage::FromParam(asIScriptFunction* Function, int32 ParamIndex)

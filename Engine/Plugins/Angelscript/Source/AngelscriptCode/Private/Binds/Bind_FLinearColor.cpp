@@ -90,7 +90,6 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLFLOATS;
 
 	auto FLinearColor_ = FAngelscriptBinds::ValueClass<FLinearColor>("FLinearColor", Flags);
 	FAngelscriptType::Register(MakeShared<FLinearColorType>());

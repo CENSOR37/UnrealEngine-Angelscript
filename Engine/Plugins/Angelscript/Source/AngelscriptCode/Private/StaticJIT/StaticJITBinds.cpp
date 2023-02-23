@@ -28,6 +28,7 @@ FScriptFunctionNativeForm* FScriptFunctionNativeForm::GetNativeForm(class asIScr
 	{
 		// Look up the template base type's function for the native call, since that's the
 		// one we will have registered the native form for.
+		// Note that this has the assumption that the methods are always in the same order!
 		int32 MethodIndex = ObjectType->methods.IndexOf(ScriptFunction->GetId());
 		if (MethodIndex != -1)
 		{

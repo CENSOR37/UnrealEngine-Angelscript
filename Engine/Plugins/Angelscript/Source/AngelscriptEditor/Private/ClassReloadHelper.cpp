@@ -154,9 +154,17 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 		// before we start reinstancing things we no longer need.
 		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
 
+		extern UNREALED_API TMap<UObject*, UObject*> GAngelscriptAdditionalReplacementObjects;
+		for (auto& Elem : ReloadStructs)
+			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		for (auto& Elem : ReloadDelegates)
+			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+
 		// Call into unreal's standard reinstancing system to
 		// actually recreate objects using the old classes.
 		FBlueprintCompilationManager::ReparentHierarchies(ReloadClasses);
+
+		GAngelscriptAdditionalReplacementObjects.Reset();
 
 		// Do a full-on garbage collection step to make sure old stuff is gone
 		// by the time we recompile blueprints below.

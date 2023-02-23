@@ -527,6 +527,7 @@ int asCContext::Prepare(asIScriptFunction *func)
 		m_externalSuspendRequest  = false;
 	}
 	m_status = asEXECUTION_PREPARED;
+	m_executeVirtualCall = true;
 	m_regs.programPointer = 0;
 
 	if (m_callStack.GetLength() == 0)
@@ -921,11 +922,9 @@ int asCContext::Execute()
 			m_currentFunction = m_currentFunction->funcForDelegate;
 		}
 
-		if( m_currentFunction->funcType == asFUNC_VIRTUAL ||
-			m_currentFunction->funcType == asFUNC_INTERFACE )
+		if( m_currentFunction->vfTableIdx != -1 && m_executeVirtualCall )
 		{
 			// The currentFunction is a virtual method
-
 			// Determine the true function from the object
 			asCScriptObject *obj = *(asCScriptObject**)(asPWORD*)m_regs.stackFramePointer;
 			if( obj == 0 )
@@ -937,37 +936,19 @@ int asCContext::Execute()
 				asCObjectType *objType = (asCObjectType*)obj->GetObjectType();
 				asCScriptFunction *realFunc = 0;
 
-				if( m_currentFunction->funcType == asFUNC_VIRTUAL )
+				if( objType->virtualFunctionTable.GetLength() > (asUINT)m_currentFunction->vfTableIdx )
 				{
-					if( objType->virtualFunctionTable.GetLength() > (asUINT)m_currentFunction->vfTableIdx )
-					{
-						realFunc = objType->virtualFunctionTable[m_currentFunction->vfTableIdx];
-					}
-				}
-				else
-				{
-					// Search the object type for a function that matches the interface function
-					for( asUINT n = 0; n < objType->methods.GetLength(); n++ )
-					{
-						asCScriptFunction *f2 = m_engine->scriptFunctions[objType->methods[n]];
-						if( f2->signatureId == m_currentFunction->signatureId )
-						{
-							if( f2->funcType == asFUNC_VIRTUAL )
-								realFunc = objType->virtualFunctionTable[f2->vfTableIdx];
-							else
-								realFunc = f2;
-							break;
-						}
-					}
+					realFunc = objType->virtualFunctionTable[m_currentFunction->vfTableIdx];
 				}
 
-				if( realFunc && realFunc->signatureId == m_currentFunction->signatureId )
+				if( realFunc )
 					m_currentFunction = realFunc;
 				else
 					SetInternalException(TXT_NULL_POINTER_ACCESS);
 			}
 		}
-		else if( m_currentFunction->funcType == asFUNC_IMPORTED )
+
+		if( m_currentFunction->funcType == asFUNC_IMPORTED )
 		{
 			int funcId = m_engine->importedFunctions[m_currentFunction->id & ~FUNC_IMPORTED]->boundFunctionId;
 			if( funcId > 0 )
@@ -982,7 +963,7 @@ int asCContext::Execute()
 			auto* jitFunction = m_currentFunction->jitFunction;
 			if (jitFunction != nullptr)
 			{
-				FScriptExecution Execution(this, m_currentFunction);
+				FScriptExecution Execution(this);
 
 				asQWORD outValue = 0;
 				if (jitFunction(
@@ -1428,7 +1409,7 @@ void asCContext::CallScriptFunction(asCScriptFunction *func)
 	auto* jitFunction = func->jitFunction;
 	if (jitFunction != nullptr)
 	{
-		FScriptExecution Execution(this, func);
+		FScriptExecution Execution(this);
 
 		asQWORD outValue = 0;
 		if (jitFunction(
@@ -1572,10 +1553,8 @@ bool asCContext::CallInterfaceMethod(asCScriptFunction *func)
 		// Since the interface was implemented by the class, it shouldn't
 		// be possible that the real function isn't found
 		asASSERT( realFunc );
-
-		asASSERT( realFunc->signatureId == func->signatureId );
 	}
-	else // if( func->funcType == asFUNC_VIRTUAL )
+	else if( func->vfTableIdx != -1 )
 	{
 		realFunc = objType->virtualFunctionTable[func->vfTableIdx];
 	}
@@ -2577,20 +2556,17 @@ void asCContext::ExecuteNext()
 				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
 				asSTypeBehaviour *beh = &objType->beh;
 
-				// Need to move the values back to the context as the called functions
-				// may use the debug interface to inspect the registers
-				m_regs.programPointer    = l_bc;
-				m_regs.stackPointer      = l_sp;
-				m_regs.stackFramePointer = l_fp;
-
 				if( objType->flags & asOBJ_REF )
 				{
-					asASSERT( (objType->flags & asOBJ_NOCOUNT) || beh->release );
-					if( beh->release )
-						m_engine->CallObjectMethod((void*)(asPWORD)*a, beh->release);
 				}
 				else if (objType->flags & asOBJ_SCRIPT_OBJECT)
 				{
+					// Need to move the values back to the context as the called functions
+					// may use the debug interface to inspect the registers
+					m_regs.programPointer    = l_bc;
+					m_regs.stackPointer      = l_sp;
+					m_regs.stackFramePointer = l_fp;
+
 					asASSERT( (objType->flags & asOBJ_VALUE) );
 					((asCScriptObject*)*a)->CallDestructor(objType);
 
@@ -2598,6 +2574,12 @@ void asCContext::ExecuteNext()
 				}
 				else
 				{
+					// Need to move the values back to the context as the called functions
+					// may use the debug interface to inspect the registers
+					m_regs.programPointer    = l_bc;
+					m_regs.stackPointer      = l_sp;
+					m_regs.stackFramePointer = l_fp;
+
 					if( beh->destruct )
 						m_engine->CallObjectMethod((void*)(asPWORD)*a, beh->destruct);
 					else if( objType->flags & asOBJ_LIST_PATTERN )
@@ -2611,6 +2593,15 @@ void asCContext::ExecuteNext()
 			}
 		}
 		l_bc += 1+AS_PTR_SIZE;
+		break;
+
+	case asBC_FreeNullV8:
+		{
+			// Get the variable that holds the object handle/reference
+			asPWORD *a = (asPWORD*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			*a = 0;
+		}
+		l_bc += 1;
 		break;
 
 	case asBC_DestructScript:
@@ -2658,9 +2649,6 @@ void asCContext::ExecuteNext()
 
 	case asBC_REFCPY:
 		{
-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
-			asSTypeBehaviour *beh = &objType->beh;
-
 			// Pop address of destination pointer from the stack
 			void **d = (void**)*(asPWORD*)l_sp;
 			l_sp += AS_PTR_SIZE;
@@ -2668,26 +2656,10 @@ void asCContext::ExecuteNext()
 			// Read wanted pointer from the stack
 			void *s = (void*)*(asPWORD*)l_sp;
 
-			// Need to move the values back to the context as the called functions
-			// may use the debug interface to inspect the registers
-			m_regs.programPointer    = l_bc;
-			m_regs.stackPointer      = l_sp;
-			m_regs.stackFramePointer = l_fp;
-
-			if( !(objType->flags & asOBJ_NOCOUNT) )
-			{
-				// Release previous object held by destination pointer
-				if( *d != 0 )
-					m_engine->CallObjectMethod(*d, beh->release);
-				// Increase ref counter of wanted object
-				if( s != 0 )
-					m_engine->CallObjectMethod(s, beh->addref);
-			}
-
 			// Set the new object in the destination
 			*d = s;
 		}
-		l_bc += 1+AS_PTR_SIZE;
+		l_bc += 1;
 		break;
 
 	case asBC_CHKREF:
@@ -3893,35 +3865,16 @@ void asCContext::ExecuteNext()
 	case asBC_RefCpyV:
 		// Same as PSF v, REFCPY
 		{
-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
-			asSTypeBehaviour *beh = &objType->beh;
-
 			// Determine destination from argument
 			void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
 
 			// Read wanted pointer from the stack
 			void *s = (void*)*(asPWORD*)l_sp;
 
-			// Need to move the values back to the context as the called functions
-			// may use the debug interface to inspect the registers
-			m_regs.programPointer    = l_bc;
-			m_regs.stackPointer      = l_sp;
-			m_regs.stackFramePointer = l_fp;
-
-			if( !(objType->flags & asOBJ_NOCOUNT) )
-			{
-				// Release previous object held by destination pointer
-				if( *d != 0 )
-					m_engine->CallObjectMethod(*d, beh->release);
-				// Increase ref counter of wanted object
-				if( s != 0 )
-					m_engine->CallObjectMethod(s, beh->addref);
-			}
-
 			// Set the new object in the destination
 			*d = s;
 		}
-		l_bc += 1+AS_PTR_SIZE;
+		l_bc += 1;
 		break;
 
 	case asBC_JLowZ:
@@ -4197,7 +4150,6 @@ void asCContext::ExecuteNext()
 
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 205: l_bc = (asDWORD*)205; break;
 	case 206: l_bc = (asDWORD*)206; break;
 	case 207: l_bc = (asDWORD*)207; break;
 	case 208: l_bc = (asDWORD*)208; break;
@@ -4642,10 +4594,6 @@ void asCContext::CleanArgsOnStack()
 				}
 				else if( func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_REF )
 				{
-					asASSERT( (func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release );
-
-					if( beh->release )
-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackPointer[offset], beh->release);
 				}
 				else if( func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT )
 				{
@@ -4705,10 +4653,6 @@ void asCContext::CleanStackFrame()
 					}
 					else if( m_currentFunction->scriptData->objVariableTypes[n]->flags & asOBJ_REF )
 					{
-						asSTypeBehaviour *beh = &CastToObjectType(m_currentFunction->scriptData->objVariableTypes[n])->beh;
-						asASSERT( (m_currentFunction->scriptData->objVariableTypes[n]->flags & asOBJ_NOCOUNT) || beh->release );
-						if( beh->release )
-							m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[-pos], beh->release);
 					}
 					else if( m_currentFunction->scriptData->objVariableTypes[n]->flags & asOBJ_SCRIPT_OBJECT )
 					{
@@ -4780,10 +4724,6 @@ void asCContext::CleanStackFrame()
 				}
 				else if( m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_REF )
 				{
-					asASSERT( (m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release );
-
-					if( beh->release )
-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[offset], beh->release);
 				}
 				else if( m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT )
 				{

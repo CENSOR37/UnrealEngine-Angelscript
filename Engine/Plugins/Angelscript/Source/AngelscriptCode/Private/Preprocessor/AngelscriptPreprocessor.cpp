@@ -80,7 +80,7 @@ FString FAngelscriptPreprocessor::FilenameToModuleName(const FString& Filename)
 	return Filename.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
 }
 
-void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FString& AbsoluteFilename)
+void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FString& AbsoluteFilename, bool bLoadAsynchronous)
 {
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Cannot add files after preprocessing is done.")))
 		return;
@@ -94,27 +94,107 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FS
 	File.AbsoluteFilename = AbsoluteFilename;
 	File.RelativeFilename = RelativeFilename;
 
-	bool bLoaded = false;
-
-	int32 Tries = 0;
-	for (; Tries < 6; ++Tries)
+	if (bLoadAsynchronous)
 	{
-		if (FFileHelper::LoadFileToString(File.RawCode, *AbsoluteFilename))
+		File.bLoadAsynchronous = true;
+		bLoadingAnyFilesAsynchronous = true;
+	}
+	else
+	{
+		bool bLoaded = false;
+
+		int32 Tries = 0;
+		for (; Tries < 6; ++Tries)
 		{
-			bLoaded = true;
-			break;
+			if (FFileHelper::LoadFileToString(File.RawCode, *AbsoluteFilename))
+			{
+				bLoaded = true;
+				break;
+			}
+
+			if (Tries >= 4)
+				FPlatformProcess::Sleep(0.2f);
+			else if (Tries >= 3)
+				FPlatformProcess::Sleep(0.1f);
+			else if (Tries >= 2)
+				FPlatformProcess::Sleep(0.01f);
 		}
 
-		if (Tries >= 4)
-			FPlatformProcess::Sleep(0.2f);
-		else if (Tries >= 3)
-			FPlatformProcess::Sleep(0.1f);
-		else if (Tries >= 2)
-			FPlatformProcess::Sleep(0.01f);
+		if (!bLoaded)
+			UE_LOG(Angelscript, Warning, TEXT("Unable to open script file %s after several retries. Treating file as deleted."), *AbsoluteFilename);
+		}
+
+}
+
+void FAngelscriptPreprocessor::PerformAsynchronousLoads()
+{
+	FAngelscriptScopeTimer ReadTimer(TEXT("asynchronous load script files from disk"));
+	for (FFile& File : Files)
+	{
+		if (!File.bLoadAsynchronous)
+			continue;
+
+		auto* AsyncReadHandle = FPlatformFileManager::Get().GetPlatformFile().OpenAsyncRead(*File.AbsoluteFilename);
+		FAsyncFileCallBack SizeCallback = [&File, AsyncReadHandle](bool bCancelled, IAsyncReadRequest* Request)
+		{
+			if (bCancelled || Request->GetSizeResults() <= 0)
+			{
+				File.RawCode = TEXT("");
+
+				FPlatformMisc::MemoryBarrier();
+				File.bLoadAsynchronous = false;
+			}
+			else
+			{
+				int64 AsyncFileSize = Request->GetSizeResults();
+				FAsyncFileCallBack ReadCallback = [&File, AsyncReadHandle, AsyncFileSize](bool bCancelled, IAsyncReadRequest* Request)
+				{
+					if (!bCancelled)
+					{
+						uint8* Buffer = Request->GetReadResults();
+						FFileHelper::BufferToString(File.RawCode, Buffer, AsyncFileSize);
+
+						FMemory::Free(Buffer);
+					}
+					else
+					{
+						File.RawCode = TEXT("");
+					}
+
+					FPlatformMisc::MemoryBarrier();
+					File.bLoadAsynchronous = false;
+				};
+
+				File.AsyncReadRequest = AsyncReadHandle->ReadRequest(
+					0, AsyncFileSize,
+					EAsyncIOPriorityAndFlags::AIOP_High,
+					&ReadCallback
+				);
+			}
+		};
+
+		File.AsyncSizeRequest = AsyncReadHandle->SizeRequest(&SizeCallback);
+		File.AsyncReadHandle = AsyncReadHandle;
 	}
 
-	if (!bLoaded)
-		UE_LOG(Angelscript, Warning, TEXT("Unable to open script file %s after several retries. Treating file as deleted."), *AbsoluteFilename);
+	for (FFile& File : Files)
+	{
+		if (File.bLoadAsynchronous)
+		{
+			FPlatformProcess::Sleep(0.001f);
+		}
+		else
+		{
+			delete File.AsyncReadRequest;
+			File.AsyncReadRequest = nullptr;
+
+			delete File.AsyncSizeRequest;
+			File.AsyncSizeRequest = nullptr;
+
+			delete File.AsyncReadHandle;
+			File.AsyncReadHandle = nullptr;
+		}
+	}
 }
 
 bool FAngelscriptPreprocessor::Preprocess()
@@ -126,6 +206,10 @@ bool FAngelscriptPreprocessor::Preprocess()
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Can only preprocess once.")))
 		return false;
 	bIsPreprocessed = true;
+
+	// Do asynchronous loads if we queued them
+	if (bLoadingAnyFilesAsynchronous)
+		PerformAsynchronousLoads();
 
 	// First step, parse into chunks
 	for (FFile& File : Files)
@@ -792,7 +876,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 		else if (ClassDesc->CodeSuperClass->IsChildOf(UActorComponent::StaticClass()))
 		{
 			GeneratedStatics += FString::Printf(
-				TEXT("\n %s Get(AActor Actor, FName WithName = NAME_None) {")
+				TEXT("\n %s Get(const AActor Actor, FName WithName = NAME_None) {")
 				TEXT("%s Value; __Actor_GetComponentByClass(Actor, %s, Value, WithName); return Value;")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -2412,10 +2496,25 @@ void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDes
 				ResolveSuperClass(SuperClassDesc, false);
 		}
 
-		// Our super's code super is our code super
 		if (SuperClassDesc.IsValid())
 		{
-			ClassDesc->CodeSuperClass = SuperClassDesc->CodeSuperClass;
+			// Find the supermost class to find the correct code class
+			TSharedPtr<FAngelscriptClassDesc> Supermost = SuperClassDesc;
+			while (!Supermost->bSuperIsCodeClass)
+			{
+				TSharedPtr<FAngelscriptClassDesc> CheckSuper = GetClassDescFor(Supermost->SuperClass);
+				if (!CheckSuper.IsValid())
+					CheckSuper = FAngelscriptManager::Get().GetClass(Supermost->SuperClass);
+
+				if (!CheckSuper.IsValid())
+					break;
+				else if (!ResolvingClasses.Contains(CheckSuper))
+					ResolveSuperClass(CheckSuper, false);
+
+				Supermost = CheckSuper;
+			}
+
+			ClassDesc->CodeSuperClass = Supermost->CodeSuperClass;
 		}
 		else
 		{

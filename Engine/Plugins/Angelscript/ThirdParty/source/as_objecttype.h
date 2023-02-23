@@ -115,9 +115,9 @@ public:
 	asIScriptFunction *GetFactoryByIndex(asUINT index) const;
 	asIScriptFunction *GetFactoryByDecl(const char *decl) const;
 	asUINT             GetMethodCount() const;
-	asIScriptFunction *GetMethodByIndex(asUINT index, bool getVirtual) const;
-	asIScriptFunction *GetMethodByName(const char *name, bool getVirtual) const;
-	asIScriptFunction *GetMethodByDecl(const char *decl, bool getVirtual) const;
+	asIScriptFunction *GetMethodByIndex(asUINT index) const;
+	asIScriptFunction *GetMethodByName(const char *name) const;
+	asIScriptFunction *GetMethodByDecl(const char *decl) const;
 	asUINT             GetPropertyCount() const;
 	int                GetProperty(asUINT index, const char **name, int *typeId, bool *isPrivate, bool *isProtected, int *offset, bool *isReference, asDWORD *accessMask, int *compositeOffset, bool *isCompositeIndirect) const;
 	bool               IsPropertyInherited(asUINT index) const;

@@ -105,7 +105,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 		Alignment = Usage.GetValueAlignment();
 	}
 
-	static FOptionalOperations* ValidateOptionalOperations(asITypeInfo* TemplateType)
+	static FOptionalOperations* ValidateOptionalOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)
 	{
 		if (FOptionalOperations* Ops = static_cast<FOptionalOperations*>(TemplateType->GetUserData()))
 		{
@@ -116,6 +116,8 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 
 		if (!Type.CanBeTemplateSubType())
 		{
+			if (ErrorMessage != nullptr)
+				*ErrorMessage = "Containers cannot be nested in other containers";
 			return nullptr;
 		}
 
@@ -484,11 +486,10 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 		Optional.Destroy(Ops.IsPrimitive());
 	});
 
-	TOptional_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-		[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TOptional_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+		[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
-		return FOptionalOperations::ValidateOptionalOperations(TemplateType) != nullptr;
+		return FOptionalOperations::ValidateOptionalOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
 	TOptional_.Method("TOptional<T>& opAssign(const TOptional<T>& Other)", [](FScriptOptional& DestinationOptional, FScriptOptional& SourceOptional) -> FScriptOptional&

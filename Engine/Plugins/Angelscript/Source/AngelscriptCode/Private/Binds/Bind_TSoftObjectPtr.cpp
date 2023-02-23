@@ -7,6 +7,12 @@
 #include "UObject/UnrealType.h"
 #include "Binds/Helper_StructType.h"
 
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "as_scriptengine.h"
+#include "as_scriptfunction.h"
+#include "EndAngelscriptHeaders.h"
+
 struct FBaseSoftReferenceType : public TAngelscriptCppType<FSoftObjectPtr>
 {
 	UClass* GetSubTypeClass(const FAngelscriptTypeUsage& Usage) const
@@ -236,6 +242,7 @@ FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBind
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
+	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_CASTABLE;
 
 	TSharedRef<FSoftObjectPtrType> SoftObjectPtrType = MakeShared<FSoftObjectPtrType>();
 	FAngelscriptType::Register(SoftObjectPtrType);
@@ -244,30 +251,37 @@ FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBind
 	FAngelscriptType::Register(SoftClassPtrType);
 
 	auto TSoftObjectPtr_ = FAngelscriptBinds::ValueClass<FSoftObjectPtr>("TSoftObjectPtr<class T>", Flags);
-	TSoftObjectPtr_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TSoftObjectPtr_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
 		if (TemplateType->GetSubTypeCount() != 1)
 			return false;
 
 		auto* SubType = TemplateType->GetSubType(0);
-		if (SubType->GetFlags() & asOBJ_VALUE)
+		if (SubType == nullptr || SubType->GetFlags() & asOBJ_VALUE)
+		{
+			if (ErrorMessage != nullptr)
+				*ErrorMessage = "Subtype must be a class type";
 			return false;
+		}
+
 		return true;
 	});
 
 	auto TSoftClassPtr_ = FAngelscriptBinds::ValueClass<FSoftObjectPtr>("TSoftClassPtr<class T>", Flags);
-	TSoftClassPtr_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TSoftClassPtr_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
 		if (TemplateType->GetSubTypeCount() != 1)
 			return false;
 
 		auto* SubType = TemplateType->GetSubType(0);
-		if (SubType->GetFlags() & asOBJ_VALUE)
+		if (SubType == nullptr || SubType->GetFlags() & asOBJ_VALUE)
+		{
+			if (ErrorMessage != nullptr)
+				*ErrorMessage = "Subtype must be a class type";
 			return false;
+		}
 		return true;
 	});
 

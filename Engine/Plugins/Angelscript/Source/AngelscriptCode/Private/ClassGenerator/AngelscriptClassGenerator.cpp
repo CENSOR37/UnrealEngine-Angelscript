@@ -142,6 +142,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 
 	const bool bLoadedPrecompiledCode = ModuleData.NewModule->bLoadedPrecompiledCode;
 
+	// Modules that previously had swap-in errors should always full reload
+	if (ModuleData.OldModule.IsValid() && ModuleData.OldModule->bModuleSwapInError && ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
+		ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
+
 	// Resolve the compiled script type for the class
 	auto* ScriptType = ClassData.NewClass->ScriptType;
 
@@ -286,7 +290,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		PropDesc->bEditableOnDefaults = false;
 		PropDesc->bEditableOnInstance = false;
 
-		if (AngelscriptSettings->bMarkNonUpropertyPropertiesAsTransient)
+		if (AngelscriptSettings->bMarkNonUpropertyPropertiesAsTransient || !ClassData.NewClass->bIsStruct)
 		{
 			// Properties without a UPROPERTY macro are marked as Transient by default to avoid unintentional serialization
 			PropDesc->bTransient = true;
@@ -365,38 +369,31 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	}
 
 	// Collect all functions in the script class for later lookup
-	struct FASFunction
-	{
-		asIScriptFunction* RealScriptFunction;
-		asIScriptFunction* VirtualScriptFunction;
-	};
-	TMap<FString, TArray<FASFunction>> FunctionMap;
+	TMap<FString, TArray<asCScriptFunction*>> FunctionMap;
 	if (ScriptType != nullptr)
 	{
 		for (int32 i = 0, MethodCount = ScriptType->GetMethodCount(); i < MethodCount; ++i)
 		{
-			asIScriptFunction* RealScriptFunction = ScriptType->GetMethodByIndex(i, false);
+			asCScriptFunction* ScriptFunction = (asCScriptFunction*)ScriptType->GetMethodByIndex(i);
 
 			// Don't consider functions declared in superclasses here, they will be bound by
 			// the superclass when we analyze that.
-			if (RealScriptFunction->GetObjectType() != ScriptType)
+			if (ScriptFunction->GetObjectType() != ScriptType)
 				continue;
 
-			asIScriptFunction* VirtualScriptFunction = ScriptType->GetMethodByIndex(i, true);
-			FString FunctionName = ANSI_TO_TCHAR(VirtualScriptFunction->GetName());
-
-			FunctionMap.FindOrAdd(FunctionName).Add({ RealScriptFunction, VirtualScriptFunction });
+			FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+			FunctionMap.FindOrAdd(FunctionName).Add(ScriptFunction);
 		}
 	}
 	else
 	{
-		asIScriptModule* ScriptModule = ModuleData.NewModule->ScriptModule;
+		asCModule* ScriptModule = (asCModule*)ModuleData.NewModule->ScriptModule;
 		for (int32 i = 0, FunctionCount = ScriptModule->GetFunctionCount(); i < FunctionCount; ++i)
 		{
-			asIScriptFunction* ScriptFunction = ScriptModule->GetFunctionByIndex(i);
+			asCScriptFunction* ScriptFunction = (asCScriptFunction*)ScriptModule->GetFunctionByIndex(i);
 
 			FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
-			FunctionMap.FindOrAdd(FunctionName).Add({ ScriptFunction, ScriptFunction });
+			FunctionMap.FindOrAdd(FunctionName).Add(ScriptFunction);
 		}
 	}
 
@@ -455,7 +452,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			if (bHaveParentFunction && (FunctionDesc.IsValid() || bParentIsEvent))
 			{
 				int32 LineNumber = 0;
-				auto* ScriptFunction = (asCScriptFunction*)Elem.Value[0].RealScriptFunction;
+				auto* ScriptFunction = (asCScriptFunction*)Elem.Value[0];
 				if (ScriptFunction != nullptr && ScriptFunction->scriptData != nullptr)
 					LineNumber = ScriptFunction->scriptData->declaredAt & 0xFFFFF;
 
@@ -509,10 +506,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			continue;
 		}
 
-		asCScriptFunction* ScriptFunction = (asCScriptFunction*)(*FunctionList)[0].RealScriptFunction;
-		asCScriptFunction* VirtualScriptFunction = (asCScriptFunction*)(*FunctionList)[0].VirtualScriptFunction;
+		asCScriptFunction* ScriptFunction = (asCScriptFunction*)(*FunctionList)[0];
 
-		FunctionDesc->ScriptFunction = VirtualScriptFunction;
+		FunctionDesc->ScriptFunction = ScriptFunction;
 		FunctionDesc->bIsPrivate = ScriptFunction->IsPrivate();
 		FunctionDesc->bIsProtected = ScriptFunction->IsProtected();
 
@@ -804,9 +800,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						if (ParentFunction->GetReturnProperty()->IsA<FFloatProperty>())
 						{
 							FunctionDesc->ReturnType.Type = FAngelscriptType::ScriptFloatParamExtendedToDoubleType();
-
 							ScriptFunction->returnType.SetFloatExtendedToDouble(true);
-							VirtualScriptFunction->returnType.SetFloatExtendedToDouble(true);
 						}
 					}
 
@@ -867,7 +861,6 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						{
 							OverrideArg.Type.Type = FAngelscriptType::ScriptFloatParamExtendedToDoubleType();
 							ScriptFunction->parameterTypes[ArgumentIndex].SetFloatExtendedToDouble(true);
-							VirtualScriptFunction->parameterTypes[ArgumentIndex].SetFloatExtendedToDouble(true);
 						}
 
 						if (!FunctionDesc->Arguments[ArgumentIndex].Type.MatchesProperty(Property, FAngelscriptType::EPropertyMatchType::OverrideArgument))
@@ -885,18 +878,27 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 									OverrideArg.bInRefForceCopyOut = true;
 								else
 									ensure(false);
+
+								if (Property->HasAnyPropertyFlags(CPF_ConstParm) != OverrideArg.Type.bIsConst)
+									bTypeMismatch = true;
 							}
 							else if (Property->HasAnyPropertyFlags(CPF_OutParm))
 							{
 								OverrideArg.bBlueprintByValue = false;
 								OverrideArg.bBlueprintInRef = false;
 								OverrideArg.bBlueprintOutRef = true;
+
+								if (OverrideArg.Type.bIsConst)
+									bTypeMismatch = true;
 							}
 							else
 							{
 								OverrideArg.bBlueprintByValue = true;
 								OverrideArg.bBlueprintInRef = false;
 								OverrideArg.bBlueprintOutRef = false;
+
+								if (!OverrideArg.Type.bIsConst)
+									bTypeMismatch = true;
 							}
 						}
 						else
@@ -904,6 +906,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 							OverrideArg.bBlueprintByValue = true;
 							OverrideArg.bBlueprintInRef = false;
 							OverrideArg.bBlueprintOutRef = false;
+
+							if (Property->HasAnyPropertyFlags(CPF_ReferenceParm) || Property->HasAnyPropertyFlags(CPF_OutParm))
+								bTypeMismatch = true;
 						}
 					}
 
@@ -918,7 +923,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 						asIScriptFunction* ScriptParentFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionDesc->OriginalFunctionName));
 						if (ScriptParentFunction != nullptr)
 						{
-							ExpectedSignature = ANSI_TO_TCHAR(ScriptParentFunction->GetDeclaration(false, false, true));
+							ExpectedSignature = ANSI_TO_TCHAR(ScriptParentFunction->GetDeclaration(false, false, true, true));
 						}
 					}
 
@@ -1268,7 +1273,7 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	// as well, or weird stuff will happen.
 #if WITH_EDITOR
 	if ((ClassData.NewClass->bIsStruct && ClassData.NewClass->Meta.Contains("ComposedStruct"))
-		|| ClassData.NewClass->ComposeOntoClass.IsValid())
+		|| !ClassData.NewClass->ComposeOntoClass.IsEmpty())
 	{
 		for (auto Property : ClassData.NewClass->Properties)
 		{
@@ -2139,7 +2144,22 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		// Update progress indicator
 		SlowTask.EnterProgressFrame(0.1f);
 
-		// Reload all classes, now that we have all structs
+		// Do preparatory work for soft reloads to happen after the full reloads are done
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				if (!ClassData.NewClass->bIsStruct)
+				{
+					if (!ShouldFullReload(ClassData))
+					{
+						PrepareSoftReload(ModuleData, ClassData);
+					}
+				}
+			}
+		}
+
+		// Reload all full reload classes, now that we have all structs
 		for (auto& ModuleData : Modules)
 		{
 			for (auto& ClassData : ModuleData.Classes)
@@ -2150,7 +2170,18 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 					{
 						DoFullReload(ModuleData, ClassData);
 					}
-					else
+				}
+			}
+		}
+
+		// Soft reloads need to happen after all the other reloads and prepare reloads are done
+		for (auto& ModuleData : Modules)
+		{
+			for (auto& ClassData : ModuleData.Classes)
+			{
+				if (!ClassData.NewClass->bIsStruct)
+				{
+					if (!ShouldFullReload(ClassData))
 					{
 						DoSoftReload(ModuleData, ClassData);
 					}
@@ -3134,6 +3165,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		NewFunction->ParmsSize = 0;
 		NewFunction->bIsNoOp = FunctionDesc->bIsNoOp;
 
+		if (ScriptFunction->traits.GetTrait(asTRAIT_FINAL))
+		{
+			NewFunction->JitFunction = ScriptFunction->jitFunction;
+			NewFunction->JitFunction_Raw = ScriptFunction->jitFunction_Raw;
+			NewFunction->JitFunction_ParmsEntry = ScriptFunction->jitFunction_ParmsEntry;
+		}
+
 #if WITH_EDITOR
 		for (auto& Elem : FunctionDesc->Meta)
 			NewFunction->SetMetaData(Elem.Key, *Elem.Value);
@@ -3742,6 +3780,34 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& ModuleData, 
 	}
 }
 
+void FAngelscriptClassGenerator::PrepareSoftReload(FModuleData& ModuleData, FClassData& ClassData)
+{
+	// Ignore any classes that don't exist yet. A queued full reload will create them later.
+	if (!ClassData.OldClass.IsValid())
+		return;
+
+	UASClass* Class = (UASClass*)ClassData.OldClass->Class;
+
+	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
+	extern bool GConstructASObjectWithoutDefaults;
+	GConstructASObjectWithoutDefaults = true;
+
+	UObject* CDONoDefaults;
+	{
+		FScopedAllowAbstractClassAllocation AllowAbstract;
+		CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
+			MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
+			RF_ArchetypeObject);
+	}
+
+	// Destroying the CDONoDefaults and reinitializing it makes sure we unload any Config properties in here,
+	// which should be treated the same as properties modified by 'default'.
+	DestructScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
+	ReinitializeScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
+
+	ClassData.CDONoDefaults = CDONoDefaults;
+}
+
 void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassData& ClassData)
 {
 	// Ignore any classes that don't exist yet. A queued full reload will create them later.
@@ -3761,31 +3827,13 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	auto ModuleDesc = ModuleData.NewModule;
 
 	UASClass* Class = (UASClass*)ClassData.OldClass->Class;
+	UObject* CDONoDefaults = ClassData.CDONoDefaults;
 	check(Class);
 
 	// Re-create angelscript objects for all direct instances of the class
 	TArray<UObject*> Instances;
 	TArray<UObject*> CDOInstances;
 	GetObjectsOfClass(Class, Instances, true, RF_NoFlags);
-
-	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
-	extern bool GConstructASObjectWithoutDefaults;
-	GConstructASObjectWithoutDefaults = true;
-
-	UObject* CDONoDefaults;
-	{
-		FScopedAllowAbstractClassAllocation AllowAbstract;
-		CDONoDefaults = NewObject<UObject>(GetTransientPackage(), Class,
-			MakeUniqueObjectName(GetTransientPackage(), Class, *(Class->GetDefaultObjectName().ToString() + TEXT("_NoDefaults"))),
-			RF_ArchetypeObject);
-	}
-
-	// Destroying the CDONoDefaults and reinitializing it makes sure we unload any Config properties in here,
-	// which should be treated the same as properties modified by 'default'.
-	DestructScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
-	ReinitializeScriptObject((asCScriptObject*)CDONoDefaults, Class, (asCObjectType*)ClassData.OldClass->ScriptType);
-
-	Instances.Add(CDONoDefaults);
 
 	// Soft reloads preserve defaults-code, so we shouldn't take the new defaults code yet
 	ClassDesc->DefaultsCode = ClassData.OldClass->DefaultsCode;
@@ -3900,10 +3948,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 		// Don't touch classes that have been replaced through a full reload
 		if (CheckClass->ScriptTypePtr == nullptr)
-		{
-			ensure(CheckClass->HasAnyClassFlags(CLASS_NewerVersionExists));
 			return;
-		}
 
 		UASClass* ASClass = UASClass::GetFirstASClass(CheckClass);
 		if (ASClass == Class)
@@ -4223,7 +4268,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 				}
 			}
 
-			ReinitializeScriptObject(ScriptObject, Class, (asCObjectType*)OldScriptType);
+			ReinitializeScriptObject(ScriptObject, Class, (asCObjectType*)ScriptType);
 
 			// Copy properties from temporary buffer to new script object at the right place
 			for (int32 i = 0, PropNum = PropertiesToCopy.Num(); i < PropNum; ++i)
@@ -4355,7 +4400,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 				}
 			}
 
-			ReinitializeScriptObject(ScriptObject, Class, (asCObjectType*)OldScriptType);
+			ReinitializeScriptObject(ScriptObject, Class, (asCObjectType*)ScriptType);
 
 			// Copy properties from temporary buffer to new script object at the right place
 			for (int32 PropIndex = 0, PropNum = PropertiesToCopy.Num(); PropIndex < PropNum; ++PropIndex)
@@ -4408,11 +4453,11 @@ void FAngelscriptClassGenerator::SoftReloadType(FAngelscriptTypeUsage& Usage)
 	}
 }
 
-void FAngelscriptClassGenerator::DestructScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* OldObjectType)
+void FAngelscriptClassGenerator::DestructScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* ObjectTypeToDestruct)
 {
 	// Pretend-destroy old object
-	if (OldObjectType != nullptr)
-		ScriptObject->CallDestructor(OldObjectType);
+	if (ObjectTypeToDestruct != nullptr)
+		ScriptObject->CallDestructor(ObjectTypeToDestruct);
 
 	auto* NewObjectType = (asCObjectType*)NewClass->ScriptTypePtr;
 	if (NewObjectType == nullptr)
@@ -4425,21 +4470,20 @@ void FAngelscriptClassGenerator::DestructScriptObject(class asCScriptObject* Scr
 		ASClass->GetPropertiesSize() - ASClass->ScriptPropertyOffset);
 }
 
-void FAngelscriptClassGenerator::ReinitializeScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* OldObjectType)
+void FAngelscriptClassGenerator::ReinitializeScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* ObjectTypeToConstruct)
 {
-	auto* NewObjectType = (asCObjectType*)NewClass->ScriptTypePtr;
-	if (NewObjectType == nullptr)
+	if (ObjectTypeToConstruct == nullptr)
 		return;
 
 	// Construct the C++ part of the angelscript scriptobject
-	new(ScriptObject) asCScriptObject(NewObjectType);
+	new(ScriptObject) asCScriptObject(ObjectTypeToConstruct);
 
-	if (NewObjectType->beh.construct != 0)
+	if (ObjectTypeToConstruct->beh.construct != 0)
 	{
 		// Call the angelscript constructor of the scriptobject
 		auto& Manager = FAngelscriptManager::Get();
 		FAngelscriptContext Context((UObject*)ScriptObject);
-		Context->Prepare(Manager.Engine->GetFunctionById(NewObjectType->beh.construct));
+		Context->Prepare(Manager.Engine->GetFunctionById(ObjectTypeToConstruct->beh.construct));
 		Context->SetObject(ScriptObject);
 		Context->Execute();
 	}
@@ -4617,10 +4661,11 @@ void FAngelscriptClassGenerator::FinalizeClass(FModuleData& ModuleData, FClassDa
 	NewClass->SetUpRuntimeReplicationData();
 
 	// Check if we have anything marked composable-wise
-	if (ClassDesc->ComposeOntoClass.IsValid())
+	if (!ClassDesc->ComposeOntoClass.IsEmpty())
 	{
-		check(ClassDesc->ComposeOntoClass->Class != nullptr);
-		((UASClass*)NewClass)->ComposeOntoClass = ClassDesc->ComposeOntoClass->Class;
+		auto ComposeOntoClassDesc = GetClassDesc(ClassDesc->ComposeOntoClass);
+		if (ComposeOntoClassDesc.IsValid())
+			((UASClass*)NewClass)->ComposeOntoClass = ComposeOntoClassDesc->Class;
 	}
 
 	// Actors and components can have some special stuff added to them
@@ -4679,7 +4724,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but is not a type of component."),
-					*ClassDesc->ClassName, *Property->PropertyName), false);
+					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 
@@ -4688,7 +4734,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s was marked as DefaultComponent, but the component class is abstract and cannot be added."),
-					*ClassDesc->ClassName, *Property->PropertyName), false);
+					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 
@@ -4698,6 +4745,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s has a component attach set, but is not a type of scene component."),
 					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 			}
 
 			if (Comp.bIsRoot && !Comp.ComponentClass->IsChildOf(USceneComponent::StaticClass()))
@@ -4706,6 +4754,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s has RootComponent set, but is not a type of scene component."),
 					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 			}
 
 #if WITH_EDITOR
@@ -4735,7 +4784,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 					FAngelscriptManager::Get().ScriptCompileError(
 						ModuleData.NewModule, Property->LineNumber,
 						FString::Printf(TEXT("Property %s is RootComponent, but the actor already has root component %s."),
-						*Property->PropertyName, *OtherRoot), false);
+						*Property->PropertyName, *OtherRoot));
+					ModuleData.NewModule->bModuleSwapInError = true;
 				}
 			}
 #endif
@@ -4756,7 +4806,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s was marked as OverrideComponent, but is not a type of component."),
-					*ClassDesc->ClassName, *Property->PropertyName), false);
+					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 
@@ -4765,7 +4816,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("Property %s::%s was marked as OverrideComponent, but the component class is abstract and cannot be used."),
-					*ClassDesc->ClassName, *Property->PropertyName), false);
+					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 
@@ -4839,7 +4891,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("OverrideComponent %s::%s could not find component %s in base class to override."),
-					*ClassDesc->ClassName, *Property->PropertyName, *Comp.OverrideComponentName.ToString()), true);
+					*ClassDesc->ClassName, *Property->PropertyName, *Comp.OverrideComponentName.ToString()));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 			else if (!Comp.ComponentClass->IsChildOf(ClassOfOverrideComponent))
@@ -4847,7 +4900,8 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
 					FString::Printf(TEXT("OverrideComponent %s::%s type does not inherit from the base class's %s"),
-					*ClassDesc->ClassName, *Property->PropertyName, *ClassOfOverrideComponent->GetName()), true);
+					*ClassDesc->ClassName, *Property->PropertyName, *ClassOfOverrideComponent->GetName()));
+				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
 #endif
@@ -4935,7 +4989,8 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 								FAngelscriptManager::Get().ScriptCompileError(
 									ModuleData.NewModule, ClassDesc->LineNumber,
 									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Component override is needed because component class %s is Abstract."),
-										*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()), true);
+										*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()));
+								ModuleData.NewModule->bModuleSwapInError = true;
 							}
 						}
 					}
@@ -5008,6 +5063,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 							ModuleData.NewModule, LineNumber,
 							FString::Printf(TEXT("Attach parent %s is not a SceneComponent for DefaultComponent %s."),
 								*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString()), true);
+						ModuleData.NewModule->bModuleSwapInError = true;
 					}
 					else if (ParentComponentProperty->HasAnyPropertyFlags(CPF_EditorOnly) || ParentComponent->bIsEditorOnly)
 					{
@@ -5027,6 +5083,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 									ModuleData.NewModule, LineNumber,
 									FString::Printf(TEXT("Non-Editor DefaultComponent %s cannot be attached to Editor-Only attach parent %s."),
 										*DefComp.ComponentName.ToString(), *DefComp.Attach.ToString()), true);
+								ModuleData.NewModule->bModuleSwapInError = true;
 							}
 						}
 					}
@@ -5042,6 +5099,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 						ModuleData.NewModule, LineNumber,
 						FString::Printf(TEXT("Attach parent %s does not exist for DefaultComponent %s."),
 							*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString()), true);
+					ModuleData.NewModule->bModuleSwapInError = true;
 				}
 			}
 			else if (DefComp.bIsRoot)
@@ -5063,6 +5121,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 							ModuleData.NewModule, LineNumber,
 							FString::Printf(TEXT("Editor-Only DefaultComponent %s cannot be the RootComponent of non-editor actor %s."),
 								*DefComp.ComponentName.ToString(), *ClassDesc->ClassName), true);
+						ModuleData.NewModule->bModuleSwapInError = true;
 					}
 				}
 			}
@@ -5237,31 +5296,15 @@ void FAngelscriptClassGenerator::UpdateConstructAndDefaultsFunctions(TSharedPtr<
 	if (ObjType != nullptr)
 	{
 		Class->ConstructFunction = ObjType->GetEngine()->GetFunctionById(ObjType->beh.construct);
-		Class->DefaultsFunction = ObjType->GetMethodByDecl("void __InitDefaults()", false);
+		
+		// Only take the defaults function if it was overridden by our class, otherwise we're going to call the parent manually anyway
+		auto* DefaultsFunction = (asCScriptFunction*)ObjType->GetMethodByDecl("void __InitDefaults()");
+		if (DefaultsFunction != nullptr && DefaultsFunction->objectType == ObjType)
+			Class->DefaultsFunction = DefaultsFunction;
 
 		((asCScriptFunction*)Class->ConstructFunction)->isInUse = true;
 		if (Class->DefaultsFunction != nullptr)
 			((asCScriptFunction*)Class->DefaultsFunction)->isInUse = true;
-
-		if (Class->DefaultsFunction != nullptr)
-		{
-			// If this is the defaults function of any of our parent types, don't list it again so
-			// we don't end up calling it twice.
-			UASClass* CheckClass = Cast<UASClass>(Class->GetSuperClass());
-			bool bIsParentDefaults = false;
-			while (CheckClass != nullptr)
-			{
-				if (CheckClass->DefaultsFunction == Class->DefaultsFunction)
-				{
-					bIsParentDefaults = true;
-					break;
-				}
-				CheckClass = Cast<UASClass>(CheckClass->GetSuperClass());
-			}
-
-			if (bIsParentDefaults)
-				Class->DefaultsFunction = nullptr;
-		}
 	}
 	else
 	{

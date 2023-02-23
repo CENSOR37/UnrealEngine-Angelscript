@@ -1353,7 +1353,7 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
 			}
 		}
 	}
-	else if( func->funcType == asFUNC_VIRTUAL || func->funcType == asFUNC_INTERFACE )
+	else if( func->funcType == asFUNC_INTERFACE )
 	{
 		func->vfTableIdx = ReadEncodedUInt();
 	}
@@ -1382,8 +1382,6 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
 		func->id = engine->GetNextScriptFunctionId();
 		engine->AddScriptFunction(func);
 	}
-	if( func->objectType )
-		func->ComputeSignatureId();
 
 	return func;
 }
@@ -4198,7 +4196,7 @@ void asCWriter::WriteFunction(asCScriptFunction* func)
 				WriteString(&func->parameterNames[n]);
 		}
 	}
-	else if( func->funcType == asFUNC_VIRTUAL || func->funcType == asFUNC_INTERFACE )
+	else if( func->funcType == asFUNC_INTERFACE )
 	{
 		// TODO: Do we really need to store this? It can probably be reconstructed by the reader
 		WriteEncodedInt64(func->vfTableIdx);
@@ -4967,7 +4965,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
 		{
 			// Check if the address is a global property or a string constant
 			void *ptr = *(void**)(tmpBC + 1);
-			if (engine->varAddressMap.MoveTo(0, ptr))
+			if (false)
 			{
 				// Translate global variable pointers into indices
 				// Flag the first bit to signal global property
@@ -5486,12 +5484,6 @@ void asCWriter::WriteUsedGlobalProps()
 
 		// Find the property descriptor from the address
 		asCGlobalProperty *prop = 0;
-		asSMapNode<void*, asCGlobalProperty*> *cursor;
-		if( engine->varAddressMap.MoveTo(&cursor, p) )
-		{
-			prop = engine->varAddressMap.GetValue(cursor);
-		}
-
 		asASSERT(prop);
 
 		// Store the name and type of the property so we can find it again on loading

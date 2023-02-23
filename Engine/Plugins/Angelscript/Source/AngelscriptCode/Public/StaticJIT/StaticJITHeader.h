@@ -130,6 +130,7 @@ struct FScopeInformSystemFunction
 	}
 };
 
+#if AS_JIT_DEBUG_CALLSTACKS
 struct FScopeJITDebugCallstack
 {
 	const char* Filename;
@@ -155,7 +156,7 @@ struct FScopeJITDebugCallstack
 		Execution.debugCallStack = PrevFrame;
 	}
 };
-
+#endif
 
 template<typename T>
 struct TAutoDereference
@@ -198,7 +199,8 @@ FORCENOINLINE OutT ConvertPrimitiveValue(InT InValue)
 
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
-#define SCRIPT_ENGINE (Execution.engine)
+extern FAngelscriptManager* GAngelscriptManager;
+#define SCRIPT_ENGINE (GAngelscriptManager->Engine)
 #define SCRIPT_TLD (Execution.tld)
 
 #if AS_JIT_DEBUG_CALLSTACKS

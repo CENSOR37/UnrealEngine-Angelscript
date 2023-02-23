@@ -112,7 +112,6 @@ FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, [
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 
 	auto FName_ = FAngelscriptBinds::ValueClass<FName>("FName", Flags);
 	FAngelscriptType::Register(MakeShared<FNameType>());

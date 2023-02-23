@@ -181,6 +181,7 @@ public:
 	bool            m_doSuspend;
 	bool            m_doAbort;
 	bool            m_externalSuspendRequest;
+	bool m_executeVirtualCall;
 
 	asCScriptFunction *m_currentFunction;
 	asCScriptFunction *m_callingSystemFunction;
@@ -231,16 +232,16 @@ public:
 struct FScriptExecution
 {
 	class asCThreadLocalData* tld;
-	class asCScriptEngine* engine;
-	void* debugCallStack = nullptr;
 	FScriptExecution* prevExecution;
 	class asCContext* prevContext;
+#if !UE_BUILD_SHIPPING
+	void* debugCallStack = nullptr;
+#endif
 
 	bool bExceptionThrown;
 
-	FScriptExecution(asCContext* ctx, asCScriptFunction* in_function)
+	FScriptExecution(asCContext* ctx)
 		: tld(ctx->m_regs.tld)
-		, engine(ctx->m_engine)
 		, bExceptionThrown(false)
 	{
 		prevExecution = tld->activeExecution;
@@ -249,9 +250,8 @@ struct FScriptExecution
 		tld->activeContext = nullptr;
 	}
 
-	FScriptExecution(class asCThreadLocalData* tld, asCScriptFunction* in_function)
+	FScriptExecution(class asCThreadLocalData* tld)
 		: tld(tld)
-		, engine(in_function->engine)
 		, bExceptionThrown(false)
 	{
 		prevExecution = tld->activeExecution;

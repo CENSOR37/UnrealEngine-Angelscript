@@ -109,8 +109,7 @@ class asCScriptNode
 public:
 	asCScriptNode(eScriptNode nodeType);
 
-	void Destroy(asCScriptEngine *engine);
-	asCScriptNode *CreateCopy(asCScriptEngine *engine);
+	asCScriptNode *CreateCopy(FMemStackBase& MemStack, asCScriptEngine *engine);
 
 	void SetToken(sToken *token);
 	void AddChildLast(asCScriptNode *node);

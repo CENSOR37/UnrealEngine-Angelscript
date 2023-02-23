@@ -85,12 +85,6 @@ void asCParser::Reset()
 	isParsingAppInterface = false;
 
 	sourcePos = 0;
-
-	if( scriptNode )
-	{
-		scriptNode->Destroy(engine);
-	}
-
 	scriptNode = 0;
 
 	script = 0;
@@ -138,14 +132,7 @@ int asCParser::ParseFunctionDefinition(asCScriptCode *in_script, bool in_expectL
 
 asCScriptNode *asCParser::CreateNode(eScriptNode type)
 {
-	void *ptr = engine->memoryMgr.AllocScriptNode();
-	if( ptr == 0 )
-	{
-		// Out of memory
-		errorWhileParsing = true;
-		return 0;
-	}
-
+	auto* ptr = MemStack.Alloc(sizeof(asCScriptNode), alignof(asCScriptNode));
 	return new(ptr) asCScriptNode(type);
 }
 
@@ -343,12 +330,9 @@ void asCParser::ParseOptionalScope(asCScriptNode *node)
 					{
 						asCScriptNode *last = scope->lastChild;
 						last->DisconnectParent();
-						last->Destroy(engine);
 					}
 					if( scope->lastChild )
 						node->AddChildLast(scope);
-					else
-						scope->Destroy(engine);
 					return;
 				}
 			}
@@ -360,8 +344,6 @@ void asCParser::ParseOptionalScope(asCScriptNode *node)
 
 	if (scope->lastChild)
 		node->AddChildLast(scope);
-	else
-		scope->Destroy(engine);
 }
 
 asCScriptNode *asCParser::ParseFunctionDefinition()
@@ -590,7 +572,6 @@ bool asCParser::ParseTemplTypeList(asCScriptNode *node, bool required)
 		{
 			asCScriptNode *n = node->lastChild;
 			n->DisconnectParent();
-			n->Destroy(engine);
 		}
 
 		return false;

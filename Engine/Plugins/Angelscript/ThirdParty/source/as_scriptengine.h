@@ -298,12 +298,13 @@ public:
 
 	bool               IsTemplateType(const char *name) const;
 	int                SetTemplateRestrictions(asCObjectType *templateType, asCScriptFunction *func, const char *caller, const char *decl);
-	asCObjectType     *GetTemplateInstanceType(asCObjectType *templateType, asCArray<asCDataType> &subTypes, asCModule *requestingModule);
+	asCObjectType     *GetTemplateInstanceType(asCObjectType *templateType, asCArray<asCDataType> &subTypes, asCModule *requestingModule, asCString* outErrorMessage = nullptr);
 	asCScriptFunction *GenerateTemplateFactoryStub(asCObjectType *templateType, asCObjectType *templateInstanceType, int origFactoryId);
-	bool               GenerateNewTemplateFunction(asCObjectType *templateType, asCObjectType *templateInstanceType, asCScriptFunction *templateFunc, asCScriptFunction **newFunc);
 	asCFuncdefType    *GenerateNewTemplateFuncdef(asCObjectType *templateType, asCObjectType *templateInstanceType, asCFuncdefType *templateFuncdef);
 	asCDataType        DetermineTypeForTemplate(const asCDataType &orig, asCObjectType *tmpl, asCObjectType *ot);
 	bool               RequireTypeReplacement(asCDataType &type, asCObjectType *templateType);
+	void               DiscardTemplateInstance(asCObjectType* TemplateType);
+	asCScriptFunction* GenerateTemplateFunction(asCObjectType* objectType, asCScriptFunction* templateFunc);
 
 	asCModule         *FindNewOwnerForSharedType(asCTypeInfo *type, asCModule *mod);
 	asCModule         *FindNewOwnerForSharedFunc(asCScriptFunction *func, asCModule *mod);
@@ -313,6 +314,7 @@ public:
 	// Global property management
 	asCGlobalProperty *AllocateGlobalProperty();
 	void RemoveGlobalProperty(asCGlobalProperty *prop);
+	void RemoveGlobalProperty(int PropertyIndex);
 
 	int GetScriptSectionNameIndex(const char *name);
 
@@ -355,7 +357,7 @@ public:
 	// Store information about template types
 	// This list will contain all instances of templates, both registered specialized
 	// types and those automacially instantiated from scripts
-	asCArray<asCObjectType *>      templateInstanceTypes; // increases ref count
+	TArray<asCObjectType *>      unvalidatedTemplateInstances;
 	TMap<uint64, TArray<asCObjectType*, TInlineAllocator<2>>> templateInstanceBuckets;
 
 	// Store information about list patterns
@@ -368,12 +370,11 @@ public:
 
 	// This map is used to quickly find a property by its memory address
 	// It is used principally during building, cleanup, and garbage detection for script functions
-	asCMap<void*, asCGlobalProperty*> varAddressMap; // doesn't increase ref count
+	TMap<void*, asCGlobalProperty*> varAddressMap; // doesn't increase ref count
 
 	// Stores all functions, i.e. registered functions, script functions, class methods, behaviours, etc.
 	asCArray<asCScriptFunction *> scriptFunctions;       // doesn't increase ref count
 	asCArray<int>                 freeScriptFunctionIds;
-	asCMapByName<asCScriptFunction*> signatureIds;
 
 	asCMapByName<asCScriptFunction*> allScriptGlobalFunctions;
 	asCMapByName<asCTypeInfo*> allScriptDeclaredTypes;
@@ -396,7 +397,6 @@ public:
 	// Synchronized with engineRWLock
 	// This array holds modules that have been discard (thus are no longer visible to the application)
 	// but cannot yet be deleted due to having external references to some of the entities in them
-	asCArray<asCModule *>  discardedModules;
 	// This flag is set to true during compilations of scripts (or loading pre-compiled scripts)
 	// to delay the validation of template types until the subtypes have been fully declared
 	bool                   deferValidationOfTemplateTypes;
@@ -406,8 +406,6 @@ public:
 
 	// Stores shared script declared types (classes, interfaces, enums)
 	asCArray<asCTypeInfo *> sharedScriptTypes; // increases ref count
-	// This array stores the template instances types that have been automatically generated from template types
-	asCArray<asCObjectType *> generatedTemplateTypes;
 	// Stores the funcdefs
 	// TODO: redesign: Only shared funcdefs should be stored here
 	//                 a funcdef becomes shared if all arguments and the return type are shared (or application registered)
@@ -430,7 +428,7 @@ public:
 
 	// Type identifiers
 	mutable int                             typeIdSeqNbr;
-	mutable asCMap<int, asCTypeInfo*>       mapTypeIdToTypeInfo;
+	mutable TMap<int, asCTypeInfo*>       mapTypeIdToTypeInfo;
 
 	// Garbage collector
 	asCGarbageCollector gc;

@@ -98,9 +98,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( functions[n] )
 		{
-			if( functions[n]->node )
-				functions[n]->node->Destroy(engine);
-
 			asDELETE(functions[n],sFunctionDescription);
 		}
 
@@ -111,10 +108,6 @@ asCBuilder::~asCBuilder()
 	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
 	while( it )
 	{
-		if( (*it)->declaredAtNode )
-			(*it)->declaredAtNode->Destroy(engine);
-		if( (*it)->initializationNode )
-			(*it)->initializationNode->Destroy(engine);
 		asDELETE((*it),sGlobalVariableDescription);
 		it++;
 	}
@@ -134,9 +127,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( classDeclarations[n] )
 		{
-			if( classDeclarations[n]->node )
-				classDeclarations[n]->node->Destroy(engine);
-
 			asDELETE(classDeclarations[n],sClassDeclaration);
 			classDeclarations[n] = 0;
 		}
@@ -146,9 +136,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( interfaceDeclarations[n] )
 		{
-			if( interfaceDeclarations[n]->node )
-				interfaceDeclarations[n]->node->Destroy(engine);
-
 			asDELETE(interfaceDeclarations[n],sClassDeclaration);
 			interfaceDeclarations[n] = 0;
 		}
@@ -158,9 +145,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( namedTypeDeclarations[n] )
 		{
-			if( namedTypeDeclarations[n]->node )
-				namedTypeDeclarations[n]->node->Destroy(engine);
-
 			asDELETE(namedTypeDeclarations[n],sClassDeclaration);
 			namedTypeDeclarations[n] = 0;
 		}
@@ -170,9 +154,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( funcDefs[n] )
 		{
-			if( funcDefs[n]->node )
-				funcDefs[n]->node->Destroy(engine);
-
 			asDELETE(funcDefs[n],sFuncDef);
 			funcDefs[n] = 0;
 		}
@@ -182,9 +163,6 @@ asCBuilder::~asCBuilder()
 	{
 		if( mixinClasses[n] )
 		{
-			if( mixinClasses[n]->node )
-				mixinClasses[n]->node->Destroy(engine);
-
 			asDELETE(mixinClasses[n],sMixinClass);
 			mixinClasses[n] = 0;
 		}
@@ -222,7 +200,7 @@ int asCBuilder::AddCode(const char *name, const char *code, int codeLength, int 
 	return 0;
 }
 
-void asCBuilder::EvaluateTemplateInstances(asUINT startIdx, bool keepSilent)
+void asCBuilder::EvaluateTemplateInstances(bool keepSilent)
 {
 	// Backup the original message stream
 	bool                       msgCallback     = engine->msgCallback;
@@ -236,12 +214,14 @@ void asCBuilder::EvaluateTemplateInstances(asUINT startIdx, bool keepSilent)
 
 	// Evaluate each of the template instances that have been created since the start of the build
 	// TODO: This is not exactly correct, since another thread may have created template instances in parallel
-	for( asUINT n = startIdx; n < engine->templateInstanceTypes.GetLength(); n++ )
+	TArray<asCObjectType*> TypesToValidate = MoveTemp(engine->unvalidatedTemplateInstances);
+	engine->unvalidatedTemplateInstances.Reset();
+
+	for(asCObjectType* tmpl : TypesToValidate)
 	{
-		bool dontGarbageCollect = false;
-		asCObjectType *tmpl = engine->templateInstanceTypes[n];
 		asCScriptFunction *callback = engine->scriptFunctions[tmpl->beh.templateCallback];
-		if( callback && !engine->CallGlobalFunctionRetBool(tmpl, &dontGarbageCollect, callback->sysFuncIntf, callback) )
+		asCString ErrorMessage;
+		if( callback && !engine->CallGlobalFunctionRetBool(tmpl, &ErrorMessage, callback->sysFuncIntf, callback) )
 		{
 			asCString sub = tmpl->templateSubTypes[0].Format(engine->nameSpaces[0]);
 			for( asUINT m = 1; m < tmpl->templateSubTypes.GetLength(); m++ )
@@ -251,14 +231,19 @@ void asCBuilder::EvaluateTemplateInstances(asUINT startIdx, bool keepSilent)
 			}
 			asCString str;
 			str.Format(TXT_INSTANCING_INVLD_TMPL_TYPE_s_s, tmpl->name.AddressOf(), sub.AddressOf());
+			if (ErrorMessage.GetLength() != 0)
+			{
+				str += ": ";
+				str += ErrorMessage;
+			}
 			WriteError(tmpl->scriptSectionIdx >= 0 ? engine->scriptSectionNames[tmpl->scriptSectionIdx]->AddressOf() : "", str, tmpl->declaredAt&0xFFFFF, (tmpl->declaredAt>>20)&0xFFF);
 			tmpl->isInvalidGeneratedType = true;
+			engine->DiscardTemplateInstance(tmpl);
 		}
 		else
 		{
 			// If the callback said this template instance won't be garbage collected then remove the flag
-			if( dontGarbageCollect )
-				tmpl->flags &= ~asOBJ_GC;
+			tmpl->flags &= ~asOBJ_GC;
 		}
 	}
 
@@ -271,7 +256,7 @@ void asCBuilder::EvaluateTemplateInstances(asUINT startIdx, bool keepSilent)
 	}
 }
 
-int asCBuilder::BuildGenerateTypes()
+int asCBuilder::BuildParallelParseScripts()
 {
 	Reset();
 
@@ -288,6 +273,15 @@ int asCBuilder::BuildGenerateTypes()
 			parser->ParseScript(scripts[n]);
 		}
 	}
+
+	if( numErrors > 0 )
+		return asERROR;
+	return asSUCCESS;
+}
+
+int asCBuilder::BuildGenerateTypes()
+{
+	asUINT n = 0;
 
 	// Find all type declarations
 	if (numErrors == 0)
@@ -312,9 +306,18 @@ int asCBuilder::BuildGenerateFunctions()
 	CompileInterfaces();
 	CompileClasses(0);
 
-	// Then the global variables. Here the variables declared with auto
-	// will be resolved, so they can be accessed properly in the functions
-	CompileGlobalVariables();
+	RegisterGlobalVariables();
+
+	if( numErrors > 0 )
+		return asERROR;
+
+	return asSUCCESS;
+}
+
+int asCBuilder::BuildLayoutClasses()
+{
+	for (asUINT n = 0; n < classDeclarations.GetLength(); n++)
+		LayoutClass(classDeclarations[n]);
 
 	CreateDefaultDestructors();
 
@@ -324,10 +327,59 @@ int asCBuilder::BuildGenerateFunctions()
 	return asSUCCESS;
 }
 
+int asCBuilder::BuildLayoutFunctions()
+{
+	for( asUINT n = 0; n < functions.GetLength(); n++ )
+	{
+		sFunctionDescription *current = functions[n];
+		if (current != nullptr)
+			LayoutFunction(current);
+	}
+
+	for( asUINT n = 0; n < factories.GetLength(); n++ )
+	{
+		const sFactoryDescription& factoryDesc = factories[n];
+		asCScriptFunction* func = engine->scriptFunctions[factoryDesc.funcId];
+		if (func != nullptr)
+			func->CalculateParameterOffsets();
+	}
+
+	// Then the global variables. Here the variables declared with auto
+	// will be resolved, so they can be accessed properly in the functions
+	CompileGlobalVariables();
+
+	if( numErrors > 0 )
+		return asERROR;
+
+	return asSUCCESS;
+}
+
 int asCBuilder::BuildCompileCode()
 {
+	// Compile all the factories we've been putting off compiling
+	for( asUINT n = 0; n < factories.GetLength(); n++ )
+	{
+		const sFactoryDescription& factoryDesc = factories[n];
+		asCScriptFunction* func = engine->scriptFunctions[factoryDesc.funcId];
+		if (func != nullptr)
+		{
+			asCCompiler compiler(this);
+			compiler.CompileFactory(this, factoryDesc.script, func);
+		}
+	}
+
 	// Finally the global functions and class methods
 	CompileFunctions();
+
+	// Remove class declarations from classes
+	for( asUINT n = 0; n < classDeclarations.GetLength(); n++ )
+	{
+		if (classDeclarations[n]->typeInfo != nullptr)
+		{
+			asCObjectType *ot = CastToObjectType(classDeclarations[n]->typeInfo);
+			ot->compilingDeclaration = nullptr;
+		}
+	}
 
 	// Clean up parsers
 	for(asUINT n = 0; n < parsers.GetLength(); n++ )
@@ -355,84 +407,6 @@ int asCBuilder::BuildCompileCode()
 	//}
 
 	return asSUCCESS;
-}
-
-int asCBuilder::CompileGlobalVar(const char *sectionName, const char *code, int lineOffset)
-{
-	Reset();
-
-	// Add the string to the script code
-	asCScriptCode *script = asNEW(asCScriptCode);
-	if( script == 0 )
-		return asOUT_OF_MEMORY;
-
-	script->SetCode(sectionName, code, true);
-	script->lineOffset = lineOffset;
-	script->idx = engine->GetScriptSectionNameIndex(sectionName ? sectionName : "");
-	scripts.PushLast(script);
-
-	// Parse the string
-	asCParser parser(this);
-	if( parser.ParseScript(scripts[0]) < 0 )
-		return asERROR;
-
-	asCScriptNode *node = parser.GetScriptNode();
-
-	// Make sure there is nothing else than the global variable in the script code
-	if( node == 0 ||
-		node->firstChild == 0 ||
-		node->firstChild != node->lastChild ||
-		node->firstChild->nodeType != snDeclaration )
-	{
-		WriteError(TXT_ONLY_ONE_VARIABLE_ALLOWED, script, 0);
-		return asERROR;
-	}
-
-	node = node->firstChild;
-	node->DisconnectParent();
-	RegisterGlobalVar(node, script, module->defaultNamespace);
-
-	CompileGlobalVariables();
-
-	// It is possible that the global variable initialization included anonymous functions that must be compiled too
-	for( asUINT n = 0; n < functions.GetLength(); n++ )
-	{
-		asCCompiler compiler(engine);
-		asCScriptFunction *func = engine->scriptFunctions[functions[n]->funcId];
-		int r = compiler.CompileFunction(this, functions[n]->script, func->parameterNames, functions[n]->node, func, 0);
-		if( r < 0 )
-			break;
-	}
-
-	if( numWarnings > 0 && engine->ep.compilerWarnings == 2 )
-		WriteError(TXT_WARNINGS_TREATED_AS_ERROR, 0, 0);
-
-	// None of the functions should be added to the module if any error occurred,
-	// or it was requested that the functions wouldn't be added to the scope
-	if( numErrors > 0 )
-	{
-		for( asUINT n = 0; n < functions.GetLength(); n++ )
-		{
-			asCScriptFunction *func = engine->scriptFunctions[functions[n]->funcId];
-			if( module->globalFunctions.GetIndex(func) >= 0 )
-			{
-				module->globalFunctions.Erase(module->globalFunctions.GetIndex(func));
-				module->scriptFunctions.RemoveValue(func);
-				func->ReleaseInternal();
-			}
-		}
-	}
-
-	if( numErrors > 0 )
-	{
-		// Remove the variable from the module, if it was registered
-		if( globVariables.GetSize() > 0 )
-			module->RemoveGlobalVar(module->GetGlobalVarCount()-1);
-
-		return asERROR;
-	}
-
-	return 0;
 }
 #endif
 
@@ -609,7 +583,7 @@ int asCBuilder::CompileFunction(const char *sectionName, const char *code, int l
 	// This must be done in a loop, as it is possible that additional functions get declared as lambda's in the code
 	for( asUINT n = 0; n < functions.GetLength(); n++ )
 	{
-		asCCompiler compiler(engine);
+		asCCompiler compiler(this);
 		asCScriptFunction *f = engine->scriptFunctions[functions[n]->funcId];
 		r = compiler.CompileFunction(this, functions[n]->script, f->parameterNames, functions[n]->node, f, 0);
 		if( r < 0 )
@@ -891,8 +865,6 @@ void asCBuilder::RegisterNonTypesFromScript(asCScriptNode *node, asCScriptCode *
 				script->ConvertPosToRowCol(node->tokenPos, &r, &c);
 
 				WriteWarning(script->name, TXT_UNUSED_SCRIPT_NODE, r, c);
-
-				node->Destroy(engine);
 			}
 		}
 
@@ -908,33 +880,19 @@ void asCBuilder::CreateDefaultDestructors()
 		{
 			if (objType->beh.destruct != 0)
 				return;
-
-			sClassDeclaration* classDecl = nullptr;
-			for (asUINT n = 0; n < builder->classDeclarations.GetLength(); n++)
-			{
-				if (builder->classDeclarations[n]->typeInfo == objType)
-				{
-					classDecl = builder->classDeclarations[n];
-					break;
-				}
-			}
-
-			if (classDecl == nullptr)
-			{
-				// Class is from a different module, we should have
-				// already processed it before.
-				return;
-			}
-
-			if (classDecl->evaluatedDestructor)
+			if (objType->compilingDeclaration == nullptr)
 				return;
 
-			classDecl->evaluatedDestructor = true;
+			if (objType->compilingDeclaration->evaluatedDestructor)
+				return;
+			objType->compilingDeclaration->evaluatedDestructor = true;
 
 			bool bNeedDestruct = false;
 			if (objType->derivedFrom != nullptr)
 			{
-				ConditionalAddDefaultDestructor(builder, (asCObjectType*)objType->derivedFrom);
+				if (objType->module != nullptr && objType->module->builder != nullptr)
+					ConditionalAddDefaultDestructor(objType->derivedFrom->module->builder, (asCObjectType*)objType->derivedFrom);
+
 				if (((asCObjectType*)objType->derivedFrom)->beh.destruct != 0)
 					bNeedDestruct = true;
 			}
@@ -949,6 +907,8 @@ void asCBuilder::CreateDefaultDestructors()
 			for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
 			{
 				asCObjectProperty *prop = objType->properties[n];
+				check(prop->byteOffset >= 0);
+
 				if (prop->byteOffset < ParentOffset)
 					continue;
 
@@ -956,7 +916,8 @@ void asCBuilder::CreateDefaultDestructors()
 					continue;
 
 				auto* typeInfo = (asCObjectType*)prop->type.GetTypeInfo();
-				ConditionalAddDefaultDestructor(builder, typeInfo);
+				if (typeInfo->module != nullptr && typeInfo->module->builder != nullptr)
+					ConditionalAddDefaultDestructor(typeInfo->module->builder, typeInfo);
 
 				if( typeInfo->beh.destruct != 0 )
 				{
@@ -967,7 +928,7 @@ void asCBuilder::CreateDefaultDestructors()
 
 			if (bNeedDestruct)
 			{
-				builder->AddDefaultDestructor(objType, classDecl->script);
+				builder->AddDefaultDestructor(objType, objType->compilingDeclaration->script);
 			}
 		}
 	};
@@ -994,7 +955,7 @@ void asCBuilder::CompileFunctions()
 		if (current->node && !(current->node->nodeType == snStatementBlock || current->node->lastChild->nodeType == snStatementBlock))
 			continue;
 
-		asCCompiler compiler(engine);
+		asCCompiler compiler(this);
 		asCScriptFunction *func = engine->scriptFunctions[current->funcId];
 
 		// Find the class declaration for constructors
@@ -1786,7 +1747,6 @@ int asCBuilder::RegisterFuncDef(asCScriptNode *node, asCScriptCode *file, asSNam
 		int r = CheckNameConflict(name.AddressOf(), node, file, ns);
 		if (asSUCCESS != r)
 		{
-			node->Destroy(engine);
 			return r;
 		}
 	}
@@ -1795,7 +1755,6 @@ int asCBuilder::RegisterFuncDef(asCScriptNode *node, asCScriptCode *file, asSNam
 		int r = CheckNameConflictMember(parent, name.AddressOf(), node, file, false);
 		if (asSUCCESS != r)
 		{
-			node->Destroy(engine);
 			return r;
 		}
 	}
@@ -1810,7 +1769,6 @@ int asCBuilder::RegisterFuncDef(asCScriptNode *node, asCScriptCode *file, asSNam
 	sFuncDef *fd = asNEW(sFuncDef);
 	if( fd == 0 )
 	{
-		node->Destroy(engine);
 		return asOUT_OF_MEMORY;
 	}
 
@@ -1948,7 +1906,6 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 		sGlobalVariableDescription *gvar = asNEW(sGlobalVariableDescription);
 		if( gvar == 0 )
 		{
-			node->Destroy(engine);
 			return asOUT_OF_MEMORY;
 		}
 
@@ -2003,8 +1960,6 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 		}
 	}
 
-	node->Destroy(engine);
-
 	return 0;
 }
 
@@ -2043,7 +1998,6 @@ int asCBuilder::RegisterMixinClass(asCScriptNode *node, asCScriptCode *file, asS
 	sMixinClass *decl = asNEW(sMixinClass);
 	if( decl == 0 )
 	{
-		node->Destroy(engine);
 		return asOUT_OF_MEMORY;
 	}
 
@@ -2055,7 +2009,6 @@ int asCBuilder::RegisterMixinClass(asCScriptNode *node, asCScriptCode *file, asS
 
 	// Clean up memory
 	cl->DisconnectParent();
-	node->Destroy(engine);
 
 	// Check that the mixin class doesn't contain any child types
 	// TODO: Add support for child types in mixin classes
@@ -2159,7 +2112,6 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 	sClassDeclaration *decl = asNEW(sClassDeclaration);
 	if( decl == 0 )
 	{
-		node->Destroy(engine);
 		return asOUT_OF_MEMORY;
 	}
 
@@ -2262,13 +2214,12 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 			st->flags |= asOBJ_IMPLICIT_HANDLE;
 		}
 
-		st->size = 0;
+		st->size = -1;
 
 		asSMapNode<asCString, asPreClassData> *preNode;
 		module->PreClassData.MoveTo(&preNode, name);
 		if (preNode != nullptr)
 		{
-			st->size = (int)preNode->value.PropertyOffset;
 			st->basePropertyOffset = (int)preNode->value.PropertyOffset;
 			st->shadowType = preNode->value.ShadowType;
 			st->plainUserData = (asPWORD)preNode->value.InitialUserData;
@@ -2340,7 +2291,6 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 			{
 				// Destroy the node, since it won't be used
 				// TODO: Should verify that the funcdef is identical to the one in the existing shared class
-				n->Destroy(engine);
 			}
 		}
 		n = node;
@@ -2376,7 +2326,6 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 	sClassDeclaration *decl = asNEW(sClassDeclaration);
 	if( decl == 0 )
 	{
-		node->Destroy(engine);
 		return asOUT_OF_MEMORY;
 	}
 
@@ -2471,8 +2420,138 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 	return 0;
 }
 
+void asCBuilder::RegisterGlobalVariables()
+{
+	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
+	for( ; it; it++ )
+	{
+		sGlobalVariableDescription *gvar = *it;
+		if (gvar->isEnumValue)
+		{
+			int r;
+			if( gvar->initializationNode )
+			{
+				asCCompiler comp(this);
+				asCScriptFunction func(engine, module, asFUNC_SCRIPT);
+
+				// Set the namespace that should be used during the compilation
+				func.nameSpace = gvar->datatype.GetTypeInfo()->nameSpace;
+
+				// Temporarily switch the type of the variable to int so it can be compiled properly
+				asCDataType saveType;
+				saveType = gvar->datatype;
+				gvar->datatype = asCDataType::CreatePrimitive(ttInt, true);
+				r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, &func);
+				gvar->datatype = saveType;
+
+				// Make the function a dummy so it doesn't try to release objects while destroying the function
+				func.funcType = asFUNC_DUMMY;
+			}
+			else
+			{
+				r = 0;
+
+				// When there is no assignment the value is the last + 1
+				int enumVal = 0;
+				asCSymbolTable<sGlobalVariableDescription>::iterator prev_it = it;
+				prev_it--;
+				if( prev_it )
+				{
+					sGlobalVariableDescription *gvar2 = *prev_it;
+					if(gvar2->datatype == gvar->datatype )
+					{
+						enumVal = int(gvar2->constantValue) + 1;
+
+						if( !gvar2->isCompiled )
+						{
+							int row, col;
+							gvar->script->ConvertPosToRowCol(gvar->declaredAtNode->tokenPos, &row, &col);
+
+							asCString str = gvar->datatype.Format(gvar->ns);
+							str += " " + gvar->name;
+							str.Format(TXT_COMPILING_s, str.AddressOf());
+							WriteInfo(gvar->script->name, str, row, col, true);
+
+							str.Format(TXT_UNINITIALIZED_GLOBAL_VAR_s, gvar2->name.AddressOf());
+							WriteError(gvar->script->name, str, row, col);
+							r = -1;
+						}
+					}
+				}
+
+				gvar->constantValue = enumVal;
+			}
+
+			if( r >= 0 )
+			{
+				// Set the value as compiled
+				gvar->isCompiled = true;
+			}
+
+			// Convert enums to true enum values, so subsequent compilations can access it as an enum
+			if( gvar->isEnumValue )
+			{
+				asCEnumType *enumType = CastToEnumType(gvar->datatype.GetTypeInfo());
+				asASSERT(NULL != enumType);
+
+				asSEnumValue *e = asNEW(asSEnumValue);
+				if( e == 0 )
+				{
+					// Out of memory
+					numErrors++;
+					return;
+				}
+
+				e->name = gvar->name;
+				e->value = int(gvar->constantValue);
+
+				enumType->enumValues.PushLast(e);
+			}
+		}
+		else if (gvar->property == nullptr)
+		{
+			asCGlobalProperty *prop = engine->AllocateGlobalProperty();
+			prop->name = gvar->name;
+			prop->nameSpace = gvar->ns;
+			prop->module = module;
+			prop->type = gvar->datatype;
+			
+			gvar->index = prop->id;
+			gvar->property = prop;
+
+			if (prop->nameSpace != module->defaultNamespace)
+				engine->allScriptGlobalVariables.Add(prop);
+
+			module->scriptGlobals.Put(prop);
+			prop->AddRef();
+		}
+	}
+}
+
+void asCBuilder::BuildAllocateGlobalVariables()
+{
+	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
+	for( ; it; it++ )
+	{
+		sGlobalVariableDescription *gvar = *it;
+		if( gvar->isCompiled )
+			continue;
+		if( gvar->isEnumValue )
+			continue;
+
+		check(gvar->property != nullptr);
+		if (!gvar->property->memoryAllocated)
+		{
+			gvar->property->AllocateMemory();
+			engine->varAddressMap.Add(gvar->property->GetAddressOfValue(), gvar->property);
+		}
+	}
+}
+
 void asCBuilder::CompileGlobalVariables()
 {
+	TGuardValue<bool> MakeHardDependencies(bValueDependenciesAreHard, true);
+
 	bool compileSucceeded = true;
 
 	// Store state of compilation (errors, warning, output)
@@ -2517,8 +2596,9 @@ void asCBuilder::CompileGlobalVariables()
 			sGlobalVariableDescription *gvar = *it;
 			if( gvar->isCompiled )
 				continue;
+			check(!gvar->isEnumValue);
 
-			asCByteCode init(engine);
+			asCByteCode init(this);
 			numWarnings = 0;
 			numErrors = 0;
 			outBuffer.Clear();
@@ -2527,7 +2607,7 @@ void asCBuilder::CompileGlobalVariables()
 			if( compilingPrimitives && !gvar->datatype.IsPrimitive() )
 				continue;
 
-			if( gvar->declaredAtNode )
+			/*if( gvar->declaredAtNode )
 			{
 				int r, c;
 				gvar->script->ConvertPosToRowCol(gvar->declaredAtNode->tokenPos, &r, &c);
@@ -2535,103 +2615,33 @@ void asCBuilder::CompileGlobalVariables()
 				str += " " + gvar->name;
 				str.Format(TXT_COMPILING_s, str.AddressOf());
 				WriteInfo(gvar->script->name, str, r, c, true);
+			}*/
+
+			// Compile the global variable
+			initFunc = asNEW(asCScriptFunction)(engine, module, asFUNC_SCRIPT);
+			if( initFunc == 0 )
+			{
+				// Out of memory
+				return;
 			}
 
-			if( gvar->isEnumValue )
+			// Set the namespace that should be used for this function
+			initFunc->nameSpace = gvar->ns;
+
+			asCCompiler comp(this);
+			int r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, initFunc);
+			if( r >= 0 )
 			{
-				int r;
-				if( gvar->initializationNode )
-				{
-					asCCompiler comp(engine);
-					asCScriptFunction func(engine, module, asFUNC_SCRIPT);
-
-					// Set the namespace that should be used during the compilation
-					func.nameSpace = gvar->datatype.GetTypeInfo()->nameSpace;
-
-					// Temporarily switch the type of the variable to int so it can be compiled properly
-					asCDataType saveType;
-					saveType = gvar->datatype;
-					gvar->datatype = asCDataType::CreatePrimitive(ttInt, true);
-					r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, &func);
-					gvar->datatype = saveType;
-
-					// Make the function a dummy so it doesn't try to release objects while destroying the function
-					func.funcType = asFUNC_DUMMY;
-				}
-				else
-				{
-					r = 0;
-
-					// When there is no assignment the value is the last + 1
-					int enumVal = 0;
-					asCSymbolTable<sGlobalVariableDescription>::iterator prev_it = it;
-					prev_it--;
-					if( prev_it )
-					{
-						sGlobalVariableDescription *gvar2 = *prev_it;
-						if(gvar2->datatype == gvar->datatype )
-						{
-							enumVal = int(gvar2->constantValue) + 1;
-
-							if( !gvar2->isCompiled )
-							{
-								int row, col;
-								gvar->script->ConvertPosToRowCol(gvar->declaredAtNode->tokenPos, &row, &col);
-
-								asCString str = gvar->datatype.Format(gvar->ns);
-								str += " " + gvar->name;
-								str.Format(TXT_COMPILING_s, str.AddressOf());
-								WriteInfo(gvar->script->name, str, row, col, true);
-
-								str.Format(TXT_UNINITIALIZED_GLOBAL_VAR_s, gvar2->name.AddressOf());
-								WriteError(gvar->script->name, str, row, col);
-								r = -1;
-							}
-						}
-					}
-
-					gvar->constantValue = enumVal;
-				}
-
-				if( r >= 0 )
-				{
-					// Set the value as compiled
-					gvar->isCompiled = true;
-					compileSucceeded = true;
-				}
+				// Compilation succeeded
+				gvar->isCompiled = true;
+				compileSucceeded = true;
 			}
 			else
 			{
-				// Compile the global variable
-				initFunc = asNEW(asCScriptFunction)(engine, module, asFUNC_SCRIPT);
-				if( initFunc == 0 )
-				{
-					// Out of memory
-					return;
-				}
-
-				// Set the namespace that should be used for this function
-				initFunc->nameSpace = gvar->ns;
-
-				// Make sure the class we're generating a global variable off is compiled
-				if (auto* TypeInfo = gvar->datatype.GetTypeInfo())
-					EnsureClassCompiled(TypeInfo);
-
-				asCCompiler comp(engine);
-				int r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, initFunc);
-				if( r >= 0 )
-				{
-					// Compilation succeeded
-					gvar->isCompiled = true;
-					compileSucceeded = true;
-				}
-				else
-				{
-					// Compilation failed
-					initFunc->funcType = asFUNC_DUMMY;
-					asDELETE(initFunc, asCScriptFunction);
-					initFunc = 0;
-				}
+				// Compilation failed
+				initFunc->funcType = asFUNC_DUMMY;
+				asDELETE(initFunc, asCScriptFunction);
+				initFunc = 0;
 			}
 
 			if( gvar->isCompiled )
@@ -2645,12 +2655,9 @@ void asCBuilder::CompileGlobalVariables()
 				}
 
 				// Determine order of variable initializations
-				if( gvar->property && !gvar->isEnumValue )
+				if( gvar->property )
 				{
 					initOrder.Put(gvar->property);
-
-					if (gvar->property->nameSpace != module->defaultNamespace)
-						engine->allScriptGlobalVariables.Add(gvar->property);
 				}
 
 				// Does the function contain more than just a SUSPEND followed by a RET instruction?
@@ -2681,26 +2688,6 @@ void asCBuilder::CompileGlobalVariables()
 					initFunc->funcType = asFUNC_DUMMY;
 					asDELETE(initFunc, asCScriptFunction);
 					initFunc = 0;
-				}
-
-				// Convert enums to true enum values, so subsequent compilations can access it as an enum
-				if( gvar->isEnumValue )
-				{
-					asCEnumType *enumType = CastToEnumType(gvar->datatype.GetTypeInfo());
-					asASSERT(NULL != enumType);
-
-					asSEnumValue *e = asNEW(asSEnumValue);
-					if( e == 0 )
-					{
-						// Out of memory
-						numErrors++;
-						return;
-					}
-
-					e->name = gvar->name;
-					e->value = int(gvar->constantValue);
-
-					enumType->enumValues.PushLast(e);
 				}
 			}
 			else
@@ -2766,12 +2753,10 @@ void asCBuilder::CompileGlobalVariables()
 			// Destroy the gvar property
 			if( gvar->declaredAtNode )
 			{
-				gvar->declaredAtNode->Destroy(engine);
 				gvar->declaredAtNode = 0;
 			}
 			if( gvar->initializationNode )
 			{
-				gvar->initializationNode->Destroy(engine);
 				gvar->initializationNode = 0;
 			}
 			if( gvar->property )
@@ -2850,7 +2835,6 @@ void asCBuilder::AddInterfaceFromMixinToClass(sClassDeclaration *decl, asCScript
 			asCScriptNode *delNode = node;
 			node = node->prev;
 			delNode->DisconnectParent();
-			delNode->Destroy(engine);
 		}
 
 		node = node->next;
@@ -3072,7 +3056,6 @@ void asCBuilder::DetermineTypeRelations()
 			asCScriptNode *delNode = node;
 			node = node->next;
 			delNode->DisconnectParent();
-			delNode->Destroy(engine);
 		}
 	}
 
@@ -3147,7 +3130,7 @@ void asCBuilder::DetermineTypeRelations()
 				str.Format(TXT_CANNOT_INHERIT_FROM_s_FINAL, objType->name.AddressOf());
 				WriteError(str, file, node);
 			}
-			else if (objType->size != 0)
+			else
 			{
 				// The class inherits from another script class
 				if (!decl->isExistingShared && CastToObjectType(decl->typeInfo)->derivedFrom != 0)
@@ -3214,11 +3197,6 @@ void asCBuilder::DetermineTypeRelations()
 					}
 				}
 			}
-			else
-			{
-				// The class implements an interface
-				AddInterfaceToClass(decl, node, objType);
-			}
 
 			node = node->next;
 		}
@@ -3233,70 +3211,6 @@ void asCBuilder::CompileClasses(asUINT numTempl)
 
 	for (n = 0; n < classDeclarations.GetLength(); n++)
 		CompileClass(classDeclarations[n]);
-
-	// TODO: Warn if a method overrides a base method without marking it as 'override'.
-	//       It must be possible to turn off this warning through engine property.
-
-	// TODO: A base class should be able to mark a method as 'abstract'. This will
-	//       allow a base class to provide a partial implementation, but still force
-	//       derived classes to implement specific methods.
-
-	// Verify that all interface methods are implemented in the classes
-	// We do this here so the base class' methods have already been inherited
-	for( n = 0; n < classDeclarations.GetLength(); n++ )
-	{
-		sClassDeclaration *decl = classDeclarations[n];
-		if( decl->isExistingShared ) continue;
-
-		asCObjectType *ot = CastToObjectType(decl->typeInfo);
-		asCArray<bool> overrideValidations(ot->GetMethodCount());
-		for( asUINT k = 0; k < ot->methods.GetLength(); k++ )
-			overrideValidations.PushLast( !static_cast<asCScriptFunction*>(ot->GetMethodByIndex(k, false))->IsOverride() );
-
-		for( asUINT m = 0; m < ot->interfaces.GetLength(); m++ )
-		{
-			asCObjectType *objType = ot->interfaces[m];
-			for( asUINT i = 0; i < objType->methods.GetLength(); i++ )
-			{
-				// Only check the interface methods that was explicitly declared in this interface
-				// Methods that was inherited from other interfaces will be checked in those interfaces
-				if( objType != engine->scriptFunctions[objType->methods[i]]->objectType )
-					continue;
-
-				asUINT overrideIndex;
-				if( !DoesMethodExist(ot, objType->methods[i], &overrideIndex) )
-				{
-					asCString str;
-					str.Format(TXT_MISSING_IMPLEMENTATION_OF_s,
-						engine->GetFunctionDeclaration(objType->methods[i]).AddressOf());
-					WriteError(str, decl->script, decl->node);
-				}
-				else
-					overrideValidations[overrideIndex] = true;
-			}
-		}
-
-		bool hasBaseClass = ot->derivedFrom != 0;
-
-		for( asUINT j = 0; j < overrideValidations.GetLength(); j++ )
-		{
-			if( !overrideValidations[j])
-			{
-				if ((!hasBaseClass || !DoesMethodExist(ot->derivedFrom, ot->methods[j])) )
-				{
-					asCString msg;
-					msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
-					WriteError(msg, decl->script, decl->node);
-				}
-				else if (hasBaseClass && ot->GetMethodByIndex(j, false)->IsProperty() != ot->GetMethodByIndex(j, true)->IsProperty())
-				{
-					asCString msg;
-					msg.Format(TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY, ot->GetMethodByIndex(j, false)->GetDeclaration(true, false, false, true));
-					WriteError(msg, decl->script, decl->node);
-				}
-			}
-		}
-	}
 }
 
 bool asCBuilder::EnsureClassCompiled(asITypeInfo* TypeInfo)
@@ -3310,6 +3224,8 @@ bool asCBuilder::EnsureClassCompiled(asITypeInfo* TypeInfo)
 		return true;
 	if (objType->compilingDeclaration->isResolving)
 		return false;
+	if (objType->compilingDeclaration->hasResolved)
+		return true;
 
 	asCBuilder* otherBuilder = objType->module->builder;
 	if (!otherBuilder->scriptsParsed)
@@ -3354,231 +3270,7 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 		}
 		else
 		{
-			MarkDependency(ot->derivedFrom, decl->node, decl->script);
-		}
-	}
-
-	// Methods included from mixin classes should take precedence over inherited methods
-	IncludeMethodsFromMixins(decl);
-
-	// Add all properties and methods from the base class
-	if( !decl->isExistingShared )
-	{
-		if (ot->derivedFrom != nullptr)
-			ot->size = ot->derivedFrom->size;
-		else
-			ot->size = ot->basePropertyOffset;
-
-		for (asCObjectType* baseType : { ot->derivedFrom })
-		{
-			bool isShadowType = baseType == ot->shadowType;
-			if (baseType == nullptr)
-				continue;
-
-			// The derived class inherits all interfaces from the base class
-			for( unsigned int m = 0; m < baseType->interfaces.GetLength(); m++ )
-			{
-				if( !ot->Implements(baseType->interfaces[m]) )
-					ot->interfaces.PushLast(baseType->interfaces[m]);
-			}
-
-			// TODO: Need to check for name conflict with new class methods
-
-			// Copy properties from base class to derived class
-			if (!isShadowType || ot->derivedFrom == nullptr)
-			{
-				int origSize = ot->size;
-				for (asUINT p = 0; p < baseType->properties.GetLength(); p++)
-				{
-					ot->properties.PushLast(baseType->properties[p]);
-					ot->propertyTable.Add(baseType->properties[p]);
-				}
-			}
-
-			// Copy methods from base class to derived class
-			for( asUINT m = 0; m < baseType->methods.GetLength(); m++ )
-			{
-				// If the derived class implements the same method, then don't add the base class' method
-				asCScriptFunction *baseFunc = GetFunctionDescription(baseType->methods[m]);
-				if (baseType != ot->shadowType && baseFunc->GetObjectType() == ot->shadowType)
-					continue;
-				if (baseType != ot->shadowType && baseFunc->funcType == asFUNC_SYSTEM)
-					continue;
-
-				asCScriptFunction *derivedFunc = 0;
-				bool found = false;
-				for( asUINT d = 0; d < ot->methods.GetLength(); d++ )
-				{
-					derivedFunc = GetFunctionDescription(ot->methods[d]);
-					if( baseFunc->name == "opConv" || baseFunc->name == "opImplConv" ||
-						baseFunc->name == "opCast" || baseFunc->name == "opImplCast" )
-					{
-						// For the opConv and opCast methods, the return type can differ if they are different methods
-						if( derivedFunc->name == baseFunc->name &&
-							derivedFunc->IsSignatureExceptNameEqual(baseFunc) )
-						{
-							if( baseFunc->IsFinal() )
-							{
-								asCString msg;
-								msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
-								WriteError(msg, decl->script, decl->node);
-							}
-
-							// Move the function from the methods array to the virtualFunctionTable
-							if (!isShadowType)
-							{
-								ot->methodTable.Remove(derivedFunc);
-								ot->methods.RemoveIndex(d);
-
-								if (baseFunc->vfTableIdx != -1)
-								{
-									ot->virtualFunctionTable.PushLast(derivedFunc);
-									asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
-								}
-							}
-							found = true;
-							break;
-						}
-					}
-					else
-					{
-						if( derivedFunc->name == baseFunc->name &&
-							derivedFunc->IsSignatureExceptNameAndReturnTypeEqual(baseFunc) )
-						{
-							if( baseFunc->returnType != derivedFunc->returnType )
-							{
-								asCString msg;
-								msg.Format(TXT_DERIVED_METHOD_MUST_HAVE_SAME_RETTYPE_s, baseFunc->GetDeclaration(true, false, false, true));
-								WriteError(msg, decl->script, decl->node);
-							}
-
-							if( baseFunc->IsFinal() )
-							{
-								asCString msg;
-								msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
-								WriteError(msg, decl->script, decl->node);
-							}
-
-							// Move the function from the methods array to the virtualFunctionTable
-							if (!isShadowType && baseFunc->vfTableIdx != -1)
-							{
-								ot->methodTable.Remove(derivedFunc);
-								ot->methods.RemoveIndex(d);
-
-								if (baseFunc->vfTableIdx != -1)
-								{
-									ot->virtualFunctionTable.PushLast(derivedFunc);
-									asASSERT(baseFunc->vfTableIdx == ot->virtualFunctionTable.GetLength() - 1);
-								}
-							}
-							found = true;
-							break;
-						}
-					}
-				}
-
-				if( !found )
-				{
-					// Push the base class function on the virtual function table
-					if (!isShadowType && !isStruct && baseFunc->vfTableIdx != -1)
-					{
-						int vfIdx = baseFunc->vfTableIdx;
-						ot->virtualFunctionTable.PushLast(baseType->virtualFunctionTable[vfIdx]);
-						baseType->virtualFunctionTable[vfIdx]->AddRefInternal();
-						asASSERT(vfIdx == ot->virtualFunctionTable.GetLength() - 1);
-
-						CheckForConflictsDueToDefaultArgs(decl->script, decl->node, baseType->virtualFunctionTable[vfIdx], ot);
-					}
-				}
-
-				ot->methods.PushLast(baseType->methods[m]);
-				ot->methodTable.Add(baseFunc);
-				engine->scriptFunctions[baseType->methods[m]]->AddRefInternal();
-			}
-		}
-	}
-
-	if( !decl->isExistingShared )
-	{
-		// Move this class' methods into the virtual function table
-		asCArray<int> systemMethods;
-		for( asUINT m = 0; m < ot->methods.GetLength(); m++ )
-		{
-			asCScriptFunction *func = GetFunctionDescription(ot->methods[m]);
-			if (func->funcType == asFUNC_SYSTEM)
-			{
-				ot->methods.RemoveIndex(m);
-				systemMethods.PushLast(func->GetId());
-			}
-			else if( func->funcType != asFUNC_VIRTUAL && !isStruct )
-			{
-				// Move the reference from the method list to the virtual function list
-				ot->methodTable.Remove(func);
-				ot->methods.RemoveIndex(m);
-				ot->virtualFunctionTable.PushLast(func);
-
-				// Substitute the function description in the method list for a virtual method
-				// Make sure the methods are in the same order as the virtual function table
-				int FuncId = CreateVirtualFunction(func, (int)ot->virtualFunctionTable.GetLength() - 1);
-				ot->methods.PushLast(FuncId);
-				ot->methodTable.Add(GetFunctionDescription(FuncId));
-				m--;
-			}
-		}
-
-		// Move all system methods to the end, so they don't interfere with the vftables
-		for (asUINT m = 0; m < systemMethods.GetLength(); m++)
-		{
-			ot->methods.PushLast(systemMethods[m]);
-		}
-
-		// Make virtual function table chunks for each implemented interface
-		for( asUINT m = 0; m < ot->interfaces.GetLength(); m++ )
-		{
-			asCObjectType *intf = ot->interfaces[m];
-
-			// Add all the interface's functions to the virtual function table
-			asUINT offset = asUINT(ot->virtualFunctionTable.GetLength());
-			ot->interfaceVFTOffsets.PushLast(offset);
-
-			for( asUINT j = 0; j < intf->methods.GetLength(); j++ )
-			{
-				asCScriptFunction *intfFunc = GetFunctionDescription(intf->methods[j]);
-
-				// Only create the table for functions that are explicitly from this interface,
-				// inherited interface methods will be put in that interface's table.
-				if( intfFunc->objectType != intf )
-					continue;
-
-				asASSERT((asUINT)intfFunc->vfTableIdx == j);
-
-				//Find the interface function in the list of methods
-				asCScriptFunction *realFunc = 0;
-				for( asUINT p = 0; p < ot->methods.GetLength(); p++ )
-				{
-					asCScriptFunction *func = GetFunctionDescription(ot->methods[p]);
-
-					if( func->signatureId == intfFunc->signatureId )
-					{
-						if( func->funcType == asFUNC_VIRTUAL )
-						{
-							realFunc = ot->virtualFunctionTable[func->vfTableIdx];
-						}
-						else
-						{
-							// This should not happen, all methods were moved into the virtual table
-							asASSERT(false);
-						}
-						break;
-					}
-				}
-
-				// If realFunc is still null, the interface was not
-				// implemented and we error out later in the checks.
-				ot->virtualFunctionTable.PushLast(realFunc);
-				if( realFunc )
-					realFunc->AddRefInternal();
-			}
+			MarkStructuralDependency(ot, ot->derivedFrom, decl->node, decl->script);
 		}
 	}
 
@@ -3628,13 +3320,6 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 		// Determine the type of the property
 		asCScriptCode *file = decl->script;
 		asCDataType dt = CreateDataTypeFromNode(nd, file, ot->nameSpace, false, ot);
-		if( ot->IsShared() && dt.GetTypeInfo() && !dt.GetTypeInfo()->IsShared() )
-		{
-			asCString msg;
-			msg.Format(TXT_SHARED_CANNOT_USE_NON_SHARED_TYPE_s, dt.GetTypeInfo()->name.AddressOf());
-			WriteError(msg, file, node);
-		}
-
 		//if( dt.IsReadOnly() )
 			//WriteError(TXT_PROPERTY_CANT_BE_CONST, file, node);
 
@@ -3644,53 +3329,31 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 		{
 			asCString name(&file->code[nd->tokenPos], nd->tokenLength);
 
-			if( !decl->isExistingShared )
+			if (dt.IsObject()
+				&& (dt.GetTypeInfo()->flags & asOBJ_VALUE)
+				&& (dt.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT))
 			{
-				if (dt.IsObject()
-					&& (dt.GetTypeInfo()->flags & asOBJ_VALUE)
-					&& (dt.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT))
+				if (!EnsureClassCompiled(dt.GetTypeInfo()))
 				{
-					if (!EnsureClassCompiled(dt.GetTypeInfo()))
-					{
-						asCString msg;
-						msg.Format("Type %s includes a struct that includes itself.", ot->name.AddressOf());
-						WriteError(msg, decl->script, decl->node);
+					asCString msg;
+					msg.Format("Type %s includes a struct that includes itself.", ot->name.AddressOf());
+					WriteError(msg, decl->script, decl->node);
 
-						break;
-					}
+					break;
 				}
-
-				CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
-				auto* Property = AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
-				if (Property != nullptr)
-					Property->accessSpecifier = accessSpecifier;
-
-				if (auto* TypeInfo = dt.GetTypeInfo())
-					MarkDependency(TypeInfo, nd, file);
 			}
-			else
-			{
-				// Verify that the property exists in the original declaration
-				bool found = false;
-				for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
-				{
-					asCObjectProperty *prop = ot->properties[p];
 
-					if( prop->isPrivate == isPrivate &&
-						prop->isProtected == isProtected &&
-						prop->name == name &&
-						prop->type.IsEqualExceptRef(dt) )
-					{
-						found = true;
-						break;
-					}
-				}
-				if( !found )
-				{
-					asCString str;
-					str.Format(TXT_SHARED_s_DOESNT_MATCH_ORIGINAL, ot->GetName());
-					WriteError(str, file, nd);
-				}
+			//CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
+			auto* Property = AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
+			if (Property != nullptr)
+				Property->accessSpecifier = accessSpecifier;
+
+			if (auto* TypeInfo = dt.GetTypeInfo())
+			{
+				if (TypeInfo->flags & asOBJ_VALUE)
+					MarkStructuralDependency(ot, TypeInfo, nd, file);
+				else
+					MarkDependency(TypeInfo, nd, file);
 			}
 
 			// Skip the initialization node
@@ -3710,13 +3373,315 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 
 	decl->isResolving = false;
 	decl->hasResolved = true;
+}
+
+bool asCBuilder::EnsureClassLayouted(asITypeInfo* TypeInfo)
+{
+	auto flags = TypeInfo->GetFlags();
+	if (!(flags & asOBJ_SCRIPT_OBJECT))
+		return true;
+
+	auto* objType = (asCObjectType*)(TypeInfo);
+	if (objType->compilingDeclaration == nullptr)
+		return true;
+	if (objType->compilingDeclaration->isLayouting)
+		return false;
+	if (objType->compilingDeclaration->hasLayouted)
+		return true;
+
+	asCBuilder* otherBuilder = objType->module->builder;
+	otherBuilder->LayoutClass(objType->compilingDeclaration);
+
+	return true;
+}
+
+void asCBuilder::LayoutClass(sClassDeclaration* decl)
+{
+	if (decl->hasLayouted)
+		return;
+
+	decl->isLayouting = true;
+	asCObjectType *ot = CastToObjectType(decl->typeInfo);
+
+	bool bIsStruct = (ot->flags & asOBJ_VALUE) != 0;
+	bool hasBaseClass = ot->derivedFrom != 0;
+	if (hasBaseClass)
+		EnsureClassLayouted(ot->derivedFrom);
+
+	// Layout all the properties now that we know the size of the derived class
+	if (ot->derivedFrom != nullptr)
+		ot->size = ot->derivedFrom->size;
+	else if (ot->shadowType != nullptr)
+		ot->size = ot->basePropertyOffset;
+	else
+		ot->size = 0;
+
+	for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
+	{
+		asCObjectProperty* prop = ot->properties[p];
+		if (prop->byteOffset != -1)
+			continue;
+
+		if (auto* TypeInfo = prop->type.GetTypeInfo())
+		{
+			if ((TypeInfo->flags & asOBJ_VALUE)
+				&& (TypeInfo->flags & asOBJ_SCRIPT_OBJECT))
+			{
+				EnsureClassLayouted(TypeInfo);
+			}
+		}
+
+		// How big is the property?
+		int propSize;
+		if( prop->type.IsObject() )
+		{
+			if( prop->type.GetTypeInfo()->flags & asOBJ_VALUE )
+				propSize = prop->type.GetSizeInMemoryBytes();
+			else
+				propSize = prop->type.GetSizeOnStackDWords()*4;
+		}
+		else
+		{
+			propSize = prop->type.GetSizeInMemoryBytes();
+		}
+
+		// Add extra bytes so that the property will be properly aligned
+		asUINT propAlignment = prop->type.GetAlignment();
+		const asUINT propSizeAlignmentDifference = ot->size & (propAlignment-1);
+		if( propSizeAlignmentDifference != 0 )
+			ot->size += (propAlignment - propSizeAlignmentDifference);
+
+		prop->byteOffset = ot->size;
+		ot->size += propSize;
+	}
+
+	// Add all properties and methods from the base class
+	if (ot->derivedFrom != nullptr)
+	{
+		for (asUINT p = 0; p < ot->derivedFrom->properties.GetLength(); p++)
+		{
+			ot->properties.PushLast(ot->derivedFrom->properties[p]);
+			ot->propertyTable.Add(ot->derivedFrom->properties[p]);
+		}
+	}
 
 	// Make sure the size of the struct is aligned with its alignment so it works in arrays and stuff
 	if (ot->alignment != 1)
 		ot->size = (ot->size + ot->alignment - 1) & ~(ot->alignment - 1);
 
+	// Copy methods from base class to derived class
+	if (ot->derivedFrom != nullptr)
+	{
+		check(!bIsStruct);
+		ot->virtualFunctionTable = ot->derivedFrom->virtualFunctionTable;
+
+		for( asUINT m = 0; m < ot->derivedFrom->methods.GetLength(); m++ )
+		{
+			// If the derived class implements the same method, then don't add the base class' method
+			asCScriptFunction* baseFunc = GetFunctionDescription(ot->derivedFrom->methods[m]);
+			if (baseFunc->funcType == asFUNC_SYSTEM)
+				continue;
+
+			asCScriptFunction* derivedFunc = nullptr;
+			ot->methodTable.FindAllUntil(
+				baseFunc->name.AddressOf(),
+				[&](asCScriptFunction* CheckFunction)
+				{
+					if (!CheckFunction->IsSignatureExceptNameAndReturnTypeEqual(baseFunc) )
+						return false;
+
+					if (CheckFunction->returnType != baseFunc->returnType)
+					{
+						if( baseFunc->name == "opConv" || baseFunc->name == "opImplConv" ||
+							baseFunc->name == "opCast" || baseFunc->name == "opImplCast" )
+						{
+							return false;
+						}
+						else
+						{
+							asCString msg;
+							msg.Format(TXT_DERIVED_METHOD_MUST_HAVE_SAME_RETTYPE_s, baseFunc->GetDeclaration(true, false, false, true));
+							WriteError(msg, decl->script, decl->node);
+						}
+					}
+
+					if( baseFunc->IsFinal() )
+					{
+						asCString msg;
+						msg.Format(TXT_METHOD_CANNOT_OVERRIDE_s, baseFunc->GetDeclaration(true, false, false, true));
+						WriteError(msg, decl->script, decl->node);
+					}
+
+					if( baseFunc->IsProperty() != CheckFunction->IsProperty())
+					{
+						asCString msg;
+						msg.Format(TXT_METHOD_s_OVERRIDE_CHANGES_PROPERTY, CheckFunction->GetDeclaration(true, false, false, true));
+						WriteError(msg, decl->script, decl->node);
+					}
+
+					derivedFunc = CheckFunction;
+					return true;
+				}
+			);
+
+			if (derivedFunc)
+			{
+				// Place the derived function in the correct vftable slot
+				derivedFunc->vfTableIdx = baseFunc->vfTableIdx;
+				ot->virtualFunctionTable[baseFunc->vfTableIdx] = derivedFunc;
+			}
+			else
+			{
+				// We haven't overridden this, so add it to the derived class' method lists
+				ot->methods.PushLast(baseFunc->GetId());
+				ot->methodTable.Add(baseFunc);
+				baseFunc->AddRefInternal();
+			}
+
+		}
+	}
+	
+	for( asUINT m = 0; m < ot->methods.GetLength(); m++ )
+	{
+		asCScriptFunction* func = GetFunctionDescription(ot->methods[m]);
+		if (func->funcType == asFUNC_SYSTEM)
+			continue;
+		if (func->objectType != ot)
+			continue;
+
+		if (func->IsOverride())
+		{
+			// If we haven't been put in the virtual function table that means we didn't override anything!
+			if (func->vfTableIdx == - 1)
+			{
+				asCScriptCode* script = decl->script;
+				asCScriptNode* node = decl->node;
+
+				for (asUINT funcIndex = 0; funcIndex < functions.GetLength(); ++funcIndex)
+				{
+					const auto* FuncDesc = functions[funcIndex];
+					if (FuncDesc != nullptr && FuncDesc->objType == ot && FuncDesc->name == func->name)
+					{
+						if (FuncDesc->script != nullptr && FuncDesc->node != nullptr)
+						{
+							script = FuncDesc->script;
+							node = FuncDesc->node;
+						}
+						break;
+					}
+				}
+
+				asCString msg;
+				msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, func->GetDeclaration(true, false, false, true));
+				WriteError(msg, script, node);
+			}
+		}
+
+		if (!bIsStruct)
+		{
+			// Allocate virtual function table slots for all new methods
+			if (func->vfTableIdx == -1)
+			{
+				func->vfTableIdx = ot->virtualFunctionTable.GetLength();
+				ot->virtualFunctionTable.PushLast(func);
+			}
+		}
+
+		CheckForConflictsDueToDefaultArgs(decl->script, decl->node, func, ot);
+	}
+
+	// Refcount all the functions in our virtual function table
+	for( asUINT m = 0; m < ot->virtualFunctionTable.GetLength(); m++ )
+	{
+		if (ot->virtualFunctionTable[m] != nullptr)
+			ot->virtualFunctionTable[m]->AddRefInternal();
+	}
+
+	// Check for property name conflicts
+	int baseOffset = 0;
+	if (ot->derivedFrom != nullptr)
+		baseOffset = ot->derivedFrom->size;
+	else if (ot->shadowType != nullptr)
+		baseOffset = ot->basePropertyOffset;
+
+	for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
+	{
+		asCObjectProperty* prop = ot->properties[p];
+		if (prop->byteOffset < baseOffset)
+			continue;
+
+		bool bHasConflict = false;
+		ot->FindPropertyUntil(prop->name.AddressOf(), [&](asCObjectProperty* OtherProperty)
+		{
+			if (OtherProperty != prop)
+			{
+				asCScriptCode* script = decl->script;
+				asCScriptNode* node = decl->node;
+
+				for (asUINT propIndex = 0; propIndex < decl->propInits.GetLength(); ++propIndex)
+				{
+					const auto& Initializer = decl->propInits[propIndex];
+					if (Initializer.name == prop->name)
+					{
+						if (Initializer.declNode != nullptr && Initializer.file != nullptr)
+						{
+							script = Initializer.file;
+							node = Initializer.declNode;
+						}
+						break;
+					}
+				}
+
+				asCString str;
+				str.Format(TXT_NAME_CONFLICT_s_OBJ_PROPERTY, prop->name.AddressOf());
+				WriteError(str, script, node);
+
+				bHasConflict = true;
+				return true;
+			}
+			return false;
+		});
+
+		if (bHasConflict)
+			continue;
+
+		if (ot->GetFirstMethod_CaseInsensitive(prop->name.AddressOf()) != nullptr)
+		{
+			asCScriptCode* script = decl->script;
+			asCScriptNode* node = decl->node;
+
+			for (asUINT propIndex = 0; propIndex < decl->propInits.GetLength(); ++propIndex)
+			{
+				const auto& Initializer = decl->propInits[propIndex];
+				if (Initializer.name == prop->name)
+				{
+					if (Initializer.declNode != nullptr && Initializer.file != nullptr)
+					{
+						script = Initializer.file;
+						node = Initializer.declNode;
+					}
+					break;
+				}
+			}
+
+			asCString str;
+			str.Format(TXT_NAME_CONFLICT_s_METHOD, prop->name.AddressOf());
+			WriteError(str, script, node);
+		}
+	}
+
 	// Done compiling
-	ot->compilingDeclaration = nullptr;
+	decl->isLayouting = false;
+	decl->hasLayouted = true;
+}
+
+void asCBuilder::LayoutFunction(sFunctionDescription* funcDecl)
+{
+	asCScriptFunction* func = engine->scriptFunctions[funcDecl->funcId];
+	if (func == nullptr)
+		return;
+
+	func->CalculateParameterOffsets();
 }
 
 void asCBuilder::IncludeMethodsFromMixins(sClassDeclaration *decl)
@@ -3773,7 +3738,7 @@ void asCBuilder::IncludeMethodsFromMixins(sClassDeclaration *decl)
 				{
 					// Instead of disconnecting the node, we need to clone it, otherwise other
 					// classes that include the same mixin will not see the methods
-					asCScriptNode *copy = n->CreateCopy(engine);
+					asCScriptNode *copy = n->CreateCopy(MemStack, engine);
 
 					// Register the method, but only if it doesn't already exist in the class
 					RegisterScriptFunctionFromNode(copy, mixin->script, CastToObjectType(decl->typeInfo), false, false, mixin->ns, false, true);
@@ -3963,41 +3928,6 @@ void asCBuilder::IncludePropertiesFromMixins(sClassDeclaration *decl)
 	}
 }
 
-int asCBuilder::CreateVirtualFunction(asCScriptFunction *func, int idx)
-{
-	asCScriptFunction *vf = asNEW(asCScriptFunction)(engine, module, asFUNC_VIRTUAL);
-	if( vf == 0 )
-		return asOUT_OF_MEMORY;
-
-	vf->name             = func->name;
-	vf->returnType       = func->returnType;
-	vf->parameterTypes   = func->parameterTypes;
-	vf->parameterOffsets = func->parameterOffsets;
-	vf->spaceNeededForArguments = func->spaceNeededForArguments;
-	vf->totalSpaceBeforeFunction = func->totalSpaceBeforeFunction;
-	vf->inOutFlags       = func->inOutFlags;
-	vf->id               = engine->GetNextScriptFunctionId();
-	vf->objectType       = func->objectType;
-	vf->objectType->AddRefInternal();
-	vf->signatureId      = func->signatureId;
-	vf->vfTableIdx       = idx;
-	vf->traits           = func->traits;
-	vf->accessSpecifier  = func->accessSpecifier;
-	engine->signatureIds.Add(vf);
-
-	// Clear the shared trait since the virtual function should not have that
-	vf->SetShared(false);
-
-	// It is not necessary to copy the default args, as they have no meaning in the virtual function
-
-	module->AddScriptFunction(vf);
-
-	// Add a dummy to the builder so that it doesn't mix up function ids
-	functions.PushLast(0);
-
-	return vf->id;
-}
-
 asCObjectProperty *asCBuilder::AddPropertyToClass(sClassDeclaration *decl, const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, asCScriptCode *file, asCScriptNode *node)
 {
 	if( node )
@@ -4107,6 +4037,9 @@ void asCBuilder::AddDefaultConstructor(asCObjectType *objType, asCScriptCode *fi
 	func->funcId            = funcId;
 	func->isExistingShared  = false;
 
+	auto* scriptFunction = engine->scriptFunctions[funcId];
+	scriptFunction->traits.SetTrait(asTRAIT_CONSTRUCTOR, true);
+
 	// Add a default factory as well
 	if ((objType->flags & asOBJ_VALUE) == 0)
 	{
@@ -4119,8 +4052,14 @@ void asCBuilder::AddDefaultConstructor(asCObjectType *objType, asCScriptCode *fi
 		// TODO: should be the same as the constructor
 		module->AddScriptFunction(file->idx, 0, funcId, objType->name, returnType, parameterTypes, parameterNames, inOutFlags, defaultArgs, false);
 		functions.PushLast(0);
-		asCCompiler compiler(engine);
-		compiler.CompileFactory(this, file, engine->scriptFunctions[funcId]);
+
+		sFactoryDescription factoryDesc;
+		factoryDesc.script = file;
+		factoryDesc.funcId = funcId;
+		factories.PushLast(factoryDesc);
+
+		//asCCompiler compiler(engine);
+		//compiler.CompileFactory(this, file, engine->scriptFunctions[funcId]);
 		engine->scriptFunctions[funcId]->AddRefInternal();
 	}
 
@@ -4206,6 +4145,9 @@ void asCBuilder::AddDefaultDestructor(asCObjectType *objType, asCScriptCode *fil
 	func->objType           = objType;
 	func->funcId            = funcId;
 	func->isExistingShared  = false;
+
+	auto* scriptFunction = engine->scriptFunctions[funcId];
+	scriptFunction->traits.SetTrait(asTRAIT_DESTRUCTOR, true);
 
 	// If the object is shared, then the factory must also be marked as shared
 	if( objType->flags & asOBJ_SHARED )
@@ -4420,8 +4362,6 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 		}
 	}
 
-	node->Destroy(engine);
-
 	return r;
 }
 
@@ -4476,8 +4416,6 @@ int asCBuilder::RegisterTypedef(asCScriptNode *node, asCScriptCode *file, asSNam
 			namedTypeDeclarations.PushLast(decl);
 		}
 	}
-
-	node->Destroy(engine);
 
 	return r;
 }
@@ -4822,7 +4760,6 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 			if( defaultArgs[n] )
 				asDELETE(defaultArgs[n], asCString);
 
-		node->Destroy(engine);
 		return 0;
 	}
 
@@ -4851,7 +4788,6 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 				if( defaultArgs[n] )
 					asDELETE(defaultArgs[n], asCString);
 
-			node->Destroy(engine);
 			return 0;
 		}
 
@@ -5012,8 +4948,6 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 				if( isMixin )
 				{
 					// Clean up the memory, as the function will not be registered
-					if( node )
-						node->Destroy(engine);
 					sFunctionDescription *funcDesc = functions.PopLast();
 					asDELETE(funcDesc, sFunctionDescription);
 
@@ -5043,8 +4977,6 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 				if( isMixin )
 				{
 					// Clean up the memory, as the function will not be registered
-					if( node )
-						node->Destroy(engine);
 					sFunctionDescription *funcDesc = functions.PopLast();
 					asDELETE(funcDesc, sFunctionDescription);
 
@@ -5150,9 +5082,15 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 				// Add a dummy function to the builder so that it doesn't mix up the fund Ids
 				functions.PushLast(0);
 
+				sFactoryDescription factoryDesc;
+				factoryDesc.script = file;
+				factoryDesc.funcId = factoryId;
+				factories.PushLast(factoryDesc);
+
 				// Compile the factory immediately
-				asCCompiler compiler(engine);
-				compiler.CompileFactory(this, file, engine->scriptFunctions[factoryId]);
+				//asCCompiler compiler(engine);
+				//compiler.CompileFactory(this, file, engine->scriptFunctions[factoryId]);
+
 				engine->scriptFunctions[factoryId]->AddRefInternal();
 			}
 		}
@@ -5192,10 +5130,6 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 		engine->allScriptGlobalFunctions.Add(engine->scriptFunctions[funcId]);
 	}
 
-	// We need to delete the node already if this is an interface method
-	if( isInterface && node )
-		node->Destroy(engine);
-
 	return 0;
 }
 
@@ -5204,7 +5138,6 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 	if( engine->ep.propertyAccessorMode < 2 )
 	{
 		WriteError(TXT_PROPERTY_ACCESSOR_DISABLED, file, node);
-		node->Destroy(engine);
 		return 0;
 	}
 
@@ -5353,9 +5286,6 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 			}
 			else
 			{
-				// Free the funcNode as it won't be used
-				if( funcNode ) funcNode->Destroy(engine);
-
 				// Should validate that the function really exists in the class/interface
 				bool found = false;
 				objType->FindMethod(name.AddressOf(), [&](asCScriptFunction* func)
@@ -5378,8 +5308,6 @@ int asCBuilder::RegisterVirtualProperty(asCScriptNode *node, asCScriptCode *file
 		node = next;
 	};
 
-	mainNode->Destroy(engine);
-
 	return 0;
 }
 
@@ -5390,7 +5318,6 @@ int asCBuilder::RegisterAccessSpecifier(asCScriptNode* node, asCScriptCode* file
 	asCScriptNode* nameNode = node->firstChild;
 	if (nameNode == nullptr)
 	{
-		mainNode->Destroy(engine);
 		return 0;
 	}
 
@@ -5406,7 +5333,6 @@ int asCBuilder::RegisterAccessSpecifier(asCScriptNode* node, asCScriptCode* file
 			str.Format("Access specifier %s is already declared.", name.AddressOf());
 			WriteError(str, file, node);
 
-			mainNode->Destroy(engine);
 			return 0;
 		}
 	}
@@ -5473,7 +5399,6 @@ int asCBuilder::RegisterAccessSpecifier(asCScriptNode* node, asCScriptCode* file
 	}
 
 	objType->accessSpecifiers.PushLast(spec);
-	mainNode->Destroy(engine);
 
 	return 0;
 }
@@ -5494,7 +5419,6 @@ int asCBuilder::RegisterImportedFunction(int importID, asCScriptNode *node, asCS
 	// Function imports are meaningless when automatic imports are on
 	if (engine->ep.automaticImports)
 	{
-		node->Destroy(engine);
 		return 0;
 	}
 
@@ -5519,8 +5443,6 @@ int asCBuilder::RegisterImportedFunction(int importID, asCScriptNode *node, asCS
 	asASSERT( nd->nodeType == snConstant && nd->tokenType == ttStringConstant );
 	asCString moduleName;
 	moduleName.Assign(&file->code[nd->tokenPos+1], nd->tokenLength-2);
-
-	node->Destroy(engine);
 
 	// Register the function
 	module->AddImportedFunction(importID, name, returnType, parameterTypes, inOutFlags, defaultArgs, ns, moduleName);
@@ -5649,17 +5571,8 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 		{
 			if ((!objIsConst || func->IsReadOnly()))
 			{
-				// When the scope is defined the returned methods should be the true methods, not the virtual method stubs
-				if (scope == "")
-					methods.PushLast(func->id);
-				else
-				{
-					if (func->funcType != asFUNC_VIRTUAL)
-						return;
-					asCScriptFunction *realFunc = objectType->virtualFunctionTable[func->vfTableIdx];
-					methods.PushLast(realFunc->id);
-					bFoundImplementation = true;
-				}
+				methods.PushLast(func->id);
+				bFoundImplementation = true;
 			}
 		});
 	}
@@ -5671,16 +5584,7 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 		{
 			if ((!objIsConst || func->IsReadOnly()))
 			{
-				// When the scope is defined the returned methods should be the true methods, not the virtual method stubs
-				if (scope == "")
-					methods.PushLast(func->id);
-				else
-				{
-					if (func->funcType != asFUNC_VIRTUAL)
-						return;
-					asCScriptFunction *realFunc = objectType->virtualFunctionTable[func->vfTableIdx];
-					methods.PushLast(realFunc->id);
-				}
+				methods.PushLast(func->id);
 			}
 		});
 	}
@@ -6267,7 +6171,8 @@ asCObjectType *asCBuilder::GetTemplateInstanceFromNode(asCScriptNode *node, asCS
 	{
 		// This is a template instance
 		// Need to find the correct object type
-		asCObjectType *otInstance = engine->GetTemplateInstanceType(templateType, subTypes, module);
+		asCString ErrorMessage;
+		asCObjectType *otInstance = engine->GetTemplateInstanceType(templateType, subTypes, module, &ErrorMessage);
 
 		if (otInstance && otInstance->scriptSectionIdx < 0)
 		{
@@ -6288,6 +6193,11 @@ asCObjectType *asCBuilder::GetTemplateInstanceFromNode(asCScriptNode *node, asCS
 			}
 			asCString msg;
 			msg.Format(TXT_INSTANCING_INVLD_TMPL_TYPE_s_s, templateType->name.AddressOf(), sub.AddressOf());
+			if (ErrorMessage.GetLength() != 0)
+			{
+				msg += ": ";
+				msg += ErrorMessage;
+			}
 			WriteError(msg, file, n);
 		}
 
@@ -6649,6 +6559,110 @@ int asCBuilder::GetEnumValue(const char *name, asCDataType &outDt, asDWORD &outV
 	return 0;
 }
 
+void asCBuilder::MarkStructuralDependency(asCTypeInfo* UserTypeInfo, asCTypeInfo* DependentOnTypeInfo, asCScriptNode* node, asCScriptCode* script)
+{
+	if (!module)
+		return;
+	if (DependentOnTypeInfo->module == nullptr)
+		return;
+
+	asUINT SubTypeCount = DependentOnTypeInfo->GetSubTypeCount();
+	if (SubTypeCount != 0)
+	{
+		for (asUINT i = 0; i < SubTypeCount; ++i)
+		{
+			// This one doesn't need to be structural, because template types cannot change size!
+			if (auto* SubTypeInfo = (asCTypeInfo*)DependentOnTypeInfo->GetSubType(i))
+				MarkDependency(SubTypeInfo, node, script);
+		}
+		return;
+	}
+
+	if (DependentOnTypeInfo->module == module)
+		return;
+
+	asCModule::FModuleDependencyInfo* ExistingInfo = module->moduleDependencies.Find(DependentOnTypeInfo->module);
+	if (ExistingInfo != nullptr)
+	{
+		ExistingInfo->bIsStructuralDependency = true;
+		return;
+	}
+
+	asCModule::FModuleDependencyInfo DependencyInfo;
+	DependencyInfo.bIsStructuralDependency = true;
+	if (node != nullptr && script != nullptr)
+	{
+		script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+	}
+	else
+	{
+		DependencyInfo.FirstLineNumber = 0;
+		DependencyInfo.FirstColumn = 0;
+	}
+
+	module->moduleDependencies.Add(DependentOnTypeInfo->module, DependencyInfo);
+}
+
+void asCBuilder::MarkDependency(asCModule* DependencyModule, asCScriptNode* node, asCScriptCode* script)
+{
+	if (!module)
+		return;
+	if (DependencyModule == nullptr)
+		return;
+	if (DependencyModule == module)
+		return;
+
+	asCModule::FModuleDependencyInfo* ExistingInfo = module->moduleDependencies.Find(DependencyModule);
+	if (ExistingInfo != nullptr)
+		return;
+
+	asCModule::FModuleDependencyInfo DependencyInfo;
+	if (node != nullptr && script != nullptr)
+	{
+		script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+	}
+	else
+	{
+		DependencyInfo.FirstLineNumber = 0;
+		DependencyInfo.FirstColumn = 0;
+	}
+
+	module->moduleDependencies.Add(DependencyModule, DependencyInfo);
+}
+
+void asCBuilder::MarkHardValueDependency(asCModule* DependencyModule, asCScriptNode* node, asCScriptCode* script)
+{
+	if (!module)
+		return;
+	if (DependencyModule == nullptr)
+		return;
+	if (DependencyModule == module)
+		return;
+
+	asCModule::FModuleDependencyInfo* ExistingInfo = module->moduleDependencies.Find(DependencyModule);
+	if (ExistingInfo != nullptr)
+	{
+		ExistingInfo->bIsHardValueDependency = true;
+		return;
+	}
+
+	asCModule::FModuleDependencyInfo DependencyInfo;
+	DependencyInfo.bIsHardValueDependency = true;
+
+	if (node != nullptr && script != nullptr)
+	{
+		script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
+	}
+	else
+	{
+		DependencyInfo.FirstLineNumber = 0;
+		DependencyInfo.FirstColumn = 0;
+	}
+
+	module->moduleDependencies.Add(DependencyModule, DependencyInfo);
+}
+
+
 void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script)
 {
 	if (!module)
@@ -6667,90 +6681,29 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCS
 		return;
 	}
 
-	if (TypeInfo->module == module)
-		return;
-
-	bool bExistingDependency = false;
-	module->moduleDependencies.Add(TypeInfo->module, &bExistingDependency);
-
-	if (!bExistingDependency)
-	{
-		asCModule::FModuleDependencyInfo DependencyInfo;
-		DependencyInfo.OtherModule = TypeInfo->module;
-
-		if (node != nullptr && script != nullptr)
-		{
-			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
-		}
-		else
-		{
-			DependencyInfo.FirstLineNumber = 0;
-			DependencyInfo.FirstColumn = 0;
-		}
-
-		module->moduleDependencyInfo.PushLast(DependencyInfo);
-	}
+	MarkDependency(TypeInfo->module, node, script);
 }
 
 void asCBuilder::MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script)
 {
-	if (!module)
-		return;
-	if (Variable->module == nullptr)
-		return;
-	if (Variable->module == module)
-		return;
-
-	bool bExistingDependency = false;
-	module->moduleDependencies.Add(Variable->module, &bExistingDependency);
-
-	if (!bExistingDependency)
-	{
-		asCModule::FModuleDependencyInfo DependencyInfo;
-		DependencyInfo.OtherModule = Variable->module;
-
-		if (node != nullptr && script != nullptr)
-		{
-			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
-		}
-		else
-		{
-			DependencyInfo.FirstLineNumber = 0;
-			DependencyInfo.FirstColumn = 0;
-		}
-
-		module->moduleDependencyInfo.PushLast(DependencyInfo);
-	}
+	if (bValueDependenciesAreHard)
+		MarkHardValueDependency(Variable->module, node, script);
+	else
+		MarkDependency(Variable->module, node, script);
 }
 
 void asCBuilder::MarkDependency(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script)
 {
-	if (!module)
-		return;
-	if (Function->module == nullptr)
-		return;
-	if (Function->module == module)
-		return;
-
-	bool bExistingDependency = false;
-	module->moduleDependencies.Add(Function->module, &bExistingDependency);
-
-	if (!bExistingDependency)
+	if (Function->module != nullptr)
 	{
-		asCModule::FModuleDependencyInfo DependencyInfo;
-		DependencyInfo.OtherModule = Function->module;
-
-		if (node != nullptr && script != nullptr)
-		{
-			script->ConvertPosToRowCol(node->tokenPos, &DependencyInfo.FirstLineNumber, &DependencyInfo.FirstColumn);
-		}
+		if (bValueDependenciesAreHard)
+			MarkHardValueDependency(Function->module, node, script);
 		else
-		{
-			DependencyInfo.FirstLineNumber = 0;
-			DependencyInfo.FirstColumn = 0;
-		}
-
-		module->moduleDependencyInfo.PushLast(DependencyInfo);
+			MarkDependency(Function->module, node, script);
+	}
+	else if (Function->objectType != nullptr && Function->objectType->module != nullptr)
+	{
+		MarkDependency(Function->objectType, node, script);
 	}
 }
 

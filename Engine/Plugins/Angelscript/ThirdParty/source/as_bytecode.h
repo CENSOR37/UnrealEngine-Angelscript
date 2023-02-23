@@ -59,7 +59,7 @@ class asCByteInstruction;
 class asCByteCode
 {
 public:
-	asCByteCode(asCScriptEngine *engine);
+	asCByteCode(asCBuilder *builder);
 	~asCByteCode();
 
 	void ClearAll();
@@ -166,7 +166,8 @@ protected:
 
 	const asCArray<int> *temporaryVariables;
 
-	asCScriptEngine *engine;
+	asCBuilder* builder;
+	asCScriptEngine* engine;
 };
 
 class asCByteInstruction

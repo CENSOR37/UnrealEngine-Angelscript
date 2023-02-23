@@ -363,7 +363,6 @@ asCScriptFunction::asCScriptFunction(asCScriptEngine *engine, asCModule *mod, as
 	objectType             = 0;
 	name                   = "";
 	sysFuncIntf            = 0;
-	signatureId            = 0;
 	dontCleanUpOnException = false;
 	isInUse = false;
 	vfTableIdx             = -1;
@@ -811,7 +810,7 @@ asCString asCScriptFunction::GetDeclarationStr(bool includeObjectName, bool incl
 				{
 					if (inOutFlags[n] == asTM_INREF) str += "in";
 					else if (inOutFlags[n] == asTM_OUTREF) str += "out";
-					else if (inOutFlags[n] == asTM_INOUTREF) str += "inout";
+					else if (inOutFlags[n] == asTM_INOUTREF && !forDisplay) str += "inout";
 				}
 			}
 
@@ -1053,28 +1052,6 @@ asCTypeInfo *asCScriptFunction::GetTypeInfoOfLocalVar(short varOffset)
 }
 
 // internal
-void asCScriptFunction::ComputeSignatureId()
-{
-	int foundSignature = -1;
-	engine->signatureIds.FindAllUntil(GetName(), [&](asCScriptFunction* func)
-	{
-		if (IsSignatureExceptNameEqual(func))
-		{
-			foundSignature = func->signatureId;
-			return true;
-		}
-		return false;
-	});
-
-	if (foundSignature == -1)
-		signatureId = id;
-	else
-		signatureId = foundSignature;
-
-	engine->signatureIds.Add(this);
-}
-
-// internal
 bool asCScriptFunction::IsSignatureEqual(const asCScriptFunction *func) const
 {
 	if( name != func->name || !IsSignatureExceptNameEqual(func) ) return false;
@@ -1122,13 +1099,6 @@ bool asCScriptFunction::IsSignatureExceptNameAndReturnTypeEqual(const asCArray<a
 // internal
 void asCScriptFunction::AddReferences()
 {
-	// This array will be used to make sure we only add the reference to the same resource once
-	// This is especially important for global variables, as it expects the initialization function
-	// to hold only one reference to the variable. However, if the variable is initialized through
-	// the default constructor followed by the assignment operator we will have two references to
-	// the variable in the function.
-	asCArray<void*> ptrs;
-
 	// Only count references if there is any bytecode
 	if( scriptData && scriptData->byteCode.GetLength() )
 	{
@@ -1167,8 +1137,6 @@ void asCScriptFunction::AddReferences()
 			// Object types
 			case asBC_OBJTYPE:
 			case asBC_FREE:
-			case asBC_REFCPY:
-			case asBC_RefCpyV:
 				{
 					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
 					asASSERT( objType );
@@ -1230,16 +1198,6 @@ void asCScriptFunction::AddReferences()
 						asASSERT(r >= 0);
 						break;
 					}
-
-					// Only addref the properties once
-					if( !ptrs.Exists(gvarPtr) )
-					{
-						prop->AddRef();
-						ptrs.PushLast(gvarPtr);
-					}
-
-					asCConfigGroup *group = engine->FindConfigGroupForGlobalVar(prop->id);
-					if( group != 0 ) group->AddRef();
 				}
 				break;
 
@@ -1285,8 +1243,6 @@ void asCScriptFunction::AddReferences()
 // internal
 void asCScriptFunction::ReleaseReferences()
 {
-	asCArray<void*> ptrs;
-
 	// Only count references if there is any bytecode
 	if( scriptData && scriptData->byteCode.GetLength() )
 	{
@@ -1325,8 +1281,6 @@ void asCScriptFunction::ReleaseReferences()
 			// Object types
 			case asBC_OBJTYPE:
 			case asBC_FREE:
-			case asBC_REFCPY:
-			case asBC_RefCpyV:
 				{
 					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
 					if( objType )
@@ -1386,16 +1340,6 @@ void asCScriptFunction::ReleaseReferences()
 						asASSERT(r >= 0);
 						break;
 					}
-
-					// Only release the properties once
-					if( !ptrs.Exists(gvarPtr) )
-					{
-						prop->Release();
-						ptrs.PushLast(gvarPtr);
-					}
-
-					asCConfigGroup *group = engine->FindConfigGroupForGlobalVar(prop->id);
-					if( group != 0 ) group->Release();
 				}
 				break;
 
@@ -1404,8 +1348,6 @@ void asCScriptFunction::ReleaseReferences()
 				{
 					asCScriptFunction* fptr = (asCScriptFunction*)asBC_PTRARG(&bc[n]);
 					int funcId = fptr->GetId();
-					asCConfigGroup *group = engine->FindConfigGroupForFunction(funcId);
-					if( group != 0 ) group->Release();
 
 					if( funcId )
 					{
@@ -1599,11 +1541,9 @@ void *asCScriptFunction::SetUserData(void *data, asPWORD type)
 // TODO: cleanup: This method should probably be a member of the engine
 asCGlobalProperty *asCScriptFunction::GetPropertyByGlobalVarPtr(void *gvarPtr)
 {
-	asSMapNode<void*, asCGlobalProperty*> *node;
-	if( engine->varAddressMap.MoveTo(&node, gvarPtr) )
+	if(asCGlobalProperty** PropPtr = engine->varAddressMap.Find(gvarPtr) )
 	{
-		asASSERT(gvarPtr == node->value->GetAddressOfValue());
-		return node->value;
+		return *PropPtr;
 	}
 	return 0;
 }

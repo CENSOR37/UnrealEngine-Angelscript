@@ -290,7 +290,6 @@ struct FAngelscriptPrecompiledClass
 	bool bPlaceable;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
-	FStringInArchive ComposeOntoClassModule;
 	FStringInArchive ComposeOntoClassName;
 
 	// TRANSIENT
@@ -331,7 +330,6 @@ struct FAngelscriptPrecompiledClass
 			Ar << Data.bPlaceable;
 			Ar << Data.MetaSpec;
 			Ar << Data.MetaValues;
-			Ar << Data.ComposeOntoClassModule;
 			Ar << Data.ComposeOntoClassName;
 		}
 		return Ar;
@@ -476,7 +474,6 @@ struct FAngelscriptFunctionReference
 	FStringInArchive Namespace;
 	bool bIsConst = false;
 	bool bIsImportedDecl = false;
-	bool bIsVirtual = false;
 	bool bIsMethod = false;
 	FAngelscriptPrecompiledReference ObjectType;
 	TArray<FAngelscriptPrecompiledDataType, TPrecompiledAllocator<>> ParameterTypes;
@@ -489,7 +486,6 @@ struct FAngelscriptFunctionReference
 		Ar << Data.Namespace;
 		Ar << Data.bIsConst;
 		Ar << Data.bIsImportedDecl;
-		Ar << Data.bIsVirtual;
 		Ar << Data.bIsMethod;
 		Ar << Data.ObjectType;
 		Ar << Data.ParameterTypes;

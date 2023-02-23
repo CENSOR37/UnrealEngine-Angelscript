@@ -830,7 +830,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 	}
 };
 
-bool ValidateMapOperations(asITypeInfo* TemplateType);
+bool ValidateMapOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
 static FORCEINLINE_DEBUGGABLE FMapOperations* GetMapOperations()
 {
@@ -859,11 +859,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		Map.~FScriptMap();
 	});
 
-	TMap_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-		[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TMap_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+		[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
-		return ValidateMapOperations(TemplateType);
+		return ValidateMapOperations(TemplateType, ErrorMessage);
 	});
 	
 	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
@@ -1248,7 +1247,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	TMap_.Method("TMapConstIterator<K,V> Iterator() const", &FMapIterator::Create);
 });
 
-bool ValidateMapOperations(asITypeInfo* TemplateType)
+bool ValidateMapOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)
 {
 	FMapOperations* Ops = (FMapOperations*)TemplateType->GetUserData();
 	if (Ops != nullptr)
@@ -1262,10 +1261,12 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 
 	// We don't allow containers of templated types,
 	// except for TSubclassOf<> which is just an object pointer.
-	if (!KeyType.CanBeTemplateSubType())
+	if (!KeyType.CanBeTemplateSubType() || !ValueType.CanBeTemplateSubType())
+	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Containers cannot be nested in other containers";
 		return false;
-	if (!ValueType.CanBeTemplateSubType())
-		return false;
+	}
 
 	Ops = new FMapOperations(KeyType, ValueType);
 
@@ -1278,7 +1279,7 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 			if (ObjectType != nullptr && ObjectType->GetFirstMethod("Hash") != nullptr)
 			{
 				const FString HashDecl = TEXT("uint32 Hash() const");
-				Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
+				Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl));
 				bCanHash = Ops->HashFunction != nullptr;
 			}
 		}
@@ -1288,6 +1289,18 @@ bool ValidateMapOperations(asITypeInfo* TemplateType)
 		&& ValueType.CanConstruct() && ValueType.CanDestruct() && ValueType.CanCopy();
 
 	TemplateType->SetUserData(Ops);
+
+	if (!Ops->bValid && ErrorMessage != nullptr)
+	{
+		if (bCanHash)
+		{
+			*ErrorMessage = "Key type does not have a hash function defined";
+		}
+		else
+		{
+			*ErrorMessage = "Subtype cannot be constructed or copied";
+		}
+	}
 
 	return Ops->bValid;
 }

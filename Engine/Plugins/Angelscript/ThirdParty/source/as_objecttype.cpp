@@ -324,23 +324,17 @@ asUINT asCObjectType::GetMethodCount() const
 }
 
 // interface
-asIScriptFunction *asCObjectType::GetMethodByIndex(asUINT index, bool getVirtual) const
+asIScriptFunction *asCObjectType::GetMethodByIndex(asUINT index) const
 {
 	if( index >= methods.GetLength() )
 		return 0;
 
 	asCScriptFunction *func = engine->scriptFunctions[methods[index]];
-	if( !getVirtual )
-	{
-		if( func && func->funcType == asFUNC_VIRTUAL )
-			return virtualFunctionTable[func->vfTableIdx];
-	}
-
 	return func;
 }
 
 // interface
-asIScriptFunction *asCObjectType::GetMethodByName(const char *in_name, bool in_getVirtual) const
+asIScriptFunction *asCObjectType::GetMethodByName(const char *in_name) const
 {
 	int id = -1;
 	FindMethodUntil(in_name, [&](asCScriptFunction* func)
@@ -359,17 +353,11 @@ asIScriptFunction *asCObjectType::GetMethodByName(const char *in_name, bool in_g
 	if( id == -1 ) return 0;
 
 	asCScriptFunction *func = engine->scriptFunctions[id];
-	if( !in_getVirtual )
-	{
-		if( func && func->funcType == asFUNC_VIRTUAL )
-			return virtualFunctionTable[func->vfTableIdx];
-	}
-
 	return func;
 }
 
 // interface
-asIScriptFunction *asCObjectType::GetMethodByDecl(const char *decl, bool getVirtual) const
+asIScriptFunction *asCObjectType::GetMethodByDecl(const char *decl) const
 {
 	if( methods.GetLength() == 0 )
 		return 0;
@@ -384,13 +372,6 @@ asIScriptFunction *asCObjectType::GetMethodByDecl(const char *decl, bool getVirt
 	int id = engine->GetMethodIdByDecl(this, decl, mod);
 	if( id <= 0 )
 		return 0;
-
-	if( !getVirtual )
-	{
-		asCScriptFunction *func = engine->scriptFunctions[id];
-		if( func && func->funcType == asFUNC_VIRTUAL )
-			return virtualFunctionTable[func->vfTableIdx];
-	}
 
 	return engine->scriptFunctions[id];
 }
@@ -606,46 +587,12 @@ asCObjectProperty *asCObjectType::AddPropertyToClass(const asCString &propName, 
 	prop->type        = dt;
 	prop->isPrivate   = isPrivate;
 	prop->isProtected = isProtected;
-
-	int propSize;
-	if( dt.IsObject() )
-	{
-		// Non-POD value types can't be allocated inline,
-		// because there is a risk that the script might
-		// try to access the content without knowing that
-		// it hasn't been initialized yet.
-		if( dt.GetTypeInfo()->flags & asOBJ_VALUE )
-			propSize = dt.GetSizeInMemoryBytes();
-		else
-		{
-			propSize = dt.GetSizeOnStackDWords()*4;
-			if( !dt.IsObjectHandle() )
-				prop->type.MakeReference(true);
-		}
-	}
-	else if (dt.IsFuncdef())
-	{
-		// Funcdefs don't have a size, as they must always be stored as handles
-		asASSERT(dt.IsObjectHandle());
-		propSize = AS_PTR_SIZE * 4;
-	}
-	else
-		propSize = dt.GetSizeInMemoryBytes();
+	prop->byteOffset = -1;
 
 	// Add extra bytes so that the property will be properly aligned
 	asUINT propAlignment = dt.GetAlignment();
-	const asUINT propSizeAlignmentDifference = size & (propAlignment-1);
-	if( propSizeAlignmentDifference != 0 )
-	{
-		size += (propAlignment - propSizeAlignmentDifference);
-	}
-
-	asASSERT((size % propAlignment) == 0);
 	if (propAlignment > (asUINT)alignment)
 		alignment = (int)propAlignment;
-
-	prop->byteOffset = size;
-	size += propSize;
 
 	properties.PushLast(prop);
 	localProperties.PushLast(prop);

@@ -53,11 +53,11 @@ struct asSNameSpace;
 class asCObjectProperty
 {
 public:
-	asCObjectProperty() : byteOffset(0), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), isAppBindProperty(false), exposedType(255) {}
+	asCObjectProperty() : byteOffset(-1), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), isAppBindProperty(false), exposedType(255) {}
 	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), isAppBindProperty(o.isAppBindProperty), exposedType(o.exposedType) {}
 	asCString   name;
 	asCDataType type;
-	int         byteOffset;
+	int         byteOffset = -1;
 	asDWORD     accessMask;
 	int         compositeOffset;
 	bool        isCompositeIndirect;

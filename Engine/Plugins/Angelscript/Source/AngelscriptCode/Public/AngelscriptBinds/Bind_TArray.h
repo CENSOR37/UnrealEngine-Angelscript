@@ -57,5 +57,5 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	}
 };
 
-ANGELSCRIPTCODE_API FArrayOperations* ValidateArrayOperations(class asITypeInfo* TemplateType);
+ANGELSCRIPTCODE_API FArrayOperations* ValidateArrayOperations(class asITypeInfo* TemplateType, class asCString* ErrorMessage);
 ANGELSCRIPTCODE_API FArrayOperations* GetArrayOperations();

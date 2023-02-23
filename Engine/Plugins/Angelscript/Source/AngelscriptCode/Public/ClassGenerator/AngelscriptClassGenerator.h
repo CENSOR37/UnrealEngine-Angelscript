@@ -62,6 +62,7 @@ private:
 		TArray<int32> ReloadReqLines;
 		bool bHasEvalTick = false;
 		bool bFinalized = false;
+		UObject* CDONoDefaults = nullptr;
 	};
 
 	struct FEnumData
@@ -197,6 +198,8 @@ private:
 	void LinkSoftReloadClasses(FModuleData& Module, FEnumData& Enum);
 	void LinkSoftReloadClasses(FModuleData& Module, FClassData& Class);
 	void LinkSoftReloadClasses(FModuleData& Module, FDelegateData& Delegate);
+
+	void PrepareSoftReload(FModuleData& Module, FClassData& Class);
 	void DoSoftReload(FModuleData& Module, FClassData& Class);
 
 	void CleanupRemovedClass(TSharedPtr<FAngelscriptClassDesc> Class);
@@ -205,8 +208,8 @@ private:
 	TSharedPtr<FAngelscriptClassDesc> EnsureClassAnalyzed(const FString& ClassName);
 	TSharedPtr<FAngelscriptClassDesc> GetClassDesc(const FString& ClassName);
 
-	void DestructScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* OldObjectType);
-	void ReinitializeScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* OldObjectType);
+	void DestructScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* ObjectTypeToDestruct);
+	void ReinitializeScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* ObjectTypeToConstruct);
 
 	void DetectAngelscriptReferences(TSharedPtr<FAngelscriptClassDesc> Class);
 	void CreateDebugValuePrototype(TSharedPtr<FAngelscriptClassDesc> Class);

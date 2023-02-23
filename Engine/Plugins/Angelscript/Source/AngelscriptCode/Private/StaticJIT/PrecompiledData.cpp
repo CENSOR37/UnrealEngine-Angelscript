@@ -209,8 +209,6 @@ struct FAngelscriptBytecodeReferencer
 			case asBC_FinConstruct:
 			case asBC_FREE:
 			case asBC_DestructScript:
-			case asBC_REFCPY:
-			case asBC_RefCpyV:
 			case asBC_OBJTYPE:
 				StoreTypeInfo(asBC_PTRARG(bc));
 			break;
@@ -293,8 +291,6 @@ struct FAngelscriptBytecodeReferencer
 			case asBC_FinConstruct:
 			case asBC_FREE:
 			case asBC_DestructScript:
-			case asBC_REFCPY:
-			case asBC_RefCpyV:
 			case asBC_OBJTYPE:
 				LoadTypeInfo(asBC_PTRARG(bc));
 			break;
@@ -831,11 +827,7 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 			MetaValues.Add(Elem.Value);
 		}
 
-		if (ClassDesc->ComposeOntoClass.IsValid())
-		{
-			ComposeOntoClassModule = ClassDesc->ComposeOntoClass->ScriptType->GetModule()->GetName();
-			ComposeOntoClassName = ClassDesc->ComposeOntoClass->ScriptType->GetName();
-		}
+		ComposeOntoClassName = ClassDesc->ComposeOntoClass;
 	}
 	else
 	{
@@ -877,7 +869,7 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 
 	// Allocate a new typeid for this type in the engine
 	Type->typeId = Context.Engine->typeIdSeqNbr++;
-	Context.Engine->mapTypeIdToTypeInfo.Insert(Type->typeId, Type);
+	Context.Engine->mapTypeIdToTypeInfo.Add(Type->typeId, Type);
 
 	Type->name = *ClassName;
 	Type->nameSpace = Context.GetNamespace(Namespace);
@@ -985,7 +977,6 @@ void FAngelscriptPrecompiledClass::CreateFunctions(FAngelscriptPrecompiledData& 
 		// Construct the virtual function table for this object type
 		int32 MethodCount = MethodTable.Num();
 		Type->virtualFunctionTable.SetLength(MethodCount);
-		Type->methods.SetLength(MethodCount);
 		Type->methodTable.Reserve(MethodCount);
 
 		for (int32 i = 0; i < MethodCount; ++i)
@@ -994,7 +985,6 @@ void FAngelscriptPrecompiledClass::CreateFunctions(FAngelscriptPrecompiledData& 
 			if (Index == -1)
 			{
 				Type->virtualFunctionTable[i] = nullptr;
-				Type->methods[i] = 0;
 			}
 			else
 			{
@@ -1007,33 +997,16 @@ void FAngelscriptPrecompiledClass::CreateFunctions(FAngelscriptPrecompiledData& 
 				Function->objectType->AddRefInternal();
 				Function->vfTableIdx = i;
 
-				Function->AddRefInternal();
 				Type->virtualFunctionTable[i] = Function;
+				Function->AddRefInternal();
 
 				// We need to make sure the function has a signature id before we do anything else
 				Function->CalculateParameterOffsets();
-				Function->ComputeSignatureId();
 
-				// Create a virtual function to put in the method table
-				asCScriptFunction *vf = asNEW(asCScriptFunction)(Context.Engine, Module, asFUNC_VIRTUAL);
-				vf->name = Function->name;
-				vf->returnType = Function->returnType;
-				vf->parameterTypes = Function->parameterTypes;
-				vf->inOutFlags = Function->inOutFlags;
-				vf->objectType = Function->objectType;
-				vf->objectType->AddRefInternal();
-				vf->signatureId = Function->signatureId;
-				vf->vfTableIdx = i;
-				vf->traits = Function->traits;
-				Context.Engine->signatureIds.Add(vf);
+				Type->methods.PushLast(Function->id);
+				Function->AddRefInternal();
 
-				vf->id = Context.Engine->GetNextScriptFunctionId();
-				vf->CalculateParameterOffsets();
-				Module->AddScriptFunction(vf);
-
-				Type->methods[i] = vf->id;
-				Type->methodTable.Add(vf);
-				vf->AddRefInternal();
+				Type->methodTable.Add(Function);
 			}
 		}
 	}
@@ -1168,7 +1141,7 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 		}
 	}
 
-	// Create virtual functions for each virtual function table entry
+	// Fill out the missing entries in the virtual function table with the parent class' function
 	bool bIsStruct = (Type->flags & asOBJ_VALUE) != 0;
 	if (!bIsStruct)
 	{
@@ -1194,26 +1167,9 @@ void FAngelscriptPrecompiledClass::PreProcessFunctions(FAngelscriptPrecompiledDa
 
 				Type->virtualFunctionTable[i] = RealFunction;
 				RealFunction->AddRefInternal();
-			}
-
-			// Find the virtual function to use from the parent if we don't have one ourselves
-			if (Type->methods[i] == 0)
-			{
-				asCScriptFunction* VirtualFunction = nullptr;
-				auto* CheckType = Type->derivedFrom;
-				while (CheckType != nullptr)
-				{
-					if (CheckType->methods[i] != 0)
-					{
-						VirtualFunction = Context.Engine->GetScriptFunction(CheckType->methods[i]);
-						break;
-					}
-					CheckType = CheckType->derivedFrom;
-				}
-
-				VirtualFunction->AddRefInternal();
-				Type->methods[i] = VirtualFunction->id;
-				Type->methodTable.Add(VirtualFunction);
+				Type->methods.PushLast(RealFunction->id);
+				RealFunction->AddRefInternal();
+				Type->methodTable.Add(RealFunction);
 			}
 		}
 	}
@@ -1930,7 +1886,6 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceFunction(
 
 		Ref.ReturnType.InitFrom(*this, Function->returnType);
 		Ref.bIsImportedDecl = (Function->GetFuncType() == asFUNC_IMPORTED);
-		Ref.bIsVirtual = (Function->GetFuncType() == asFUNC_VIRTUAL);
 
 		FunctionReferences.Add(Pointer, Ref);
 		FunctionIdReferenceToPointer.Add(Function->GetId(), Pointer);
@@ -2026,15 +1981,54 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 				(*DerivedData)->PreProcessFunctions(*this, Type->derivedFrom);
 		}
 
-		Type->FindMethodUntil(*Ref.Name, [&](asCScriptFunction* CheckFunc)
+		// We might need to instantiate the template method
+		if ((Type->flags & asOBJ_TEMPLATE) != 0)
 		{
-			if (Ref.MatchesSignature(*this, CheckFunc))
+			TArray<asCScriptFunction*, TInlineAllocator<8>> TemplateMethods;
+			Type->FindMethodUntil(*Ref.Name, [&](asCScriptFunction* CheckFunc)
 			{
-				FoundFunction = CheckFunc;
-				return true;
+				if (!CheckFunc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				{
+					if (Ref.MatchesSignature(*this, CheckFunc))
+					{
+						FoundFunction = CheckFunc;
+						TemplateMethods.Reset();
+						return true;
+					}
+					else
+					{
+						return false;
+					}
+				}
+				else
+				{
+					TemplateMethods.Add(CheckFunc);
+					return false;
+				}
+			});
+
+			for (auto* TemplateFunction : TemplateMethods)
+			{
+				auto* FunctionInstance = Engine->GenerateTemplateFunction(Type, TemplateFunction);
+				if (Ref.MatchesSignature(*this, FunctionInstance))
+				{
+					FoundFunction = FunctionInstance;
+					break;
+				}
 			}
-			return false;
-		});
+		}
+		else
+		{
+			Type->FindMethodUntil(*Ref.Name, [&](asCScriptFunction* CheckFunc)
+			{
+				if (Ref.MatchesSignature(*this, CheckFunc))
+				{
+					FoundFunction = CheckFunc;
+					return true;
+				}
+				return false;
+			});
+		}
 
 		if (FoundFunction == nullptr)
 		{
@@ -2051,6 +2045,9 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 				auto* BehFunction = Engine->GetScriptFunction(BehId);
 				if (BehFunction->name == *Ref.Name)
 				{
+					if (BehFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						BehFunction = Engine->GenerateTemplateFunction(Type, BehFunction);
+
 					if (Ref.MatchesSignature(*this, BehFunction))
 					{
 						FoundFunction = BehFunction;
@@ -2076,19 +2073,6 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 		checkf(FoundFunction != nullptr,
 			TEXT("Angelscript reference to function '%s' in type '%s' could not be found"),
 			ANSI_TO_TCHAR(*Ref.Name), ANSI_TO_TCHAR(Type->GetName()));
-
-		// Do virtual lookup if we requested a real function
-		if (!Ref.bIsVirtual)
-		{
-			if (FoundFunction->GetFuncType() == asFUNC_VIRTUAL)
-			{
-				FoundFunction = Type->virtualFunctionTable[FoundFunction->vfTableIdx];
-
-				checkf(FoundFunction != nullptr,
-					TEXT("Angelscript reference to function '%s' in type '%s' failed virtual function table lookup."),
-					ANSI_TO_TCHAR(*Ref.Name), ANSI_TO_TCHAR(Type->GetName()));
-			}
-		}
 	}
 	else
 	{
@@ -2189,11 +2173,10 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceGlobalVar
 	{
 		FAngelscriptGlobalReference Ref;
 
-		asSMapNode<void*, asCGlobalProperty*>* node;
-		if (Engine->varAddressMap.MoveTo(&node, GlobalPtr))
+		if (asCGlobalProperty** PropertyPtr = Engine->varAddressMap.Find(GlobalPtr))
 		{
 			// This is a global variable managed by the engine
-			asCGlobalProperty* Property = node->value;
+			asCGlobalProperty* Property = *PropertyPtr;
 
 			Ref.Name = Property->name.AddressOf();
 			Ref.Namespace = Property->nameSpace->GetName();
@@ -2531,37 +2514,33 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 		Module->importedModules.AllocateNoConstruct(0, false);
 		Module->classTypes.AllocateNoConstruct(0, false);
 		Module->enumTypes.AllocateNoConstruct(0, false);
-		Module->templateInstances.AllocateNoConstruct(0, false);
 		Module->scriptFunctions.AllocateNoConstruct(0, false);
 		Module->bindInformations.AllocateNoConstruct(0, false);
 	}
 
 	Engine->nameSpacesByName.EraseAll();
 	Engine->scriptModulesByName.EraseAll();
-	Engine->signatureIds.EraseAll();
 	Engine->templateInstanceBuckets.Empty();
 	Engine->allRegisteredTypesByName.EraseAll();
 	Engine->allRegisteredTypes.EraseAll();
-	Engine->templateInstanceTypes.AllocateNoConstruct(0, false);
 	Engine->registeredTemplateTypes.AllocateNoConstruct(0, false);
 	Engine->registeredGlobalFuncs.Clear();
 	Engine->registeredGlobalProps.Clear();
 	Engine->registeredEnums.AllocateNoConstruct(0, false);
 	Engine->registeredTypeDefs.AllocateNoConstruct(0, false);
 	Engine->registeredObjTypes.AllocateNoConstruct(0, false);
-	Engine->generatedTemplateTypes.AllocateNoConstruct(0, false);
 	Engine->nameSpaces.AllocateNoConstruct(1, false);
-	Engine->varAddressMap.EraseAll();
+	Engine->varAddressMap.Empty();
 
 	auto& Manager = FAngelscriptManager::Get();
-	for (auto ModuleElem : Manager.ActiveModules)
-	{
-		for (auto PruneClass : ModuleElem.Value->Classes)
-			PruneClass->ComposeOntoClass = nullptr;
-	}
 	Manager.ActiveModules.Empty();
 	Manager.BoundBlueprintEventArgumentSpecializations.Empty();
 	Manager.ModulesByScriptModule.Empty();
+#if AS_CAN_HOTRELOAD
+	Manager.ActiveClassesByName.Empty();
+	Manager.ActiveDelegatesByName.Empty();
+	Manager.ActiveEnumsByName.Empty();
+#endif
 
 	extern TMap<UClass*, TMap<FString, UFunction*>> GBlueprintEventsByScriptName;
 	GBlueprintEventsByScriptName.Empty();
@@ -2714,7 +2693,6 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 		FStringInArchive ModuleName;
 		FStringInArchive ClassName;
 	};
-	TArray<FDelayCompose> ComposeLookupClasses;
 
 	for (auto Elem : Modules)
 	{
@@ -2789,8 +2767,8 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 				ClassDesc->Namespace = TOptional<FString>();
 			}
 
-			if (Class.ComposeOntoClassModule.Len() != 0)
-				ComposeLookupClasses.Add({ ClassDesc, Class.ComposeOntoClassModule, Class.ComposeOntoClassName });
+			if (Class.ComposeOntoClassName.Len() != 0)
+				ClassDesc->ComposeOntoClass = Class.ComposeOntoClassName.UnrealString();
 
 			for (int32 i = 0, MetaCount = Class.MetaSpec.Num(); i < MetaCount; ++i)
 			{
@@ -2871,18 +2849,6 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 
 		ModuleDescs.Add(ModuleDesc.ToSharedRef());
 		ModuleDescByName.Add(ModuleDesc->ModuleName, ModuleDesc);
-	}
-
-	// Do delayed lookups for all composable types
-	for (FDelayCompose& Elem : ComposeLookupClasses)
-	{
-		auto* ComposeToModule = ModuleDescByName.Find(Elem.ModuleName.UnrealString());
-		check(ComposeToModule);
-
-		auto ComposeToClass = (*ComposeToModule)->GetClass(Elem.ClassName.UnrealString());
-		check(ComposeToClass.IsValid());
-
-		Elem.ClassDesc->ComposeOntoClass = ComposeToClass;
 	}
 
 	return ModuleDescs;

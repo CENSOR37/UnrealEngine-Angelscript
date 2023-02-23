@@ -50,14 +50,15 @@
 
 BEGIN_AS_NAMESPACE
 
-asCByteCode::asCByteCode(asCScriptEngine *engine)
+asCByteCode::asCByteCode(asCBuilder* builder)
 {
 	first = 0;
 	last  = 0;
 	largestStackUsed = -1;
 	temporaryVariables = 0;
 
-	this->engine = engine;
+	this->builder = builder;
+	this->engine = builder->engine;
 }
 
 asCByteCode::~asCByteCode()
@@ -84,15 +85,6 @@ void asCByteCode::Finalize(const asCArray<int> &tempVariableOffsets)
 
 void asCByteCode::ClearAll()
 {
-	asCByteInstruction *del = first;
-
-	while( del )
-	{
-		first = del->next;
-		engine->memoryMgr.FreeByteInstruction(del);
-		del = first;
-	}
-
 	first = 0;
 	last = 0;
 
@@ -790,13 +782,13 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 			{
 				instr = GoForward(DeleteInstruction(instr));
 			}
-			// PshNull, RefCpyV, PopPtr -> FREE
+			// PshNull, RefCpyV, PopPtr -> FreeNullV8
 			else if( instr && instr->op == asBC_RefCpyV &&
 					 instr->prev && instr->prev->op == asBC_PshNull )
 			{
 				DeleteInstruction(curr);
 				DeleteInstruction(instr->prev);
-				instr->op = asBC_FREE;
+				instr->op = asBC_FreeNullV8;
 				instr = GoForward(instr);
 			}
 			// PshVPtr y, PopPtr -> nothing
@@ -1618,13 +1610,7 @@ void asCByteCode::AddCode(asCByteCode *bc)
 
 int asCByteCode::AddInstruction()
 {
-	void *ptr = engine->memoryMgr.AllocByteInstruction();
-	if( ptr == 0 )
-	{
-		// Out of memory
-		return 0;
-	}
-
+	void *ptr = builder->MemStack.Alloc(sizeof(asCByteInstruction), alignof(asCByteInstruction));
 	asCByteInstruction *instr = new(ptr) asCByteInstruction();
 	if( first == 0 )
 	{
@@ -1641,13 +1627,7 @@ int asCByteCode::AddInstruction()
 
 int asCByteCode::AddInstructionFirst()
 {
-	void *ptr = engine->memoryMgr.AllocByteInstruction();
-	if( ptr == 0 )
-	{
-		// Out of memory
-		return 0;
-	}
-
+	void *ptr = builder->MemStack.Alloc(sizeof(asCByteInstruction), alignof(asCByteInstruction));
 	asCByteInstruction *instr = new(ptr) asCByteInstruction();
 	if( first == 0 )
 	{
@@ -1915,11 +1895,7 @@ asCByteInstruction *asCByteCode::DeleteInstruction(asCByteInstruction *instr)
 	if( instr == 0 ) return 0;
 
 	asCByteInstruction *ret = instr->prev ? instr->prev : instr->next;
-
 	RemoveInstruction(instr);
-
-	engine->memoryMgr.FreeByteInstruction(instr);
-
 	return ret;
 }
 
@@ -2325,7 +2301,7 @@ void asCByteCode::DebugOutput(const char *name, asCScriptFunction *func)
 				break;
 
 			case asBC_REFCPY:
-				fprintf(file, "   %-8s 0x%x\n", asBCInfo[instr->op].name, *((int*) ARG_DW(instr->arg)));
+				fprintf(file, "   %-8s\n", asBCInfo[instr->op].name);
 				break;
 
 			case asBC_JMP:
@@ -2385,8 +2361,7 @@ void asCByteCode::DebugOutput(const char *name, asCScriptFunction *func)
 			case asBC_RefCpyV:
 			case asBC_FREE:
 				{
-					asCObjectType *ot = *(asCObjectType**)ARG_QW(instr->arg);
-					fprintf(file, "   %-8s v%d, 0x%x          (type:%s)\n", asBCInfo[instr->op].name, instr->wArg[0], (asUINT)*ARG_QW(instr->arg), ot->GetName());
+					fprintf(file, "   %-8s v%d\n", asBCInfo[instr->op].name, instr->wArg[0]);
 				}
 				break;
 
@@ -2902,7 +2877,6 @@ int asCByteCode::RemoveLastInstr()
 
 	if( first == last )
 	{
-		engine->memoryMgr.FreeByteInstruction(last);
 		first = 0;
 		last = 0;
 	}
@@ -2912,7 +2886,6 @@ int asCByteCode::RemoveLastInstr()
 		last = bc->prev;
 
 		bc->Remove();
-		engine->memoryMgr.FreeByteInstruction(bc);
 	}
 
 	return 0;

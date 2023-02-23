@@ -555,7 +555,7 @@ struct FAngelscriptSetType : public FAngelscriptType
 	}
 };
 
-bool ValidateSetOperations(asITypeInfo* TemplateType);
+bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
 static FORCEINLINE_DEBUGGABLE FSetOperations* GetSetOperations()
 {
@@ -592,11 +592,10 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		Set.~FScriptSet();
 	});
 
-	TSet_.TemplateCallback("bool f(int&in Type, bool&out bSkipGC)",
-	[](asITypeInfo* TemplateType, bool* bSkipGC) -> bool
+	TSet_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
-		*bSkipGC = true;
-		return ValidateSetOperations(TemplateType);
+		return ValidateSetOperations(TemplateType, ErrorMessage);
 	});
 
 	TSet_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptSet& Set, void* Value)
@@ -806,7 +805,7 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	TSet_.Method("TSetConstIterator<T> Iterator() const", &FSetIterator::Create);
 });
 
-bool ValidateSetOperations(asITypeInfo* TemplateType)
+bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)
 {
 	FSetOperations* Ops = (FSetOperations*)TemplateType->GetUserData();
 	if (Ops != nullptr)
@@ -817,7 +816,11 @@ bool ValidateSetOperations(asITypeInfo* TemplateType)
 
 	// We don't allow containers of templated types,
 	if (!Type.CanBeTemplateSubType())
+	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Containers cannot be nested in other containers";
 		return false;
+	}
 
 	Ops = new FSetOperations(Type);
 
@@ -830,7 +833,7 @@ bool ValidateSetOperations(asITypeInfo* TemplateType)
 			if (ObjectType != nullptr && ObjectType->GetFirstMethod("Hash") != nullptr)
 			{
 				const FString HashDecl = TEXT("uint32 Hash() const");
-				Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl), true);
+				Ops->HashFunction = SubType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl));
 				bCanHash = Ops->HashFunction != nullptr;
 			}
 		}
@@ -838,6 +841,18 @@ bool ValidateSetOperations(asITypeInfo* TemplateType)
 
 	Ops->bValid = Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy() && Type.CanCompare() && bCanHash;
 	TemplateType->SetUserData(Ops);
+
+	if (!Ops->bValid && ErrorMessage != nullptr)
+	{
+		if (bCanHash)
+		{
+			*ErrorMessage = "Key type does not have a hash function defined";
+		}
+		else
+		{
+			*ErrorMessage = "Subtype cannot be constructed or copied";
+		}
+	}
 
 	return Ops->bValid;
 }

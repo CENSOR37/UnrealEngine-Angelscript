@@ -4,6 +4,7 @@
 
 #include "AngelscriptManager.h"
 #include "AngelscriptDebugValue.h"
+#include "AngelscriptInclude.h"
 
 #include "ASClass.generated.h"
 
@@ -159,6 +160,10 @@ public:
 	int32 ArgStackSize = 0;
 	FArgument ReturnArgument;
 
+	asJITFunction JitFunction = nullptr;
+	asJITFunction_ParmsEntry JitFunction_ParmsEntry = nullptr;
+	asJITFunction_Raw JitFunction_Raw = nullptr;
+
 	FString GetSourceFilePath() const;
 	int GetSourceLineNumber() const;
 
@@ -296,7 +301,160 @@ public:
 };
 
 UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DoubleReturn : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
 class ANGELSCRIPTCODE_API UASFunction_ByteReturn : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_NotThreadSafe_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_NoParams_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DWordArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_QWordArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleReturn_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DoubleArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_ByteArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_ReferenceArg_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_ObjectReturn_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DWordReturn_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_FloatReturn_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_DoubleReturn_JIT : public UASFunction
+{
+	GENERATED_BODY()
+public:
+	virtual void RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL) override;
+	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
+};
+
+UCLASS()
+class ANGELSCRIPTCODE_API UASFunction_ByteReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
 public:

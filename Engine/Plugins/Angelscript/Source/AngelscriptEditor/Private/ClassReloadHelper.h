@@ -131,12 +131,8 @@ struct FClassReloadHelper
 				GEditor->BroadcastBlueprintCompiled();	
 			}
 
-			static bool bInitialCompile = true;
-			if (bInitialCompile)
-			{
-				FComponentTypeRegistry::Get().InvalidateClass(nullptr);
-				bInitialCompile = false;
-			}
+			if (!FAngelscriptManager::bIsInitialCompileFinished)
+				FComponentTypeRegistry::Get().Invalidate();
 
 			// If we reloaded any volume classes, trigger a geometry rebuild
 			if (ReloadState().bReloadedVolume && GEngine != nullptr)

@@ -56,32 +56,9 @@ asCScriptNode::asCScriptNode(eScriptNode type)
 	lastChild   = 0;
 }
 
-void asCScriptNode::Destroy(asCScriptEngine *engine)
+asCScriptNode *asCScriptNode::CreateCopy(FMemStackBase& MemStack, asCScriptEngine *engine)
 {
-	// Destroy all children
-	asCScriptNode *node = firstChild;
-	asCScriptNode *nxt;
-
-	while( node )
-	{
-		nxt = node->next;
-		node->Destroy(engine);
-		node = nxt;
-	}
-
-	// Return the memory to the memory manager
-	engine->memoryMgr.FreeScriptNode(this);
-}
-
-asCScriptNode *asCScriptNode::CreateCopy(asCScriptEngine *engine)
-{
-	void *ptr = engine->memoryMgr.AllocScriptNode();
-	if( ptr == 0 )
-	{
-		// Out of memory
-		return 0;
-	}
-
+	void *ptr = MemStack.Alloc(sizeof(asCScriptNode), alignof(asCScriptNode));
 	new(ptr) asCScriptNode(nodeType);
 	
 	asCScriptNode *node = reinterpret_cast<asCScriptNode*>(ptr);
@@ -92,7 +69,7 @@ asCScriptNode *asCScriptNode::CreateCopy(asCScriptEngine *engine)
 	asCScriptNode *child = firstChild;
 	while( child )
 	{
-		node->AddChildLast(child->CreateCopy(engine));
+		node->AddChildLast(child->CreateCopy(MemStack, engine));
 		child = child->next;
 	}
 

@@ -50,6 +50,8 @@ BEGIN_AS_NAMESPACE
 class asCParser
 {
 public:
+	FMemStackBase MemStack;
+
 	asCParser(asCBuilder *builder);
 	~asCParser();
 

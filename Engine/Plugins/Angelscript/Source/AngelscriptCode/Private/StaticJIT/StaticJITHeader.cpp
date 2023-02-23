@@ -100,12 +100,11 @@ void FStaticJITFunction::SetException(FScriptExecution& Execution, EJITException
 
 void FStaticJITFunction::ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo)
 {
-	Execution.engine->FinishConstructObject(Object, TypeInfo);
+	SCRIPT_ENGINE->FinishConstructObject(Object, TypeInfo);
 }
 
 void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, asPWORD* objectRegister)
 {
-	auto* engine = Execution.engine;
 	asCScriptFunction* descr = Function;
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
@@ -132,7 +131,7 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 			check( sysFunc->baseOffset == 0 );
 		}
 
-		asCGeneric gen(engine, descr, currentObject, args);
+		asCGeneric gen(SCRIPT_ENGINE, descr, currentObject, args);
 
 		auto* tld = Execution.tld;
 		auto* prevActiveFunction = tld->activeFunction;

@@ -12,7 +12,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	FAngelscriptPreprocessor();
 
 	/* Add a file to be preprocessed. */
-	void AddFile(const FString& ScriptRelativePath, const FString& ScriptAbsoluteFilename);
+	void AddFile(const FString& ScriptRelativePath, const FString& ScriptAbsoluteFilename, bool bLoadAsynchronous = false);
 
 	/* Perform preprocessing on all files. Returns true if successful. */
 	bool Preprocess();
@@ -151,6 +151,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 
 		// Whether we're currently in the process of resolving imports
 		bool bIsResolvingImports = false;
+
+		// Any asynchronous load we're doing on the file contents
+		volatile bool bLoadAsynchronous = false;
+		class IAsyncReadFileHandle* AsyncReadHandle = nullptr;
+		class IAsyncReadRequest* AsyncSizeRequest = nullptr;
+		class IAsyncReadRequest* AsyncReadRequest = nullptr;
 	};
 
 	struct FImportChain
@@ -161,6 +167,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 
 	bool bIsPreprocessed = false;
 	bool bHasError = false;
+	bool bLoadingAnyFilesAsynchronous = false;
+
+	void PerformAsynchronousLoads();
 
 	bool bDefaultFunctionBlueprintCallable;
 	EAngelscriptPropertyEditSpecifier DefaultPropertyEditSpecifier;

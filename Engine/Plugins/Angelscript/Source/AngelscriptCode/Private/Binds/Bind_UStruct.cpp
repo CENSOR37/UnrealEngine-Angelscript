@@ -818,6 +818,14 @@ static void BindStructTypeLookups()
 			return true;
 		}
 
+		auto* ASStruct = Cast<UASStruct>(StructProperty->Struct);
+		if (ASStruct != nullptr && ASStruct->ScriptType != nullptr)
+		{
+			Usage.Type = FAngelscriptType::GetScriptStruct();
+			Usage.ScriptClass = ASStruct->ScriptType;
+			return true;
+		}
+
 		return false;
 	});
 }

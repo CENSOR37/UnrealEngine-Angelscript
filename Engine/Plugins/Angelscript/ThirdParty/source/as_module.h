@@ -75,6 +75,20 @@ struct sObjectTypePair
 	asCObjectType *b;
 };
 
+struct asModuleReferenceUpdateMap
+{
+	TMap<asCModule*, asCModule*> Modules;
+	TMap<asCTypeInfo*, asCTypeInfo*> Types;
+	TMap<asCScriptFunction*, asCScriptFunction*> Functions;
+	TMap<asCObjectProperty*, asCObjectProperty*> ObjectProperties;
+	TMap<asCGlobalProperty*, asCGlobalProperty*> GlobalProperties;
+	TMap<void*, void*> GlobalVariablePointers;
+	TMap<TPair<int, int>, asCObjectProperty*> NewObjectPropertiesByOldTypeIdAndOldOffset;
+	TMap<asCObjectType*, asCObjectType*> TemplateInstances;
+
+	void BuildReverseMap(asModuleReferenceUpdateMap& OutReverseMap);
+};
+
 
 // TODO: import: Remove function imports. When I have implemented function
 //               pointers the function imports should be deprecated.
@@ -107,7 +121,6 @@ public:
 	virtual int         AddScriptSection(const char *name, const char *code, size_t codeLength, int lineOffset);
 	virtual int         Build();
 	virtual int         CompileFunction(const char *sectionName, const char *code, int lineOffset, asDWORD reserved, asIScriptFunction **outFunc);
-	virtual int         CompileGlobalVar(const char *sectionName, const char *code, int lineOffset);
 	virtual asDWORD     SetAccessMask(asDWORD accessMask);
 	virtual int         SetDefaultNamespace(const char *nameSpace);
 	virtual const char *GetDefaultNamespace() const;
@@ -224,26 +237,26 @@ public:
 	// This array holds imported functions in the module.
 	asCArray<sBindInfo *>             bindInformations; // increases ref count
 	// This array holds template instance types created for the module's object types
-	asCArray<asCObjectType*>          templateInstances; // increases ref count
+	TSet<asCObjectType*>          templateInstances; // increases ref count
 
 	// This array holds the global variables declared in the script
 	asCSymbolTable<asCGlobalProperty> scriptGlobals; // increases ref count
 	bool                              isGlobalVarInitialized;
 	bool hasBreakPoints = false;
+	bool discarded = false;
 
 	asCMapByName<asCTypeInfo*>    allLocalTypes;
 	asCArray<asCModule*> importedModules;
 
-	TSet<asCModule*> moduleDependencies;
-
 	struct FModuleDependencyInfo
 	{
-		asCModule* OtherModule;
 		int FirstLineNumber;
 		int FirstColumn;
+		bool bIsHardValueDependency = false;
+		bool bIsStructuralDependency = false;
 	};
 
-	asCArray<FModuleDependencyInfo> moduleDependencyInfo;
+	TMap<asCModule*, FModuleDependencyInfo> moduleDependencies;
 
 	// This array holds class and interface types
 	asCArray<asCObjectType*>       classTypes; // increases ref count
@@ -259,8 +272,26 @@ public:
 	// This array holds functions that have been explicitly declared with 'external'
 	asCArray<asCScriptFunction*> externalFunctions; // doesn't increase ref count
 
+	enum class EReloadState
+	{
+		None,
+		UpdateReferences,
+		RecompiledOnlyCodeChanges,
+		RecompiledWithStructuralChanges,
+		QueuedForCompilation,
+	};
+
+	EReloadState ReloadState = EReloadState::None;
+	asCModule* ReloadOldModule = nullptr;
+	asCModule* ReloadNewModule = nullptr;
+
 	asIScriptFunction *GetFunctionByDecl(asSNameSpace* ns, asCScriptFunction& func) const;
 	asCGlobalProperty* GetGlobalProperty(asSNameSpace* ns, const char* prop);
+
+	void CollectUpdatedTypeReferences(asCModule* OldModule, asModuleReferenceUpdateMap& OutUpdateMap);
+	void DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUpdateMap& OutUpdateMap, bool& OutHadStructuralChanges);
+	void UpdateReferencesInReflectionDataOnly(const asModuleReferenceUpdateMap& UpdateMap);
+	void UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMap& UpdateMap);
 
 	void FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins);
 };

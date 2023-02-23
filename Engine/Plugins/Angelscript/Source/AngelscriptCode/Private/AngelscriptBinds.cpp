@@ -204,7 +204,7 @@ int FAngelscriptBinds::CompileOutInTest(int FunctionId)
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
 	return FunctionId;
@@ -215,7 +215,7 @@ int FAngelscriptBinds::CompileOutIfNoLog(int FunctionId)
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
 	return FunctionId;
@@ -224,7 +224,7 @@ int FAngelscriptBinds::CompileOutIfNoLog(int FunctionId)
 int FAngelscriptBinds::CompileOutAsEnsure(int FunctionId)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 	Function->traits.SetTrait(asTRAIT_NODISCARD, true);
 
 	if (UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
@@ -239,7 +239,7 @@ int FAngelscriptBinds::CompileOutAsCheck(int FunctionId)
 	if (UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
 	return FunctionId;
@@ -250,10 +250,17 @@ int FAngelscriptBinds::CompileReplaceWithFirstArgInTest(int FunctionId)
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::ReplaceWithFirstParam;
 	}
 	return FunctionId;
+}
+
+void FAngelscriptBinds::CompileOutPreviousBind()
+{
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+	Function->compileOutType = asECompileOutType::CompileOutEntirely;
 }
 
 int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData)

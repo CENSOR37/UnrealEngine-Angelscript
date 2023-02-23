@@ -1921,35 +1921,41 @@ void FAngelscriptStaticJIT::DetectScriptType(asCObjectType* ObjectType)
 {
 	// For each virtual method we override from the base type, mark the base type's functions
 	// as not being final anymore.
-	for (int32 i = 0, Count = ObjectType->methods.GetLength(); i < Count; ++i)
+	for (int32 i = 0, Count = ObjectType->virtualFunctionTable.GetLength(); i < Count; ++i)
 	{
-		auto* VirtualFunction = Engine->scriptFunctions[ObjectType->methods[i]];
-		if (VirtualFunction->funcType != asFUNC_VIRTUAL)
+		auto* Function = ObjectType->virtualFunctionTable[i];
+		if (Function->vfTableIdx == -1)
+			continue;
+
+		// We inherited this function from a base class and didn't override it, we don't need to do anything
+		if (Function->objectType != ObjectType)
 			continue;
 		
-		auto* RealFunction = ObjectType->virtualFunctionTable[VirtualFunction->vfTableIdx];
+		auto* BaseType = ObjectType->derivedFrom;
+		while (BaseType != nullptr)
+		{
+			if (Function->vfTableIdx < (int)BaseType->virtualFunctionTable.GetLength())
+			{
+				asCScriptFunction* BaseFunction = BaseType->virtualFunctionTable[Function->vfTableIdx];
+				FunctionsWithVirtualOverrides.Add(BaseFunction);
 
-		// We inherited the real function from a base class, we don't need to do anything
-		if (RealFunction->objectType != ObjectType)
-			continue;
-
-		FunctionImplementationMap.FindOrAdd(VirtualFunction).AddUnique(RealFunction);
+				BaseType = BaseFunction->objectType->derivedFrom;
+			}
+			else
+			{
+				break;
+			}
+		}
 	}
 }
 
 asCScriptFunction* FAngelscriptStaticJIT::DevirtualizeFunction(asCScriptFunction* VirtualFunction)
 {
-	if (VirtualFunction->funcType == asFUNC_VIRTUAL)
+	if (VirtualFunction->vfTableIdx != -1)
 	{
-		if (bAllowDevirtualize)
+		if (bAllowDevirtualize && !FunctionsWithVirtualOverrides.Contains(VirtualFunction))
 		{
-			// Devirtualize if only one implementation of this function exists
-			TArray<asCScriptFunction*>* Implementations = FunctionImplementationMap.Find(VirtualFunction);
-			if (Implementations != nullptr)
-			{
-				if (Implementations->Num() == 1)
-					return (*Implementations)[0];
-			}
+			return VirtualFunction;
 		}
 	}
 	else if (VirtualFunction->funcType == asFUNC_IMPORTED)
@@ -1972,22 +1978,11 @@ asCScriptFunction* FAngelscriptStaticJIT::DevirtualizeFunction(asCScriptFunction
 
 bool FAngelscriptStaticJIT::IsFunctionAlwaysJIT(asCScriptFunction* VirtualFunction)
 {
-	if (VirtualFunction->funcType != asFUNC_VIRTUAL)
+	if (VirtualFunction->vfTableIdx == -1)
 		return FunctionsToGenerate.Contains(VirtualFunction);
 
 	if (bAllowComprehensiveJIT)
-	{
-		TArray<asCScriptFunction*>* Implementations = FunctionImplementationMap.Find(VirtualFunction);
-		if (Implementations != nullptr)
-		{
-			for (asCScriptFunction* RealFunction : (*Implementations))
-			{
-				if (!FunctionsToGenerate.Contains(RealFunction))
-					return false;
-			}
-			return true;
-		}
-	}
+		return true;
 
 	return false;
 }
@@ -1996,6 +1991,17 @@ void FAngelscriptStaticJIT::AnalyzeScriptFunction(asCScriptFunction* ScriptFunct
 {
 	FJITFile& File = GetFile(ScriptFunction->GetModule());
 	Generate.FunctionSymbolName = GetUniqueFunctionName(File, ScriptFunction, 0);
+
+	// If nothing overrides this method, we mark it as final, this allows some runtime
+	// devirtualization optimizations to happen when loading from precompiled scripts.
+	if (!FunctionsWithVirtualOverrides.Contains(ScriptFunction))
+	{
+		ScriptFunction->traits.SetTrait(asTRAIT_FINAL, true);
+	}
+	else
+	{
+		check(!ScriptFunction->traits.GetTrait(asTRAIT_FINAL));
+	}
 }
 
 void FAngelscriptStaticJIT::WriteOutputCode()
@@ -2177,6 +2183,15 @@ void FAngelscriptStaticJIT::SanitizeSymbolName(FString& InOutSymbol)
 			continue;
 		if (Chr >= 'A' && Chr <= 'Z')
 			continue;
+
+		// Tilde characters indicate destructors, so make that more clear
+		if (Chr == '~')
+		{
+			InOutSymbol.RemoveAt(i, 1);
+			InOutSymbol.InsertAt(i, TEXT("Destruct__"));
+			Count = InOutSymbol.Len();
+			continue;
+		}
 
 		// Replace anything that isn't alphanumeric or underscore with underscore
 		InOutSymbol[i] = '_';

@@ -103,6 +103,9 @@ void FAngelscriptEditorModule::StartupModule()
 	FClassReloadHelper::Init();
 	RegisterAngelscriptSourceNavigation();
 
+	if (FAngelscriptManager::bIsInitialCompileFinished)
+		FComponentTypeRegistry::Get().Invalidate();
+
 	IGameplayTagsModule::OnTagSettingsChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 	IGameplayTagsModule::OnGameplayTagTreeChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 

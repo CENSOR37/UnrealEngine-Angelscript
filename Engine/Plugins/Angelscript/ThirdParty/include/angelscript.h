@@ -201,8 +201,8 @@ enum asEObjTypeFlags
 	asOBJ_APP_PRIMITIVE              = (1<<13),
 	asOBJ_APP_FLOAT                  = (1<<14),
 	asOBJ_APP_ARRAY                  = (1<<15),
-	asOBJ_APP_CLASS_ALLINTS          = (1<<16),
-	asOBJ_APP_CLASS_ALLFLOATS        = (1<<17),
+	asOBJ_TEMPLATE_SUBTYPE_CASTABLE  = (1<<16),
+	//asOBJ_     = (1<<17),
 	asOBJ_NOCOUNT                    = (1<<18),
 	asOBJ_APP_CLASS_ALIGN8           = (1<<19),
 	asOBJ_IMPLICIT_HANDLE            = (1<<20),
@@ -350,7 +350,7 @@ enum asEFuncType
 	asFUNC_SYSTEM    = 0,
 	asFUNC_SCRIPT    = 1,
 	asFUNC_INTERFACE = 2,
-	asFUNC_VIRTUAL   = 3,
+	//asFUNC_VIRTUAL   = 3,
 	asFUNC_FUNCDEF   = 4,
 	asFUNC_IMPORTED  = 5,
 	asFUNC_DELEGATE  = 6
@@ -856,7 +856,6 @@ public:
 	virtual int         AddScriptSection(const char *name, const char *code, size_t codeLength = 0, int lineOffset = 0) = 0;
 	virtual int         Build() = 0;
 	virtual int         CompileFunction(const char *sectionName, const char *code, int lineOffset, asDWORD compileFlags, asIScriptFunction **outFunc) = 0;
-	virtual int         CompileGlobalVar(const char *sectionName, const char *code, int lineOffset) = 0;
 	virtual asDWORD     SetAccessMask(asDWORD accessMask) = 0;
 	virtual int         SetDefaultNamespace(const char *nameSpace) = 0;
 	virtual const char *GetDefaultNamespace() const = 0;
@@ -1122,9 +1121,9 @@ public:
 
 	// Methods
 	virtual asUINT             GetMethodCount() const = 0;
-	virtual asIScriptFunction *GetMethodByIndex(asUINT index, bool getVirtual = true) const = 0;
-	virtual asIScriptFunction *GetMethodByName(const char *name, bool getVirtual = true) const = 0;
-	virtual asIScriptFunction *GetMethodByDecl(const char *decl, bool getVirtual = true) const = 0;
+	virtual asIScriptFunction *GetMethodByIndex(asUINT index) const = 0;
+	virtual asIScriptFunction *GetMethodByName(const char *name) const = 0;
+	virtual asIScriptFunction *GetMethodByDecl(const char *decl) const = 0;
 
 	// Properties
 	virtual asUINT      GetPropertyCount() const = 0;
@@ -1653,7 +1652,8 @@ enum asEBCInstr
 	asBC_DestructScript	= 202,
 	asBC_CopyScript 	= 203,
 	asBC_ResolveObjectPtr = 204,
-	asBC_MAXBYTECODE	= 205,
+	asBC_FreeNullV8 = 205,
+	asBC_MAXBYTECODE	= 206,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1818,7 +1818,7 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(LOADOBJ,	rW_ARG,			0),
 	asBCINFO(STOREOBJ,	wW_ARG,			0),
 	asBCINFO(GETOBJ,	W_rW_ARG,		0),
-	asBCINFO(REFCPY,	PTR_ARG,		-AS_PTR_SIZE),
+	asBCINFO(REFCPY,	NO_ARG,		-AS_PTR_SIZE),
 	asBCINFO(CHKREF,	NO_ARG,			0),
 	asBCINFO(GETOBJREF,	W_rW_ARG,		0),
 	asBCINFO(GETREF,	W_rW_ARG,		0),
@@ -1935,7 +1935,7 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(MODu64,	wW_rW_rW_ARG,	0),
 	asBCINFO(LoadRObjR,	rW_W_DW_ARG,	0),
 	asBCINFO(LoadVObjR,	rW_W_DW_ARG,	0),
-	asBCINFO(RefCpyV,	wW_PTR_ARG,		0),
+	asBCINFO(RefCpyV,	wW_ARG,		0),
 	asBCINFO(JLowZ,		DW_ARG,			0),
 	asBCINFO(JLowNZ,	DW_ARG,			0),
 	asBCINFO(AllocMem,	wW_DW_ARG,		0),
@@ -1954,8 +1954,8 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(DestructScript, wW_PTR_ARG,	0),
 	asBCINFO(CopyScript,	PTR_ARG,		-AS_PTR_SIZE),
 	asBCINFO(ResolveObjectPtr,	NO_ARG,		0),
+	asBCINFO(FreeNullV8,		wW_ARG,		0),
 
-	asBCINFO_DUMMY(205),
 	asBCINFO_DUMMY(206),
 	asBCINFO_DUMMY(207),
 	asBCINFO_DUMMY(208),

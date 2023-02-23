@@ -23,13 +23,10 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 {
 	auto AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
-#if ENGINE_MAJOR_VERSION == 4
-	AActor_.Method("ULevel GetLevel() const", METHOD_TRIVIAL(AActor, GetLevel));
-#endif
-
 	AActor_.Method("bool IsActorInitialized() const", METHOD_TRIVIAL(AActor, IsActorInitialized));
 	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
 	AActor_.Method("bool IsHidden() const", METHOD_TRIVIAL(AActor, IsHidden));
+	AActor_.Method("FString GetActorNameOrLabel() const", METHOD_TRIVIAL(AActor, GetActorNameOrLabel));
 
 	AActor_.Method("void SetActorRelativeLocation(const FVector& NewRelativeLocation)",
 	[](AActor* Actor, const FVector& NewRelativeLocation)
@@ -341,17 +338,6 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		{
 			FAngelscriptBinds::FNamespace ns(ClassName);
 
-			// AActor::GetAll(TArray<AActor>& )
-			/*{
-				FString FuncDecl = FString::Printf(TEXT("void GetAll(TArray<%s>& OutActors)"), *ClassName);
-				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
-				[](TArray<AActor*>& OutActors)
-				{
-					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
-					UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
-				}, Class);
-			}*/
-
 			// AActor::Spawn(const FVector& Location, const FRotator& Rotation, FName Name)
 			{
 				FString FuncDecl = FString::Printf(
@@ -396,6 +382,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		}
 	}
 
+#if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::BindGlobalFunction("void GetAllActorsOfClass(?& OutActors)",
 	[](TArray<AActor*>& OutActors, int TypeId)
 	{
@@ -484,7 +471,6 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
 	});
 
-
 	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllByClass(UClass Class, ?& OutActors)",
 	[](UClass* ActorClass, TArray<AActor*>& OutActors, int TypeId)
 	{
@@ -528,6 +514,7 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 		UGameplayStatics::GetAllActorsOfClassWithTag(FAngelscriptManager::CurrentWorldContext, ActorClass, Tag, OutActors);
 	});
+#endif
 
 	FAngelscriptBinds::BindGlobalFunction(
 	  "AActor SpawnActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",

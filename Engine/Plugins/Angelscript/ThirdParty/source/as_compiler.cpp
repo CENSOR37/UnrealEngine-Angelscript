@@ -50,6 +50,7 @@
 #include "as_parser.h"
 #include "as_debug.h"
 #include "as_context.h"  // as_powi()
+#include "AngelscriptManager.h"
 
 BEGIN_AS_NAMESPACE
 
@@ -77,7 +78,7 @@ BEGIN_AS_NAMESPACE
 //       Instead the compiler should keep track of references in TypeInfo, where it should also state how the reference
 //       is currently stored, i.e. in variable, in register, on stack, etc.
 
-asCCompiler::asCCompiler(asCScriptEngine *engine) : byteCode(engine)
+asCCompiler::asCCompiler(asCBuilder* in_builder) : byteCode(in_builder)
 {
 	builder = 0;
 	script = 0;
@@ -134,6 +135,10 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
 int asCCompiler::CompileDefaultConstructor(asCBuilder *in_builder, asCScriptCode *in_script, asCScriptNode *in_node, asCScriptFunction *in_outFunc, sClassDeclaration *in_classDecl)
 {
 	Reset(in_builder, in_script, in_outFunc);
+
+	// Constructors should make hard dependencies, so the value gets updated if the source functions change
+	TGuardValue<bool> ScopeMakeHardDependencies(builder->bValueDependenciesAreHard, true);
+	TGuardValue<bool> ScopeWarnOnWorldContext(warnOnWorldContextUsage, true);
 
 	m_classDecl = in_classDecl;
 
@@ -226,8 +231,12 @@ int asCCompiler::CompileDefaultDestructor(asCBuilder *in_builder, asCScriptCode 
 		auto* typeInfo = (asCObjectType*)prop->type.GetTypeInfo();
 		if( typeInfo->beh.destruct != 0 )
 		{
+			auto* function = builder->GetFunctionDescription(typeInfo->beh.destruct);
+			if (function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				engine->GenerateTemplateFunction(typeInfo, function);
+
 			// Call the destructor as a regular function
-			asCExprContext ctx(engine);
+			asCExprContext ctx(builder);
 			ctx.bc.InstrSHORT(asBC_PshVPtr, (short)0);
 			ctx.bc.InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
 			PerformFunctionCall(typeInfo->beh.destruct, &ctx);
@@ -240,7 +249,7 @@ int asCCompiler::CompileDefaultDestructor(asCBuilder *in_builder, asCScriptCode 
 	if( outFunc->objectType->derivedFrom != nullptr && outFunc->objectType->derivedFrom->beh.destruct != 0 )
 	{
 		// Call base class' destructor
-		asCByteCode tmpBC(engine);
+		asCByteCode tmpBC(builder);
 		tmpBC.InstrSHORT(asBC_PshVPtr, 0);
 		tmpBC.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.destruct, AS_PTR_SIZE);
 		tmpBC.OptimizeLocally(tempVariableOffsets);
@@ -292,8 +301,10 @@ int asCCompiler::CompileFactory(asCBuilder *in_builder, asCScriptCode *in_script
 	// Allocate the class and instantiate it with the constructor
 	int varOffset = AllocateVariable(dt, true);
 
-	outFunc->scriptData->variableSpace = AS_PTR_SIZE;
 	byteCode.InstrSHORT(asBC_PSF, (short)varOffset);
+
+	int varSize = GetVariableOffset((int)variableAllocations.GetLength()) - 1;
+	outFunc->scriptData->variableSpace = varSize;
 
 	// Copy all arguments to the top of the stack
 	// TODO: runtime optimize: Might be interesting to have a specific instruction for copying all arguments
@@ -683,7 +694,7 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 
 			// Compile the initialization
 			asQWORD constantValue;
-			asCByteCode bcInit(engine);
+			asCByteCode bcInit(builder);
 
 			compilingMemberInitializationOffset = prop->byteOffset;
 
@@ -701,7 +712,7 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 					bc->Instr(asBC_PshNull);
 					bc->InstrSHORT(asBC_PshVPtr, 0);
 					bc->InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
-					bc->InstrPTR(asBC_REFCPY, prop->type.GetTypeInfo());
+					bc->Instr(asBC_REFCPY);
 				}
 				else if (prop->type.IsPrimitive())
 				{
@@ -748,18 +759,29 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 	Reset(in_builder, in_script, in_outFunc);
 	int buildErrors = builder->numErrors;
 
-	int stackPos = SetupParametersAndReturnVariable(in_parameterNames, in_func);
-
 	// When properties are marked as editable, you are allowed to write to them at certain locations in the script
 	static const asCString __InitDefaultsName("__InitDefaults");
 	static const asCString __ConstructionScript("ConstructionScript_Implementation");
 	m_isInitDefaults = in_outFunc->name == __InitDefaultsName;
-	allowEditPropertyAccess = m_isInitDefaults || in_outFunc->name == __ConstructionScript || in_outFunc->name.StartsWith("__Init_");
+	allowEditPropertyAccess = m_isInitDefaults || in_outFunc->name == __ConstructionScript
+			|| in_outFunc->name.StartsWith("__Init_")
+			|| in_outFunc->name == "OnActorModifiedInEditor_Implementation"
+			|| in_outFunc->name == "OnComponentModifiedInEditor_Implementation"
+			|| (WITH_EDITOR && !FAngelscriptManager::bSimulateCooked && in_outFunc->name.StartsWith("Editor_"))
+	;
+
+
+	int stackPos = SetupParametersAndReturnVariable(in_parameterNames, in_func);
+
+	// Constructors and init defaults should make hard dependencies, so the value gets updated if the source functions change
+	bool bIsDefaultsOrDefaultConstructor = m_isInitDefaults || (m_isConstructor && in_outFunc->parameterTypes.GetLength() == 0);
+	TGuardValue<bool> ScopeMakeHardDependencies(builder->bValueDependenciesAreHard, bIsDefaultsOrDefaultConstructor);
+	TGuardValue<bool> ScopeWarnOnWorldContext(warnOnWorldContextUsage, bIsDefaultsOrDefaultConstructor);
 
 	//--------------------------------------------
 	// Compile the statement block
 
-	if( m_isConstructor || m_isInitDefaults )
+	if( m_isConstructor || m_isInitDefaults)
 		m_classDecl = in_classDecl;
 
 	// We need to parse the statement block now
@@ -775,7 +797,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 			blockBegin = in_func;
 	}
 
-	asCByteCode bc(engine);
+	asCByteCode bc(builder);
 
 	// TODO: memory: We can parse the statement block one statement at a time, thus save even more memory
 	// TODO: optimize: For large functions, the parsing of the statement block can take a long time. Presumably because a lot of memory needs to be allocated
@@ -824,7 +846,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 						CompileMemberInitialization(&byteCode, true);
 
 						// Call base class' constructor
-						asCByteCode tmpBC(engine);
+						asCByteCode tmpBC(builder);
 						tmpBC.InstrSHORT(asBC_PSF, 0);
 						tmpBC.Instr(asBC_RDSPtr);
 						tmpBC.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.construct, AS_PTR_SIZE);
@@ -926,8 +948,12 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 			auto* typeInfo = (asCObjectType*)prop->type.GetTypeInfo();
 			if( typeInfo->beh.destruct != 0 )
 			{
+				auto* function = builder->GetFunctionDescription(typeInfo->beh.destruct);
+				if (function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					engine->GenerateTemplateFunction(typeInfo, function);
+
 				// Call the destructor as a regular function
-				asCExprContext ctx(engine);
+				asCExprContext ctx(builder);
 				ctx.bc.InstrSHORT(asBC_PshVPtr, (short)0);
 				ctx.bc.InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, outFunc->objectType->GetTypeId());
 				PerformFunctionCall(typeInfo->beh.destruct, &ctx);
@@ -940,7 +966,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		if( outFunc->objectType->derivedFrom != nullptr && outFunc->objectType->derivedFrom->beh.destruct != 0 )
 		{
 			// Call base class' destructor
-			asCByteCode tmpBC(engine);
+			asCByteCode tmpBC(builder);
 			tmpBC.InstrSHORT(asBC_PshVPtr, 0);
 			tmpBC.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.destruct, AS_PTR_SIZE);
 			tmpBC.OptimizeLocally(tempVariableOffsets);
@@ -1001,7 +1027,7 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
 
 	if( type.GetTypeInfo()->flags & asOBJ_REF )
 	{
-		asCExprContext ctx(engine);
+		asCExprContext ctx(builder);
 
 		int func = 0;
 		asSTypeBehaviour *beh = type.GetBehaviour();
@@ -1025,7 +1051,7 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
 				// Store the returned handle in the global variable
 				ctx.bc.Instr(asBC_RDSPtr);
 				ctx.bc.InstrPTR(asBC_PGA, engine->globalProperties[offset]->GetAddressOfValue());
-				ctx.bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
+				ctx.bc.Instr(asBC_REFCPY);
 				ctx.bc.Instr(asBC_PopPtr);
 				ReleaseTemporaryVariable(ctx.type.stackOffset, &ctx.bc);
 			}
@@ -1045,7 +1071,7 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
 			// TODO: When the context is serializable this probably has to be changed, since this
 			//       pointer can remain on the stack while the context is suspended. There is no
 			//       risk the pointer becomes invalid though, there is just no easy way to serialize it.
-			asCByteCode tmp(engine);
+			asCByteCode tmp(builder);
 			if( isGlobalVar )
 				tmp.InstrPTR(asBC_PGA, engine->globalProperties[offset]->GetAddressOfValue());
 			else if( isObjectOnHeap )
@@ -1066,7 +1092,7 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
 				}
 			}
 
-			asCExprContext ctx(engine);
+			asCExprContext ctx(builder);
 			PerformFunctionCall(func, &ctx, isObjectOnHeap, &args, CastToObjectType(type.GetTypeInfo()));
 
 			bc->AddCode(&ctx.bc);
@@ -1096,7 +1122,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 
 	if( type.GetTypeInfo()->flags & asOBJ_REF )
 	{
-		asCExprContext ctx(engine);
+		asCExprContext ctx(builder);
 		ctx.exprNode = node;
 
 		int func = 0;
@@ -1183,9 +1209,9 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 				else
 				{
 					if( type.IsFuncdef() )
-						ctx.bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+						ctx.bc.Instr(asBC_REFCPY);
 					else
-						ctx.bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
+						ctx.bc.Instr(asBC_REFCPY);
 				}
 				ctx.bc.Instr(asBC_PopPtr);
 				ReleaseTemporaryVariable(ctx.type.stackOffset, &ctx.bc);
@@ -1205,7 +1231,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 	}
 	else
 	{
-		asCExprContext ctx(engine);
+		asCExprContext ctx(builder);
 		ctx.exprNode = node;
 
 		asSTypeBehaviour *beh = type.GetBehaviour();
@@ -1236,6 +1262,12 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 		{
 			asCArray<asCExprContext *> args;
 			asCScriptFunction *f = engine->scriptFunctions[func];
+			if (f && f->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			{
+				f = engine->GenerateTemplateFunction(CastToObjectType(type.GetTypeInfo()), f);
+				func = f->id;
+			}
+
 			if( f && f->parameterTypes.GetLength() )
 			{
 				// Add the default values for arguments not explicitly supplied
@@ -1259,7 +1291,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 						if( derefDest )
 							bc->Instr(asBC_RDSPtr);
 
-						asCExprContext ctxCall(engine);
+						asCExprContext ctxCall(builder);
 						PerformFunctionCall(func, &ctxCall, false, 0, CastToObjectType(type.GetTypeInfo()));
 						bc->AddCode(&ctxCall.bc);
 
@@ -1280,7 +1312,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 						bc->Instr(asBC_RDSPtr);
 						bc->InstrSHORT_DW(asBC_ADDSi, (short)offset, engine->GetTypeIdFromDataType(asCDataType::CreateType(outFunc->objectType, false)));
 
-						asCExprContext ctxCall(engine);
+						asCExprContext ctxCall(builder);
 						PerformFunctionCall(func, &ctxCall, false, 0, CastToObjectType(type.GetTypeInfo()));
 						bc->AddCode(&ctxCall.bc);
 					}
@@ -1346,8 +1378,10 @@ void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnH
 				// Free the memory
 				if (type.IsFuncdef())
 					bc->InstrW_PTR(asBC_FREE, (short)offset, &engine->functionBehaviours);
-				else if (!type.IsObjectHandle() || !(type.GetTypeInfo()->flags & asOBJ_NOCOUNT) || alwaysClearHandles)
+				else if (!type.IsObjectHandle())
 					bc->InstrW_PTR(asBC_FREE, (short)offset, type.GetTypeInfo());
+				else if (type.IsObjectHandle() && alwaysClearHandles)
+					bc->InstrSHORT(asBC_FreeNullV8, (short)offset);
 			}
 			else
 			{
@@ -1355,8 +1389,12 @@ void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnH
 
 				if( type.GetBehaviour()->destruct )
 				{
+					auto* function = builder->GetFunctionDescription(type.GetBehaviour()->destruct);
+					if (function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						engine->GenerateTemplateFunction(CastToObjectType(type.GetTypeInfo()), function);
+
 					// Call the destructor as a regular function
-					asCExprContext ctx(engine);
+					asCExprContext ctx(builder);
 					ctx.bc.InstrSHORT(asBC_PSF, (short)offset);
 					PerformFunctionCall(type.GetBehaviour()->destruct, &ctx);
 					ctx.bc.OptimizeLocally(tempVariableOffsets);
@@ -1417,7 +1455,7 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
 		if( node->nodeType == snBreak || node->nodeType == snContinue )
 			isFinished = true;
 
-		asCByteCode statement(engine);
+		asCByteCode statement(builder);
 		if( node->nodeType == snDeclaration )
 			CompileDeclaration(node, &statement);
 		else
@@ -1484,7 +1522,7 @@ int asCCompiler::CompileGlobalVariable(asCBuilder *in_builder, asCScriptCode *in
 		in_node = parser.GetScriptNode();
 	}
 
-	asCExprContext compiledCtx(engine);
+	asCExprContext compiledCtx(builder);
 	bool preCompiled = false;
 	if (in_gvar->datatype.IsAuto())
 	{
@@ -1502,9 +1540,17 @@ int asCCompiler::CompileGlobalVariable(asCBuilder *in_builder, asCScriptCode *in
 		in_gvar->property = builder->module->AllocateGlobalProperty(in_gvar->name.AddressOf(), in_gvar->datatype, in_gvar->ns);
 		in_gvar->index = in_gvar->property->id;
 	}
+	else
+	{
+		if (!in_gvar->property->memoryAllocated)
+		{
+			in_gvar->property->AllocateMemory();
+			engine->varAddressMap.Add(in_gvar->property->GetAddressOfValue(), in_gvar->property);
+		}
+	}
 
 	// Compile the expression
-	asCExprContext ctx(engine);
+	asCExprContext ctx(builder);
 	asQWORD constantValue = 0;
 	if( CompileInitialization(in_node, &ctx.bc, in_gvar->datatype, in_gvar->declaredAtNode, in_gvar->index, &constantValue, 1, preCompiled ? &compiledCtx : 0) )
 	{
@@ -1645,7 +1691,7 @@ void asCCompiler::CompileInitAsCopy(asCDataType &dt, int offset, asCByteCode *bc
 		//       to allocate temporary variables to compute default args
 
 		// Allocate and construct the temporary object before whatever is already in the bytecode
-		asCByteCode tmpBC(engine);
+		asCByteCode tmpBC(builder);
 		int r = CallDefaultConstructor(dt, offset, isObjectOnHeap, &tmpBC, node, 0, derefDestination);
 		if( r < 0 )
 		{
@@ -1735,306 +1781,23 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 		// Allocate a temporary variable of the same type as the argument
 		dt.MakeReference(false);
 
-		int offset;
-		if( refType == asTM_INREF )
 		{
 			ProcessPropertyGetAccessor(ctx, node);
 
-			// Add the type id as hidden arg if the parameter is a ? type
-			if( paramType->GetTokenType() == ttQuestion )
+			// If we're passing a variable to an out reference, mark it as initialized for future use
+			if (refType == asTM_OUTREF && ctx->type.isVariable && !ctx->type.isTemporary && variables != nullptr)
 			{
-				asCByteCode tmpBC(engine);
-
-				// Place the type id on the stack as a hidden parameter
-				tmpBC.InstrDWORD(asBC_TYPEID, engine->GetTypeIdFromDataType(param));
-
-				// Insert the code before the expression code
-				tmpBC.AddCode(&ctx->bc);
-				ctx->bc.AddCode(&tmpBC);
-			}
-
-			if( dt.IsPrimitive() )
-			{
-				// If the reference is const, then it is not necessary to make a copy if the value already is a variable
-				// Even if the same variable is passed in another argument as non-const then there is no problem
-				IsVariableInitialized(&ctx->type, node);
-
-				if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
-				ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV, true);
-
-				if( !(param.IsReadOnly() && ctx->type.isVariable) )
-					ConvertToTempVariable(ctx);
-
-				PushVariableOnStack(ctx, true);
-				ctx->type.dataType.MakeReadOnly(param.IsReadOnly());
-			}
-			else if( ctx->type.dataType.IsNullHandle() )
-			{
-				// Make sure the argument type can support handles (or is itself a handle)
-				if( !dt.SupportHandles() && !dt.IsObjectHandle() )
+				sVariable* v = variables->GetVariableByOffset(ctx->type.stackOffset);
+				if (v != nullptr)
 				{
-					asCString str;
-					str.Format(TXT_CANT_IMPLICITLY_CONVERT_s_TO_s, ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), param.Format(outFunc->nameSpace).AddressOf());
-					Error(str, node);
-
-					ctx->type.Set(param);
-					return -1;
-				}
-
-				// Need to initialize a local temporary variable to
-				// represent the null handle when passed as reference
-				asASSERT( ctx->bc.GetLastInstr() == asBC_PshNull );
-				ctx->bc.Instr(asBC_PopPtr);
-
-				dt.MakeHandle(true);
-				dt.MakeReadOnly(false);
-				offset = AllocateVariableNotIn(dt, true, false, ctx);
-
-				// Push the reference to the variable on the stack
-				ctx->bc.InstrWORD(asBC_PSF, (short)offset);
-
-				ctx->type.SetVariable(dt, offset, true);
-				ctx->type.isExplicitHandle = true;
-			}
-			else
-			{
-				IsVariableInitialized(&ctx->type, node);
-
-				if( !isMakingCopy )
-				{
-					// For parameters expecting a reference to a handle we need to make sure the argument
-					// is really a handle, and not just a reference to the object. Do this check before the
-					// implicit conversion so it can be treated correctly.
-					if (dt.IsObjectHandle() && !ctx->type.dataType.IsObjectHandle() && dt.GetTypeInfo() == ctx->type.dataType.GetTypeInfo())
-					{
-						// Make a refCopy into a local handle variable
-						// Allocate a handle variable
-						dt.MakeHandle(true);
-						dt.MakeReadOnly(false);
-						offset = AllocateVariableNotIn(dt, true, false, ctx);
-
-						// Copy the handle
-						Dereference(ctx, true);
-						ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-						if (ctx->type.dataType.IsFuncdef())
-							ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
-						else
-							ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
-						ctx->bc.Instr(asBC_PopPtr);
-						ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-
-						ctx->type.SetVariable(dt, offset, true);
-					}
-
-					// Even though the parameter expects a reference, it is only meant to be
-					// used as input value and doesn't have to refer to the actual object, so it
-					// is OK to do an implicit conversion.
-					ImplicitConversion(ctx, dt, node, asIC_IMPLICIT_CONV, true);
-					if( !ctx->type.dataType.IsEqualExceptRefAndConst(param) )
-					{
-						asCString str;
-						str.Format(TXT_CANT_IMPLICITLY_CONVERT_s_TO_s, ctx->type.dataType.Format(outFunc->nameSpace).AddressOf(), param.Format(outFunc->nameSpace).AddressOf());
-						Error(str, node);
-
-						ctx->type.Set(param);
-						return -1;
-					}
-
-					// The compiler must guarantee that the object stays alive during the execution
-					// of the function, and it must also guarantee that the value isn't modified by
-					// the function.
-
-					// If the argument is a temporary local variable then it is safe to be passed to
-					// the function as it is, since the local variable will stay alive, and since it
-					// is temporary there is no side effect if the function modifies it.
-
-					// If the parameter is read-only and therefore guaranteed not to be modified by the
-					// function, then it is enough that the variable is local to guarantee the lifetime.
-					if( (!ctx->type.isTemporary && !(param.IsReadOnly() && (ctx->type.isVariable || ctx->type.isRefSafe))) || (!ctx->type.isVariable && param.IsObjectHandle() && ctx->type.isRefSafe) )
-					{
-						if( ctx->type.dataType.IsFuncdef() || ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && param.IsReadOnly() && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCOPED)) )
-						{
-							// Funcdefs only need an extra handle to guarantee the lifetime.
-
-							// If the object is a reference type (except scoped reference types), and the
-							// parameter is a const reference, then it is not necessary to make a copy of the
-							// object. The compiler just needs to hold a handle to guarantee the lifetime.
-
-							// Allocate a handle variable
-							dt.MakeHandle(true);
-							dt.MakeReadOnly(false);
-							offset = AllocateVariableNotIn(dt, true, false, ctx);
-
-							// Copy the handle
-							Dereference(ctx, true);
-							ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-							if (ctx->type.dataType.IsFuncdef())
-								ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
-							else
-								ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
-							ctx->bc.Instr(asBC_PopPtr);
-							ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-
-							// The type should be set to the param type instead of dt to guarantee
-							// that the expression keeps the correct type for variable ? args. Otherwise
-							// MoveArgsToStack will use the wrong bytecode to move the arg to the stack
-							bool isExplicitHandle = ctx->type.isExplicitHandle;
-							ctx->type.SetVariable(param, offset, true);
-							ctx->type.dataType.MakeHandle(true);
-							ctx->type.isExplicitHandle = isExplicitHandle;
-						}
-						else
-						{
-							// Make a copy of the object to guarantee that the original isn't modified
-							asASSERT(!dt.IsFuncdef());
-
-							// Allocate and initialize a temporary local object
-							dt.MakeReadOnly(false);
-							offset = AllocateVariableNotIn(dt, true, false, ctx);
-							CompileInitAsCopy(dt, offset, &ctx->bc, ctx, node, false);
-
-							// Push the object pointer on the stack
-							ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
-							if( dt.IsObject() && !dt.IsObjectHandle() )
-								ctx->bc.Instr(asBC_RDSPtr);
-
-							// Set the resulting type
-							ctx->type.Set(dt);
-							ctx->type.isTemporary = true;
-							ctx->type.stackOffset = short(offset);
-							if( dt.IsObjectHandle() )
-								ctx->type.isExplicitHandle = true;
-							ctx->type.dataType.MakeReference(false);
-							if( paramType->IsReadOnly() )
-								ctx->type.dataType.MakeReadOnly(true);
-						}
-					}
-					else if (ctx->type.isRefSafe && param.IsObjectHandle())
-					{
-						asASSERT(ctx->type.isVariable);
-
-						// Still need to make sure that the value we leave on the stack is a reference
-						ctx->bc.Instr(asBC_PopPtr);
-						ctx->bc.InstrWORD(asBC_PSF, (asWORD)ctx->type.stackOffset);
-					}
-
-					// When calling a function expecting a var arg with a parameter received as reference to handle
-					// then it is necessary to copy the handle to a local variable, otherwise MoveArgsToStack will
-					// not be able to do the correct double dereference to put the reference to the object on the stack.
-					if (paramType->GetTokenType() == ttQuestion && !param.IsObjectHandle() && ctx->type.isVariable)
-					{
-						sVariable *var = variables->GetVariableByOffset(ctx->type.stackOffset);
-						if (var && var->type.IsReference() && var->type.IsObjectHandle())
-						{
-							// Copy the handle to local variable
-
-							// Allocate a handle variable
-							dt.MakeHandle(true);
-							dt.MakeReadOnly(false);
-							offset = AllocateVariableNotIn(dt, true, false, ctx);
-
-							// Copy the handle
-							Dereference(ctx, true);
-							ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-							if (ctx->type.dataType.IsFuncdef())
-								ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
-							else
-								ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
-							ctx->bc.Instr(asBC_PopPtr);
-							ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
-
-							// The type should be set to the param type instead of dt to guarantee
-							// that the expression keeps the correct type for variable ? args. Otherwise
-							// MoveArgsToStack will use the wrong bytecode to move the arg to the stack
-							ctx->type.SetVariable(param, offset, true);
-						}
-					}
-				}
-				else
-				{
-					// We must guarantee that the address to the value is on the stack
-					if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) &&
-						!ctx->type.dataType.IsObjectHandle() &&
-						ctx->type.dataType.IsReference() )
-						Dereference(ctx, true);
+					v->isInitialized = true;
 				}
 			}
-		}
-		else if( refType == asTM_OUTREF )
-		{
-			// Add the type id as hidden arg if the parameter is a ? type
-			if( paramType->GetTokenType() == ttQuestion )
-			{
-				asCByteCode tmpBC(engine);
-
-				// Place the type id on the stack as a hidden parameter
-				tmpBC.InstrDWORD(asBC_TYPEID, engine->GetTypeIdFromDataType(param));
-
-				// Insert the code before the expression code
-				tmpBC.AddCode(&ctx->bc);
-				ctx->bc.AddCode(&tmpBC);
-			}
-
-			// If the expression is marked as clean, then it can be used directly
-			// without the need to allocate another temporary value as it is known
-			// that the argument has no other value than the default
-			if( ctx->isCleanArg )
-			{
-				// Must be a local variable
-				asASSERT( ctx->type.isVariable );
-			}
-			else
-			{
-				// Null handles and void expressions must be marked as explicit 
-				// handles for correct treatement in MoveArgsToStack
-				if (dt.IsNullHandle())
-					ctx->type.isExplicitHandle = true;
-
-				// Make sure the variable is not used in the expression
-				dt.MakeReadOnly(false);
-				offset = AllocateVariableNotIn(dt, true, false, ctx);
-
-				if( dt.IsPrimitive() )
-				{
-					ctx->type.SetVariable(dt, offset, true);
-					PushVariableOnStack(ctx, true);
-				}
-				else
-				{
-					// Allocate and construct the temporary object
-					asCByteCode tmpBC(engine);
-					CallDefaultConstructor(dt, offset, IsVariableOnHeap(offset), &tmpBC, node);
-
-					// Insert the code before the expression code
-					tmpBC.AddCode(&ctx->bc);
-					ctx->bc.AddCode(&tmpBC);
-
-					dt.MakeReference(!(dt.IsObject() || dt.IsFuncdef()) || dt.IsObjectHandle());
-					asCExprValue type;
-					type.Set(dt);
-					type.isTemporary = true;
-					type.stackOffset = (short)offset;
-
-					type.isExplicitHandle = ctx->type.isExplicitHandle;
-					ctx->type = type;
-
-					ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
-					if( (dt.IsObject() || dt.IsFuncdef()) && !dt.IsObjectHandle() )
-						ctx->bc.Instr(asBC_RDSPtr);
-				}
-
-				// After the function returns the temporary variable will
-				// be assigned to the expression, if it is a valid lvalue
-			}
-		}
-		else if( refType == asTM_INOUTREF )
-		{
-			ProcessPropertyGetAccessor(ctx, node);
 
 			// Add the type id as hidden arg if the parameter is a ? type
 			if( paramType->GetTokenType() == ttQuestion )
 			{
-				asCByteCode tmpBC(engine);
+				asCByteCode tmpBC(builder);
 
 				// Place the type id on the stack as a hidden parameter
 				tmpBC.InstrDWORD(asBC_TYPEID, engine->GetTypeIdFromDataType(param));
@@ -2058,10 +1821,11 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 				&& (
 					ctx->type.dataType.IsEqualExceptRefAndConst(*paramType)
 					|| paramType->GetTokenType() == ttQuestion
+					|| (ctx->type.IsNullConstant() && param.IsReferenceType())
 				))
 			{
 				// Unless unsafe references are turned on and the reference is const
-				if( param.IsReadOnly() && engine->ep.allowUnsafeReferences )
+				if( ((dt.IsReadOnly() && (refType & asTM_INOUTREF) == asTM_INOUTREF) || ((refType & asTM_INOUTREF) == asTM_INREF)) && engine->ep.allowUnsafeReferences )
 				{
 					// Since the parameter is a const & make a copy.
 					ConvertToTempVariable(ctx);
@@ -2082,7 +1846,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			}
 
 			// We cannot pass a temporary object as an inout reference unless it's const
-			if (ctx->type.isTemporary && !ctx->type.dataType.IsReference() && !dt.IsReadOnly())
+			if (ctx->type.isTemporary && !ctx->type.dataType.IsReference() && !(dt.IsReadOnly() && (refType & asTM_INOUTREF) == asTM_INOUTREF) && !((refType & asTM_INOUTREF) == asTM_INREF))
 			{
 				asCString str;
 				str.Format("Cannot pass a temporary value of type '%s' into non-const reference parameter '%s'",
@@ -2115,22 +1879,22 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 				 ctx->type.dataType.IsFuncdef()) )
 			{
 				// Store a handle to the object as local variable
-				asCExprContext tmp(engine);
+				asCExprContext tmp(builder);
 				dt = ctx->type.dataType;
 				dt.MakeHandle(true);
 				dt.MakeReference(false);
 				dt.MakeReadOnly(false);
 
-				offset = AllocateVariableNotIn(dt, true, false, ctx);
+				asUINT offset = AllocateVariableNotIn(dt, true, false, ctx);
 
 				// Copy the handle
 				if( !ctx->type.dataType.IsObjectHandle() && ctx->type.dataType.IsReference() )
 					ctx->bc.Instr(asBC_RDSPtr);
 				ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
 				if( ctx->type.dataType.IsFuncdef() )
-					ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+					ctx->bc.Instr(asBC_REFCPY);
 				else
-					ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
+					ctx->bc.Instr(asBC_REFCPY);
 				ctx->bc.Instr(asBC_PopPtr);
 				ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
 
@@ -2204,44 +1968,6 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 
 			if( dt.IsObjectHandle() )
 				ctx->type.isExplicitHandle = true;
-
-			if( (dt.IsObject() || dt.IsFuncdef()) && !dt.IsNullHandle() && !dt.IsReference() )
-			{
-				// Objects passed by value must be placed in temporary variables
-				// so that they are guaranteed to not be referenced anywhere else.
-				// The object must also be allocated on the heap, as the memory will
-				// be deleted by the called function.
-
-				// Handles passed by value must also be placed in a temporary variable
-				// to guarantee that the object referred to isn't freed too early.
-
-				// TODO: value on stack: How can we avoid this unnecessary allocation?
-
-				// Don't make temporary copies of handles if it is going to be used
-				// for handle assignment anyway, i.e. REFCPY.
-				//if( !ctx->type.dataType.IsObjectHandle() || (!ctx->type.isVariable && !ctx->type.isRefSafe) || isMakingCopy )
-				if( isMakingCopy && !isFunction )
-					PrepareTemporaryVariable(node, ctx);
-				else
-					ctx->type.isRefSafe = true;
-			}
-		}
-	}
-
-	// Don't put any pointer on the stack yet
-	if( param.IsReference() || ((param.IsObject() || param.IsFuncdef()) && !param.IsNullHandle()) )
-	{
-		// &inout parameter may leave the reference on the stack already
-		// references considered safe too, i.e. when the life time is known
-		if( refType != asTM_INOUTREF && !ctx->type.isRefSafe )
-		{
-			if( ctx->type.isVariable || ctx->type.isTemporary )
-			{
-				ctx->bc.Instr(asBC_PopPtr);
-				ctx->bc.InstrSHORT(asBC_VAR, ctx->type.stackOffset);
-
-				ProcessDeferredParams(ctx);
-			}
 		}
 	}
 
@@ -2271,7 +1997,7 @@ void asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCE
 		allowNarrowing = true;
 
 	// Add code for arguments
-	asCExprContext e(engine);
+	asCExprContext e(builder);
 	for( int n = (int)args.GetLength()-1; n >= 0; n-- )
 	{
 		// Make sure PrepareArgument doesn't use any variable that is already
@@ -2317,89 +2043,12 @@ void asCCompiler::MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprC
 		{
 			if( (descr->parameterTypes[n].IsObject() || descr->parameterTypes[n].IsFuncdef()) && !descr->parameterTypes[n].IsObjectHandle() )
 			{
-				if( descr->inOutFlags[n] != asTM_INOUTREF && !args[n]->type.isRefSafe )
-				{
-#ifdef AS_DEBUG
-					// This assert is inside AS_DEBUG because of the variable makingCopy which is only defined in debug mode
-					asASSERT( args[n]->type.isVariable || args[n]->type.isTemporary || makingCopy );
-#endif
-
-					if( (args[n]->type.isVariable || args[n]->type.isTemporary) )
-					{
-						if( !IsVariableOnHeap(args[n]->type.stackOffset) )
-							// TODO: runtime optimize: Actually the reference can be pushed on the stack directly
-							//                         as the value allocated on the stack is guaranteed to be safe
-							bc->InstrW_W(asBC_GETREF, (asWORD)offset, args[n]->type.stackOffset);
-						else
-							bc->InstrW_W(asBC_GETOBJREF, (asWORD)offset, args[n]->type.stackOffset);
-					}
-				}
 				if( args[n]->type.dataType.IsObjectHandle() )
 					bc->InstrWORD(asBC_ChkNullS, (asWORD)offset);
-			}
-			else if( descr->inOutFlags[n] != asTM_INOUTREF )
-			{
-				// If the argument is already known to be safe, i.e. has a guaranteed lifetime,
-				// then the address on the stack is already pointing to the correct object so no
-				// need to do anything else
-				if (!args[n]->type.isRefSafe)
-				{
-					if (descr->parameterTypes[n].GetTokenType() == ttQuestion &&
-						(args[n]->type.dataType.IsObject() || args[n]->type.dataType.IsFuncdef()) &&
-						!args[n]->type.dataType.IsObjectHandle())
-					{
-						// Send the object as a reference to the object,
-						// and not to the variable holding the object
-						if (!IsVariableOnHeap(args[n]->type.stackOffset))
-							// TODO: runtime optimize: Actually the reference can be pushed on the stack directly
-							//                         as the value allocated on the stack is guaranteed to be safe
-							bc->InstrW_W(asBC_GETREF, (asWORD)offset, args[n]->type.stackOffset);
-						else
-							bc->InstrW_W(asBC_GETOBJREF, (asWORD)offset, args[n]->type.stackOffset);
-					}
-					else if (descr->parameterTypes[n].GetTokenType() == ttQuestion &&
-						args[n]->type.dataType.IsObjectHandle() && !args[n]->type.isExplicitHandle)
-					{
-						// The object handle is being passed as an object, so dereference it before
-						// the call so the reference will be to the object rather than to the handle
-						if (engine->ep.disallowValueAssignForRefType)
-						{
-							// With disallow value assign all ref type objects are always passed by handle
-							bc->InstrW_W(asBC_GETREF, (asWORD)offset, args[n]->type.stackOffset);
-						}
-						else
-							bc->InstrW_W(asBC_GETOBJREF, (asWORD)offset, args[n]->type.stackOffset);
-					}
-					else
-					{
-						// If the variable is really an argument of @& type, then it is necessary
-						// to use asBC_GETOBJREF so the pointer is correctly dereferenced.
-						sVariable *var = variables->GetVariableByOffset(args[n]->type.stackOffset);
-						if (var == 0 || !var->type.IsReference() || !var->type.IsObjectHandle())
-							bc->InstrW_W(asBC_GETREF, (asWORD)offset, args[n]->type.stackOffset);
-						else
-							bc->InstrW_W(asBC_GETOBJREF, (asWORD)offset, args[n]->type.stackOffset);
-					}
-				}
 			}
 		}
 		else if( descr->parameterTypes[n].IsObject() || descr->parameterTypes[n].IsFuncdef() )
 		{
-			//asASSERT(!args[n]->type.isRefSafe);
-
-			// TODO: value on stack: What can we do to avoid this unnecessary allocation?
-			// The object must be allocated on the heap, because this memory will be deleted in as_callfunc_xxx
-			//asASSERT(IsVariableOnHeap(args[n]->type.stackOffset));
-
-			// The pointer in the variable will be moved to the stack
-			if (!args[n]->type.isRefSafe)
-			{
-				if (!IsVariableOnHeap(args[n]->type.stackOffset))
-					bc->InstrW_W(asBC_GETREF, (asWORD)offset, args[n]->type.stackOffset);
-				else
-					bc->InstrW_W(asBC_GETOBJREF, (asWORD)offset, args[n]->type.stackOffset);
-			}
-
 			// Deallocate the variable slot so it can be reused, but do not attempt to
 			// free the content of the variable since it was moved to the stack for the call
 			if (args[n]->type.isTemporary)
@@ -2457,11 +2106,11 @@ int asCCompiler::CompileArgumentList(asCScriptNode *node, asCArray<asCExprContex
 		else
 			inPositionalArguments = true;
 
-		asCExprContext expr(engine);
+		asCExprContext expr(builder);
 		int r = CompileAssignment(asgNode, &expr);
 		if( r < 0 ) anyErrors = true;
 
-		asCExprContext *ctx = asNEW(asCExprContext)(engine);
+		asCExprContext *ctx = asNEW(asCExprContext)(builder);
 		if( ctx == 0 )
 		{
 			// Out of memory
@@ -2505,13 +2154,6 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 	asCScriptFunction *func = builder->GetFunctionDescription(funcId);
 	if( func == 0 || args.GetLength() >= (asUINT)func->GetParamCount() )
 		return 0;
-
-	// Make sure to use the real function for virtual functions
-	if( func->funcType == asFUNC_VIRTUAL )
-	{
-		asASSERT( objectType );
-		func = objectType->virtualFunctionTable[func->vfTableIdx];
-	}
 
 	// Make sure none of the variables used in the previous arguments are reused in the default arguments
 	bool anyErrors = false;
@@ -2601,7 +2243,7 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 		asSNameSpace *origNameSpace = outFunc->nameSpace;
 		outFunc->nameSpace = func->nameSpace;
 
-		asCExprContext expr(engine);
+		asCExprContext expr(builder);
 		r = CompileExpression(arg, &expr);
 
 		// Restore the namespace
@@ -2642,7 +2284,7 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 			continue;
 		}
 
-		args[n] = asNEW(asCExprContext)(engine);
+		args[n] = asNEW(asCExprContext)(builder);
 		if( args[n] == 0 )
 		{
 			// Out of memory
@@ -2682,10 +2324,6 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 				bool noMatch = true;
 				if( (int)totalArgs < actualArgumentCount )
 				{
-					// For virtual functions, the default args are defined in the real function of the object
-					if( desc->funcType == asFUNC_VIRTUAL )
-						desc = objectType->virtualFunctionTable[desc->vfTableIdx];
-
 					// Count the number of default args
 					asUINT defaultArgs = 0;
 					for( asUINT d = 0; d < desc->defaultArgs.GetLength(); d++ )
@@ -2758,8 +2396,6 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 			for( asUINT i = 0; i < matchingFuncs.GetLength(); ++i )
 			{
 				asCScriptFunction *desc = builder->GetFunctionDescription(matchingFuncs[i].funcId);
-				if( desc->funcType == asFUNC_VIRTUAL )
-					desc = objectType->virtualFunctionTable[desc->vfTableIdx];
 
 				// Match every named argument to an argument in the function
 				for( n = 0; n < namedArgs->GetLength(); ++n )
@@ -3133,7 +2769,7 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 	while( node )
 	{
 		// If this is an auto type, we have to compile the assignment now to figure out the type
-		asCExprContext compiledCtx(engine);
+		asCExprContext compiledCtx(builder);
 		bool preCompiled = false;
 		if (type.IsAuto())
 		{
@@ -3385,6 +3021,21 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 						funcs = beh->constructors;
 				}
 
+				// Make sure any template methods are instantiated
+				auto* objectType = CastToObjectType(type.GetTypeInfo());
+				if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+				{
+					for (asUINT n = 0; n < funcs.GetLength(); n++)
+					{
+						auto* desc = builder->GetFunctionDescription(funcs[n]);
+						if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						{
+							auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+							funcs[n] = funcInst->id;
+						}
+					}
+				}
+
 				asCString str = type.Format(outFunc->nameSpace);
 				MatchFunctions(funcs, args, node, str.AddressOf(), &namedArgs);
 
@@ -3395,7 +3046,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 					if( r == asSUCCESS )
 					{
-						asCExprContext ctx(engine);
+						asCExprContext ctx(builder);
 						if( type.GetTypeInfo() && (type.GetTypeInfo()->flags & asOBJ_REF) )
 						{
 							if( isVarGlobOrMem == 0 )
@@ -3417,9 +3068,9 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 									ctx.bc.InstrSHORT_DW(asBC_ADDSi, (short)offset, engine->GetTypeIdFromDataType(asCDataType::CreateType(outFunc->objectType, false)));
 								}
 								if( type.IsFuncdef())
-									ctx.bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+									ctx.bc.Instr(asBC_REFCPY);
 								else
-									ctx.bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
+									ctx.bc.Instr(asBC_REFCPY);
 								ReleaseTemporaryVariable(ctx.type.stackOffset, &ctx.bc);
 							}
 
@@ -3526,7 +3177,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 	else if( node && node->nodeType == snAssignment )
 	{
 		// Compile the expression
-		asCExprContext newExpr(engine);
+		asCExprContext newExpr(builder);
 		asCExprContext* expr;
 		int r = 0;
 
@@ -3705,6 +3356,21 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 					funcs = beh->constructors;
 			}
 
+			// Make sure any template methods are instantiated
+			auto* objectType = CastToObjectType(type.GetTypeInfo());
+			if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
+
 			asCString str = type.Format(outFunc->nameSpace);
 			args.PushLast(expr);
 			MatchFunctions(funcs, args, node, str.AddressOf(), 0, 0, 0, true);
@@ -3729,7 +3395,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 			if( r == asSUCCESS )
 			{
-				asCExprContext ctx(engine);
+				asCExprContext ctx(builder);
 				if( type.GetTypeInfo() && (type.GetTypeInfo()->flags & asOBJ_REF) )
 				{
 					if( isVarGlobOrMem == 0 )
@@ -3751,9 +3417,9 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 							ctx.bc.InstrSHORT_DW(asBC_ADDSi, (short)offset, engine->GetTypeIdFromDataType(asCDataType::CreateType(outFunc->objectType, false)));
 						}
 						if( type.IsFuncdef() )
-							ctx.bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+							ctx.bc.Instr(asBC_REFCPY);
 						else
-							ctx.bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
+							ctx.bc.Instr(asBC_REFCPY);
 						ReleaseTemporaryVariable(ctx.type.stackOffset, &ctx.bc);
 					}
 
@@ -3826,7 +3492,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 		else
 		{
 			// Call the default constructur, then call the assignment operator
-			asCExprContext ctx(engine);
+			asCExprContext ctx(builder);
 
 			// Call the default constructor here
 			if( isVarGlobOrMem == 0 )
@@ -3849,7 +3515,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 						*constantValue = expr->type.GetConstantData();
 					}
 
-					asCExprContext lctx(engine);
+					asCExprContext lctx(builder);
 					if( isVarGlobOrMem == 0 )
 						lctx.type.SetVariable(type, offset, false);
 					else if( isVarGlobOrMem == 1 )
@@ -3886,7 +3552,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 					//                         just the copy constructor. Only if no appropriate constructor is
 					//                         available should the assignment operator be used.
 
-					asCExprContext lexpr(engine);
+					asCExprContext lexpr(builder);
 					lexpr.type.Set(type);
 					if( isVarGlobOrMem == 0 )
 						lexpr.type.dataType.MakeReference(IsVariableOnHeap(offset));
@@ -4069,7 +3735,7 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
 	asUINT bufferSize = 0;
 
 	// Evaluate all elements of the list
-	asCExprContext valueExpr(engine);
+	asCExprContext valueExpr(builder);
 	asCScriptNode *el = node;
 	asSListPatternNode *patternNode = engine->scriptFunctions[listPatternType->templateSubTypes[0].GetBehaviour()->listFactory]->listPattern;
 	int elementsInSubList = -1;
@@ -4083,7 +3749,7 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
 	}
 
 	// After all values have been evaluated we know the final size of the buffer
-	asCExprContext allocExpr(engine);
+	asCExprContext allocExpr(builder);
 	allocExpr.bc.InstrSHORT_DW(asBC_AllocMem, short(bufferVar), bufferSize);
 
 	// Merge the bytecode into the final sequence
@@ -4092,13 +3758,13 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
 
 	// The object itself is the last to be created and will receive the pointer to the buffer
 	asCArray<asCExprContext *> args;
-	asCExprContext arg1(engine);
+	asCExprContext arg1(builder);
 	arg1.type.Set(asCDataType::CreatePrimitive(ttUInt, false));
 	arg1.type.dataType.MakeReference(true);
 	arg1.bc.InstrSHORT(asBC_PshVPtr, short(bufferVar));
 	args.PushLast(&arg1);
 
-	asCExprContext ctx(engine);
+	asCExprContext ctx(builder);
 
 	if( var->isVariable )
 	{
@@ -4159,9 +3825,9 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
 				ctx.bc.InstrSHORT_DW(asBC_ADDSi, (short)var->stackOffset, engine->GetTypeIdFromDataType(asCDataType::CreateType(outFunc->objectType, false)));
 			}
 			if (var->dataType.IsFuncdef())
-				ctx.bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+				ctx.bc.Instr(asBC_REFCPY);
 			else
-				ctx.bc.InstrPTR(asBC_REFCPY, var->dataType.GetTypeInfo());
+				ctx.bc.Instr(asBC_REFCPY);
 			ctx.bc.Instr(asBC_PopPtr);
 			ReleaseTemporaryVariable(ctx.type.stackOffset, &ctx.bc);
 		}
@@ -4277,7 +3943,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 
 		int elementsInSubSubList = -1;
 
-		asCExprContext ctx(engine);
+		asCExprContext ctx(builder);
 		while( valueNode )
 		{
 			patternNode = nextNode;
@@ -4352,8 +4018,8 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 
 		if( valueNode->nodeType == snAssignment || valueNode->nodeType == snInitList )
 		{
-			asCExprContext lctx(engine);
-			asCExprContext rctx(engine);
+			asCExprContext lctx(builder);
+			asCExprContext rctx(builder);
 
 			if( valueNode->nodeType == snAssignment )
 			{
@@ -4455,7 +4121,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 					// Call the constructor as a normal function
 					bcInit.InstrSHORT_DW(asBC_PshListElmnt, bufferVar, bufferSize);
 
-					asCExprContext ctx(engine);
+					asCExprContext ctx(builder);
 					PerformFunctionCall(func, &ctx, false, 0, CastToObjectType(dt.GetTypeInfo()));
 					bcInit.AddCode(&ctx.bc);
 				}
@@ -4470,7 +4136,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 			}
 			else
 			{
-				asCExprContext ctx(engine);
+				asCExprContext ctx(builder);
 				DoAssignment(&ctx, &lctx, &rctx, valueNode, valueNode, ttAssignment, valueNode);
 
 				if( !lctx.type.dataType.IsPrimitive() )
@@ -4529,7 +4195,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 						// Call the constructor as a normal function
 						bcInit.InstrSHORT_DW(asBC_PshListElmnt, bufferVar, bufferSize);
 
-						asCExprContext ctx(engine);
+						asCExprContext ctx(builder);
 						PerformFunctionCall(func, &ctx, false, 0, CastToObjectType(dt.GetTypeInfo()));
 						bcInit.AddCode(&ctx.bc);
 					}
@@ -4548,21 +4214,21 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 					}
 					else if( func )
 					{
-						asCExprContext rctx(engine);
+						asCExprContext rctx(builder);
 						PerformFunctionCall(func, &rctx, false, 0, CastToObjectType(dt.GetTypeInfo()));
 
 						// Values on the list must be aligned to 32bit boundaries, except if the type is smaller than 32bit.
 						if( bufferSize & 0x3 )
 							bufferSize += 4 - (bufferSize & 0x3);
 
-						asCExprContext lctx(engine);
+						asCExprContext lctx(builder);
 						lctx.bc.InstrSHORT_DW(asBC_PshListElmnt, bufferVar, bufferSize);
 						lctx.type.Set(dt);
 						lctx.type.isLValue = true;
 						lctx.type.isExplicitHandle = true;
 						lctx.type.dataType.MakeReference(true);
 
-						asCExprContext ctx(engine);
+						asCExprContext ctx(builder);
 						DoAssignment(&ctx, &lctx, &rctx, valueNode, valueNode, ttAssignment, valueNode);
 
 						if( !lctx.type.dataType.IsPrimitive() )
@@ -4656,7 +4322,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 	//-------------------------------
 
 	// Compile the switch expression
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	CompileAssignment(snode->firstChild, &expr);
 
 	// Verify that the expression is a primitive type
@@ -4714,7 +4380,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 		if( cnode->firstChild && cnode->firstChild->nodeType == snExpression )
 		{
 			// Compile expression
-			asCExprContext c(engine);
+			asCExprContext c(builder);
 			CompileExpression(cnode->firstChild, &c);
 
 			// Verify that the result is a constant
@@ -4960,7 +4626,7 @@ void asCCompiler::CompileCase(asCScriptNode *node, asCByteCode *bc)
 		if( node->nodeType == snBreak || node->nodeType == snContinue )
 			isFinished = true;
 
-		asCByteCode statement(engine);
+		asCByteCode statement(builder);
 		if( node->nodeType == snDeclaration )
 		{
 			Error(TXT_DECL_IN_SWITCH, node);
@@ -4988,7 +4654,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 	int afterLabel = nextLabel++;
 
 	// Compile the expression
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	int r = CompileAssignment(inode->firstChild, &expr);
 	if( r == 0 )
 	{
@@ -5036,7 +4702,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 	bool origIsConstructorCalled = m_isConstructorCalled;
 
 	bool hasReturn1;
-	asCByteCode ifBC(engine);
+	asCByteCode ifBC(builder);
 	CompileStatement(inode->firstChild->next, &hasReturn1, &ifBC);
 
 	// Add the byte code
@@ -5075,7 +4741,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 		bc->Label((short)afterLabel);
 
 		bool hasReturn2;
-		asCByteCode elseBC(engine);
+		asCByteCode elseBC(builder);
 		CompileStatement(inode->lastChild, &hasReturn2, &elseBC);
 
 		// Add byte code for the else statement
@@ -5133,7 +4799,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	//---------------------------------------
 	// Compile the initialization statement
-	asCByteCode initBC(engine);
+	asCByteCode initBC(builder);
 
 	bDelayTempVariableDeallocs = true;
 	asUINT StartIndexTempVariableDeallocs = DelayedTempVariableDeallocs.GetLength();
@@ -5148,7 +4814,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	//-----------------------------------
 	// Compile the condition statement
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	asCScriptNode *second = fnode->firstChild->next;
 	if( second->firstChild )
 	{
@@ -5178,7 +4844,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 				expr.bc.OptimizeLocally(tempVariableOffsets);
 
 				// Prepend the line instruction for the condition
-				asCByteCode tmp(engine);
+				asCByteCode tmp(builder);
 				LineInstr(&tmp, second->firstChild->tokenPos);
 				tmp.AddCode(&expr.bc);
 				expr.bc.AddCode(&tmp);
@@ -5188,7 +4854,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	//---------------------------
 	// Compile the increment statement(s)
-	asCByteCode nextBC(engine);
+	asCByteCode nextBC(builder);
 	asCScriptNode *cnode = second->next;
 	while( cnode && cnode->nodeType == snExpressionStatement && cnode != fnode->lastChild )
 	{
@@ -5200,7 +4866,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	//------------------------------
 	// Compile loop statement
 	bool hasReturn;
-	asCByteCode forBC(engine);
+	asCByteCode forBC(builder);
 	CompileStatement(fnode->lastChild, &hasReturn, &forBC);
 
 	//-------------------------------
@@ -5269,7 +4935,7 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 	bc->Label((short)beforeLabel);
 
 	// Compile expression
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	int r = CompileAssignment(wnode->firstChild, &expr);
 	if( r == 0 )
 	{
@@ -5307,7 +4973,7 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 
 	// Compile statement
 	bool hasReturn;
-	asCByteCode whileBC(engine);
+	asCByteCode whileBC(builder);
 	CompileStatement(wnode->lastChild, &hasReturn, &whileBC);
 
 	// Add byte code for the statement
@@ -5344,7 +5010,7 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 
 	// Compile statement
 	bool hasReturn;
-	asCByteCode whileBC(engine);
+	asCByteCode whileBC(builder);
 	CompileStatement(wnode->firstChild, &hasReturn, &whileBC);
 
 	// Add byte code for the statement
@@ -5363,7 +5029,7 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 	LineInstr(bc, wnode->lastChild->tokenPos);
 
 	// Compile expression
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	CompileAssignment(wnode->lastChild, &expr);
 
 	// Allow value types to be converted to bool using 'bool opImplConv()'
@@ -5454,7 +5120,7 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 	if( enode->firstChild )
 	{
 		// Compile the expression
-		asCExprContext expr(engine);
+		asCExprContext expr(builder);
 		CompileAssignment(enode->firstChild, &expr);
 
 		// Must not have unused ambiguous names
@@ -5609,7 +5275,7 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 	if( rnode->firstChild )
 	{
 		// Compile the expression
-		asCExprContext expr(engine);
+		asCExprContext expr(builder);
 		int r = CompileAssignment(rnode->firstChild, &expr);
 		if( r < 0 ) return;
 
@@ -5798,8 +5464,8 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 					// Prepare the expression to be loaded into the object
 					// register. This will place the reference in local variable
 					PrepareArgument(&v->type, &expr, rnode->firstChild, false, 0, true);
-
-					asASSERT(expr.type.isVariable);
+					if (!expr.type.isVariable)
+						PrepareTemporaryVariable(rnode->firstChild, &expr);
 
 					// Pop the reference to the temporary variable
 					expr.bc.Instr(asBC_PopPtr);
@@ -5939,9 +5605,6 @@ void asCCompiler::PrintMatchingFuncs(asCArray<int> &funcs, asCScriptNode *node, 
 	for( unsigned int n = 0; n < funcs.GetLength(); n++ )
 	{
 		asCScriptFunction *func = builder->GetFunctionDescription(funcs[n]);
-		if( inType && func->funcType == asFUNC_VIRTUAL )
-			func = inType->virtualFunctionTable[func->vfTableIdx];
-
 		builder->WriteInfo(script->name, func->GetDeclaration(true, false, true, true), r, c, false);
 	}
 }
@@ -6457,7 +6120,7 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 	}
 	else if( !lvalue->isExplicitHandle )
 	{
-		asCExprContext ctx(engine);
+		asCExprContext ctx(builder);
 		ctx.type = *lvalue;
 		Dereference(&ctx, true);
 		*lvalue = ctx.type;
@@ -6466,7 +6129,7 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 		asSTypeBehaviour *beh = lvalue->dataType.GetBehaviour();
 		if( beh && beh->copy && beh->copy != engine->scriptTypeBehaviours.beh.copy )
 		{
-			asCExprContext res(engine);
+			asCExprContext res(builder);
 			PerformFunctionCall(beh->copy, &res, false, 0, CastToObjectType(lvalue->dataType.GetTypeInfo()));
 
 			bc->AddCode(&res.bc);
@@ -6517,9 +6180,9 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 		}
 
 		if( lvalue->dataType.IsFuncdef() )
-			bc->InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+			bc->Instr(asBC_REFCPY);
 		else
-			bc->InstrPTR(asBC_REFCPY, lvalue->dataType.GetTypeInfo());
+			bc->Instr(asBC_REFCPY);
 
 		// Mark variable as initialized
 		if( variables )
@@ -6577,6 +6240,20 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 		ops.PushLast(func->id);
 	});
+
+	// Make sure any template methods are instantiated
+	if ((ot->flags & asOBJ_TEMPLATE) != 0)
+	{
+		for (asUINT n = 0; n < ops.GetLength(); n++)
+		{
+			auto* desc = builder->GetFunctionDescription(ops[n]);
+			if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			{
+				auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+				ops[n] = funcInst->id;
+			}
+		}
+	}
 
 	// Filter the list by constness to remove const methods if there are matching non-const methods
 	FilterConst(ops, !isConst);
@@ -6726,6 +6403,20 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 			ops.PushLast(func->id);
 		});
 
+		// Make sure any template methods are instantiated
+		if ((ot->flags & asOBJ_TEMPLATE) != 0)
+		{
+			for (asUINT n = 0; n < ops.GetLength(); n++)
+			{
+				auto* desc = builder->GetFunctionDescription(ops[n]);
+				if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				{
+					auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+					ops[n] = funcInst->id;
+				}
+			}
+		}
+
 		// Filter the list by constness to remove const methods if there are matching non-const methods
 		FilterConst(ops, !isConst);
 
@@ -6755,7 +6446,7 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 			{
 				int afterLabel = 0;
 				bool doNullCheck = false;
-				asCExprContext tmp(engine);
+				asCExprContext tmp(builder);
 				if ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_NOHANDLE))
 				{
 					tmp.bc.AddCode(&ctx->bc);
@@ -6785,7 +6476,8 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 					tmp.bc.InstrDWORD(asBC_JZ, afterLabel);
 
 					// Place the object pointer on the stack
-					ctx->bc.InstrSHORT(asBC_PSF, (short)tmp.type.stackOffset);
+					ctx->bc.InstrSHORT(asBC_PshVPtr, (short)tmp.type.stackOffset);
+					ctx->type.dataType.MakeReference(false);
 				}
 
 				// Allocate a temporary variable of the requested handle type
@@ -6796,7 +6488,7 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 				toRef.MakeReadOnly(false);
 				toRef.MakeReference(true);
 				asCArray<asCExprContext *> args;
-				asCExprContext arg(engine);
+				asCExprContext arg(builder);
 				arg.bc.InstrSHORT(asBC_PSF, (short)stackOffset);
 				// Don't mark the variable as temporary, so it won't be freed too early
 				arg.type.SetVariable(toRef, stackOffset, false);
@@ -6838,19 +6530,20 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 	// If the script object didn't implement a matching opCast or opImplCast
 	// then check if the desired type is part of the hierarchy
-	if( !conversionDone && (ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT)
-		&& (ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF))
+	if( !conversionDone && (ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF))
 	{
-		// We need it to be a reference
-		if( !ctx->type.dataType.IsReference() )
-		{
-			asCDataType toRef = ctx->type.dataType;
-			toRef.MakeReference(true);
-			ImplicitConversion(ctx, toRef, 0, isExplicit ? asIC_EXPLICIT_REF_CAST : asIC_IMPLICIT_CONV, generateCode);
-		}
-
 		if( isExplicit )
 		{
+			check(false);
+
+			// We need it to be a reference
+			if( !ctx->type.dataType.IsReference() )
+			{
+				asCDataType toRef = ctx->type.dataType;
+				toRef.MakeReference(true);
+				ImplicitConversion(ctx, toRef, 0, isExplicit ? asIC_EXPLICIT_REF_CAST : asIC_IMPLICIT_CONV, generateCode);
+			}
+
 			// Allow dynamic cast between object handles (only for script objects).
 			// At run time this may result in a null handle,
 			// which when used will throw an exception
@@ -6880,10 +6573,11 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 		}
 		else
 		{
-			if( CastToObjectType(ctx->type.dataType.GetTypeInfo())->DerivesFrom(to.GetTypeInfo()) )
+			if( CastToObjectType(ctx->type.dataType.GetTypeInfo())->DerivesOrShadows(to.GetTypeInfo()) )
 			{
 				conversionDone = true;
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ctx->type.dataType.MakeReadOnly(false);
 			}
 		}
 
@@ -7482,6 +7176,20 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 			funcs.PushLast(mthd->id);
 	});
 
+	// Make sure any template methods are instantiated
+	if ((ot->flags & asOBJ_TEMPLATE) != 0)
+	{
+		for (asUINT n = 0; n < funcs.GetLength(); n++)
+		{
+			auto* desc = builder->GetFunctionDescription(funcs[n]);
+			if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			{
+				auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+				funcs[n] = funcInst->id;
+			}
+		}
+	}
+
 	FilterConst(funcs, !ctx->type.dataType.IsReadOnly());
 
 	int funcId = 0;
@@ -7598,6 +7306,20 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 		funcs.PushLast(func->id);
 	});
 
+	// Make sure any template methods are instantiated
+	if ((ot->flags & asOBJ_TEMPLATE) != 0)
+	{
+		for (asUINT n = 0; n < funcs.GetLength(); n++)
+		{
+			auto* desc = builder->GetFunctionDescription(funcs[n]);
+			if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			{
+				auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+				funcs[n] = funcInst->id;
+			}
+		}
+	}
+
 	FilterConst(funcs, !ctx->type.dataType.IsReadOnly());
 
 	// If there are multiple valid value casts, then we must choose the most appropriate one
@@ -7632,7 +7354,7 @@ asUINT asCCompiler::ImplicitConvObjectToPrimitive(asCExprContext *ctx, const asC
 			toRef.MakeReference(true);
 			toRef.MakeReadOnly(false);
 			asCArray<asCExprContext *> args;
-			asCExprContext arg(engine);
+			asCExprContext arg(builder);
 			// Don't mark the variable as temporary, so it won't be freed too early
 			arg.type.SetVariable(toRef, stackOffset, false);
 			arg.type.isLValue = true;
@@ -7804,7 +7526,7 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
 			ot->FindMethod("opConv", [&](asCScriptFunction* func)
 			{
 				// accept both implicit and explicit cast
-				if( func->returnType.GetTypeInfo() == to.GetTypeInfo() &&
+				if( func->returnType.GetTypeInfo() != nullptr &&
 					func->parameterTypes.GetLength() == 0 )
 					funcs.PushLast(func->id);
 			});
@@ -7813,10 +7535,35 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
 		ot->FindMethod("opImplConv", [&](asCScriptFunction* func)
 		{
 			// accept only implicit cast
-			if( func->returnType.GetTypeInfo() == to.GetTypeInfo() &&
+			if( func->returnType.GetTypeInfo() != nullptr &&
 				func->parameterTypes.GetLength() == 0 )
 				funcs.PushLast(func->id);
 		});
+
+		// Make sure any template methods are instantiated
+		if ((ot->flags & asOBJ_TEMPLATE) != 0)
+		{
+			for (asUINT n = 0; n < funcs.GetLength(); n++)
+			{
+				auto* desc = builder->GetFunctionDescription(funcs[n]);
+				if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				{
+					auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+					funcs[n] = funcInst->id;
+				}
+			}
+		}
+
+		// Filter to only allow functions returning the correct type
+		for (asUINT n = 0; n < funcs.GetLength(); n++)
+		{
+			auto* desc = builder->GetFunctionDescription(funcs[n]);
+			if (desc->returnType.GetTypeInfo() != to.GetTypeInfo())
+			{
+				funcs.RemoveIndex(n);
+				--n;
+			}
+		}
 
 		FilterConst(funcs, !ctx->type.dataType.IsReadOnly());
 
@@ -7900,6 +7647,20 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
 					funcs.PushLast(func->id);
 			});
 
+			// Make sure any template methods are instantiated
+			if ((ot->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
+
 			FilterConst(funcs, !ctx->type.dataType.IsReadOnly());
 
 			// If there are multiple valid value casts, then we must choose the most appropriate one
@@ -7933,7 +7694,7 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
 					// Pass the reference of that variable to the function as output parameter
 					asCDataType toRef(to);
 					toRef.MakeReference(false);
-					asCExprContext arg(engine);
+					asCExprContext arg(builder);
 					arg.bc.InstrSHORT(asBC_PSF, (short)stackOffset);
 
 					// If this an object on the heap, the pointer must be dereferenced
@@ -7976,6 +7737,31 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 	// First try a ref cast
 	asUINT cost = ImplicitConvObjectRef(ctx, to, node, convType, generateCode);
 
+	// Template types marked as object wrappers that have compatible object types can implicitly convert
+	// In that case we don't even need to do any conversion, we just assume it aliases to the new type correctly
+	if (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_CASTABLE
+		&& ctx->type.dataType.GetTypeInfo() && ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_CASTABLE
+		&& (!to.IsReference() || to.IsReadOnly()))
+	{
+		auto* toInstance = (asCObjectType*)to.GetTypeInfo();
+		auto* fromInstance = (asCObjectType*)ctx->type.dataType.GetTypeInfo();
+		if (toInstance != fromInstance
+			&& toInstance->templateBaseType == fromInstance->templateBaseType
+			&& toInstance->templateSubTypes[0].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[0]))
+		{
+			auto* fromClass = fromInstance->templateSubTypes[0].GetTypeInfo();
+			auto* toClass = toInstance->templateSubTypes[0].GetTypeInfo();
+
+			if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+			{
+				if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+				{
+					ctx->type.dataType.SetTypeInfo(toInstance);
+				}
+			}
+		}
+	}
+
 	// If the desired type is an asOBJ_ASHANDLE then we'll assume it is allowed to implicitly
 	// construct the object through any of the available constructors
 	if( to.GetTypeInfo() && to.GetTypeInfo() != ctx->type.dataType.GetTypeInfo() && allowObjectConstruct
@@ -7990,7 +7776,14 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 		{
 			asCScriptFunction *desc = builder->GetFunctionDescription(funcs[n]);
 			if (!desc->traits.GetTrait(asEFuncTrait::asTRAIT_IMPLICITCONSTRUCTOR))
+			{
 				funcs.RemoveIndex(n);
+			}
+			else if (desc->traits.GetTrait(asEFuncTrait::asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			{
+				auto* templateInstance = engine->GenerateTemplateFunction(CastToObjectType(to.GetTypeInfo()), desc);
+				funcs[n] = templateInstance->id;
+			}
 		}
 
 		asCArray<asCExprContext *> args;
@@ -8017,7 +7810,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 				bool onHeap = IsVariableOnHeap(tempObj.stackOffset);
 
 				// Push the address of the object on the stack
-				asCExprContext e(engine);
+				asCExprContext e(builder);
 				if( onHeap )
 					e.bc.InstrSHORT(asBC_VAR, tempObj.stackOffset);
 
@@ -8155,9 +7948,9 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 							ctx->bc.Instr(asBC_RDSPtr);
 						ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
 						if (dt.IsFuncdef())
-							ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+							ctx->bc.Instr(asBC_REFCPY);
 						else
-							ctx->bc.InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
+							ctx->bc.Instr(asBC_REFCPY);
 						ctx->bc.Instr(asBC_PopPtr);
 						ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
 
@@ -8478,6 +8271,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
 			&& func->traits.GetTrait(asEFuncTrait::asTRAIT_IMPLICITCONSTRUCTOR)
 		)
 		{
+			if (func->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				func = engine->GenerateTemplateFunction(objType, func);
 			funcs.PushLast(func->id);
 		}
 	}
@@ -8486,7 +8281,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
 		return asCC_NO_CONV;
 
 	// Check if it is possible to choose a best match
-	asCExprContext arg(engine);
+	asCExprContext arg(builder);
 	arg.type = ctx->type;
 	arg.exprNode = ctx->exprNode; // Use the same node for compiler messages
 	asCArray<asCExprContext*> args;
@@ -9197,7 +8992,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 				lctx->type.isTemporary = false;
 			}
 
-			asCExprContext o(engine);
+			asCExprContext o(builder);
 			CompileOperator(opNode, lctx, rctx, &o);
 			MergeExprBytecode(rctx, &o);
 			rctx->type = o.type;
@@ -9321,9 +9116,6 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			MergeExprBytecode(ctx, rctx);
 			MergeExprBytecode(ctx, lctx);
 
-			if(!rctx->type.isRefSafe)
-				ctx->bc.InstrW_W(asBC_GETOBJREF, AS_PTR_SIZE, rctx->type.stackOffset);
-
 			PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
 
 			ReleaseTemporaryVariable(rctx->type, &ctx->bc);
@@ -9413,20 +9205,6 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 		MergeExprBytecode(ctx, rctx);
 		MergeExprBytecode(ctx, lctx);
 
-		if( !simpleExpr || needConversion )
-		{
-			if( !rctx->type.isRefSafe && (rctx->type.isVariable || rctx->type.isTemporary) )
-			{
-				if( !IsVariableOnHeap(rctx->type.stackOffset) )
-					// TODO: runtime optimize: Actually the reference can be pushed on the stack directly
-					//                         as the value allocated on the stack is guaranteed to be safe.
-					//                         The bytecode optimizer should be able to determine this and optimize away the VAR + GETREF
-					ctx->bc.InstrW_W(asBC_GETREF, AS_PTR_SIZE, rctx->type.stackOffset);
-				else
-					ctx->bc.InstrW_W(asBC_GETOBJREF, AS_PTR_SIZE, rctx->type.stackOffset);
-			}
-		}
-
 		PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
 
 		ReleaseTemporaryVariable(rctx->type, &ctx->bc);
@@ -9445,7 +9223,7 @@ int asCCompiler::CompileAssignment(asCScriptNode *expr, asCExprContext *ctx)
 	if( lexpr->next )
 	{
 		// Compile the two expression terms
-		asCExprContext lctx(engine), rctx(engine);
+		asCExprContext lctx(builder), rctx(builder);
 		int rr = CompileAssignment(lexpr->next->next, &rctx);
 		int lr = CompileCondition(lexpr, &lctx);
 
@@ -9470,7 +9248,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 	{
 		//-------------------------------
 		// Compile the condition
-		asCExprContext e(engine);
+		asCExprContext e(builder);
 		int r = CompileExpression(cexpr, &e);
 		if( r < 0 )
 			e.type.SetConstantB(asCDataType::CreatePrimitive(ttBool, true), true);
@@ -9493,7 +9271,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 		//-------------------------------
 		// Compile the left expression
-		asCExprContext le(engine);
+		asCExprContext le(builder);
 		int lr = CompileAssignment(cexpr->next, &le);
 
 		// Resolve any function names already
@@ -9501,7 +9279,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 		//-------------------------------
 		// Compile the right expression
-		asCExprContext re(engine);
+		asCExprContext re(builder);
 		int rr = CompileAssignment(cexpr->next->next, &re);
 		DetermineSingleFunc(&re, cexpr->next->next);
 
@@ -9939,7 +9717,7 @@ int asCCompiler::CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, as
 		asCScriptNode *node = (*postfix)[n];
 		if( node->nodeType == snExprTerm )
 		{
-			asCExprContext *e = free.GetLength() ? free.PopLast() : asNEW(asCExprContext)(engine);
+			asCExprContext *e = free.GetLength() ? free.PopLast() : asNEW(asCExprContext)(builder);
 			expr.PushLast(e);
 			e->exprNode = node;
 			ret = CompileExpressionTerm(node, e);
@@ -9950,7 +9728,7 @@ int asCCompiler::CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, as
 			asCExprContext *l = expr.PopLast();
 
 			// Now compile the operator
-			asCExprContext *e = free.GetLength() ? free.PopLast() : asNEW(asCExprContext)(engine);
+			asCExprContext *e = free.GetLength() ? free.PopLast() : asNEW(asCExprContext)(builder);
 			ret = CompileOperator(node, l, r, e);
 
 			expr.PushLast(e);
@@ -10046,7 +9824,7 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 	while( vnode->nodeType != snExprValue )
 		vnode = vnode->next;
 
-	asCExprContext v(engine);
+	asCExprContext v(builder);
 	int r = CompileExpressionValue(vnode, &v); if( r < 0 ) return r;
 
 	// Compile post fix operators
@@ -10121,8 +9899,6 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				ctx->type.Set(ctx->type.dataType);
 			}
 
-			ctx->type.isRefSafe = true;
-
 			// Set as lvalue unless it is a const variable
 			if (!v->type.IsReadOnly())
 				ctx->type.isLValue = true;
@@ -10142,9 +9918,6 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			ctx->type.SetVariable(dt, 0, false);
 			ctx->type.dataType.MakeReference(true);
 			ctx->type.isLValue = true;
-
-			// The 'this' handle is always considered safe (i.e. life time guaranteed)
-			ctx->type.isRefSafe = true;
 
 			found = true;
 		}
@@ -10177,18 +9950,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 				// Is the property access allowed?
 				bool makeConst = false;
-				if (allowEditPropertyAccess)
-				{
-					if (!prop->Editable())
-					{
-						makeConst = true;
-
-						asCString str;
-						str.Format(TXT_PROPERTY_WITHOUT_EDITABLE_s, prop->name.AddressOf());
-						Error(str, errNode);
-					}
-				}
-				else
+				if (!allowEditPropertyAccess || !prop->Editable())
 				{
 					if (!prop->Readable())
 					{
@@ -10213,18 +9975,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					bool Read, Write, Edit;
 					prop->accessSpecifier->GetAllowedAccess(true, outFunc, Read, Write, Edit);
 
-					if (allowEditPropertyAccess)
-					{
-						if (!Edit)
-						{
-							makeConst = true;
-
-							asCString str;
-							str.Format("Access specifier for property %s does not allow setting from defaults here.", prop->name.AddressOf());
-							Error(str, errNode);
-						}
-					}
-					else
+					if (!allowEditPropertyAccess || !Edit)
 					{
 						if (!Read)
 						{
@@ -10273,15 +10024,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				{
 					// Objects that are members are not references
 					ctx->type.dataType.MakeReference(false);
-
-					// Objects that are members but not handles are safe as long as the parent object is safe
-					if (!objType || ctx->type.isRefSafe)
-						ctx->type.isRefSafe = true;
 				}
 				else if (ctx->type.dataType.IsObjectHandle())
 				{
-					ctx->type.isRefSafe = true;
-
 					if (prop->type.IsUnresolvedObject())
 					{
 						// We should emit a resolve instruction to call the resolve object ptr function that unreal gave us
@@ -10333,7 +10078,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		if( !found )
 		{
 			// See if there are any matching property accessors
-			asCExprContext access(engine);
+			asCExprContext access(builder);
 			if( objType )
 				access.type.Set(asCDataType::CreateType(objType, false));
 			else
@@ -10344,7 +10089,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			/*if( errNode->next && errNode->next->tokenType == ttOpenBracket )
 			{
 				// This is an index access, check if there is a property accessor that takes an index arg
-				asCExprContext dummyArg(engine);
+				asCExprContext dummyArg(builder);
 				r = FindPropertyAccessor(name, &access, &dummyArg, errNode, 0, true);
 			}*/
 			if( r == 0 )
@@ -10401,12 +10146,12 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		if( !found && ns )
 		{
 			// See if there are any matching global property accessors
-			asCExprContext access(engine);
+			asCExprContext access(builder);
 			int r = 0;
 			/*if( errNode->next && errNode->next->tokenType == ttOpenBracket )
 			{
 				// This is an index access, check if there is a property accessor that takes an index arg
-				asCExprContext dummyArg(engine);
+				asCExprContext dummyArg(builder);
 				r = FindPropertyAccessor(name, &access, &dummyArg, errNode, ns);
 			}*/
 			if( r == 0 )
@@ -10482,7 +10227,6 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 							ctx->type.Set(prop->type);
 							ctx->type.isLValue = true;
-							ctx->type.isRefSafe = true;
 
 							if( ctx->type.dataType.IsPrimitive() )
 							{
@@ -10528,9 +10272,16 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					}
 					else
 					{
-						asCString str;
-						str.Format(TXT_UNINITIALIZED_GLOBAL_VAR_s, prop->name.AddressOf());
-						Error(str, errNode);
+						if (builder->numErrors == 0)
+						{
+							asCString str;
+							str.Format(TXT_UNINITIALIZED_GLOBAL_VAR_s, prop->name.AddressOf());
+							Error(str, errNode);
+						}
+						else
+						{
+							hasCompileErrors = true;
+						}
 						return -1;
 					}
 				}
@@ -10870,11 +10621,6 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 					// Mark the string as literal constant so the compiler knows it is allowed
 					// to treat it differently than an ordinary constant string variable
 					ctx->type.isConstant = true;
-
-					// Mark the reference to the string constant as safe, so the compiler can
-					// avoid making unnecessary temporary copies when passing the reference to
-					// functions.
-					ctx->type.isRefSafe = true;
 				}
 			}
 		}
@@ -10899,7 +10645,7 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 	}
 	else if( vnode->nodeType == snAssignment )
 	{
-		asCExprContext e(engine);
+		asCExprContext e(builder);
 		int r = CompileAssignment(vnode, &e);
 		if( r < 0 )
 		{
@@ -11192,7 +10938,7 @@ void asCCompiler::ProcessHeredocStringConstant(asCString &str, asCScriptNode *no
 
 int asCCompiler::CompileConversion(asCScriptNode *node, asCExprContext *ctx)
 {
-	asCExprContext expr(engine);
+	asCExprContext expr(builder);
 	asCDataType to;
 	bool anyErrors = false;
 	EImplicitConv convType;
@@ -11373,14 +11119,11 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 
 		// All &out arguments must be deferred, except if the argument is clean, in which case the actual reference was passed in to the function
 		// If deferAll is set all objects passed by reference or handle must be deferred
-		if( (descr->parameterTypes[n].IsReference() && (descr->inOutFlags[n] & asTM_OUTREF) && !args[n]->isCleanArg) ||
+		if( (descr->parameterTypes[n].IsReference() && !args[n]->isCleanArg) ||
 			(descr->parameterTypes[n].IsObject() && deferAll && descr->parameterTypes[n].IsReference()) )
 		{
-			asASSERT( !(descr->parameterTypes[n].IsReference() && (descr->inOutFlags[n] == asTM_OUTREF) && !args[n]->isCleanArg) || args[n]->origExpr );
-
 			// For &inout, only store the argument if it is for a temporary variable
-			if( engine->ep.allowUnsafeReferences ||
-				descr->inOutFlags[n] != asTM_INOUTREF || args[n]->type.isTemporary )
+			if( engine->ep.allowUnsafeReferences || args[n]->type.isTemporary )
 			{
 				// Store the argument for later processing
 				asSDeferredParam outParam;
@@ -11429,83 +11172,19 @@ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx)
 	for( asUINT n = 0; n < ctx->deferredParams.GetLength(); n++ )
 	{
 		asSDeferredParam outParam = ctx->deferredParams[n];
-		if( outParam.argInOutFlags < asTM_OUTREF ) // &in, or not reference
+		if( outParam.argType.isTemporary )
 		{
-			// Just release the variable
 			ReleaseTemporaryVariable(outParam.argType, &ctx->bc);
 		}
-		else if( outParam.argInOutFlags == asTM_OUTREF )
+		else if( !outParam.argType.isVariable )
 		{
-			asCExprContext *expr = outParam.origExpr;
-			outParam.origExpr = 0;
-
-			if( outParam.argType.dataType.IsObjectHandle() )
+			if( outParam.argType.dataType.IsObject() && !outParam.argType.dataType.IsNullHandle() &&
+				((outParam.argType.dataType.GetBehaviour()->addref &&
+					outParam.argType.dataType.GetBehaviour()->release) ||
+					(outParam.argType.dataType.GetTypeInfo()->flags & asOBJ_NOCOUNT)) )
 			{
-				// Implicitly convert the value to a handle
-				if( expr->type.dataType.IsObjectHandle() )
-					expr->type.isExplicitHandle = true;
-			}
-
-			// Verify that the expression result in a lvalue, or a property accessor
-			if( IsLValue(expr->type) || expr->property_get || expr->property_set )
-			{
-				asCExprContext rctx(engine);
-				rctx.type = outParam.argType;
-				if( rctx.type.dataType.IsPrimitive() )
-					rctx.type.dataType.MakeReference(false);
-				else
-				{
-					rctx.bc.InstrSHORT(asBC_PSF, outParam.argType.stackOffset);
-					rctx.type.dataType.MakeReference(IsVariableOnHeap(outParam.argType.stackOffset));
-					if( expr->type.isExplicitHandle )
-						rctx.type.isExplicitHandle = true;
-				}
-
-				asCExprContext o(engine);
-				DoAssignment(&o, expr, &rctx, outParam.argNode, outParam.argNode, ttAssignment, outParam.argNode);
-
-				if( !o.type.dataType.IsPrimitive() ) o.bc.Instr(asBC_PopPtr);
-
-				// The assignment may itself have resulted in a new temporary variable, e.g. if
-				// the opAssign returns a non-reference. We must release this temporary variable
-				// since it won't be used
-				ReleaseTemporaryVariable(o.type, &o.bc);
-
-				MergeExprBytecode(ctx, &o);
-			}
-			else
-			{
-				// We must still evaluate the expression
-				MergeExprBytecode(ctx, expr);
-				if( !expr->IsVoidExpression() && (!expr->type.isConstant || expr->type.IsNullConstant()) )
-					ctx->bc.Instr(asBC_PopPtr);
-
-				// Give an error, except if the argument is void, null or 0 which indicate the argument is explicitly to be ignored
-				if( !expr->IsVoidExpression() && !expr->type.IsNullConstant() && !(expr->type.isConstant && expr->type.GetConstantData() == 0) )
-					Error(TXT_ARG_NOT_LVALUE, outParam.argNode);
-
+				// Release the object handle that was taken to guarantee the reference
 				ReleaseTemporaryVariable(outParam.argType, &ctx->bc);
-			}
-
-			ReleaseTemporaryVariable(expr->type, &ctx->bc);
-
-			// Delete the original expression context
-			asDELETE(expr, asCExprContext);
-		}
-		else // &inout
-		{
-			if( outParam.argType.isTemporary )
-				ReleaseTemporaryVariable(outParam.argType, &ctx->bc);
-			else if( !outParam.argType.isVariable )
-			{
-				if( outParam.argType.dataType.IsObject() && !outParam.argType.dataType.IsNullHandle() &&
-					((outParam.argType.dataType.GetBehaviour()->addref &&
-					  outParam.argType.dataType.GetBehaviour()->release) ||
-					 (outParam.argType.dataType.GetTypeInfo()->flags & asOBJ_NOCOUNT)) )
-				{
-					// Release the object handle that was taken to guarantee the reference
-					ReleaseTemporaryVariable(outParam.argType, &ctx->bc);
-				}
 			}
 		}
 	}
@@ -11586,7 +11265,7 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
 		// Check for a value cast behaviour
 		if( args.GetLength() == 1 && args[0]->type.dataType.GetTypeInfo() )
 		{
-			asCExprContext conv(engine);
+			asCExprContext conv(builder);
 			conv.type = args[0]->type;
 			asUINT cost = ImplicitConversion(&conv, dt, node->lastChild, asIC_EXPLICIT_VAL_CAST, false);
 
@@ -11619,6 +11298,21 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
 		if( !(dt.GetTypeInfo()->flags & asOBJ_REF) && !dt.IsFuncdef() )
 		{
 			funcs = beh->constructors;
+
+			// Make sure any template methods are instantiated
+			auto* objectType = CastToObjectType(dt.GetTypeInfo());
+			if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
 
 			// Value types and script types are allocated through the constructor
 			tempObj.dataType = dt;
@@ -11771,7 +11465,7 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
 
 			if( r == asSUCCESS )
 			{
-				asCByteCode objBC(engine);
+				asCByteCode objBC(builder);
 
 				PrepareFunctionCall(funcs[0], &ctx->bc, args);
 
@@ -11846,7 +11540,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	asCArray<int> funcs;
 	int localVar = -1;
 	bool initializeMembers = false;
-	asCExprContext funcExpr(engine);
+	asCExprContext funcExpr(builder);
 	bool isMixinCall = false;
 
 	asCScriptNode *nm = node->lastChild->prev;
@@ -11937,6 +11631,20 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 							else
 								funcs[n] = funcs.PopLast();
 							n--;
+						}
+					}
+				}
+
+				// Make sure any template methods are instantiated
+				if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+				{
+					for (asUINT n = 0; n < funcs.GetLength(); n++)
+					{
+						auto* desc = builder->GetFunctionDescription(funcs[n]);
+						if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						{
+							auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+							funcs[n] = funcInst->id;
 						}
 					}
 				}
@@ -12118,7 +11826,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 								valueNode = arg->firstChild->next;
 							}
 
-							asCExprContext expr(engine);
+							asCExprContext expr(builder);
 							int r = CompileAssignment(valueNode, &expr);
 							if (r < 0) return r;
 
@@ -12180,7 +11888,21 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			else
 				objIsConst = funcExpr.type.dataType.IsReadOnly();
 
-			builder->GetObjectMethodDescriptions("opCall", CastToObjectType(funcExpr.type.dataType.GetTypeInfo()), funcs, objIsConst);
+			builder->GetObjectMethodDescriptions("opCall", objectType, funcs, objIsConst);
+
+			// Make sure any template methods are instantiated
+			if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
 		}
 	}
 
@@ -12272,7 +11994,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 					ReleaseTemporaryVariable(tmp, &ctx->bc);
 				}
 
-				MakeFunctionCall(ctx, funcs[0], isMixinCall ? nullptr : objectType, args, node, false, 0, funcExpr.type.stackOffset);
+				bool virtualCall = (scope.GetLength() == 0);
+				MakeFunctionCall(ctx, funcs[0], isMixinCall ? nullptr : objectType, args, node, false, 0, funcExpr.type.stackOffset, virtualCall);
 			}
 			else
 				isOK = false;
@@ -12496,6 +12219,20 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 					funcs.PushLast(func->id);
 				}
 			});
+
+			// Make sure any template methods are instantiated
+			if ((ot->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
 
 			// Did we find the method?
 			if( funcs.GetLength() == 1 )
@@ -12873,8 +12610,6 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 					return;
 
 				auto* f = VirtualFunction;
-				if (f->funcType == asFUNC_VIRTUAL)
-					f = ot->virtualFunctionTable[f->vfTableIdx];
 
 				if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
 					return;
@@ -12908,6 +12643,31 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 				}
 			});
 
+			if ((ot->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < multipleGetFuncs.GetLength(); ++n)
+				{
+					auto* getFunction = builder->GetFunctionDescription(multipleGetFuncs[n]);
+					if (getFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInstance = engine->GenerateTemplateFunction(ot, getFunction);
+						multipleGetFuncs[n] = funcInstance->id;
+						if (getId == getFunction->id)
+							getId = funcInstance->id;
+					}
+				}
+
+				if (getId != 0)
+				{
+					auto* getFunction = builder->GetFunctionDescription(getId);
+					if (getFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						getFunction = engine->GenerateTemplateFunction(ot, getFunction);
+						getId = getFunction->id;
+					}
+				}
+			}
+
 			ot->FindMethod(setName.AddressOf(), [&](asCScriptFunction* VirtualFunction)
 			{
 				asUINT paramCount = VirtualFunction->parameterTypes.GetLength();
@@ -12915,9 +12675,6 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 					return;
 
 				auto* f = VirtualFunction;
-				if (f->funcType == asFUNC_VIRTUAL)
-					f = ot->virtualFunctionTable[f->vfTableIdx];
-
 				if (engine->ep.propertyAccessorMode == 3 && !f->IsProperty())
 					return;
 
@@ -12940,6 +12697,10 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 						return;
 				}
 
+				// If it's a template function, instantiate it
+				if (VirtualFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					VirtualFunction = engine->GenerateTemplateFunction(ot, VirtualFunction);
+
 				// TODO: getset: If the parameter is a reference, it must not be an out reference. Should we allow inout ref?
 				if (setId == 0)
 				{
@@ -12953,6 +12714,31 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 					multipleSetFuncs.PushLast(VirtualFunction->id);
 				}
 			});
+
+			if ((ot->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < multipleSetFuncs.GetLength(); ++n)
+				{
+					auto* setFunction = builder->GetFunctionDescription(multipleSetFuncs[n]);
+					if (setFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInstance = engine->GenerateTemplateFunction(ot, setFunction);
+						multipleSetFuncs[n] = funcInstance->id;
+						if (setId == setFunction->id)
+							setId = funcInstance->id;
+					}
+				}
+
+				if (setId != 0)
+				{
+					auto* setFunction = builder->GetFunctionDescription(setId);
+					if (setFunction->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						setFunction = engine->GenerateTemplateFunction(ot, setFunction);
+						setId = setFunction->id;
+					}
+				}
+			}
 		}
 	}
 	else
@@ -13143,29 +12929,11 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		}
 	}
 
-	// Check if we are within one of the accessors
-	int realGetId = getId;
-	int realSetId = setId;
-	if( outFunc->objectType && isThisAccess )
-	{
-		// The property accessors would be virtual functions, so we need to find the real implementation
-		asCScriptFunction *getFunc = getId ? builder->GetFunctionDescription(getId) : 0;
-		if( getFunc &&
-			getFunc->funcType == asFUNC_VIRTUAL &&
-			outFunc->objectType->DerivesFrom(getFunc->objectType) )
-			realGetId = outFunc->objectType->virtualFunctionTable[getFunc->vfTableIdx]->id;
-		asCScriptFunction *setFunc = setId ? builder->GetFunctionDescription(setId) : 0;
-		if( setFunc &&
-			setFunc->funcType == asFUNC_VIRTUAL &&
-			outFunc->objectType->DerivesFrom(setFunc->objectType) )
-			realSetId = outFunc->objectType->virtualFunctionTable[setFunc->vfTableIdx]->id;
-	}
-
 	// Avoid recursive call, by not treating this as a property accessor call.
 	// This will also allow having the real property with the same name as the accessors.
 	if( (isThisAccess || outFunc->objectType == 0) &&
-		((realGetId && realGetId == outFunc->id) ||
-		 (realSetId && realSetId == outFunc->id)) )
+		((getId && getId == outFunc->id) ||
+		 (setId && setId == outFunc->id)) )
 	{
 		getId = 0;
 		setId = 0;
@@ -13187,8 +12955,6 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		// so that the right one can be used when we get there.
 		ctx->property_get = getId;
 		ctx->property_set = setId;
-
-		bool isRefSafe = ctx->type.isRefSafe;
 
 		if( ctx->type.dataType.IsObject() )
 		{
@@ -13221,14 +12987,10 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 		ctx->type.isTemporary = isTemp;
 		ctx->exprNode = node;
 
-		// Remember if the object is safe, so the invocation of the property
-		// accessor doesn't needlessly make a safe copy of the handle
-		ctx->type.isRefSafe = isRefSafe;
-
 		// Store the argument for later use
 		if( arg )
 		{
-			ctx->property_arg = asNEW(asCExprContext)(engine);
+			ctx->property_arg = asNEW(asCExprContext)(builder);
 			if( ctx->property_arg == 0 )
 			{
 				// Out of memory
@@ -13378,7 +13140,7 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 		return -1;
 	}
 
-	asCExprContext before(engine);
+	asCExprContext before(builder);
 	if( func->objectType && (func->objectType->flags & (asOBJ_REF|asOBJ_SCOPED)) == asOBJ_REF )
 	{
 		// Keep a reference to the object in a local variable
@@ -13398,7 +13160,7 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 		if( lctx->property_ref )
 			before.bc.Instr(asBC_RDSPtr);
 		before.bc.InstrSHORT(asBC_PSF, (short)offset);
-		before.bc.InstrPTR(asBC_REFCPY, func->objectType);
+		before.bc.Instr(asBC_REFCPY);
 		before.bc.Instr(asBC_PopPtr);
 
 		if( lctx->type.isTemporary )
@@ -13424,7 +13186,7 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
 	}
 
 	// Keep the original information on the property
-	asCExprContext llctx(engine);
+	asCExprContext llctx(builder);
 	llctx.type = lctx->type;
 	llctx.property_arg    = lctx->property_arg;
 	llctx.property_const  = lctx->property_const;
@@ -13595,6 +13357,20 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				}
 			});
 
+			// Make sure any template methods are instantiated
+			if ((ot->flags & asOBJ_TEMPLATE) != 0)
+			{
+				for (asUINT n = 0; n < funcs.GetLength(); n++)
+				{
+					auto* desc = builder->GetFunctionDescription(funcs[n]);
+					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					{
+						auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+						funcs[n] = funcInst->id;
+					}
+				}
+			}
+
 			// Did we find the method?
 			if( funcs.GetLength() == 1 )
 			{
@@ -13731,6 +13507,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 			if( ctx->type.dataType.IsObject() )
 			{
 				asCObjectType* inType = CastToObjectType(ctx->type.dataType.GetTypeInfo());
+				builder->MarkDependency(inType, node, script);
 
 				// We need to look for get/set property accessors.
 				// If found, the context stores information on the get/set accessors
@@ -13743,7 +13520,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					/*if( node->next && node->next->tokenType == ttOpenBracket )
 					{
 						// The property accessor should take an index arg
-						asCExprContext dummyArg(engine);
+						asCExprContext dummyArg(builder);
 						r = FindPropertyAccessor(name, ctx, &dummyArg, node, 0);
 					}*/
 					if( r == 0 )
@@ -13807,18 +13584,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						bool Read, Write, Edit;
 						prop->accessSpecifier->GetAllowedAccess(false, outFunc, Read, Write, Edit);
 
-						if (allowEditPropertyAccess)
-						{
-							if (!Edit)
-							{
-								isConst = true;
-
-								asCString str;
-								str.Format("Access specifier for property %s does not allow setting from defaults here.", prop->name.AddressOf());
-								Error(str, node);
-							}
-						}
-						else
+						if (!allowEditPropertyAccess || !Edit)
 						{
 							if (!Read)
 							{
@@ -13876,14 +13642,9 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					{
 						// Objects that are members are not references
 						ctx->type.dataType.MakeReference(false);
-
-						// The object is safe (life time guaranteed) if the parent object is also safe
-						ctx->type.isRefSafe = true;
 					}
 					else if (ctx->type.dataType.IsObjectHandle())
 					{
-						ctx->type.isRefSafe = true;
-
 						if (prop->type.IsUnresolvedObject())
 						{
 							// We should emit a resolve instruction to call the resolve object ptr function that unreal gave us
@@ -13894,18 +13655,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					}
 
 					// Is the property access allowed?
-					if (allowEditPropertyAccess)
-					{
-						if (!prop->Editable())
-						{
-							isConst = true;
-
-							asCString str;
-							str.Format(TXT_PROPERTY_WITHOUT_EDITABLE_s, prop->name.AddressOf());
-							Error(str, node);
-						}
-					}
-					else
+					if (!allowEditPropertyAccess || !prop->Editable())
 					{
 						if (!prop->Readable())
 						{
@@ -13919,6 +13669,9 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					}
 
 					ctx->type.dataType.MakeReadOnly(isConst ? true : prop->type.IsReadOnly());
+
+					if (auto* TypeInfo = prop->type.GetTypeInfo())
+						builder->MarkDependency(TypeInfo, node, script);
 				}
 				else
 				{
@@ -14030,6 +13783,20 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				builder->GetObjectMethodDescriptions("opIndex", objectType, funcs, isConst);
 				if( funcs.GetLength() > 0 )
 				{
+					// Make sure any template methods are instantiated
+					if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+					{
+						for (asUINT n = 0; n < funcs.GetLength(); n++)
+						{
+							auto* desc = builder->GetFunctionDescription(funcs[n]);
+							if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+							{
+								auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+								funcs[n] = funcInst->id;
+							}
+						}
+					}
+
 					// Since there are opIndex methods, the compiler should not look for get/set_opIndex accessors
 					lookForProperty = false;
 
@@ -14063,7 +13830,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				else
 				{
 					Dereference(ctx, true);
-					asCExprContext lctx(engine);
+					asCExprContext lctx(builder);
 					MergeExprBytecodeAndType(&lctx, ctx);
 
 					// Check for accessors methods for the opIndex, either as get/set_opIndex or as get/set with the property name
@@ -14125,8 +13892,24 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 			{
 				bool isConst = ctx->type.dataType.IsObjectConst();
 
-				builder->GetObjectMethodDescriptions("opCall", CastToObjectType(ctx->type.dataType.GetTypeInfo()), funcs, isConst);
-				MatchFunctions(funcs, args, node, "opCall", &namedArgs, CastToObjectType(ctx->type.dataType.GetTypeInfo()), isConst);
+				auto* objectType = CastToObjectType(ctx->type.dataType.GetTypeInfo());
+				builder->GetObjectMethodDescriptions("opCall", objectType, funcs, isConst);
+
+				// Make sure any template methods are instantiated
+				if (objectType != nullptr && (objectType->flags & asOBJ_TEMPLATE) != 0)
+				{
+					for (asUINT n = 0; n < funcs.GetLength(); n++)
+					{
+						auto* desc = builder->GetFunctionDescription(funcs[n]);
+						if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						{
+							auto* funcInst = engine->GenerateTemplateFunction(objectType, desc);
+							funcs[n] = funcInst->id;
+						}
+					}
+				}
+
+				MatchFunctions(funcs, args, node, "opCall", &namedArgs, objectType, isConst);
 			}
 
 			if( funcs.GetLength() != 1 )
@@ -14277,28 +14060,8 @@ asUINT asCCompiler::MatchArgument(asCArray<int> &funcs, asCArray<asSOverloadCand
 
 int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *argExpr, int paramNum, bool allowObjectConstruct)
 {
-	// void expressions can match any out parameter, but nothing else
-	if( argExpr->IsVoidExpression() )
-	{
-		if( desc->inOutFlags[paramNum] == asTM_OUTREF )
-			return 0;
-		return -1;
-	}
-
-	// Anonymous init lists can only match parameters that can be initialized with a list
-	if (argExpr->IsAnonymousInitList())
-	{
-		if ((desc->parameterTypes[paramNum].IsReference() && desc->inOutFlags[paramNum] != asTM_INREF) ||
-			desc->parameterTypes[paramNum].GetTypeInfo() == 0 ||
-			desc->parameterTypes[paramNum].GetBehaviour()->listFactory == 0)
-		{
-			return -1;
-		}
-		return 0;
-	}
-
 	// Can we make the match by implicit conversion?
-	asCExprContext ti(engine);
+	asCExprContext ti(builder);
 	ti.type = argExpr->type;
 	ti.methodName = argExpr->methodName;
 	ti.enumValue = argExpr->enumValue;
@@ -14307,7 +14070,7 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 		ti.type.dataType.MakeReference(false);
 
 	// Don't allow the implicit conversion to make a copy in case the argument is expecting a reference to the true value
-	if (desc->parameterTypes[paramNum].IsReference() && desc->inOutFlags[paramNum] == asTM_INOUTREF && !desc->parameterTypes[paramNum].IsReadOnly())
+	if (desc->parameterTypes[paramNum].IsReference() && !desc->parameterTypes[paramNum].IsReadOnly())
 		allowObjectConstruct = false;
 
 	int cost = ImplicitConversion(&ti, desc->parameterTypes[paramNum], 0, asIC_IMPLICIT_CONV, false, allowObjectConstruct);
@@ -14316,7 +14079,6 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 	// function with an incorrect argument type, even though the type can normally be converted.
 	if( desc->parameterTypes[paramNum].IsReference() &&
 		!desc->parameterTypes[paramNum].IsReadOnly() &&
-		desc->inOutFlags[paramNum] == asTM_INOUTREF &&
 		desc->parameterTypes[paramNum].GetTokenType() != ttQuestion )
 	{
 		// Observe, that the below checks are only necessary for when unsafe references have been
@@ -14366,21 +14128,6 @@ int asCCompiler::MatchArgument(asCScriptFunction *desc, const asCExprContext *ar
 
 void asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCDataType *paramType, bool isFunction, int refType, bool isMakingCopy, bool allowNarrowing)
 {
-	// Reference parameters whose value won't be used don't evaluate the expression
-	// Clean arguments (i.e. default value) will be passed in directly as there is nothing to protect
-	if( paramType->IsReference() && !(refType & asTM_INREF) && !arg->isCleanArg )
-	{
-		// Store the original bytecode so that it can be reused when processing the deferred output parameter
-		asCExprContext *orig = asNEW(asCExprContext)(engine);
-		if( orig == 0 )
-		{
-			// Out of memory
-			return;
-		}
-		MergeExprBytecodeAndType(orig, arg);
-		arg->origExpr = orig;
-	}
-
 	PrepareArgument(paramType, arg, arg->exprNode, isFunction, refType, isMakingCopy, allowNarrowing);
 
 	// arg still holds the original expression for output parameters
@@ -14643,6 +14390,20 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 			}
 		});
 
+		// Make sure any template methods are instantiated
+		if ((ot->flags & asOBJ_TEMPLATE) != 0)
+		{
+			for (n = 0; n < funcs.GetLength(); n++)
+			{
+				auto* desc = builder->GetFunctionDescription(funcs[n]);
+				if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				{
+					auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+					funcs[n] = funcInst->id;
+				}
+			}
+		}
+
 		// Which is the best matching function?
 		asCArray<asSOverloadCandidate> tempFuncs;
 		MatchArgument(funcs, tempFuncs, rctx, 0);
@@ -14679,7 +14440,7 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 
 			reservedVariables.SetLength(l);
 
-			asCExprContext tmpCtx(engine);
+			asCExprContext tmpCtx(builder);
 			if (leftToRight)
 			{
 				// Make sure lctx is in fact a variable. If it is a reference there is no
@@ -14771,7 +14532,7 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 	return 0;
 }
 
-void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable, int stackOffset, int funcPtrVar)
+void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable, int stackOffset, int funcPtrVar, bool virtualCall)
 {
 	if( objectType )
 	{
@@ -14784,11 +14545,18 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 	asCScriptFunction *func = builder->GetFunctionDescription(funcId);
 	bool reverseObjectValue = func->GetObjectType() != nullptr;
 
+	if (m_globalVar != nullptr && func->module != nullptr && func->module != outFunc->module)
+	{
+		asCString str;
+		str.Format("Global variable initialization cannot call global function %s from a different module, it may not be initialized yet.", func->name.AddressOf());
+		Error(str, node);
+	}
+
 	// Store the expression node for error reporting
 	if( ctx->exprNode == 0 )
 		ctx->exprNode = node;
 
-	asCByteCode objBC(engine);
+	asCByteCode objBC(builder);
 	if(reverseObjectValue)
 		objBC.AddCode(&ctx->bc);
 
@@ -14864,7 +14632,7 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 
 	MoveArgsToStack(funcId, &ctx->bc, args, objectType ? true : false);
 
-	PerformFunctionCall(funcId, ctx, false, &args, 0, useVariable, stackOffset, funcPtrVar);
+	PerformFunctionCall(funcId, ctx, false, &args, 0, useVariable, stackOffset, funcPtrVar, virtualCall);
 }
 
 int asCCompiler::CompileOperator(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType op, bool leftToRight)
@@ -15058,9 +14826,9 @@ void asCCompiler::ConvertToVariable(asCExprContext *ctx)
 			// Copy the object handle to a variable
 			ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
 			if( ctx->type.dataType.IsFuncdef() )
-				ctx->bc.InstrPTR(asBC_REFCPY, &engine->functionBehaviours);
+				ctx->bc.Instr(asBC_REFCPY);
 			else
-				ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
+				ctx->bc.Instr(asBC_REFCPY);
 			ctx->bc.Instr(asBC_PopPtr);
 		}
 
@@ -15134,6 +14902,20 @@ void asCCompiler::ImplicitConvObjectToBestMathType(asCExprContext *ctx, asCScrip
 				func->parameterTypes.GetLength() == 0 )
 				funcs.PushLast(func->id);
 		});
+
+		// Make sure any template methods are instantiated
+		if ((ot->flags & asOBJ_TEMPLATE) != 0)
+		{
+			for (asUINT n = 0; n < funcs.GetLength(); n++)
+			{
+				auto* desc = builder->GetFunctionDescription(funcs[n]);
+				if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				{
+					auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+					funcs[n] = funcInst->id;
+				}
+			}
+		}
 
 		// Use the one with the highest precision
 		const eTokenType match[10] = {ttFloat64, ttFloat32, ttInt64, ttUInt64, ttInt, ttUInt, ttInt16, ttUInt16, ttInt8, ttUInt8};
@@ -16606,7 +16388,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 	else
 	{
 		// Find a common base type
-		asCExprContext tmp(engine);
+		asCExprContext tmp(builder);
 		tmp.type = rctx->type;
 		ImplicitConversion(&tmp, lctx->type.dataType, 0, asIC_IMPLICIT_CONV, false);
 		if( tmp.type.dataType.GetTypeInfo() == lctx->type.dataType.GetTypeInfo() )
@@ -16716,7 +16498,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 }
 
 
-void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar)
+void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar, bool virtualCall)
 {
 	asCScriptFunction *descr = builder->GetFunctionDescription(funcId);
 
@@ -16773,22 +16555,21 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		Warning(msg, ctx->exprNode);
 	}
 
+	// Warn when using a world context when we shouldn't
+	if (warnOnWorldContextUsage && descr->traits.GetTrait(asTRAIT_USES_WORLDCONTEXT))
+	{
+		asCString msg;
+		msg.Format("%s uses the current World Context and should not be called in a constructor or default statement.", descr->GetName());
+		Warning(msg, ctx->exprNode);
+	}
+
 	if (descr->accessSpecifier != nullptr && descr->objectType != outFunc->GetObjectType() && descr->objectType != nullptr)
 	{
 		bool bIsDerivedClass = (outFunc->objectType && outFunc->objectType->DerivesFrom(descr->objectType));
 		bool Read, Write, Edit;
 		descr->accessSpecifier->GetAllowedAccess(bIsDerivedClass, outFunc, Read, Write, Edit);
 
-		if (allowEditPropertyAccess)
-		{
-			if (!Edit && !(Read && descr->IsReadOnly()))
-			{
-				asCString msg;
-				msg.Format("Function access specifier for %s does not allow access from defaults here.", descr->name.AddressOf());
-				Error(msg, ctx->exprNode);
-			}
-		}
-		else
+		if (!allowEditPropertyAccess || !Edit)
 		{
 			if (!Read)
 			{
@@ -16806,43 +16587,6 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 	}
 
 	int argSize = descr->GetSpaceNeededForArguments();
-
-	// If we're calling a class method we must make sure the object is guaranteed to stay
-	// alive throughout the call by holding on to a reference in a local variable. This must
-	// be done for any methods that return references, and any calls on script objects.
-	// Application registered objects are assumed to know to keep themselves alive even
-	// if the method doesn't return a reference.
-	if( !ctx->type.isRefSafe &&
-		descr->objectType &&
-		(ctx->type.dataType.IsObjectHandle() || ctx->type.dataType.SupportHandles()) &&
-		(descr->returnType.IsReference() || (ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_SCRIPT_OBJECT)) &&
-		!(ctx->type.isVariable || ctx->type.isTemporary) &&
-		!(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_NOCOUNT) &&
-		!(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_VALUE) &&
-		!(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_SCOPED) &&
-		!(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_ASHANDLE) )
-	{
-		// TODO: runtime optimize: Avoid this for global variables, by storing a reference to the global variable once in a
-		//                         local variable and then refer to the same for each call. An alias for the global variable
-		//                         should be stored in the variable scope so that the compiler can find it. For loops and
-		//                         scopes that will always be executed, i.e. non-if scopes the alias should be stored in the
-		//                         higher scope to increase the probability of re-use.
-
-		int tempRef = AllocateVariable(ctx->type.dataType, true);
-		ctx->bc.InstrSHORT(asBC_PSF, (short)tempRef);
-		ctx->bc.InstrPTR(asBC_REFCPY, ctx->type.dataType.GetTypeInfo());
-
-		// Add the release of this reference as a deferred expression
-		asSDeferredParam deferred;
-		deferred.origExpr = 0;
-		deferred.argInOutFlags = asTM_INREF;
-		deferred.argNode = 0;
-		deferred.argType.SetVariable(ctx->type.dataType, tempRef, true);
-		ctx->deferredParams.PushLast(deferred);
-
-		// Forget the current type
-		ctx->type.SetDummy();
-	}
 
 	// Check if there is a need to add a hidden pointer for when the function returns an object by value
 	if( descr->DoesReturnOnStack() && !useVariable )
@@ -16880,6 +16624,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 			AfterFunctionCall(funcId, *args, ctx, false);
 
 		ProcessDeferredParams(ctx);
+		builder->MarkDependency(descr, ctx->exprNode, script);
 
 		return;
 	}
@@ -16903,7 +16648,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		if( descr->funcType == asFUNC_IMPORTED )
 			ctx->bc.Call(asBC_CALLBND , descr->id, argSize);
 		// TODO: Maybe we need two different byte codes
-		else if( descr->funcType == asFUNC_INTERFACE || descr->funcType == asFUNC_VIRTUAL )
+		else if( descr->funcType == asFUNC_INTERFACE || (descr->vfTableIdx != -1 && virtualCall) )
 			ctx->bc.Call(asBC_CALLINTF, descr->id, argSize);
 		else if( descr->funcType == asFUNC_SCRIPT )
 			ctx->bc.Call(asBC_CALL    , descr->id, argSize);
@@ -16970,8 +16715,16 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		ReleaseTemporaryVariable(tmpExpr, &ctx->bc);
 
-		ctx->type.dataType.MakeReference(IsVariableOnHeap(returnOffset));
-		ctx->type.isLValue = false; // It is a reference, but not an lvalue
+		if (descr->returnType.IsReferenceType())
+		{
+			ctx->type.dataType.MakeReference(false);
+			ctx->type.isLValue = false;
+		}
+		else
+		{
+			ctx->type.dataType.MakeReference(IsVariableOnHeap(returnOffset));
+			ctx->type.isLValue = false; // It is a reference, but not an lvalue
+		}
 
 		// Clean up arguments
 		if( args )
@@ -16979,7 +16732,14 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		ProcessDeferredParams(ctx);
 
-		ctx->bc.InstrSHORT(asBC_PSF, (short)returnOffset);
+		if (descr->returnType.IsReferenceType())
+		{
+			ctx->bc.InstrSHORT(asBC_PshVPtr, (short)returnOffset);
+		}
+		else
+		{
+			ctx->bc.InstrSHORT(asBC_PSF, (short)returnOffset);
+		}
 	}
 	else if( descr->returnType.IsReference() )
 	{
@@ -17139,7 +16899,6 @@ asCExprValue::asCExprValue()
 	qwordValue = 0;
 	isLValue = false;
 	isRefToLocal = false;
-	isRefSafe = false;
 	isAppBindProperty = false;
 	constantHasBackingDouble = false;
 }
@@ -17156,7 +16915,6 @@ void asCExprValue::Set(const asCDataType &dt)
 	qwordValue = 0;
 	isLValue = false;
 	isRefToLocal = false;
-	isRefSafe = false;
 	isAppBindProperty = false;
 	constantHasBackingDouble = false;
 }
@@ -17398,7 +17156,7 @@ void asCExprValue::SetDummy()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-asCExprContext::asCExprContext(asCScriptEngine *engine) : bc(engine)
+asCExprContext::asCExprContext(asCBuilder* builder) : bc(builder)
 {
 	property_arg = 0;
 

@@ -1176,13 +1176,16 @@ struct FCallScriptFunction
 	asCScriptFunction* ScriptFunction;
 	ELookupType LookupType;
 	bool bIgnoreExceptions = false;
+	bool bResolveVirtualFunction = false;
+	bool bIsDestructor = false;
 	FString OverrideObjectAddress;
 	TArray<FString> OverrideArguments;
 
-	FCallScriptFunction(asCScriptFunction* Function, ELookupType Type, bool InIgnoreExceptions = false)
+	FCallScriptFunction(asCScriptFunction* Function, ELookupType Type, bool InIgnoreExceptions = false, bool InResolveVirtualFunction = true)
 		: ScriptFunction(Function)
 		, LookupType(Type)
 		, bIgnoreExceptions(InIgnoreExceptions)
+		, bResolveVirtualFunction(InResolveVirtualFunction)
 	{
 	}
 
@@ -1192,7 +1195,13 @@ struct FCallScriptFunction
 		Context.DebugLineNumber();
 		Context.Line("{");
 
-		asCScriptFunction* RealFunction = Context.JIT->DevirtualizeFunction(ScriptFunction);
+		bIsDestructor = ScriptFunction->traits.GetTrait(asTRAIT_DESTRUCTOR);
+
+		asCScriptFunction* RealFunction;
+		if (bResolveVirtualFunction)
+			RealFunction = Context.JIT->DevirtualizeFunction(ScriptFunction);
+		else
+			RealFunction = ScriptFunction;
 
 		bool bDoDynamicCall = true;
 		if (RealFunction != nullptr)
@@ -1443,8 +1452,7 @@ struct FCallScriptFunction
 		else
 		{
 			Context.Line("asCObjectType* CallObjectType = (asCObjectType*)(((UObject*)CallObject)->GetClass()->ScriptTypePtr);");
-			Context.Line("asCScriptFunction* CallVirtualFunction = {0};", Context.ReferenceFunction(ScriptFunction));
-			Context.Line("asCScriptFunction* CallRealFunction = CallObjectType->virtualFunctionTable[CallVirtualFunction->vfTableIdx];");
+			Context.Line("asCScriptFunction* CallRealFunction = CallObjectType->virtualFunctionTable[{0}];", ScriptFunction->vfTableIdx);
 			Context.Line("auto CastedCallFunction = (bool(*)(FScriptExecution&{0}))CallRealFunction->jitFunction_Raw;", ArgumentTypeString);
 			Context.Line("{1}  bCallSuccess = CastedCallFunction(Execution{0});{2}", ArgumentString, HeadCode, FootCode);
 		}
@@ -1459,7 +1467,7 @@ struct FCallScriptFunction
 				Context.Line("  if (!bCallSuccess)");
 				Context.Line("  {");
 				Context.Line("    if (CallObject == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-				ExceptionCleanup(Context);
+				ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
 				// TODO: Do we need to clean up the return argument here?
 				Context.Line("    return false;");
 				Context.Line("  }");
@@ -1468,7 +1476,7 @@ struct FCallScriptFunction
 			{
 				Context.Line("  if (!bCallSuccess)");
 				Context.Line("  {");
-				ExceptionCleanup(Context);
+				ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
 				// TODO: Do we need to clean up the return argument here?
 				Context.Line("    return false;");
 				Context.Line("  }");
@@ -1485,7 +1493,7 @@ struct FCallScriptFunction
 			Context.Line("  if (FunctionId == -1)");
 			Context.Line("  {");
 			Context.Line("     SCRIPT_UNBOUND_EXCEPTION();");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
 			// TODO: Do we need to clean up the return argument here?
 			Context.Line("     return false;");
 			Context.Line("  }");
@@ -1562,7 +1570,7 @@ struct FCallScriptFunction
 		{
 			Context.Line("  if (CallContext->m_status != asEXECUTION_FINISHED)");
 			Context.Line("  {");
-			ExceptionCleanup(Context);
+			ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
 			// TODO: Do we need to clean up the return argument here?
 			Context.Line("    return false;");
 			Context.Line("  }");
@@ -2320,7 +2328,8 @@ IMPL_BYTECODE_BEGIN(asBC_CALL)
 		int FunctionId = (int)asBC_DWORDARG(Context.BC);
 		auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().Engine->GetFunctionById(FunctionId);
 
-		FCallScriptFunction Call(ScriptFunction, FCallScriptFunction::ELookupType::IdArg);
+		FCallScriptFunction Call(ScriptFunction, FCallScriptFunction::ELookupType::IdArg,
+			/*IgnoreExceptions=*/false, /*ResolveVirtualFunction=*/false);
 		Call.MakeCall(Context);
 
 		return true;
@@ -3616,9 +3625,6 @@ IMPL_BYTECODE_BEGIN(asBC_REFCPY)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		asITypeInfo* Type = (asITypeInfo*)asBC_PTRARG(Context.BC);
-		check((Type->GetFlags() & asOBJ_NOCOUNT) != 0);
-
 		Context.Line("{");
 		Context.Line("  asPWORD* d = (asPWORD*){0};", Context.StackValue_At(0, 2));
 		Context.Pop(2);
@@ -3798,6 +3804,16 @@ IMPL_BYTECODE_BEGIN(asBC_SetV8)
 	}
 };
 IMPL_BYTECODE_END(asBC_SetV8)
+
+IMPL_BYTECODE_BEGIN(asBC_FreeNullV8)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		Context.Line("*(asQWORD*){0} = 0;", Context.VArg(0));
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_FreeNullV8)
 
 IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 {
@@ -5339,9 +5355,6 @@ IMPL_BYTECODE_BEGIN(asBC_RefCpyV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		asITypeInfo* Type = (asITypeInfo*)asBC_PTRARG(Context.BC);
-		check((Type->GetFlags() & asOBJ_NOCOUNT) != 0);
-
 		Context.Line("*(asPWORD*){0} = (asPWORD){1};",
 			Context.VArg(0), Context.StackValue_At(0, 2));
 		return true;
@@ -5563,12 +5576,11 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 			void* GlobalPtr = (void*)asBC_PTRARG(BC);
 			auto* Engine = (asCScriptEngine*)FAngelscriptManager::Get().Engine;
 
-			asSMapNode<void*, asCGlobalProperty*>* node;
-			if (Engine->varAddressMap.MoveTo(&node, GlobalPtr))
+			if (asCGlobalProperty** PropPtr = Engine->varAddressMap.Find(GlobalPtr))
 			{
 				return FString::Printf(TEXT("PshGPtr %s::%s"),
-					ANSI_TO_TCHAR(node->value->nameSpace->name.AddressOf()),
-					ANSI_TO_TCHAR(node->value->name.AddressOf()));
+					ANSI_TO_TCHAR((*PropPtr)->nameSpace->name.AddressOf()),
+					ANSI_TO_TCHAR((*PropPtr)->name.AddressOf()));
 			}
 		}
 		case asBC_TYPEID:

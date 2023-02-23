@@ -114,6 +114,8 @@ enum asEFuncTrait
 	asTRAIT_LOCAL = 0x1000,
 	asTRAIT_NODISCARD = 0x2000,
 	asTRAIT_DEPRECATED = 0x4000,
+	asTRAIT_GENERIC_TEMPLATE_FUNCTION = 0x8000,
+	asTRAIT_USES_WORLDCONTEXT = 0x10000,
 };
 
 enum class asECompileOutType
@@ -252,7 +254,6 @@ public:
 	int       GetSpaceNeededForReturnValue();
 	asCString GetDeclarationStr(bool includeObjectName = true, bool includeNamespace = false, bool includeParamNames = false, bool forDisplay = false, bool includeDefaultValues = true) const;
 	int       GetLineNumber(int programPosition, int *sectionIdx);
-	void      ComputeSignatureId();
 	bool      IsSignatureEqual(const asCScriptFunction *func) const;
 	bool      IsSignatureExceptNameEqual(const asCScriptFunction *func) const;
 	bool      IsSignatureExceptNameEqual(const asCDataType &retType, const asCArray<asCDataType> &paramTypes, const asCArray<asETypeModifiers> &inOutFlags, const asCObjectType *type, bool isReadOnly) const;
@@ -372,7 +373,6 @@ public:
 
 	// Used by asFUNC_VIRTUAL
 	int                          vfTableIdx;
-	int                          signatureId;
 
 	int spaceNeededForArguments = 0;
 	int totalSpaceBeforeFunction = 0;

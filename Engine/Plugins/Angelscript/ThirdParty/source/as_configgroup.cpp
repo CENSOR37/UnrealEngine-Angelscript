@@ -103,10 +103,6 @@ void asCConfigGroup::AddReferencesForType(asCScriptEngine *engine, asCTypeInfo *
 
 	// Keep reference to other groups
 	RefConfigGroup(engine->FindConfigGroupForTypeInfo(type));
-
-	// Keep track of which generated template instances the config group uses
-	if( type->flags & asOBJ_TEMPLATE && engine->generatedTemplateTypes.Exists(CastToObjectType(type)) && !generatedTemplateInstances.Exists(CastToObjectType(type)) )
-		generatedTemplateInstances.PushLast(CastToObjectType(type));
 }
 
 bool asCConfigGroup::HasLiveObjects()
@@ -190,14 +186,6 @@ void asCConfigGroup::RemoveConfiguration(asCScriptEngine *engine, bool notUsed)
 			}
 			else
 			{
-				int idx = engine->templateInstanceTypes.IndexOf(CastToObjectType(t));
-				if( idx >= 0 )
-				{
-					engine->templateInstanceTypes.RemoveIndexUnordered(idx);
-					asCObjectType *ot = CastToObjectType(t);
-					ot->DestroyInternal();
-					ot->ReleaseInternal();
-				}
 			}
 		}
 		types.SetLength(0);

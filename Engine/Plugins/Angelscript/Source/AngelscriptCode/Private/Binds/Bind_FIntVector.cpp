@@ -29,7 +29,6 @@ struct FIntVectorType : TAngelscriptBaseStructType<FIntVector>
 FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 	Flags.bPOD = true;
 
 	auto FIntVector_ = FAngelscriptBinds::ValueClass<FIntVector>("FIntVector", Flags);

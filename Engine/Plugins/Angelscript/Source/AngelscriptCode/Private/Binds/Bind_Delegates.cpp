@@ -428,7 +428,6 @@ void DeclareDelegate(UDelegateFunction* Function)
 	FAngelscriptType::Register(MakeShared<FScriptDelegateType>(Decl, Function));
 
 	FBindFlags BindFlags;
-	BindFlags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, BindFlags);
 	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
 	{
@@ -458,9 +457,21 @@ FString GetSignatureStringForFunction(UFunction* Function)
 {
 	FString Name;
 	if (auto* DelegateFunc = Cast<UDelegateFunction>(Function))
-		Name = CreateAngelscriptNameForDelegate(DelegateFunc);
+	{
+		if (DelegateFunc->GetOutermost() == FAngelscriptManager::Get().AngelscriptPackage)
+		{
+			Name = Function->GetName();
+			Name.RemoveFromEnd(TEXT("__DelegateSignature"));
+		}
+		else
+		{
+			Name = CreateAngelscriptNameForDelegate(DelegateFunc);
+		}
+	}
 	else
+	{
 		Name = Function->GetName();
+	}
 
 	FString ReturnType = TEXT("void");
 	FString Arguments;
@@ -1116,7 +1127,6 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 	});
 
 	FBindFlags BindFlags;
-	BindFlags.ExtraFlags = asOBJ_APP_CLASS_ALLINTS;
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>("_FScriptDelegate", BindFlags);
 	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)

@@ -415,6 +415,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int CompileOutAsEnsure(int FunctionId);
 	static int CompileOutAsCheck(int FunctionId);
 	static int CompileReplaceWithFirstArgInTest(int FunctionId);
+	static void CompileOutPreviousBind();
 
 	asITypeInfo* GetTypeInfo();
 	bool HasMethod(const FString& MethodName);

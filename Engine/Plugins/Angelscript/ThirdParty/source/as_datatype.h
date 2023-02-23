@@ -119,6 +119,7 @@ public:
 	bool IsObjectConst()    const;
 
 	bool IsEqualExceptRef(const asCDataType &)             const;
+	bool IsEqualExceptTypeInfo(const asCDataType &)             const;
 	bool IsEqualExceptRefAndConst(const asCDataType &)     const;
 	bool IsEqualExceptConst(const asCDataType &)           const;
 	bool IsNullHandle()                                    const;

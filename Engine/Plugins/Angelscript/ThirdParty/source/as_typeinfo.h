@@ -66,24 +66,24 @@ public:
 	//=====================================
 	// From asITypeInfo
 	//=====================================
-	asIScriptEngine *GetEngine() const;
-	const char      *GetConfigGroup() const;
-	asDWORD          GetAccessMask() const;
-	asIScriptModule *GetModule() const;
+	asIScriptEngine *GetEngine() const final;
+	const char      *GetConfigGroup() const final;
+	asDWORD          GetAccessMask() const final;
+	asIScriptModule *GetModule() const final;
 
 	// Memory management
 	int AddRef() const;
 	int Release() const;
 
 	// Type info
-	const char      *GetName() const;
-	const char      *GetNamespace() const;
+	const char      *GetName() const final;
+	const char      *GetNamespace() const final;
 	asITypeInfo     *GetBaseType() const { return 0; }
 	bool             DerivesFrom(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
 	bool             IsShadowing(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
-	asDWORD          GetFlags() const;
-	asUINT           GetSize() const;
-	int              GetTypeId() const;
+	asDWORD          GetFlags() const final;
+	asUINT           GetSize() const final;
+	int              GetTypeId() const final;
 	int              GetSubTypeId(asUINT subtypeIndex = 0) const { UNUSED_VAR(subtypeIndex); return -1; }
 	asITypeInfo     *GetSubType(asUINT subtypeIndex = 0) const { UNUSED_VAR(subtypeIndex); return 0; }
 	asUINT           GetSubTypeCount() const { return 0; }
@@ -100,9 +100,9 @@ public:
 
 	// Methods
 	asUINT             GetMethodCount() const { return 0; }
-	asIScriptFunction *GetMethodByIndex(asUINT index, bool getVirtual) const { UNUSED_VAR(index); UNUSED_VAR(getVirtual); return 0; }
-	asIScriptFunction *GetMethodByName(const char *in_name, bool getVirtual) const { UNUSED_VAR(in_name); UNUSED_VAR(getVirtual); return 0; }
-	asIScriptFunction *GetMethodByDecl(const char *decl, bool getVirtual) const { UNUSED_VAR(decl); UNUSED_VAR(getVirtual); return 0; }
+	asIScriptFunction *GetMethodByIndex(asUINT index) const { UNUSED_VAR(index); return 0; }
+	asIScriptFunction *GetMethodByName(const char *in_name) const { UNUSED_VAR(in_name); return 0; }
+	asIScriptFunction *GetMethodByDecl(const char *decl) const { UNUSED_VAR(decl); return 0; }
 
 	// Properties
 	asUINT      GetPropertyCount() const { return 0; }

@@ -7,6 +7,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 #include "as_objecttype.h"
+#include "as_module.h"
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -62,7 +63,7 @@ void FAngelscriptCodeCoverage::StopRecordingAndWriteReport(const FString& Output
 
 void FAngelscriptCodeCoverage::MapExecutableLines(FAngelscriptModuleDesc& Module)
 {
-	asIScriptModule* ScriptModule = Module.ScriptModule;
+	asCModule* ScriptModule = Module.ScriptModule;
 	if (!ensure(ScriptModule != nullptr))
 	{
 		return;
@@ -93,16 +94,8 @@ void FAngelscriptCodeCoverage::MapExecutableLines(FAngelscriptModuleDesc& Module
 		for (unsigned int j = 0; j < Type->GetMethodCount(); j++)
 		{
 			asCScriptFunction* Method = (asCScriptFunction*) Type->GetMethodByIndex(j);
-
-			if (Method->funcType == asFUNC_VIRTUAL)
-			{
-				// Anything that has methods can be safely downcasted to asCObjectType.
-				asCObjectType* ClassOrStruct = (asCObjectType*) Type;
-				check(Method->vfTableIdx >= 0);
-				check(Method->vfTableIdx < (int) ClassOrStruct->virtualFunctionTable.GetLength());
-				Method = ClassOrStruct->virtualFunctionTable[Method->vfTableIdx];
-			}
-
+			if (Method->objectType != Type)
+				continue;
 			MapFunction(Method, HitCounts);
 		}
 	}

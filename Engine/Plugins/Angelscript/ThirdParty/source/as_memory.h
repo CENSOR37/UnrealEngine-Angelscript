@@ -45,8 +45,6 @@
 
 BEGIN_AS_NAMESPACE
 
-extern asALLOCFUNC_t userAlloc;
-extern asFREEFUNC_t  userFree;
 extern asALLOCSCRIPTOBJECTFUNC_t  userAllocScriptObject;
 extern asFINISHCONSTRUCTOBJECTFUNC_t  userFinishConstructObject;
 extern asRESOLVEOBJECTPTRFUNC_t  userResolveObjectPtr;
@@ -72,11 +70,11 @@ bool isAligned(const void* const pointer, asUINT alignment);
 
 // We don't overload the new operator as that would affect the application as well
 
-#define asNEW(x)        new(userAlloc(sizeof(x), alignof(x))) x
-#define asDELETE(ptr,x) {void *tmp = ptr; (ptr)->~x(); userFree(tmp);}
+#define asNEW(x)        new(FMemory::Malloc(sizeof(x), alignof(x))) x
+#define asDELETE(ptr,x) {void *tmp = ptr; (ptr)->~x(); FMemory::Free(tmp);}
 
-#define asNEWARRAY(x,cnt)  (x*)userAlloc(sizeof(x)*cnt, alignof(x))
-#define asDELETEARRAY(ptr) userFree(ptr)
+#define asNEWARRAY(x,cnt)  (x*)FMemory::Malloc(sizeof(x)*cnt, alignof(x))
+#define asDELETEARRAY(ptr) FMemory::Free(ptr)
 
 #ifdef WIP_16BYTE_ALIGN
 	#define asNEWARRAYALIGNED(x,cnt, alignment)  (x*)userAllocAligned(sizeof(x)*cnt, alignment)
@@ -98,18 +96,6 @@ public:
 	~asCMemoryMgr();
 
 	void FreeUnusedMemory();
-
-	void *AllocScriptNode();
-	void FreeScriptNode(void *ptr);
-
-#ifndef AS_NO_COMPILER
-	void *AllocByteInstruction();
-	void FreeByteInstruction(void *ptr);
-#endif
-
-protected:
-	asCArray<void *> scriptNodePool;
-	asCArray<void *> byteInstructionPool;
 };
 
 END_AS_NAMESPACE
