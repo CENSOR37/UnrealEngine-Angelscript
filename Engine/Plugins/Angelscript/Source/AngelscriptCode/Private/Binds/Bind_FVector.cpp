@@ -156,9 +156,7 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 
 	FVector_.Method("FVector opMul(float64 Scale) const", METHODPR_TRIVIAL(FVector, FVector, operator*, (double) const));
 	FVector_.Method("FVector opDiv(float64 Scale) const", METHODPR_TRIVIAL(FVector, FVector, operator/, (double) const));
-	FVector_.Method("FVector opAdd(float64 Bias) const", METHODPR_TRIVIAL(FVector, FVector, operator+, (double) const));
 
-	FVector_.Method("FVector opSub(float64 Bias) const", METHODPR_TRIVIAL(FVector, FVector, operator-, (double) const));
 	FVector_.Method("FVector opNeg() const", METHODPR_TRIVIAL(FVector, FVector, operator-, () const));
 
 	FVector_.Method("FVector opMulAssign(float64 Scale)", METHODPR_TRIVIAL(FVector, FVector, operator*=, (double)));
