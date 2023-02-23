@@ -1451,7 +1451,9 @@ void SMyBlueprint::CollectAllActions(FGraphActionListBuilderBase& OutAllActions)
 
 		const FText PropertyTooltip = Property->GetToolTipText();
 		const FName PropertyName = Property->GetFName();
-		const FText PropertyDesc = Property->IsNative() ? Property->GetDisplayNameText() : FText::FromName(PropertyName);
+// AS FIX(LV): Allow script properties to specify display names as well
+		const FText PropertyDesc = (Property->IsNative() || Property->HasAnyPropertyFlags(CPF_RuntimeGenerated)) ? Property->GetDisplayNameText() : FText::FromName(PropertyName);
+// END AS FIX
 
 		FText CategoryName = FObjectEditorUtils::GetCategoryText(Property);
 		FText PropertyCategory = FObjectEditorUtils::GetCategoryText(Property);
