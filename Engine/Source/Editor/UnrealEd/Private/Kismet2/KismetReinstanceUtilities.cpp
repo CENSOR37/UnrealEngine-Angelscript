@@ -2163,7 +2163,7 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 			if (UObject** ReplacedAttach = OldToNewInstanceMap.Find(Attach))
 				Attach = Cast<USceneComponent>(*ReplacedAttach);
 
-			if (Attach != nullptr && Attach->GetOwner() != NewActor)
+			if (Attach != nullptr && Attach->GetOwner() != NewActor && InstanceComp->GetOwner() == NewActor)
 			{
 				auto* NewAttach = Cast<USceneComponent>(NewActor->GetDefaultSubobjectByName(Attach->GetFName()));
 				if (NewAttach != nullptr)
