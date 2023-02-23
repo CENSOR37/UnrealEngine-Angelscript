@@ -47,6 +47,17 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 		Str += ((FKey*)Ptr)->ToString();
 	});
 
+	auto FInputChord_ = FAngelscriptBinds::ExistingClass("FInputChord");
+	FInputChord_.Constructor("void f(const FKey& Key)", [](FInputChord* InputChord, const FKey& Key)
+	{
+		new(InputChord) FInputChord(Key);
+	});
+
+	FInputChord_.Constructor("void f(const FKey& Key, bool bShift, bool bCtrl, bool bAlt, bool bCmd)", [](FInputChord* InputChord, const FKey& Key, bool bShift, bool bCtrl, bool bAlt, bool bCmd)
+	{
+		new(InputChord) FInputChord(Key, bShift, bCtrl, bAlt, bCmd);
+	});
+
 	auto FKeyEvent_ = FAngelscriptBinds::ExistingClass("FKeyEvent");
 	FKeyEvent_.Method("bool IsRepeat() const", &FKeyEvent::IsRepeat);
 	FKeyEvent_.Method("bool IsShiftDown() const", &FKeyEvent::IsShiftDown);
