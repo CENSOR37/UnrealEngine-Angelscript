@@ -3,6 +3,7 @@
 #include "AngelscriptCodeModule.h"
 
 #include "Containers/UnrealString.h"
+#include "Engine/UserDefinedEnum.h"
 
 #include "Helper_CppType.h"
 #include "Helper_GetTypeInfo.h"
@@ -443,6 +444,19 @@ void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, 
 	// If it's an enum, print it like that
 	if (TypeInfo != nullptr && (TypeInfo->GetFlags() & asOBJ_ENUM) != 0)
 	{
+		UUserDefinedEnum* UnrealEnum = (UUserDefinedEnum*)TypeInfo->GetUserData();
+		if (UnrealEnum != nullptr)
+		{
+			FString UnrealValueName = UnrealEnum->GetNameStringByValue(*(uint8*)ValuePtr);
+			AppendTo += FString::Printf(
+				TEXT("%s::%s (%d)"),
+				ANSI_TO_TCHAR(TypeInfo->GetName()),
+				*UnrealValueName,
+				*(uint8*)ValuePtr
+			);
+			return;
+		}
+
 		asUINT EnumCount = TypeInfo->GetEnumValueCount();
 		if (EnumCount == 0)
 		{
@@ -850,25 +864,33 @@ static FString ApplyFormat(void* ValuePtr, int TypeId, const FString& Specifier)
 	{
 		if (Spec.Type == 'n')
 		{
-			// Only print the value of the enum in :n mode
-			asUINT EnumCount = TypeInfo->GetEnumValueCount();
-			for(asUINT i = 0; i < EnumCount; ++i)
+			UUserDefinedEnum* UnrealEnum = (UUserDefinedEnum*)TypeInfo->GetUserData();
+			if (UnrealEnum != nullptr)
 			{
-				int EnumValue;
-				const char* ValueName = TypeInfo->GetEnumValueByIndex(i, &EnumValue);
-				if (EnumValue == *(uint8*)ValuePtr && ValueName != nullptr)
-				{
-					OutStr = ANSI_TO_TCHAR(ValueName);
-					break;
-				}
+				OutStr = UnrealEnum->GetNameStringByValue(*(uint8*)ValuePtr);
 			}
-
-			if (OutStr.IsEmpty())
+			else
 			{
-				OutStr = FString::Printf(
-					TEXT("%d"),
-					*(uint8*)ValuePtr
-				);
+				// Only print the value of the enum in :n mode
+				asUINT EnumCount = TypeInfo->GetEnumValueCount();
+				for(asUINT i = 0; i < EnumCount; ++i)
+				{
+					int EnumValue;
+					const char* ValueName = TypeInfo->GetEnumValueByIndex(i, &EnumValue);
+					if (EnumValue == *(uint8*)ValuePtr && ValueName != nullptr)
+					{
+						OutStr = ANSI_TO_TCHAR(ValueName);
+						break;
+					}
+				}
+
+				if (OutStr.IsEmpty())
+				{
+					OutStr = FString::Printf(
+						TEXT("%d"),
+						*(uint8*)ValuePtr
+					);
+				}
 			}
 		}
 		else
