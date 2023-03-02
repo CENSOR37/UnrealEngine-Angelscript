@@ -3,7 +3,7 @@
 
 namespace
 {
-bool UStructToJsonObjectString(void* Data, int TypeId, FString& Result, int CheckFlags, int SkipFlags, int Indent, bool PrettyPrint)
+bool UStructToJsonObjectString(const void* Data, int TypeId, FString& Result, int CheckFlags, int SkipFlags, int Indent, bool PrettyPrint)
 {
 	const FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
 	const UStruct* StructDef = Usage.GetUnrealStruct();
@@ -17,7 +17,7 @@ bool UStructToJsonObjectString(void* Data, int TypeId, FString& Result, int Chec
 		StructDef, Data, Result, CheckFlags, SkipFlags, Indent, nullptr, PrettyPrint);
 }
 
-bool AppendUStructToJsonObjectString(void* Data, int TypeId, FString& InOutString, int CheckFlags, int SkipFlags, int Indent, bool PrettyPrint)
+bool AppendUStructToJsonObjectString(const void* Data, int TypeId, FString& InOutString, int CheckFlags, int SkipFlags, int Indent, bool PrettyPrint)
 {
 	FString NewJsonString;
 	bool bConversionResult = UStructToJsonObjectString(Data, TypeId, NewJsonString, CheckFlags, SkipFlags, Indent, PrettyPrint);
@@ -42,7 +42,7 @@ bool AppendUStructToJsonObjectString(void* Data, int TypeId, FString& InOutStrin
 	return bConversionResult;
 }
 
-bool JsonObjectStringToUStruct(FString& JsonString, void* Data, int TypeId, int CheckFlags, int SkipFlags)
+bool JsonObjectStringToUStruct(const FString& JsonString, void* Data, int TypeId, int CheckFlags, int SkipFlags)
 {
 	const FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
 	const UStruct* StructDef = Usage.GetUnrealStruct();
@@ -89,7 +89,7 @@ FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscriptBinds::EOrder::Late,
 	FAngelscriptBinds::BindGlobalFunction(AppendStructToStringSignature, AppendUStructToJsonObjectString);
 
 	const FString StringToStructSignature =
-		"bool JsonObjectStringToUStruct(FString &in Result, "
+		"bool JsonObjectStringToUStruct(const FString &in Result, "
 		"?&out MaybeStruct, "
 		"int CheckFlags = 0, "
 		"int SkipFlags = 0)";
