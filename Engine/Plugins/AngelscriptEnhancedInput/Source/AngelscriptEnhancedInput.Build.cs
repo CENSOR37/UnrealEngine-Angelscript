@@ -9,18 +9,22 @@ namespace UnrealBuildTool.Rules
 		{
 			PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+			PublicIncludePaths.AddRange(new string[]
+			{
+				ModuleDirectory + "/Public",
+			});
+
 			PublicDependencyModuleNames.AddRange(new string[]
 			{
 				"Core",
 				"CoreUObject",
 				"Engine",
+				"InputCore",
+				"Slate",
+
+				"AngelscriptCode",
 
 				"EnhancedInput",
-			});
-
-			PrivateDependencyModuleNames.AddRange(new string[]
-			{
-				"InputCore",
 			});
 		}
 	}

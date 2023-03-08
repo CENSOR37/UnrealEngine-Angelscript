@@ -1,6 +1,8 @@
 #pragma once
 #include "CoreMinimal.h"
+
 #include "EnhancedInputSubsystems.h"
+
 #include "EnhancedInputSubsystemsMixinLibrary.generated.h"
 
 /**
