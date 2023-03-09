@@ -194,8 +194,8 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 #endif
 	});
 
-	AActor_.Method("void GetComponentsByClass(?& OutComponents)",
-	[](AActor* Actor, TArray<UActorComponent*>& OutComponents, int TypeId)
+	AActor_.Method("void GetComponentsByClass(?& OutComponents) const",
+	[](const AActor* Actor, TArray<UActorComponent*>& OutComponents, int TypeId)
 	{
 		auto& Manager = FAngelscriptManager::Get();
 		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
@@ -244,8 +244,8 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		}
 	});
 
-	AActor_.Method("void GetComponentsByClass(UClass ComponentClass, ?& OutComponents)",
-	[](AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents, int TypeId)
+	AActor_.Method("void GetComponentsByClass(UClass ComponentClass, ?& OutComponents) const",
+	[](const AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents, int TypeId)
 	{
 		auto& Manager = FAngelscriptManager::Get();
 		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
