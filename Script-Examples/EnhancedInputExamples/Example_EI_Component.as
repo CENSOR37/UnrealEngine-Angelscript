@@ -5,34 +5,32 @@
 
 class UExample_EI_InputComponent : UEnhancedInputComponent
 {
-  UPROPERTY(Category = "Input Actions")
-  UInputAction Action;
+    UPROPERTY(Category = "Input Actions")
+    UInputAction Action;
 
-  UPROPERTY(Category = "Input Actions")
-  UInputMappingContext Context;
+    UPROPERTY(Category = "Input Actions")
+    UInputMappingContext Context;
 
-  UFUNCTION(BlueprintOverride)
-  void BeginPlay()
-  {
-    APlayerController PlayerController = Cast<APlayerController>(GetOwner());
-    PlayerController.PushInputComponent(this);
-    UEnhancedInputLocalPlayerSubsystem EnhancedInputSubsystem = UEnhancedInputLocalPlayerSubsystem::Get(PlayerController);
-    EnhancedInputSubsystem.AddMappingContext(Context, 0, FModifyContextOptions());
+    UFUNCTION(BlueprintOverride)
+    void BeginPlay()
+    {
+        APlayerController PlayerController = Cast<APlayerController>(GetOwner());
+        PlayerController.PushInputComponent(this);
+        UEnhancedInputLocalPlayerSubsystem EnhancedInputSubsystem = UEnhancedInputLocalPlayerSubsystem::Get(PlayerController);
+        EnhancedInputSubsystem.AddMappingContext(Context, 0, FModifyContextOptions());
 
-    BindAction(Action, ETriggerEvent::Triggered, this, n"Input_Action");
-  }
+        BindAction(Action, ETriggerEvent::Triggered, FEnhancedInputActionHandlerDynamicSignature(this, n"Input_Action"));
+    }
 
-  // Depending on the Input action, the type of ActionValue
-  // may change (i.e. bool, Vector2D, float, etc)
-  UFUNCTION()
-  void Input_Action(float ActionValue, float32 ElapsedTime, float32 TriggeredTime, UInputAction SourceAction)
-  {
-    Print("Hello world");
-  }
+    UFUNCTION()
+    void Input_Action(FInputActionValue ActionValue, float32 ElapsedTime, float32 TriggeredTime, UInputAction SourceAction)
+    {
+        Print(f"Input_Action[{ActionValue.ToString()}, {ElapsedTime}, {TriggeredTime}, {SourceAction.ToString()}]");
+    }
 }
 
-class AExample_EI_PlayerController : APlayerController
-{
-  UPROPERTY(DefaultComponent)
-  UExample_EI_InputComponent InputComponent;
-}
+// class AExample_EI_PlayerController : APlayerController
+// {
+//   UPROPERTY(DefaultComponent)
+//   UExample_EI_InputComponent InputComponent;
+// }

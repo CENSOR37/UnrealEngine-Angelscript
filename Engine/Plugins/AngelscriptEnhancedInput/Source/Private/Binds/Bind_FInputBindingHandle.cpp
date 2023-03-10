@@ -26,7 +26,7 @@ FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding_Late(FAngelscript
 {
 	auto FEnhancedInputActionEventBinding_ = FAngelscriptBinds::ExistingClass("FEnhancedInputActionEventBinding");
 	FEnhancedInputActionEventBinding_.Method("uint32 GetHandle() const", METHOD_TRIVIAL(FEnhancedInputActionEventBinding, GetHandle));
-	FEnhancedInputActionEventBinding_.Method("const UInputAction* GetAction() const", METHOD_TRIVIAL(FEnhancedInputActionEventBinding, GetAction));
+	FEnhancedInputActionEventBinding_.Method("const UInputAction GetAction() const", METHOD_TRIVIAL(FEnhancedInputActionEventBinding, GetAction));
 	FEnhancedInputActionEventBinding_.Method("ETriggerEvent GetTriggerEvent() const", METHOD_TRIVIAL(FEnhancedInputActionEventBinding, GetTriggerEvent));
 	FEnhancedInputActionEventBinding_.Method("void Execute(const FInputActionInstance& ActionData) const", METHODPR_TRIVIAL(void, FEnhancedInputActionEventBinding, Execute, (const FInputActionInstance&) const));
 	FEnhancedInputActionEventBinding_.Method("void SetShouldFireWithEditorScriptGuard(const bool bNewValue)", METHODPR_TRIVIAL(void, FEnhancedInputActionEventBinding, SetShouldFireWithEditorScriptGuard, (const bool)));
@@ -54,7 +54,7 @@ FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding_Late(FAngelscript
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FEnhancedInputActionValueBinding_, "FEnhancedInputActionValueBinding");
 	FEnhancedInputActionValueBinding_.Method("uint32 GetHandle() const", METHOD_TRIVIAL(FEnhancedInputActionValueBinding, GetHandle));
-	FEnhancedInputActionValueBinding_.Method("const UInputAction* GetAction() const", METHOD_TRIVIAL(FEnhancedInputActionValueBinding, GetAction));
+	FEnhancedInputActionValueBinding_.Method("const UInputAction GetAction() const", METHOD_TRIVIAL(FEnhancedInputActionValueBinding, GetAction));
 	FEnhancedInputActionValueBinding_.Method("FInputActionValue GetValue() const", METHOD_TRIVIAL(FEnhancedInputActionValueBinding, GetValue));
 });
 

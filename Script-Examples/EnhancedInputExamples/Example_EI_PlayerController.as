@@ -1,29 +1,27 @@
 class AExample_EI_PlayerController : APlayerController
 {
-  UPROPERTY(Category = "Input")
-  UInputAction Action;
+    UPROPERTY(Category = "Input")
+    UInputAction Action;
 
-  UPROPERTY(Category = "Input")
-  UInputMappingContext Context;
+    UPROPERTY(Category = "Input")
+    UInputMappingContext Context;
 
-  UEnhancedInputComponent InputComponent;
+    UEnhancedInputComponent InputComponent;
 
-  UFUNCTION(BlueprintOverride)
-  void BeginPlay()
-  {
-    PushInputComponent(InputComponent);
+    UFUNCTION(BlueprintOverride)
+    void BeginPlay()
+    {
+        PushInputComponent(InputComponent);
 
-    UEnhancedInputLocalPlayerSubsystem EnhancedInputSubsystem = UEnhancedInputLocalPlayerSubsystem::Get(this);
-    EnhancedInputSubsystem.AddMappingContext(Context, 0, FModifyContextOptions());
+        UEnhancedInputLocalPlayerSubsystem EnhancedInputSubsystem = UEnhancedInputLocalPlayerSubsystem::Get(this);
+        EnhancedInputSubsystem.AddMappingContext(Context, 0, FModifyContextOptions());
 
-    InputComponent.BindAction(Action, ETriggerEvent::Triggered, this, n"Input_Action");
-  }
+        InputComponent.BindAction(Action, ETriggerEvent::Triggered, FEnhancedInputActionHandlerDynamicSignature(this, n"Input_Action"));
+    }
 
-  // Depending on the Input action, the type of ActionValue
-  // may change (i.e. bool, Vector2D, float, etc)
-  UFUNCTION()
-  void Input_Action(float ActionValue, float32 ElapsedTime, float32 TriggeredTime, UInputAction SourceAction)
-  {
-    Print("Hello world");
-  }
+    UFUNCTION()
+    void Input_Action(FInputActionValue ActionValue, float32 ElapsedTime, float32 TriggeredTime, UInputAction SourceAction)
+    {
+        Print(f"Input_Action[{ActionValue.ToString()}, {ElapsedTime}, {TriggeredTime}, {SourceAction.ToString()}]");
+    }
 }
