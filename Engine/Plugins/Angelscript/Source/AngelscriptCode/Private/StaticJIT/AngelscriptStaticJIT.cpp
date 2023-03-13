@@ -397,42 +397,14 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	}
 
 	// Populate the parameters with their offsets
-	int32 ParmsOffset = 0;
+	ParmsEntryHeader += TEXT("\tSIZE_T ParmsOffset = 0;\n");
+
 	for (int i = 0, Count = ScriptFunction->parameterTypes.GetLength(); i < Count; ++i)
 	{
 		int32 Offset = -ScriptFunction->parameterOffsets[i];
 		auto DataType = ScriptFunction->parameterTypes[i];
 
-		int32 ParmAlign, ParmSize;
-		if (ScriptFunction->parameterTypes[i].IsObject())
-		{
-			if (ScriptFunction->parameterTypes[i].IsReferenceType())
-			{
-				ParmAlign = 8;
-				ParmSize = 8;
-			}
-			else
-			{
-				ParmAlign = ScriptFunction->parameterTypes[i].GetTypeInfo()->alignment;
-				ParmSize = ScriptFunction->parameterTypes[i].GetTypeInfo()->size;
-			}
-		}
-		else if (ScriptFunction->parameterTypes[i].IsFloatExtendedToDouble())
-		{
-			ParmAlign = alignof(float);
-			ParmSize = sizeof(float);
-		}
-		else
-		{
-			// In the parameters struct, references are just values, so remove the reference flag from the type before we get its alignment.
-			auto ActualValueType = ScriptFunction->parameterTypes[i];
-			ActualValueType.MakeReference(false);
-
-			ParmAlign = ActualValueType.GetAlignment();
-			ParmSize = ActualValueType.GetSizeInMemoryBytes();
-		}
-
-		ParmsOffset = Align(ParmsOffset, ParmAlign);
+		FString ParmsEntryParamOffsetVar = FString::Printf(TEXT("ParmOffset_%d_%s"), i, ANSI_TO_TCHAR(ScriptFunction->parameterNames[i].AddressOf()));
 
 		FVariableAsLocal Param;
 		Param.LocalName = ANSI_TO_TCHAR(ScriptFunction->parameterNames[i].AddressOf());
@@ -440,6 +412,8 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		Param.bIsConstant = true;
 
 		Param.Type = FAngelscriptTypeUsage::FromParam(ScriptFunction, i);
+
+		bool bHasNativeCppForm = false;
 
 		if (Param.Type.IsValid())
 		{
@@ -450,9 +424,14 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				AddHeader(CppForm.CppHeader);
 
 			if (CppForm.CppType.Len() != 0)
+			{
 				Param.LiteralType = CppForm.CppType;
+				bHasNativeCppForm = true;
+			}
 			else if (CppForm.CppGenericType.Len() != 0)
+			{
 				Param.LiteralType = CppForm.CppGenericType;
+			}
 		}
 
 		if (DataType.IsReference() && DataType.IsReferenceType())
@@ -465,7 +444,12 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *Param.LiteralType, -Offset);
-			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)(((SIZE_T)Parms) + %s)"), *Param.LiteralType, *ParmsEntryParamOffsetVar);
+
+			if (i != 0)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(void*);\n"));
 		}
 		else if (DataType.IsReferenceType())
 		{
@@ -476,7 +460,12 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs += FString::Printf(TEXT(", %s %s"), *Param.LiteralType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(l_fp + %d)"), *Param.LiteralType, -Offset);
-			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(((SIZE_T)Parms) + %s)"), *Param.LiteralType, *ParmsEntryParamOffsetVar);
+
+			if (i != 0)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(void*);\n"));
 		}
 		else if (DataType.IsObject() || DataType.IsReference())
 		{
@@ -495,7 +484,44 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			}
 			else
 			{
-				ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *Param.LiteralType, ParmsOffset);
+				ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s*)(((SIZE_T)Parms) + %s)"), *Param.LiteralType, *ParmsEntryParamOffsetVar);
+
+				if (DataType.IsObject())
+				{
+					auto* ObjectType = (asCObjectType*)DataType.GetTypeInfo();
+					if (bHasNativeCppForm)
+					{
+						// Native C++ form is available, use size and align from that
+						if (i != 0)
+							ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *Param.LiteralType);
+						ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(%s);\n"), *Param.LiteralType);
+					}
+					else if (!JIT->IsTypePotentiallyDifferent(ObjectType))
+					{
+						// Datatype is guaranteed the same on all platforms, so we can hardcode the alignment
+						if (i != 0)
+							ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %d);\n"), ObjectType->alignment);
+						ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += %d;\n"), ObjectType->size);
+					}
+					else
+					{
+						// We don't know at compile time the size and align of this struct, so we need to look it up dynamically
+						if (i != 0)
+							ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %s->alignment);\n"), *ReferenceTypeInfo(ObjectType));
+						ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += %s->size;\n"), *ReferenceTypeInfo(ObjectType));
+					}
+				}
+				else
+				{
+					// This is a reference to a primitive
+					if (i != 0)
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *Param.LiteralType);
+					ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+					ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(%s);\n"), *Param.LiteralType);
+				}
 			}
 
 			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
@@ -508,7 +534,12 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs += FString::Printf(TEXT(", double %s"), *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(double*)(l_fp + %d)"), -Offset);
-			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(double)*(float*)((SIZE_T)Parms + %d)"), ParmsOffset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(double)*(float*)(((SIZE_T)Parms) + %s)"), *ParmsEntryParamOffsetVar);
+
+			if (i != 0)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(float));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(float);\n"));
 		}
 		else
 		{
@@ -534,48 +565,33 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			Param.bIsValue = true;
 
+			// This is a primitive value with a defined C++ type
+			if (i != 0)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *Param.LiteralType);
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += sizeof(%s);\n"), *Param.LiteralType);
+
 			CppEntryInArgs += FString::Printf(TEXT(", %s %s"), *VMType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(l_fp + %d)"), *VMType, -Offset);
-			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)*(%s*)((SIZE_T)Parms + %d)"), *VMType, *Param.LiteralType, ParmsOffset);
+			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)*(%s*)(((SIZE_T)Parms) + %s)"), *VMType, *Param.LiteralType, *ParmsEntryParamOffsetVar);
 		}
 
 		LocalVariables.Add(Offset, Param);
-		ParmsOffset += ParmSize;
 	}
 
 	// Populate the return pointer if we have it
 	if (ScriptFunction->returnType.GetTokenType() != ttVoid)
 	{
+		bool bHasParameters = ScriptFunction->parameterTypes.GetLength() != 0;
+
+		auto DataType = ScriptFunction->returnType;
 		FAngelscriptTypeUsage ReturnType = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
 		FString LiteralType;
 
 		int32 VMOffset = (ScriptFunction->objectType != nullptr) ? 2 : 0;
-		int32 ParmAlign, ParmSize;
-		if (ScriptFunction->returnType.IsObject())
-		{
-			if (ScriptFunction->returnType.IsReferenceType())
-			{
-				ParmAlign = 8;
-				ParmSize = 8;
-			}
-			else
-			{
-				ParmAlign = ScriptFunction->returnType.GetTypeInfo()->alignment;
-				ParmSize = ScriptFunction->returnType.GetTypeInfo()->size;
-			}
-		}
-		else if (ScriptFunction->returnType.IsFloatExtendedToDouble())
-		{
-			ParmAlign = alignof(float);
-			ParmSize = sizeof(float);
-		}
-		else
-		{
-			ParmAlign = ScriptFunction->returnType.GetAlignment();
-			ParmSize = ScriptFunction->returnType.GetSizeInMemoryBytes();
-		}
 
-		ParmsOffset = Align(ParmsOffset, ParmAlign);
+		bool bHasNativeCppForm = false;
+		FString ParmsEntryParamOffsetVar = TEXT("ReturnParmOffset");
 
 		if (ReturnType.IsValid())
 		{
@@ -586,9 +602,14 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				AddHeader(CppForm.CppHeader);
 
 			if (CppForm.CppType.Len() != 0)
+			{
 				LiteralType = CppForm.CppType;
+				bHasNativeCppForm = true;
+			}
 			else if (CppForm.CppGenericType.Len() != 0)
+			{
 				LiteralType = CppForm.CppGenericType;
+			}
 		}
 
 		if (ScriptFunction->returnType.IsReference() && ScriptFunction->returnType.IsReferenceType())
@@ -601,7 +622,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
 			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+
+			if (bHasParameters)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 
 			LiteralType += TEXT("*");
 		}
@@ -614,7 +639,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
 			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+
+			if (bHasParameters)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 		}
 		else if (ScriptFunction->returnType.IsReference())
 		{
@@ -625,7 +654,40 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
 			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+
+			if (DataType.IsObject())
+			{
+				auto* ObjectType = (asCObjectType*)DataType.GetTypeInfo();
+				if (bHasNativeCppForm)
+				{
+					// Native C++ form is available, use size and align from that
+					if (bHasParameters)
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *LiteralType);
+					ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+				}
+				else if (!JIT->IsTypePotentiallyDifferent(ObjectType))
+				{
+					// Datatype is guaranteed the same on all platforms, so we can hardcode the alignment
+					if (bHasParameters)
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %d);\n"), ObjectType->alignment);
+					ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+				}
+				else
+				{
+					// We don't know at compile time the size and align of this struct, so we need to look it up dynamically
+					if (bHasParameters)
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %s->alignment);\n"), *ReferenceTypeInfo(ObjectType));
+					ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+				}
+			}
+			else
+			{
+				// This is a reference to a primitive
+				if (bHasParameters)
+					ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *LiteralType);
+				ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			}
 
 			LiteralType += TEXT("*");
 		}
@@ -640,7 +702,30 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			CppEntryInArgs = FString::Printf(TEXT(", %s* l_ReturnValue"), *LiteralType) + CppEntryInArgs;
 			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *LiteralType, VMOffset) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t(%s*)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+
+			auto* ObjectType = (asCObjectType*)DataType.GetTypeInfo();
+			if (bHasNativeCppForm)
+			{
+				// Native C++ form is available, use size and align from that
+				if (bHasParameters)
+					ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *LiteralType);
+				ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			}
+			else if (!JIT->IsTypePotentiallyDifferent(ObjectType))
+			{
+				// Datatype is guaranteed the same on all platforms, so we can hardcode the alignment
+				if (bHasParameters)
+					ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %d);\n"), ObjectType->alignment);
+				ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			}
+			else
+			{
+				// We don't know at compile time the size and align of this struct, so we need to look it up dynamically
+				if (bHasParameters)
+					ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %s->alignment);\n"), *ReferenceTypeInfo(ObjectType));
+				ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+			}
 
 			LiteralType += TEXT("*");
 		}
@@ -651,7 +736,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			ParmsEntryOutArgs = TEXT(",\n\t\tReturnValue") + ParmsEntryOutArgs;
 
 			ParmsEntryHeader += TEXT("\tdouble ReturnValue = 0.0;\n");
-			ParmsEntryFooter += FString::Printf(TEXT("\t*(float*)((SIZE_T)Parms + %d) = (float)ReturnValue;\n"), ParmsOffset);
+			ParmsEntryFooter += FString::Printf(TEXT("\t*(float*)(((SIZE_T)Parms) + %s) = (float)ReturnValue;\n"), *ParmsEntryParamOffsetVar);
+
+			if (bHasParameters)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(float));\n"));
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 
 			bReturnIsValue = true;
 			LiteralType = TEXT("double");
@@ -670,9 +759,13 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				}
 			}
 
+			if (bHasParameters)
+				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *LiteralType);
+			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+
 			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
 			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)((SIZE_T)Parms + %d)"), *LiteralType, ParmsOffset) + ParmsEntryOutArgs;
+			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
 
 			bReturnIsValue = true;
 		}
