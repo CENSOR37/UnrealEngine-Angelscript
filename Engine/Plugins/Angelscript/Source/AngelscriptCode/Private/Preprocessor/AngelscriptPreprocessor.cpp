@@ -303,38 +303,78 @@ struct FSpecifier
 static TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start = 0, int32 End = -1);
 static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End = -1)
 {
-	int32 EqPos = Str.Find(TEXT("="), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
-	int32 BrPos = Str.Find(TEXT("("), ESearchCase::IgnoreCase, ESearchDir::FromStart, Start);
-
-	if (EqPos >= End)
-		EqPos = -1;
-	if (BrPos >= End)
-		BrPos = -1;
+	if (End == -1)
+		End = Str.Len();
 
 	FSpecifier Spec;
 
-	if (EqPos != -1 && (BrPos == -1 || BrPos > EqPos))
+	int EqualsPos = -1;
+	int BracketStart = -1;
+	int BracketDepth = 0;
+	bool bHasList = false;
+	bool bInQuotes = false;
+
+	for (int32 Pos = Start; Pos < End; ++Pos)
 	{
-		// Parse the equals sign
-		int32 EndBrPos = -1;
-		if (BrPos != -1)
-			EndBrPos = Str.Find(TEXT(")"), ESearchCase::IgnoreCase, ESearchDir::FromEnd, End);
-
-		Spec.Name = *Str.Mid(Start, EqPos-Start).TrimStartAndEnd();
-
-		if (BrPos != -1 && EndBrPos != -1 && EndBrPos > BrPos)
+		int16 Char = Str[Pos];
+		switch (Char)
 		{
-			Spec.List = ParseSpecifiers(Str, BrPos+1, EndBrPos);
-		}
-		else
-		{
-			Spec.Value = Str.Mid(EqPos+1, End-EqPos-1).TrimStartAndEnd().TrimQuotes();
+			case '(':
+				if(!bInQuotes)
+				{
+					if (BracketDepth == 0)
+						BracketStart = Pos;
+					BracketDepth += 1;
+				}
+			break;
+			case ')':
+				if (!bInQuotes && BracketDepth > 0)
+				{
+					BracketDepth -= 1;
+
+					if (BracketDepth == 0)
+					{
+						bHasList = true;
+						Spec.List = ParseSpecifiers(
+							Str.Mid(BracketStart+1, Pos-BracketStart-1)
+						);
+						Pos = End;
+						break;
+					}
+				}
+			break;
+			case '=':
+				if (BracketDepth == 0 && !bInQuotes && EqualsPos == -1)
+				{
+					Spec.Name = *(Str.Mid(Start, Pos-Start).TrimStartAndEnd().TrimQuotes());
+
+					EqualsPos = Pos;
+				}
+			break;
+			case '"':
+				bInQuotes = !bInQuotes;
+			break;
+			case ' ':
+			case '\t':
+			break;
+			default:
+				// We found non-whitespace after an equals that isn't a bracket, treat the whole thing
+				// as one specifier and avoid parsing it as a list.
+				if (EqualsPos != -1 && BracketDepth == 0)
+				{
+					Pos = End;
+					break;
+				}
+			break;
 		}
 	}
-	else
+
+	if (!bHasList)
 	{
-		// Single term
-		Spec.Name = *Str.Mid(Start, End-Start).TrimStartAndEnd();
+		if (EqualsPos != -1)
+			Spec.Value = Str.Mid(EqualsPos+1, End-EqualsPos-1).TrimStartAndEnd().TrimQuotes();
+		else
+			Spec.Name = *(Str.Mid(Start, End-Start).TrimStartAndEnd().TrimQuotes());
 	}
 
 	return Spec;
