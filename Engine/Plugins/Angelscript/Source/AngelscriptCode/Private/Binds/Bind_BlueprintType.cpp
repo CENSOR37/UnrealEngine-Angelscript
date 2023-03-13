@@ -1074,7 +1074,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				}
 			}
 
-			if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
+			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly) && (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter))
 			{
 				DBProp.Declaration = AccessorType;
 				DBProp.GeneratedName = PropertyName;

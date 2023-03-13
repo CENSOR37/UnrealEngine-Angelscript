@@ -868,7 +868,64 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 			if (Property == nullptr)
 				continue;
 
-			if (DBProp.Declaration.Len() != 0)
+			if (DBProp.bGeneratedSetter || DBProp.bGeneratedGetter)
+			{
+				const FString& PropertyName = DBProp.GeneratedName;
+				const FString& PropertyType = DBProp.Declaration;
+
+				if (DBProp.bGeneratedGetter)
+				{
+					FString Decl = FString::Printf(TEXT("%s Get%s() const"), *PropertyType, *PropertyName);
+
+					if (DBProp.bGeneratedHandle)
+					{
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+					else if (DBProp.bGeneratedUnresolvedObject)
+					{
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
+						}, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object) -> void*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+				}
+
+				if (DBProp.bGeneratedSetter)
+				{
+					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *PropertyType);
+
+					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+					{
+						Binds.Method(Decl, [](UObject* Object, void* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
+						}, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object, void* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
+						}, (void*)Property);
+					}
+				}
+			}
+			else if (DBProp.Declaration.Len() != 0)
 			{
 				Binds.Property(DBProp.Declaration, Property->GetOffset_ForUFunction());
 			}
@@ -1009,7 +1066,7 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 	BindStructTypeLookups();
 });
 
-FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
+FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+100, []
 {
 	for (UScriptStruct* Struct : TObjectRange<UScriptStruct>())
 	{
@@ -1049,10 +1106,19 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 			if (!Params.bCanRead && !Params.bCanWrite && !Params.bCanEdit)
 				continue;
 
+			// Don't bind editor-only stuff in simulate cooked mode
+			if (!FAngelscriptManager::bUseEditorScripts && Property->HasAnyPropertyFlags(CPF_EditorOnly))
+				continue;
+
 			// Bind using angelscript type system otherwise
 			FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromProperty(Property);
 			if (!Usage.IsValid())
 				continue;
+
+			// Don't bind properties that have a Get or Set accessor bound already
+			FString PropertyName = Property->GetName();
+			bool bHasGetter = Binds.HasGetter(PropertyName);
+			bool bHasSetter = Binds.HasSetter(PropertyName);
 
 			if (Usage.Type->BindProperty(Usage, Params, Property))
 			{
@@ -1077,19 +1143,107 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 				FAngelscriptDocs::AddUnrealDocumentationForProperty(ScriptType->GetTypeId(), Property->GetOffset_ForUFunction(), PropertyTooltip);
 #endif
 
-			FString Declaration = FString::Printf(TEXT("%s %s"),
-				*Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::MemberVariable),
-				*Property->GetName());
-			Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
-
-			// Simple declarations can be stored in the database by declaration
 			FAngelscriptPropertyBind DBProp;
 			DBProp.UnrealPath = Property->GetName();
-			DBProp.Declaration = Declaration;
-			DBProp.Offset = Property->GetOffset_ForUFunction();
 
-			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
-				DBBind.Properties.Add(DBProp);
+			if (bHasSetter || bHasGetter)
+			{
+				DBProp.bGeneratedGetter = !bHasGetter && Params.bCanRead;
+				DBProp.bGeneratedSetter = !bHasSetter && (Params.bCanWrite || Params.bCanEdit);
+
+				FString AccessorType;
+				if (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter)
+				{
+					if (Usage.IsObjectPointer())
+					{
+						AccessorType = Usage.GetAngelscriptDeclaration();
+						DBProp.bGeneratedHandle = true;
+					}
+					else if (Usage.IsUnresolvedObjectPointer())
+					{
+						AccessorType = Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::PreResolvedObject);
+						DBProp.bGeneratedUnresolvedObject = true;
+					}
+					else
+					{
+						AccessorType = FString::Printf(TEXT("const %s&"), *Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionReturnValue));
+					}
+				}
+
+				// Bind a generated getter if the property should be readable but
+				// we only have a setter declared.
+				if (DBProp.bGeneratedGetter)
+				{
+					FString Decl = FString::Printf(TEXT("%s Get%s() const"), *AccessorType, *PropertyName);
+
+					if (DBProp.bGeneratedHandle)
+					{
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+					else if (DBProp.bGeneratedUnresolvedObject)
+					{
+						Binds.Method(Decl, [](UObject* Object) -> UObject*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
+						}, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object) -> void*
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							return Prop->ContainerPtrToValuePtr<void>(Object);
+						}, (void*)Property);
+					}
+				}
+
+				// Bind a generated setter if the property should be writable
+				// but we only have a getter declared.
+				if (DBProp.bGeneratedSetter)
+				{
+					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
+					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+					{
+						Binds.Method(Decl, [](UObject* Object, UObject* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
+						}, Params, (void*)Property);
+					}
+					else
+					{
+						Binds.Method(Decl, [](UObject* Object, void* NewValue)
+						{
+							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
+							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
+						}, Params, (void*)Property);
+					}
+				}
+
+				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly) && (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter))
+				{
+					DBProp.Declaration = AccessorType;
+					DBProp.GeneratedName = PropertyName;
+					DBBind.Properties.Add(DBProp);
+				}
+			}
+			else
+			{
+				FString PropertyType = Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::MemberVariable);
+				FString Declaration = FString::Printf(TEXT("%s %s"), *PropertyType, *PropertyName);
+				Binds.Property(Declaration, Property->GetOffset_ForUFunction(), Params);
+
+				// Simple declarations can be stored in the database by declaration
+				DBProp.Declaration = Declaration;
+
+				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
+					DBBind.Properties.Add(DBProp);
+			}
 		}
 
 		// TODO: We need some way of determining whether this struct
