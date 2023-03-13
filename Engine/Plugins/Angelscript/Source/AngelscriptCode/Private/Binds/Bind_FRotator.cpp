@@ -24,7 +24,7 @@ struct FRotatorType : TAngelscriptBaseStructType<FRotator>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
-		if (InValue == TEXT(""))
+		if (InValue.IsEmpty())
 		{
 			OutValue = TEXT("FRotator()");
 			return true;

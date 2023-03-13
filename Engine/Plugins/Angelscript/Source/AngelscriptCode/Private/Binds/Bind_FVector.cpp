@@ -44,7 +44,7 @@ struct FVectorType : TAngelscriptBaseStructType<FVector>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
-		if (InValue == TEXT(""))
+		if (InValue.IsEmpty())
 		{
 			OutValue = TEXT("FVector()");
 			return true;

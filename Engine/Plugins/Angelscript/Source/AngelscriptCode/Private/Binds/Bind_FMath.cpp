@@ -212,6 +212,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpConstantTo(const FVector& Current, const FVector& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::VInterpConstantTo));
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpTo(const FVector& Current, const FVector& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::VInterpTo));
 
+	FAngelscriptBinds::BindGlobalFunction("FVector2D Vector2DInterpConstantTo(const FVector2D& Current, const FVector2D& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::Vector2DInterpConstantTo));
+	FAngelscriptBinds::BindGlobalFunction("FVector2D Vector2DInterpTo(const FVector2D& Current, const FVector2D& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::Vector2DInterpTo));
+
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpConstantTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpConstantTo));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::RInterpTo));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RotatorFromAxisAndAngle(FVector Axis, float32 Angle)", FUNC_TRIVIAL(UKismetMathLibrary::RotatorFromAxisAndAngle));

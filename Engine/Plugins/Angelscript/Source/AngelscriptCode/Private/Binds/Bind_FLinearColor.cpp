@@ -20,6 +20,11 @@ struct FLinearColorType : TAngelscriptBaseStructType<FLinearColor>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
+		if (InValue.IsEmpty())
+		{
+			OutValue = TEXT("FLinearColor()");
+			return true;
+		}
 		FLinearColor Value;
 		if (Value.InitFromString(InValue))
 		{

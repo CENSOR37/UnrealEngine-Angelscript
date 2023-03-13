@@ -23,8 +23,13 @@ struct FVector2fType : TAngelscriptVariantStructType<FVector2f>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
+		if (InValue.IsEmpty())
+		{
+			OutValue = TEXT("FVector2f()");
+			return true;
+		}
 		FVector2f Value;
-		if (Value.InitFromString(InValue))
+		if (FDefaultValueHelper::ParseVector2D(InValue, Value))
 		{
 			OutValue = FString::Printf(TEXT("FVector2f(%f,%f)"), Value.X, Value.Y);
 			return true;

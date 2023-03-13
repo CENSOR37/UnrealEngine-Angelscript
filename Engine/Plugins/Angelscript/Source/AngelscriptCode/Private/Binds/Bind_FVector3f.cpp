@@ -36,7 +36,7 @@ struct FVector3fType : TAngelscriptVariantStructType<FVector3f>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
-		if (InValue == TEXT(""))
+		if (InValue.IsEmpty())
 		{
 			OutValue = TEXT("FVector3f()");
 			return true;
@@ -148,9 +148,7 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 
 	FVector3f_.Method("FVector3f opMul(float32 Scale) const", METHODPR_TRIVIAL(FVector3f, FVector3f, operator*, (float) const));
 	FVector3f_.Method("FVector3f opDiv(float32 Scale) const", METHODPR_TRIVIAL(FVector3f, FVector3f, operator/, (float) const));
-	FVector3f_.Method("FVector3f opAdd(float32 Bias) const", METHODPR_TRIVIAL(FVector3f, FVector3f, operator+, (float) const));
 
-	FVector3f_.Method("FVector3f opSub(float32 Bias) const", METHODPR_TRIVIAL(FVector3f, FVector3f, operator-, (float) const));
 	FVector3f_.Method("FVector3f opNeg() const", METHODPR_TRIVIAL(FVector3f, FVector3f, operator-, () const));
 
 	FVector3f_.Method("FVector3f opMulAssign(float32 Scale)", METHODPR_TRIVIAL(FVector3f, FVector3f, operator*=, (float)));
