@@ -906,22 +906,18 @@ int asCContext::Execute()
 
 	FScopeSetActiveContext MakeActive(m_regs.tld, this);
 
+	// We don't allow recursion beyond the point of sanity.
+	// This lets scripters see better exceptions when they create infinite recursion.
+	if (m_callStack.GetLength() > 20000)
+	{
+		SetInternalException("Stack overflow: potential infinite recursion detected?");
+		return asEXECUTION_EXCEPTION;
+	}
+
 	// Make sure there are not too many nested calls, as it could crash the application 
 	// by filling up the thread call stack
 	if( m_regs.programPointer == 0 )
 	{
-		if( m_currentFunction->funcType == asFUNC_DELEGATE )
-		{
-			// Push the object pointer onto the, stack
-			asASSERT( m_regs.stackPointer - AS_PTR_SIZE >= m_stackBlocks[m_stackIndex] );
-			m_regs.stackPointer -= AS_PTR_SIZE;
-			m_regs.stackFramePointer -= AS_PTR_SIZE;
-			*(asPWORD*)m_regs.stackPointer = asPWORD(m_currentFunction->objForDelegate);
-
-			// Make the call to the delegated object method
-			m_currentFunction = m_currentFunction->funcForDelegate;
-		}
-
 		if( m_currentFunction->vfTableIdx != -1 && m_executeVirtualCall )
 		{
 			// The currentFunction is a virtual method
@@ -930,6 +926,7 @@ int asCContext::Execute()
 			if( obj == 0 )
 			{
 				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return asEXECUTION_EXCEPTION;
 			}
 			else
 			{
@@ -942,9 +939,14 @@ int asCContext::Execute()
 				}
 
 				if( realFunc )
+				{
 					m_currentFunction = realFunc;
+				}
 				else
+				{
 					SetInternalException(TXT_NULL_POINTER_ACCESS);
+					return asEXECUTION_EXCEPTION;
+				}
 			}
 		}
 
@@ -1019,10 +1021,6 @@ int asCContext::Execute()
 		}
 	}
 
-	asUINT gcPreObjects = 0;
-	if( m_engine->ep.autoGarbageCollect )
-		m_engine->gc.GetStatistics(&gcPreObjects, 0, 0, 0, 0);
-
 	while (m_status == asEXECUTION_ACTIVE)
 		ExecuteNext();
 
@@ -1033,22 +1031,6 @@ int asCContext::Execute()
 			// Call the line callback one last time before leaving
 			// so anyone listening can catch the state change
 			m_lineCallback(this);
-		}
-	}
-
-	if( m_engine->ep.autoGarbageCollect )
-	{
-		asUINT gcPosObjects = 0;
-		m_engine->gc.GetStatistics(&gcPosObjects, 0, 0, 0, 0);
-		if( gcPosObjects > gcPreObjects )
-		{
-			// Execute as many steps as there were new objects created
-			m_engine->GarbageCollect(asGC_ONE_STEP | asGC_DESTROY_GARBAGE | asGC_DETECT_GARBAGE, gcPosObjects - gcPreObjects);
-		}
-		else if( gcPosObjects > 0 )
-		{
-			// Execute at least one step, even if no new objects were created
-			m_engine->GarbageCollect(asGC_ONE_STEP | asGC_DESTROY_GARBAGE | asGC_DETECT_GARBAGE, 1);
 		}
 	}
 
