@@ -193,6 +193,8 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 		Actor->RerunConstructionScripts();
 #endif
 	});
+	
+	AActor_.Method("UGameInstance GetGameInstance() const", METHODPR_TRIVIAL(UGameInstance*, AActor, GetGameInstance, () const));
 
 	AActor_.Method("void GetComponentsByClass(?& OutComponents) const",
 	[](const AActor* Actor, TArray<UActorComponent*>& OutComponents, int TypeId)
