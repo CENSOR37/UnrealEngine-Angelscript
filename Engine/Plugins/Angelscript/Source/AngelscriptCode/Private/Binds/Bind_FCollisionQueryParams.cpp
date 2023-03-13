@@ -253,12 +253,6 @@ FAngelscriptBinds::FBind Bind_FCollisionResponseContainer((int32)FAngelscriptBin
 {
 	auto FCollisionResponseContainer_ = FAngelscriptBinds::ExistingClass("FCollisionResponseContainer");
 
-	FCollisionResponseContainer_.Constructor("void f()", [](FCollisionQueryParams* Address)
-	{
-		new(Address) FCollisionObjectQueryParams();
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionResponseContainer_, "FCollisionResponseContainer");
-
 	FCollisionResponseContainer_.Constructor("void f(ECollisionResponse DefaultResponse)", [](FCollisionQueryParams* Address, ECollisionResponse DefaultResponse)
 	{
 		new(Address) FCollisionObjectQueryParams(DefaultResponse);

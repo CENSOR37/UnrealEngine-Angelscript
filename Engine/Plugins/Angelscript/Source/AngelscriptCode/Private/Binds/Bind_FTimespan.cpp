@@ -4,18 +4,9 @@
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
+FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Late, []
 {
-	FBindFlags Flags;
-	Flags.bPOD = true;
-
-	auto FTimespan_ = FAngelscriptBinds::ValueClass<FTimespan>("FTimespan", Flags);
-
-	FTimespan_.Constructor("void f()", [](FTimespan* Address)
-	{
-		new(Address) FTimespan();
-	});
-	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
+	auto FTimespan_ = FAngelscriptBinds::ExistingClass("FTimespan");
 
 	FTimespan_.Constructor("void f(int64 Ticks)", [](FTimespan* Address, int64 Ticks)
 	{
@@ -108,11 +99,6 @@ FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Early, []
 
 		FAngelscriptBinds::BindGlobalFunction("float64 Ratio(FTimespan Dividend, FTimespan Divisor)", FUNCPR_TRIVIAL(double, FTimespan::Ratio, (FTimespan, FTimespan)));
 	}
-});
-
-FAngelscriptBinds::FBind Bind_FTimespan_Late(FAngelscriptBinds::EOrder::Late, []
-{
-	auto FTimespan_ = FAngelscriptBinds::ExistingClass("FTimespan");
 
 	FTimespan_.Method("FString ToString() const", METHODPR_TRIVIAL(FString, FTimespan, ToString, () const));
 	FTimespan_.Method("FString ToString(const FString Format) const", [](FTimespan* Timespan, const FString Format) -> FString {

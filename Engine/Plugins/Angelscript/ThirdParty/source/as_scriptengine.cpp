@@ -1981,7 +1981,18 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
 				return ConfigError(asILLEGAL_BEHAVIOUR_FOR_TYPE, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
 			}
 
-			// TODO: Verify that the same constructor hasn't been registered already
+			// Verify that the same constructor hasn't been registered already
+			for (int i = beh->constructors.GetLength() - 1; i >= 0; --i)
+			{
+				auto* ExistingConstructor = GetScriptFunction(beh->constructors[i]);
+				if (ExistingConstructor != nullptr)
+				{
+					if( func.IsSignatureExceptNameEqual(ExistingConstructor) )
+					{
+						return ConfigError(asALREADY_REGISTERED, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
+					}
+				}
+			}
 
 			// Store all constructors in a list
 			func.traits.SetTrait(asTRAIT_CONSTRUCTOR, true);
