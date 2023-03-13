@@ -5513,6 +5513,7 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 {
 	asASSERT(objectType);
 
+	bool bAllowSystemFunctions = true;
 	if( scope != "" )
 	{
 		// If searching with a scope informed, then the node and script must also be informed for potential error reporting
@@ -5543,6 +5544,7 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 		if (nsName == "Super" || className == "Super")
 		{
 			objectType = objectType->derivedFrom;
+			bAllowSystemFunctions = false;
 		}
 		else
 		{
@@ -5571,8 +5573,11 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 		{
 			if ((!objIsConst || func->IsReadOnly()))
 			{
-				methods.PushLast(func->id);
-				bFoundImplementation = true;
+				if (bAllowSystemFunctions || func->funcType != asFUNC_SYSTEM)
+				{
+					methods.PushLast(func->id);
+					bFoundImplementation = true;
+				}
 			}
 		});
 	}
@@ -5584,7 +5589,10 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 		{
 			if ((!objIsConst || func->IsReadOnly()))
 			{
-				methods.PushLast(func->id);
+				if (bAllowSystemFunctions || func->funcType != asFUNC_SYSTEM)
+				{
+					methods.PushLast(func->id);
+				}
 			}
 		});
 	}
