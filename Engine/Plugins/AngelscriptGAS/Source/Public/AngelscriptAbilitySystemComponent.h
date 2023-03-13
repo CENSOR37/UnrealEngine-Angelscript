@@ -137,6 +137,9 @@ public:
 	}
 };
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FInitAbilityActorInfoDelegate, AActor*, InOwnerActor, AActor*, InAvatarActor);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAbilityGivenDelegate, FGameplayAbilitySpec&, AbilitySpec);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAbilityRemovedDelegate, FGameplayAbilitySpec&, AbilitySpec);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeChangedDelegate, const FAngelscriptModifiedAttribute&, AttributeChangeData);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAttributeSetRegisteredDelegate, class UAngelscriptAttributeSet*, NewAttributeSet);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOwnedTagUpdatedDelegate, const FGameplayTag&, Tag, bool, TagExists);
@@ -147,6 +150,9 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilitySystemComponent : public UAbilitySys
 	GENERATED_BODY()
 
 public:
+	UFUNCTION(BlueprintPure, Category = "AbilitySystem")
+	FGameplayAbilityActorInfo& GetAbilityActorInfo() const;
+
 	UFUNCTION(BlueprintPure, Category = "AbilitySystem")
 	AActor* GetAvatar() const;
 
@@ -278,13 +284,26 @@ public:
 	bool HasAnyGameplayTags(const FGameplayTagContainer& TagContainer) const;
 
 	// Override base so we can inject our delegate in there
-	void OnTagUpdated(const FGameplayTag& Tag, bool TagExists) override;
+	virtual void InitAbilityActorInfo(AActor* InOwnerActor, AActor* InAvatarActor) override;
+	virtual void OnTagUpdated(const FGameplayTag& Tag, bool TagExists) override;
+	virtual void OnGiveAbility(FGameplayAbilitySpec& AbilitySpec) override;
+	virtual void OnRemoveAbility(FGameplayAbilitySpec& AbilitySpec) override;
 
 /************************************************************************/
 /* Events                                                               */
 /************************************************************************/
 public:
 	// Called for all changes occurring on self
+	
+	UPROPERTY(BlueprintAssignable, Category = "Ability System Callbacks")
+	FInitAbilityActorInfoDelegate OnInitAbilityActorInfo;
+	
+	UPROPERTY(BlueprintAssignable, Category = "Ability System Callbacks")
+	FAbilityGivenDelegate OnAbilityGiven;
+
+	UPROPERTY(BlueprintAssignable, Category = "Ability System Callbacks")
+	FAbilityRemovedDelegate OnAbilityRemoved;
+
 	UPROPERTY(BlueprintAssignable, Category = "Ability System Callbacks")
 	FAttributeChangedDelegate OnAttributeChanged;
 

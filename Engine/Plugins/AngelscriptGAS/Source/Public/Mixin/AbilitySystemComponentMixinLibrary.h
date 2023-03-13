@@ -12,6 +12,40 @@ class ANGELSCRIPTGAS_API UAbilitySystemComponentMixinLibrary : public UObject
 	GENERATED_BODY()
 
 public:
+	UFUNCTION(ScriptCallable)
+	static const TArray<UAttributeSet*>& GetSpawnedAttributes(const UAbilitySystemComponent* AbilitySystemComponent)
+	{
+		check(AbilitySystemComponent != nullptr);
+		return AbilitySystemComponent->GetSpawnedAttributes();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void AddSpawnedAttribute(UAbilitySystemComponent* AbilitySystemComponent, UAttributeSet* Attribute)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->AddSpawnedAttribute(Attribute);
+		}
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void RemoveSpawnedAttribute(UAbilitySystemComponent* AbilitySystemComponent, UAttributeSet* Attribute)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->RemoveSpawnedAttribute(Attribute);
+		}
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void RemoveAllSpawnedAttributes(UAbilitySystemComponent* AbilitySystemComponent)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->RemoveAllSpawnedAttributes();
+		}
+	}
+	
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Cues")
 	static void ExecuteGameplayCueWithEffectContext(UAbilitySystemComponent* AbilitySystemComponent, FGameplayTag GameplayCueTag, FGameplayEffectContextHandle EffectContext)
 	{
@@ -75,6 +109,36 @@ public:
 		}
 	}
 
+	UFUNCTION(ScriptCallable)
+	static FGameplayAbilitySpecHandle GiveAbility(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayAbilitySpec& Spec)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->GiveAbility(Spec);
+		}
+		return FGameplayAbilitySpecHandle();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpec& Spec)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->GiveAbilityAndActivateOnce(Spec);
+		}
+		return FGameplayAbilitySpecHandle();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static FGameplayAbilitySpecHandle GiveAbilityAndActivateOnceWithEventData(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpec& Spec, const FGameplayEventData& EventData)
+	{
+		if (AbilitySystemComponent)
+		{
+			return AbilitySystemComponent->GiveAbilityAndActivateOnce(Spec, &EventData);
+		}
+		return FGameplayAbilitySpecHandle();
+	}
+
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
 	static void AddLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, int32 Count = 1)
 	{
@@ -128,5 +192,74 @@ public:
 			return AbilitySystemComponent->AreAbilityTagsBlocked(Tags);
 		}
 		return false;
+	}
+	
+	UFUNCTION(ScriptCallable)
+	static bool FindAbilitySpecFromHandle(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpecHandle Handle, FGameplayAbilitySpec& OutSpec)
+	{
+		if (AbilitySystemComponent)
+		{
+			if (const FGameplayAbilitySpec* Result = AbilitySystemComponent->FindAbilitySpecFromHandle(Handle))
+			{
+				OutSpec = *Result;
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	UFUNCTION(ScriptCallable)
+	static bool FindAbilitySpecFromGEHandle(UAbilitySystemComponent* AbilitySystemComponent, FActiveGameplayEffectHandle Handle, FGameplayAbilitySpec& OutSpec)
+	{
+		if (AbilitySystemComponent)
+		{
+			if (const FGameplayAbilitySpec* Result = AbilitySystemComponent->FindAbilitySpecFromGEHandle(Handle))
+			{
+				OutSpec = *Result;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static bool FindAbilitySpecFromClass(UAbilitySystemComponent* AbilitySystemComponent, TSubclassOf<UGameplayAbility> InAbilityClass, FGameplayAbilitySpec& OutSpec)
+	{
+		if (AbilitySystemComponent)
+		{
+			if (const FGameplayAbilitySpec* Result = AbilitySystemComponent->FindAbilitySpecFromClass(InAbilityClass))
+			{
+				OutSpec = *Result;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static bool FindAbilitySpecFromInputID(UAbilitySystemComponent* AbilitySystemComponent, int32 InputID, FGameplayAbilitySpec& OutSpec)
+	{
+		if (AbilitySystemComponent)
+		{
+			if (const FGameplayAbilitySpec* Result = AbilitySystemComponent->FindAbilitySpecFromInputID(InputID))
+			{
+				OutSpec = *Result;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void MarkAbilitySpecDirty(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpec& Spec, bool bWasAddOrRemove = false)
+	{
+		if (AbilitySystemComponent)
+		{
+			if (FGameplayAbilitySpec* ExistingSpec = AbilitySystemComponent->FindAbilitySpecFromHandle(Spec.Handle))
+			{
+				*ExistingSpec = Spec;
+				AbilitySystemComponent->MarkAbilitySpecDirty(Spec, bWasAddOrRemove);
+			}
+		}
 	}
 };

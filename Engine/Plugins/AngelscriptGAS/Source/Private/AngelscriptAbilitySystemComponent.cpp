@@ -413,6 +413,12 @@ void UAngelscriptAbilitySystemComponent::CancelAbilityByHandle(const FGameplayAb
 	CancelAbilityHandle(AbilityHandle);
 }
 
+FGameplayAbilityActorInfo& UAngelscriptAbilitySystemComponent::GetAbilityActorInfo() const
+{
+	check(AbilityActorInfo.IsValid());
+	return *AbilityActorInfo;
+}
+
 AActor* UAngelscriptAbilitySystemComponent::GetAvatar() const
 {
 	return GetAvatarActor();
@@ -461,6 +467,16 @@ bool UAngelscriptAbilitySystemComponent::HasAbility(TSubclassOf<UGameplayAbility
 	return false;
 }
 
+void UAngelscriptAbilitySystemComponent::InitAbilityActorInfo(AActor* InOwnerActor, AActor* InAvatarActor)
+{
+	Super::InitAbilityActorInfo(InOwnerActor, InAvatarActor);
+
+	if (OnInitAbilityActorInfo.IsBound())
+	{
+		OnInitAbilityActorInfo.Broadcast(InOwnerActor, InAvatarActor);
+	}
+}
+
 void UAngelscriptAbilitySystemComponent::OnTagUpdated(const FGameplayTag& Tag, bool TagExists)
 {
 	Super::OnTagUpdated(Tag, TagExists);
@@ -468,6 +484,26 @@ void UAngelscriptAbilitySystemComponent::OnTagUpdated(const FGameplayTag& Tag, b
 	if (OnOwnedTagUpdated.IsBound())
 	{
 		OnOwnedTagUpdated.Broadcast(Tag, TagExists);
+	}
+}
+
+void UAngelscriptAbilitySystemComponent::OnGiveAbility(FGameplayAbilitySpec& AbilitySpec)
+{
+	Super::OnGiveAbility(AbilitySpec);
+
+	if (OnAbilityGiven.IsBound())
+	{
+		OnAbilityGiven.Broadcast(AbilitySpec);
+	}
+}
+
+void UAngelscriptAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& AbilitySpec)
+{
+	Super::OnRemoveAbility(AbilitySpec);
+
+	if (OnAbilityRemoved.IsBound())
+	{
+		OnAbilityRemoved.Broadcast(AbilitySpec);
 	}
 }
 
