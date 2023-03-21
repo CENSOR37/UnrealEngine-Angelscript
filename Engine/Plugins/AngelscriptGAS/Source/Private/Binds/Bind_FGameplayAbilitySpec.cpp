@@ -30,7 +30,7 @@ FAngelscriptBinds::FBind Bind_FGameplayAbilitySpec(FAngelscriptBinds::EOrder::La
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FGameplayAbilitySpec_, "FGameplayAbilitySpec");
 
 	FGameplayAbilitySpec_.Property("FGameplayAbilitySpecHandle Handle", &FGameplayAbilitySpec::Handle);
-	FGameplayAbilitySpec_.Property("UGameplayAbility Ability unresolved_object", &FGameplayAbilitySpec::Ability);
+	FGameplayAbilitySpec_.Property("UGameplayAbility unresolved_object Ability", &FGameplayAbilitySpec::Ability);
 	FGameplayAbilitySpec_.Property("int32 Level", &FGameplayAbilitySpec::Level);
 	FGameplayAbilitySpec_.Property("int32 InputID", &FGameplayAbilitySpec::InputID);
 	FGameplayAbilitySpec_.Property("TWeakObjectPtr<UObject> SourceObject", &FGameplayAbilitySpec::SourceObject);
