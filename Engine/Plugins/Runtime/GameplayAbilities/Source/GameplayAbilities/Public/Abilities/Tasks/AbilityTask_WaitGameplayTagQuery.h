@@ -20,6 +20,9 @@ UCLASS()
 class GAMEPLAYABILITIES_API UAbilityTask_WaitGameplayTagQuery : public UAbilityTask
 {
 	GENERATED_BODY()
+// AS FIX (Josh Wood <josh@envarstudio.com>): Epic mistakenly used GENERATED_BODY() above, making this task inaccessible
+public:
+// END AS FIX
 
 	/** Activates this AbilityTask. */
 	virtual void Activate() override;

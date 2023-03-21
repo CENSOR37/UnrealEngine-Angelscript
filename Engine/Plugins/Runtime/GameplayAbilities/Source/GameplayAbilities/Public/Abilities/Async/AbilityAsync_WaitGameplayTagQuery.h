@@ -53,6 +53,9 @@ protected:
 
 	/** This is the handles to the tag changed delegate for each gameplay tag in the TagQuery. */
 	TMap<FGameplayTag, FDelegateHandle> TagHandleMap;
+// AS FIX (Josh Wood <josh@envarstudio.com>): Epic mistakenly made these inaccessible
+public:
+// END AS FIX
 
 	/** This delegate will be triggered when the trigger condition has been met. */
 	UPROPERTY(BlueprintAssignable)
