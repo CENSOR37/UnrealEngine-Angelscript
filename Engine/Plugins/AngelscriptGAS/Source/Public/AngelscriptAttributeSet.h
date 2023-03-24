@@ -46,7 +46,7 @@ public:
 public:
 	// Return true if you could load the data. False if you want to use the default loading function
 	UFUNCTION(BlueprintNativeEvent)
-	bool BP_InitFromMetaDataTable(const UDataTable* DataTable);
+	bool BP_OnInitFromMetaDataTable(const UDataTable* DataTable);
 	
 	// Return true if you want to allow the effect to execute
 	UFUNCTION(BlueprintNativeEvent)
@@ -101,7 +101,8 @@ public:
 	virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data) override;
 	virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
 	virtual void PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const override;
-	virtual void InitFromMetaDataTable(const UDataTable* DataTable);
+	UFUNCTION(BlueprintCallable, Category = "Angelscript|Attributes")
+	virtual void InitFromMetaDataTable(const UDataTable* DataTable) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void PostInitProperties() override;
 };

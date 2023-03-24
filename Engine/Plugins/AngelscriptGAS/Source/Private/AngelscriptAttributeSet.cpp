@@ -9,7 +9,7 @@ bool UAngelscriptAttributeSet::BP_PreGameplayEffectExecute_Implementation(const 
 	return true;
 }
 
-bool UAngelscriptAttributeSet::BP_InitFromMetaDataTable_Implementation(const UDataTable* DataTable)
+bool UAngelscriptAttributeSet::BP_OnInitFromMetaDataTable_Implementation(const UDataTable* DataTable)
 {
 	return false;
 }
@@ -46,7 +46,7 @@ void UAngelscriptAttributeSet::PreAttributeBaseChange(const FGameplayAttribute& 
 
 void UAngelscriptAttributeSet::InitFromMetaDataTable(const UDataTable* DataTable)
 {
-	if (!BP_InitFromMetaDataTable(DataTable))
+	if (!BP_OnInitFromMetaDataTable(DataTable))
 	{
 		Super::InitFromMetaDataTable(DataTable);
 	}
