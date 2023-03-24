@@ -39,9 +39,19 @@ void UAngelscriptAttributeSet::PreAttributeChange(const FGameplayAttribute& Attr
 	BP_PreAttributeChange(Attribute, NewValue);
 }
 
+void UAngelscriptAttributeSet::PostAttributeChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue)
+{
+	BP_PostAttributeChange(Attribute, OldValue, NewValue);
+}
+
 void UAngelscriptAttributeSet::PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const
 {
 	BP_PreAttributeBaseChange(Attribute, NewValue);
+}
+
+void UAngelscriptAttributeSet::PostAttributeBaseChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) const
+{
+	BP_PostAttributeBaseChange(Attribute, OldValue, NewValue);
 }
 
 void UAngelscriptAttributeSet::InitFromMetaDataTable(const UDataTable* DataTable)

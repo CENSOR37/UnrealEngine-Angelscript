@@ -20,25 +20,25 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System")
-	void SetCurrentValue(FAngelscriptGameplayAttributeData& Data, float NewValue)
+	static void SetCurrentValue(FAngelscriptGameplayAttributeData& Data, float NewValue)
 	{
 		Data.SetCurrentValue(NewValue);
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System")
-	void SetBaseValue(FAngelscriptGameplayAttributeData& Data, float NewValue)
+	static void SetBaseValue(FAngelscriptGameplayAttributeData& Data, float NewValue)
 	{
 		Data.SetBaseValue(NewValue);
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Ability System")
-	float GetBaseValue(FAngelscriptGameplayAttributeData& Data)
+	static float GetBaseValue(const FAngelscriptGameplayAttributeData& Data)
 	{
 		return Data.GetBaseValue();
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Ability System")
-	float GetCurrentValue(FAngelscriptGameplayAttributeData& Data)
+	static float GetCurrentValue(const FAngelscriptGameplayAttributeData& Data)
 	{
 		return Data.GetCurrentValue();
 	}

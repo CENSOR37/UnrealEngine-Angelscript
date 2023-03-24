@@ -59,7 +59,13 @@ public:
 	void BP_PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue);
 
 	UFUNCTION(BlueprintImplementableEvent)
+	void BP_PostAttributeChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue);
+
+	UFUNCTION(BlueprintImplementableEvent)
 	void BP_PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const;
+
+	UFUNCTION(BlueprintImplementableEvent)
+	void BP_PostAttributeBaseChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) const;
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
 	AActor* BP_GetOwningActor();
@@ -100,7 +106,9 @@ public:
 	virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData& Data) override;
 	virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data) override;
 	virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
+	virtual void PostAttributeChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) override;
 	virtual void PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const override;
+	virtual void PostAttributeBaseChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) const override;
 	UFUNCTION(BlueprintCallable, Category = "Angelscript|Attributes")
 	virtual void InitFromMetaDataTable(const UDataTable* DataTable) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
