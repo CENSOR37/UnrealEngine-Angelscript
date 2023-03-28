@@ -172,6 +172,9 @@ namespace EpicGames.UHT.Types
 			if (isNativeConstTemplateArg)
 			{
 				propertySettings.MetaData.Add(UhtNames.NativeConstTemplateArg, "");
+				// HAZE FIX(josh@envarstudio.com): Workaround for editor-only metadata
+				propertySettings.PropertyFlags |= EPropertyFlags.ConstTemplateArg;
+				// END HAZE FIX
 			}
 			session.Config!.RedirectTypeIdentifier(ref identifier);
 			UhtClass? returnClass = propertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.Class, ref identifier, tokenReader) as UhtClass;

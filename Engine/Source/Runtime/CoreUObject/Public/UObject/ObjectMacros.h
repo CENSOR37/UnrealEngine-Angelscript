@@ -458,13 +458,14 @@ enum EPropertyFlags : uint64
 	CPF_ImplementationFScriptInterface	= 0x8000000000000000,
 	CPF_RuntimeGenerated				= 0x0100000000000000,
 	CPF_WorldContext					= 0x0200000000000000,
+	CPF_ConstTemplateArg				= 0x0400000000000000,
 // END HAZE FIX
 };
 
 /** @name Combinations flags */
 //@{
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-#define CPF_NeverDisallow			(CPF_ImplementationConstRef | CPF_ImplementationNonConstRef | CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface)
+#define CPF_NeverDisallow			(CPF_ImplementationConstRef | CPF_ImplementationNonConstRef | CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface | CPF_ConstTemplateArg)
 #define CPF_SignatureIgnored         CPF_RuntimeGenerated | CPF_NeverDisallow
 #define CPF_AlwaysPropagate			(CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface)
 // END HAZE FIX

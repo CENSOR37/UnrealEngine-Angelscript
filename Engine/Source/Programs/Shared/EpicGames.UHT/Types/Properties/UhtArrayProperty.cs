@@ -45,6 +45,9 @@ namespace EpicGames.UHT.Types
 			{
 				MetaData.Add(UhtNames.NativeConstTemplateArg, "");
 				ValueProperty.MetaData.Remove(UhtNames.NativeConst);
+				// HAZE FIX(josh@envarstudio.com): Workaround for editor-only metadata
+				PropertyFlags |= EPropertyFlags.ConstTemplateArg;
+				// END HAZE FIX
 			}
 
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef | UhtPropertyCaps.SupportsRigVM | UhtPropertyCaps.IsRigVMArray;

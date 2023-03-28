@@ -47,7 +47,7 @@ public:
 	}
 	
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Cues")
-	static void ExecuteGameplayCueWithEffectContext(UAbilitySystemComponent* AbilitySystemComponent, FGameplayTag GameplayCueTag, FGameplayEffectContextHandle EffectContext)
+	static void ExecuteGameplayCueWithEffectContext(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag GameplayCueTag, const FGameplayEffectContextHandle& EffectContext)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -65,7 +65,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Cues")
-	static void AddGameplayCueWithEffectContext(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag GameplayCueTag, FGameplayEffectContextHandle EffectContext)
+	static void AddGameplayCueWithEffectContext(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag GameplayCueTag, const FGameplayEffectContextHandle& EffectContext)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -140,7 +140,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
-	static void AddLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, int32 Count = 1)
+	static void AddLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, const int32 Count = 1)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -149,7 +149,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
-	static void AddLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags, int32 Count = 1)
+	static void AddLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags, const int32 Count = 1)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -158,7 +158,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
-	static void RemoveLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, int32 Count = 1)
+	static void RemoveLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, const int32 Count = 1)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -167,7 +167,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
-	static void RemoveLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags, int32 Count = 1)
+	static void RemoveLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags, const int32 Count = 1)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -195,7 +195,7 @@ public:
 	}
 	
 	UFUNCTION(ScriptCallable)
-	static bool FindAbilitySpecFromHandle(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpecHandle Handle, FGameplayAbilitySpec& OutSpec)
+	static bool FindAbilitySpecFromHandle(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayAbilitySpecHandle Handle, FGameplayAbilitySpec& OutSpec)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -209,7 +209,7 @@ public:
 	}
 	
 	UFUNCTION(ScriptCallable)
-	static bool FindAbilitySpecFromGEHandle(UAbilitySystemComponent* AbilitySystemComponent, FActiveGameplayEffectHandle Handle, FGameplayAbilitySpec& OutSpec)
+	static bool FindAbilitySpecFromGEHandle(UAbilitySystemComponent* AbilitySystemComponent, const FActiveGameplayEffectHandle Handle, FGameplayAbilitySpec& OutSpec)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -223,7 +223,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static bool FindAbilitySpecFromClass(UAbilitySystemComponent* AbilitySystemComponent, TSubclassOf<UGameplayAbility> InAbilityClass, FGameplayAbilitySpec& OutSpec)
+	static bool FindAbilitySpecFromClass(UAbilitySystemComponent* AbilitySystemComponent, const TSubclassOf<UGameplayAbility> InAbilityClass, FGameplayAbilitySpec& OutSpec)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -237,7 +237,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static bool FindAbilitySpecFromInputID(UAbilitySystemComponent* AbilitySystemComponent, int32 InputID, FGameplayAbilitySpec& OutSpec)
+	static bool FindAbilitySpecFromInputID(UAbilitySystemComponent* AbilitySystemComponent, const int32 InputID, FGameplayAbilitySpec& OutSpec)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -251,7 +251,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static void MarkAbilitySpecDirty(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpec& Spec, bool bWasAddOrRemove = false)
+	static void MarkAbilitySpecDirty(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAbilitySpec& Spec, const bool bWasAddOrRemove = false)
 	{
 		if (AbilitySystemComponent)
 		{
@@ -260,6 +260,16 @@ public:
 				*ExistingSpec = Spec;
 				AbilitySystemComponent->MarkAbilitySpecDirty(Spec, bWasAddOrRemove);
 			}
+		}
+	}
+
+	UFUNCTION(ScriptCallable)
+	static void SendGameplayEvent(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag EventTag, const FGameplayEventData& Payload)
+	{
+		if (AbilitySystemComponent)
+		{
+			FScopedPredictionWindow NewScopedWindow(AbilitySystemComponent, true);
+			AbilitySystemComponent->HandleGameplayEvent(EventTag, &Payload);
 		}
 	}
 };

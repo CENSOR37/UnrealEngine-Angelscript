@@ -1066,7 +1066,7 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 	BindStructTypeLookups();
 });
 
-FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+100, []
+FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+105, []
 {
 	for (UScriptStruct* Struct : TObjectRange<UScriptStruct>())
 	{

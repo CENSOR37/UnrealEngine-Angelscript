@@ -4819,6 +4819,9 @@ void FHeaderParser::GetVarType(
 	if (bNativeConstTemplateArg)
 	{
 		VarProperty.MetaData.Add(NAME_NativeConstTemplateArg, FString());
+// HAZE FIX(josh@envarstudio.com): MetaData isn't available outside the editor, must be a property flag
+		VarProperty.PropertyFlags |= CPF_ConstTemplateArg;
+// END HAZE FIX
 	}
 	
 	if (ParsedVarIndexRange)

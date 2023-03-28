@@ -2247,16 +2247,19 @@ static void BindUClassLookup()
 	// can look up an ObjectProperty's inner angelscript type.
 	FAngelscriptType::RegisterTypeFinder([=](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
-		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
+		const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property);
 		if (ObjectProperty == nullptr)
 		{
 			// Detect TWeakObjectPtr properties
-			FWeakObjectProperty* WeakObjectProperty = CastField<FWeakObjectProperty>(Property);
+			const FWeakObjectProperty* WeakObjectProperty = CastField<FWeakObjectProperty>(Property);
 			if (WeakObjectProperty != nullptr)
 			{
 				FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(WeakObjectProperty->PropertyClass);
 				if (!InnerType.IsValid())
 					return false;
+					
+				if (WeakObjectProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+					InnerType.bIsConst = true;
 
 				Usage.Type = WeakObjectPtrType;
 				Usage.SubTypes.SetNum(1);
@@ -2268,12 +2271,15 @@ static void BindUClassLookup()
 		}
 
 		// Detect TObjectPtr properties
-		FObjectPtrProperty* ObjectPtrProperty = CastField<FObjectPtrProperty>(Property);
+		const FObjectPtrProperty* ObjectPtrProperty = CastField<FObjectPtrProperty>(Property);
 		if (ObjectPtrProperty != nullptr)
 		{
 			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ObjectPtrProperty->PropertyClass);
 			if (!InnerType.IsValid())
 				return false;
+			
+			if (ObjectPtrProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
 			Usage.SubTypes.SetNum(1);
@@ -2281,12 +2287,15 @@ static void BindUClassLookup()
 			return true;
 		}
 
-		FClassPtrProperty* ClassPtrProperty = CastField<FClassPtrProperty>(Property);
+		const FClassPtrProperty* ClassPtrProperty = CastField<FClassPtrProperty>(Property);
 		if (ClassPtrProperty != nullptr)
 		{
 			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ClassPtrProperty->PropertyClass);
 			if (!InnerType.IsValid())
 				return false;
+			
+			if (ClassPtrProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
 			Usage.SubTypes.SetNum(1);
@@ -2295,12 +2304,15 @@ static void BindUClassLookup()
 		}
 
 		// Class properties are sometimes TSubclassOf<>
-		FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
+		const FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
 		if (ClassProperty != nullptr && (ClassProperty->PropertyFlags & CPF_UObjectWrapper) != 0)
 		{
 			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ClassProperty->MetaClass);
 			if (!InnerType.IsValid())
 				return false;
+
+			if (ClassProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+				InnerType.bIsConst = true;
 
 			Usage.Type = SubclassOfType;
 			Usage.SubTypes.SetNum(1);
