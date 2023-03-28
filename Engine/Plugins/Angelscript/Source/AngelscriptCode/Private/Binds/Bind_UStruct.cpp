@@ -1134,9 +1134,6 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 				continue;
 			}
 
-			if (!Params.bCanWrite && !Usage.IsObjectPointer() && !Params.bCanEdit)
-				Usage.bIsConst = true;
-
 #if WITH_EDITOR
 			const FString& PropertyTooltip = Property->GetMetaData(NAME_Struct_Tooltip);
 			if (PropertyTooltip.Len() != 0)

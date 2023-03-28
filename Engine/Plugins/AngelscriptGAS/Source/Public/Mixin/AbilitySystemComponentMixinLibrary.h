@@ -176,6 +176,60 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void SetLooseGameplayTagCount(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, const int32 NewCount)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->SetLooseGameplayTagCount(GameplayTag, NewCount);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void AddReplicatedLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->AddReplicatedLooseGameplayTag(GameplayTag);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void AddReplicatedLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->AddReplicatedLooseGameplayTags(GameplayTags);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void RemoveReplicatedLooseGameplayTag(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->RemoveReplicatedLooseGameplayTag(GameplayTag);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void RemoveReplicatedLooseGameplayTags(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& GameplayTags)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->RemoveReplicatedLooseGameplayTags(GameplayTags);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
+	static void SetReplicatedLooseGameplayTagCount(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTag& GameplayTag, int32 NewCount)
+	{
+		if (AbilitySystemComponent)
+		{
+			AbilitySystemComponent->SetReplicatedLooseGameplayTagCount(GameplayTag, NewCount);
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
 	static void GetOwnedGameplayTags(const UAbilitySystemComponent* AbilitySystemComponent, FGameplayTagContainer& TagContainer)
 	{
 		if (AbilitySystemComponent)
