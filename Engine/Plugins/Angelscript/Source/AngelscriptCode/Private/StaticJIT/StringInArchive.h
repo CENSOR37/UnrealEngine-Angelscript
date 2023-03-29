@@ -148,6 +148,16 @@ struct FStringInArchive
 		return FString(ANSI_TO_TCHAR(Ptr));
 	}
 
+	void AssignAsUTF8(const FString& Other)
+	{
+		*this = TCHAR_TO_UTF8(*Other);
+}
+
+	FString UnrealString_UTF8() const
+	{
+		return FString(UTF8_TO_TCHAR(Ptr));
+	}
+
 	inline friend FArchive& operator<<(FArchive& Ar, FStringInArchive& Data)
 	{
 		if (Ar.IsSaving())

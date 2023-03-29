@@ -2183,16 +2183,19 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceGlobalVar
 
 			if (Property->module != nullptr)
 				Ref.Module = Property->module->name.AddressOf();
+
+			if (OutName != nullptr)
+				*OutName = Ref.Name.UnrealString();
 		}
 		else
 		{
 			// This is a string literal global
 			Ref.bIsString = true;
-			Ref.Name = *(FString*)GlobalPtr;
-		}
+			Ref.Name.AssignAsUTF8(*(FString*)GlobalPtr);
 
-		if (OutName != nullptr)
-			*OutName = Ref.Name.UnrealString();
+			if (OutName != nullptr)
+				*OutName = *(FString*)GlobalPtr;
+		}
 
 		GlobalReferences.Add(Pointer, Ref);
 	}
@@ -2235,13 +2238,7 @@ void* FAngelscriptPrecompiledData::GetGlobalVariable(const FAngelscriptPrecompil
 		if (OutProperty != nullptr)
 			*OutProperty = nullptr;
 
-		FString* Str = new FString();
-		auto& StrChars = Str->GetCharArray();
-		StrChars.SetNumUninitialized(Ref.Name.Len() + 1);
-		for (int32 i = 0, Count = Ref.Name.Len(); i < Count; ++i)
-			StrChars[i] = (TCHAR)Ref.Name.Ptr[i];
-		StrChars[Ref.Name.Len()] = (TCHAR)'\0';
-		return Str;
+		return new FString(Ref.Name.UnrealString_UTF8());
 	}
 	else
 	{
