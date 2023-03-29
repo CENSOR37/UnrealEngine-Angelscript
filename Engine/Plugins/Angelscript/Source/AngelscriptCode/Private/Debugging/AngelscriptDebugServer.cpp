@@ -845,7 +845,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		Root = MakeShared<FJsonObject>();
 	};
 
-	auto GetDecl = [&](int TypeId, asDWORD* Flags = nullptr) -> FString
+	auto GetDecl = [&](int TypeId, asDWORD* Flags = nullptr, bool bShowInRef = true) -> FString
 	{
 		if (TypeId == -1)
 			return TEXT("?");
@@ -856,8 +856,15 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			Decl = Decl.LeftChop(1);
 		if (Flags != nullptr)
 		{
-			if((*Flags & asTM_INOUTREF) != 0 && (*Flags & asTM_CONST) == 0)
-				Decl += TEXT("&");
+			if ((*Flags & asTM_CONST) == 0)
+			{
+				if((*Flags & asTM_INOUTREF) == asTM_INOUTREF)
+					Decl += TEXT("&");
+				else if((*Flags & asTM_INOUTREF) == asTM_OUTREF)
+					Decl += TEXT("&out");
+				else if((*Flags & asTM_INOUTREF) == asTM_INREF)
+					Decl += TEXT("&in");
+			}
 		}
 		return Decl;
 	};
@@ -981,8 +988,8 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			FString Decl = GetDecl(ParamType, &ParamFlags);
 
 			// Check if we should add an &in to the type
-			if ((ParamFlags & asTM_INOUTREF) == asTM_INREF && ObjType != nullptr && ObjType->templateSubTypes.GetLength() == 0)
-				Decl += TEXT("&in");
+			if ((ParamFlags & (asTM_INOUTREF | asTM_CONST)) == (asTM_INREF | asTM_CONST) && ObjType != nullptr && ObjType->templateSubTypes.GetLength() == 0)
+				Decl = TEXT("const ") + Decl + TEXT("&in");
 
 			if (bIsBlueprintEvent)
 			{

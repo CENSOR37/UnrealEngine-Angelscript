@@ -911,7 +911,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return Index != INDEX_NONE;
 	});
 
-	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V& OutValue)", [](FScriptMap& Map, void* Key, void* OutValue)
+	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V&out OutValue)", [](FScriptMap& Map, void* Key, void* OutValue)
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckMapIteratorDebug(Map))
@@ -1009,7 +1009,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	});
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return new value set to DefaultValue.")
 
-	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V& OutValue) const", [](FScriptMap& Map, void* Key, void* OutValue) -> bool
+	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V&out OutValue) const", [](FScriptMap& Map, void* Key, void* OutValue) -> bool
 	{
 		auto* Ops = GetMapOperations();
 
