@@ -4873,8 +4873,11 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 							{
 								if (ObjectProperty != nullptr && ObjectProperty->GetFName() == Comp.OverrideComponentName)
 								{
-									ClassOfOverrideComponent = ObjectProperty->PropertyClass;
-									break;
+									if (ObjectProperty->PropertyClass != nullptr && ObjectProperty->PropertyClass->HasAllClassFlags(CLASS_Abstract))
+									{
+										ClassOfOverrideComponent = ObjectProperty->PropertyClass;
+										break;
+									}
 								}
 							}
 						}
