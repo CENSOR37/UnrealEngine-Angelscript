@@ -13,10 +13,6 @@
 	blueprint menu.
 */
 
-/* Functions can also be separately reported to prevent circular dependencies.
- * 'Example_Import.as' contains more information about this
-*/
-
 UFUNCTION(Category = "Example Functions")
 void ExecuteExampleFunction(AActor InputActor)
 {
