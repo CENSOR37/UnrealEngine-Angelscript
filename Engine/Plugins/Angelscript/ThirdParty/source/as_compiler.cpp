@@ -12970,13 +12970,13 @@ int asCCompiler::FindPropertyAccessor(const asCString &name, asCExprContext *ctx
 			ctx->property_ref    = ctx->type.dataType.IsReference();
 		}
 
-		// The setter's parameter type is used as the property type,
-		// unless only the getter is available
+		// The getter's parameter type is used as the property type,
+		// unless only the setter is available
 		asCDataType dt;
-		if( setId )
-			dt = builder->GetFunctionDescription(setId)->parameterTypes[(arg?1:0)];
-		else
+		if( getId )
 			dt = builder->GetFunctionDescription(getId)->returnType;
+		else
+			dt = builder->GetFunctionDescription(setId)->parameterTypes[(arg?1:0)];
 
 		// Just change the type, the context must still maintain information
 		// about previous variable offset and the indicator of temporary variable.
