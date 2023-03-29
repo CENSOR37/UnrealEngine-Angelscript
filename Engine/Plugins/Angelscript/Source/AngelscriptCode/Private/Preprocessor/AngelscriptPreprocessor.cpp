@@ -1448,7 +1448,7 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 			StartOfWord -= 1;
 
 		bool bMadeArg = false;
-		if (EndOfWord > StartOfWord + 1)
+		if (EndOfWord > StartOfWord)
 		{
 			FString Arg = Chunk.Content.Mid(StartOfWord + 1, EndOfWord - StartOfWord).TrimStartAndEnd();
 			if (Arg.Len() > 0)
@@ -1477,7 +1477,7 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 					AngleBrackets -= 1;
 			}
 
-			if (EndOfWord > StartOfWord + 1)
+			if (EndOfWord > StartOfWord)
 			{
 				FString ArgType = Chunk.Content.Mid(StartOfWord + 1, EndOfWord - StartOfWord).TrimStartAndEnd();
 				OutArgTypes.Add(ArgType.TrimStartAndEnd());
@@ -1516,7 +1516,8 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 		case '=':
 			if (BracketDepth == 1)
 			{
-				RecordArg();
+				if (!bRecordedArg)
+					RecordArg();
 				bRecordedArg = true;
 			}
 		break;
@@ -1536,7 +1537,7 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 			BracketDepth -= 1;
 			if (BracketDepth == 0)
 			{
-				if(Pos > ArgStart + 1)
+				if(Pos > ArgStart + 1 && !bRecordedArg)
 					RecordArg();
 				ArgEnd = Pos;
 
