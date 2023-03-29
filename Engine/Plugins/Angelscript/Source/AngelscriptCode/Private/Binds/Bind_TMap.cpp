@@ -951,9 +951,14 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return true;
 	});
 
-	TMap_.Method("int32 Num() const", [](FScriptMap& Map)
+	TMap_.Method("int32 Num() const", [](FScriptMap& Map) -> int32
 	{
 		return Map.Num();
+	});
+	
+	TMap_.Method("bool IsEmpty() const", [](FScriptMap& Map) -> bool
+	{
+		return Map.IsEmpty();
 	});
 
 	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
@@ -1019,6 +1024,7 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 			FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
 		return true;
 	});
+	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, return false. Copies the found value to OutValue.")
 
 	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)",
 	[](FScriptMap& Destination, FScriptMap& Source) -> FScriptMap&

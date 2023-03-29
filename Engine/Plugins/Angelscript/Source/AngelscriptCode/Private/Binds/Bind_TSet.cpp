@@ -679,6 +679,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	{
 		return Set.Num();
 	});
+	
+	TSet_.Method("bool IsEmpty() const", [](FScriptSet& Set) -> bool
+	{
+		return Set.IsEmpty();
+	});
 
 	auto SetType = MakeShared<FAngelscriptSetType>();
 	FAngelscriptType::Register(SetType);
