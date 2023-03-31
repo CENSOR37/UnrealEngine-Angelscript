@@ -2786,20 +2786,6 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 
 			if (PropDesc->bPersistentInstance)
 			{
-				if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(NewProperty))
-					ApplyInstancedPropertyFlags(ArrayProp, ArrayProp->Inner);
-				else if (FMapProperty* MapProp = CastField<FMapProperty>(NewProperty))
-				{
-					ApplyInstancedPropertyFlags(MapProp, MapProp->ValueProp);
-					ApplyInstancedPropertyFlags(MapProp, MapProp->KeyProp);
-				}
-				else if (FSetProperty* SetProp = CastField<FSetProperty>(NewProperty))
-					ApplyInstancedPropertyFlags(SetProp, SetProp->ElementProp);
-				else if (FStructProperty* StructProperty = CastField<FStructProperty>(NewProperty))
-					ApplyInstancedPropertyFlags(StructProperty, nullptr);
-				else
-					ApplyInstancedPropertyFlags(nullptr, NewProperty);
-
 				MarkUStructContainsReference();
 			}
 
@@ -2833,6 +2819,10 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				BubbleUpInstanceReferenceFlags(ArrayProp, ArrayProp->Inner);
 
 				ArrayProp->Inner->ClearPropertyFlags(CPF_PropagateToArrayInner);
+				if(PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(ArrayProp, ArrayProp->Inner);
+				}
 				ArrayProp->Inner->SetPropertyFlags( ArrayProp->GetPropertyFlags() & CPF_PropagateToArrayInner );
 			}
 			else if (FMapProperty* MapProp = CastField<FMapProperty>(NewProperty))
@@ -2841,9 +2831,18 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				BubbleUpInstanceReferenceFlags(MapProp, MapProp->KeyProp);
 
 				MapProp->ValueProp->ClearPropertyFlags(CPF_PropagateToMapValue);
+					
+				if(PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(MapProp, MapProp->ValueProp);
+				}
 				MapProp->ValueProp->SetPropertyFlags( MapProp->GetPropertyFlags() & CPF_PropagateToMapValue );
 
 				MapProp->KeyProp->ClearPropertyFlags(CPF_PropagateToMapKey);
+				if(PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(MapProp, MapProp->KeyProp);
+				}
 				MapProp->KeyProp->SetPropertyFlags( MapProp->GetPropertyFlags() & CPF_PropagateToMapKey );
 			}
 			else if (FSetProperty* SetProp = CastField<FSetProperty>(NewProperty))
@@ -2851,11 +2850,26 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				BubbleUpInstanceReferenceFlags(SetProp, SetProp->ElementProp);
 
 				SetProp->ElementProp->ClearPropertyFlags(CPF_PropagateToSetElement);
+				if(PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(SetProp, SetProp->ElementProp);
+				}
 				SetProp->ElementProp->SetPropertyFlags( SetProp->GetPropertyFlags() & CPF_PropagateToSetElement );
+			}
+			else if (FStructProperty* StructProperty = CastField<FStructProperty>(NewProperty))
+			{
+				if(PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(StructProperty, nullptr);
+				}
 			}
 			else
 			{
 				BubbleUpInstanceReferenceFlags(nullptr, NewProperty);
+				if (PropDesc->bPersistentInstance)
+				{
+					ApplyInstancedPropertyFlags(nullptr, NewProperty);
+				}
 			}
 
 			// Add property to class children
