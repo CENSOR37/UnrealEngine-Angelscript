@@ -353,6 +353,14 @@ FArchive& operator<<(FArchive& Ar, FFieldPath& InOutPropertyPath)
 		{
 			UStruct* SerializedOwner = InOutPropertyPath.ResolvedOwner.Get();
 			Ar << SerializedOwner;
+// AS FIX(josh@envarstudio.com): Invalidate cache, forcing the editor to re-evaluate the path after hot reload
+#if WITH_EDITORONLY_DATA
+			if (InOutPropertyPath.ResolvedOwner != SerializedOwner)
+			{
+				InOutPropertyPath.ClearCachedField();	
+			}
+#endif
+// END AS FIX
 			InOutPropertyPath.ResolvedOwner = SerializedOwner;
 			if (!SerializedOwner)
 			{
