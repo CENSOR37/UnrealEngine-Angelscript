@@ -21,6 +21,7 @@ FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [
 
 	SoftObjectPath_.Method("FString GetLongPackageName() const", METHOD_TRIVIAL(FSoftObjectPath, GetLongPackageName));
 	SoftObjectPath_.Method("FString GetAssetName() const", METHOD_TRIVIAL(FSoftObjectPath, GetAssetName));
+	SoftObjectPath_.Method("FTopLevelAssetPath GetAssetPath() const", METHOD_TRIVIAL(FSoftObjectPath, GetAssetPath));
 
 	SoftObjectPath_.Method("bool IsValid() const", METHOD_TRIVIAL(FSoftObjectPath, IsValid));
 	SoftObjectPath_.Method("bool IsNull() const", METHOD_TRIVIAL(FSoftObjectPath, IsNull));
@@ -58,6 +59,7 @@ FAngelscriptBinds::FBind Bind_FSoftClassPath(FAngelscriptBinds::EOrder::Late, []
 
 	FSoftClassPath_.Method("FString GetLongPackageName() const", METHOD_TRIVIAL(FSoftClassPath, GetLongPackageName));
 	FSoftClassPath_.Method("FString GetAssetName() const", METHOD_TRIVIAL(FSoftClassPath, GetAssetName));
+	FSoftClassPath_.Method("FTopLevelAssetPath GetAssetPath() const", METHOD_TRIVIAL(FSoftClassPath, GetAssetPath));
 
 	FSoftClassPath_.Method("bool IsValid() const", METHOD_TRIVIAL(FSoftClassPath, IsValid));
 	FSoftClassPath_.Method("bool IsNull() const", METHOD_TRIVIAL(FSoftClassPath, IsNull));

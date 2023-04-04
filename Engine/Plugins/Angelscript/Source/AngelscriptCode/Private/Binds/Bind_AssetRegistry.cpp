@@ -17,6 +17,14 @@ IAssetRegistry& GetAssetRegistry()
 	return AssetRegistryModule.Get();
 }
 
+FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
+{
+	auto FAssetData_ = FAngelscriptBinds::ExistingClass("FAssetData");
+
+	FAssetData_.Method("FSoftObjectPath GetSoftObjectPath() const", METHOD_TRIVIAL(FAssetData, GetSoftObjectPath));
+	FAssetData_.Method("FString GetObjectPathString() const", METHOD_TRIVIAL(FAssetData, GetObjectPathString));
+});
+
 FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTopLevelAssetPath_ = FAngelscriptBinds::ExistingClass("FTopLevelAssetPath");
