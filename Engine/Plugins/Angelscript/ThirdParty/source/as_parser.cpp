@@ -3200,7 +3200,12 @@ bool asCParser::IsFuncDecl(bool isMethod)
 				for( ; ; )
 				{
 					GetToken(&t1);
-					if( !IdentifierIs(t1, FINAL_TOKEN) && !IdentifierIs(t1, OVERRIDE_TOKEN) && !IdentifierIs(t1, PROPERTY_TOKEN) && !IdentifierIs(t1, MIXIN_TOKEN))
+					if( !IdentifierIs(t1, FINAL_TOKEN)
+						&& !IdentifierIs(t1, OVERRIDE_TOKEN)
+						&& !IdentifierIs(t1, PROPERTY_TOKEN)
+						&& !IdentifierIs(t1, MIXIN_TOKEN)
+						&& !IdentifierIs(t1, ACCEPT_TEMPORARY_TOKEN)
+					)
 					{
 						RewindTo(&t1);
 						break;
@@ -4902,10 +4907,19 @@ void asCParser::ParseMethodAttributes(asCScriptNode* funcNode)
 		GetToken(&t1);
 		RewindTo(&t1);
 
-		if (IdentifierIs(t1, FINAL_TOKEN) || IdentifierIs(t1, OVERRIDE_TOKEN) || IdentifierIs(t1, PROPERTY_TOKEN) || IdentifierIs(t1, MIXIN_TOKEN))
+		if (IdentifierIs(t1, FINAL_TOKEN)
+			|| IdentifierIs(t1, OVERRIDE_TOKEN)
+			|| IdentifierIs(t1, PROPERTY_TOKEN)
+			|| IdentifierIs(t1, MIXIN_TOKEN)
+			|| IdentifierIs(t1, ACCEPT_TEMPORARY_TOKEN)
+		)
+		{
 			funcNode->AddChildLast(ParseIdentifier());
+		}
 		else
+		{
 			break;
+		}
 	}
 }
 

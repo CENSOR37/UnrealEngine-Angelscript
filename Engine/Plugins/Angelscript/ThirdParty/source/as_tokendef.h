@@ -331,6 +331,7 @@ const char * const MIXIN_TOKEN  = "mixin";
 const char * const READONLY_TOKEN  = "readonly";
 const char * const EDITDEFAULTS_TOKEN  = "editdefaults";
 const char * const INHERITED_TOKEN  = "inherited";
+const char * const ACCEPT_TEMPORARY_TOKEN     = "accept_temporary_this";
 
 END_AS_NAMESPACE
 

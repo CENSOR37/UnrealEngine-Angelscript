@@ -1453,6 +1453,8 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 	{
 		if (source.TokenEquals(n->tokenPos, n->tokenLength, PROPERTY_TOKEN))
 			func->SetProperty(true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, ACCEPT_TEMPORARY_TOKEN))
+			func->traits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
 		else
 			return asINVALID_DECLARATION;
 
@@ -4537,6 +4539,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_OVERRIDE, true);
 			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, PROPERTY_TOKEN) ) // Property token can also appear on global functions
 				funcTraits.SetTrait(asTRAIT_PROPERTY, true);
+			else if( objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, ACCEPT_TEMPORARY_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
 
 			decorator = decorator->next;
 		}
@@ -5509,7 +5513,7 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 }
 
 // scope is only informed when looking for a base class' method
-void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *objectType, asCArray<int> &methods, bool objIsConst, const asCString &scope, asCScriptNode *errNode, asCScriptCode *script)
+void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *objectType, asCArray<int> &methods, bool objIsConst, const asCString &scope, asCScriptNode *errNode, asCScriptCode *script, bool bConstDueToTemporary)
 {
 	asASSERT(objectType);
 
@@ -5571,14 +5575,18 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 	{
 		objectType->FindMethod((asCString(name)+ "_Implementation").AddressOf(), [&](asCScriptFunction* func)
 		{
-			if ((!objIsConst || func->IsReadOnly()))
+			if (!func->IsReadOnly())
 			{
-				if (bAllowSystemFunctions || func->funcType != asFUNC_SYSTEM)
-				{
-					methods.PushLast(func->id);
-					bFoundImplementation = true;
-				}
+				if (objIsConst)
+					return;
+				if (bConstDueToTemporary && !func->traits.GetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT))
+					return;
 			}
+			if (!bAllowSystemFunctions && func->funcType == asFUNC_SYSTEM)
+				return;
+
+			methods.PushLast(func->id);
+			bFoundImplementation = true;
 		});
 	}
 
@@ -5587,13 +5595,17 @@ void asCBuilder::GetObjectMethodDescriptions(const char *name, asCObjectType *ob
 	{
 		objectType->FindMethod(name, [&](asCScriptFunction* func)
 		{
-			if ((!objIsConst || func->IsReadOnly()))
+			if (!func->IsReadOnly())
 			{
-				if (bAllowSystemFunctions || func->funcType != asFUNC_SYSTEM)
-				{
-					methods.PushLast(func->id);
-				}
+				if (objIsConst)
+					return;
+				if (bConstDueToTemporary && !func->traits.GetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT))
+					return;
 			}
+			if (!bAllowSystemFunctions && func->funcType == asFUNC_SYSTEM)
+				return;
+
+			methods.PushLast(func->id);
 		});
 	}
 }

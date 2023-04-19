@@ -2299,7 +2299,7 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 	return anyErrors ? -1 : 0;
 }
 
-asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext*> &args, asCScriptNode *node, const char *name, asCArray<asSNamedArgument> *namedArgs, asCObjectType *objectType, bool isConstMethod, bool silent, bool allowObjectConstruct, const asCString &scope)
+asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext*> &args, asCScriptNode *node, const char *name, asCArray<asSNamedArgument> *namedArgs, asCObjectType *objectType, bool isConstMethod, bool silent, bool allowObjectConstruct, const asCString &scope, bool bConstDueToTemporary)
 {
 	asCArray<int> origFuncs = funcs; // Keep the original list for error message
 	asUINT cost = 0;
@@ -2508,7 +2508,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 		cost = bestCost;
 	}
 
-	if( !isConstMethod )
+	if( !isConstMethod && !bConstDueToTemporary )
 		FilterConst(funcs);
 
 	if( funcs.GetLength() != 1 && !silent )
@@ -2568,7 +2568,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 		if( funcs.GetLength() == 0 )
 		{
 			bool bIsInvalidConstCall = false;
-			if (isConstMethod && objectType != nullptr)
+			if ((isConstMethod || bConstDueToTemporary) && objectType != nullptr)
 			{
 				// Check if we actually have a non-const version of this function available
 				asCArray<int> nonConstFuncs;
@@ -2584,7 +2584,10 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 			if (bIsInvalidConstCall)
 			{
-				Error(TXT_NON_CONST_METHOD_ON_CONST_OBJ, node);
+				if (bConstDueToTemporary)
+					Error("Cannot call non-const method on a temporary object", node);
+				else
+					Error(TXT_NON_CONST_METHOD_ON_CONST_OBJ, node);
 			}
 			else
 			{
@@ -6059,7 +6062,7 @@ bool asCCompiler::IsLValue(asCExprValue &type)
 
 int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node)
 {
-	if(!allowEditPropertyAccess && lvalue->dataType.IsReadOnly() )
+	if(lvalue->dataType.IsReadOnly() )
 	{
 		if (lvalue->isVariable && lvalue->stackOffset <= 0)
 		{
@@ -10037,7 +10040,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				}
 
 				// If the object reference is const, the property will also be const
-				ctx->type.dataType.MakeReadOnly(outFunc->IsReadOnly() || (prop->type.IsReadOnly() && !m_isConstructor) || makeConst);
+				ctx->type.dataType.MakeReadOnly(outFunc->IsReadOnly() || (prop->type.IsReadOnly() && !m_isConstructor && !m_isInitDefaults) || makeConst);
 
 				found = true;
 			}
@@ -11542,6 +11545,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	bool initializeMembers = false;
 	asCExprContext funcExpr(builder);
 	bool isMixinCall = false;
+	bool bConstDueToTemporary = !objIsConst && objectType != nullptr && ctx->type.isTemporary && ctx->type.dataType.IsNonPrimitiveValueType();
 
 	asCScriptNode *nm = node->lastChild->prev;
 	asCString name(&script->code[nm->tokenPos], nm->tokenLength);
@@ -11607,7 +11611,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			else
 			{
 				// The scope can be used to specify the base class
-				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, funcs, objIsConst, scope, node, script);
+				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, funcs, objIsConst, scope, node, script, bConstDueToTemporary);
 
 				// Remove all non-const methods if we're compiling a const function
 				if (objectType == nullptr && outFunc->IsReadOnly())
@@ -11941,7 +11945,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		}
 
 		MatchFunctions(funcs, args, node, name.AddressOf(), &namedArgs,
-			isMixinCall ? nullptr : objectType, objIsConst, false, true, scope);
+			isMixinCall ? nullptr : objectType, objIsConst, false, true, scope, bConstDueToTemporary);
 
 		if( funcs.GetLength() != 1 )
 		{

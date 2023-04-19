@@ -263,7 +263,7 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("FVector GetClampedToMaxSize(float64 Max) const", METHOD_TRIVIAL(FVector, GetClampedToMaxSize));
 	FVector_.Method("FVector GetClampedToMaxSize2D(float64 Max) const", METHOD_TRIVIAL(FVector, GetClampedToMaxSize2D));
 
-	FVector_.Method("void AddBounded(const FVector& V, float64 Radius=MAX_int16) const", METHOD_TRIVIAL(FVector, AddBounded));
+	FVector_.Method("void AddBounded(const FVector& V, float64 Radius=MAX_int16)", METHOD_TRIVIAL(FVector, AddBounded));
 	FVector_.Method("FVector Reciprocal() const", METHOD_TRIVIAL(FVector, Reciprocal));
 	FVector_.Method("bool IsUniform(float64 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, IsUniform));
 

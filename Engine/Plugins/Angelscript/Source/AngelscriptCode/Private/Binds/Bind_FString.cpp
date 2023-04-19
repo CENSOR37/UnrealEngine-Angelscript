@@ -211,8 +211,8 @@ FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 		return String[Index];
 	});
 
-	FString_.Method("FString& Append(const FString& Other)", METHODPR_TRIVIAL(FString&, FString, Append, (const FString&)));
-	FString_.Method("FString& AppendChar(int16 Character)", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
+	FString_.Method("FString& Append(const FString& Other) accept_temporary_this", METHODPR_TRIVIAL(FString&, FString, Append, (const FString&)));
+	FString_.Method("FString& AppendChar(int16 Character) accept_temporary_this", METHODPR_TRIVIAL(FString&, FString, AppendChar, (TCHAR)));
 
 	// Manipulation as array
 	FString_.Method("void Empty()", METHODPR_TRIVIAL(void, FString, Empty, ()));
@@ -1160,7 +1160,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		}
 
 		{
-			FString Decl = FString::Printf(TEXT("FString& Append(const %s Value)"), *QualifiedType);
+			FString Decl = FString::Printf(TEXT("FString& Append(const %s Value) accept_temporary_this"), *QualifiedType);
 			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
 			{
 				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
@@ -1236,7 +1236,7 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 		return Str;
 	});
 
-	FString_.Method("FString& Append(const ?& Value)",
+	FString_.Method("FString& Append(const ?& Value) accept_temporary_this",
 	[](FString& Str, void* ValuePtr, int TypeId) -> FString&
 	{
 		FToStringHelper::Generic_AppendToString(Str, ValuePtr, TypeId);

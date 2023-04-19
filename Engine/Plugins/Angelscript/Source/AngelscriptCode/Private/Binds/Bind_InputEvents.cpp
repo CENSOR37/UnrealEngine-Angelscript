@@ -116,13 +116,13 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", &FPointerEvent::IsDirectionInvertedFromDevice);
 
 	auto FEventReply_ = FAngelscriptBinds::ExistingClass("FEventReply");
-	FEventReply_.Method("FEventReply& PreventThrottling()", [](FEventReply& Event) -> FEventReply&
+	FEventReply_.Method("FEventReply& PreventThrottling() accept_temporary_this", [](FEventReply& Event) -> FEventReply&
 	{
 		Event.NativeReply.PreventThrottling();
 		return Event;
 	});
 
-	FEventReply_.Method("FEventReply& SetUserFocus(UWidget Widget, EFocusCause FocusCause = EFocusCause::SetDirectly, bool bAllUsers = false)",
+	FEventReply_.Method("FEventReply& SetUserFocus(UWidget Widget, EFocusCause FocusCause = EFocusCause::SetDirectly, bool bAllUsers = false) accept_temporary_this",
 		[](FEventReply& Reply, UWidget* FocusWidget, EFocusCause Cause, bool bInAllUsers) -> FEventReply&
 		{
 			TSharedPtr<SWidget> CapturingSlateWidget = FocusWidget->GetCachedWidget();
@@ -133,14 +133,14 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& ClearUserFocus(bool bAllUsers = false)",
+	FEventReply_.Method("FEventReply& ClearUserFocus(bool bAllUsers = false) accept_temporary_this",
 		[](FEventReply& Reply, bool bInAllUsers) -> FEventReply&
 		{
 			Reply.NativeReply = Reply.NativeReply.ClearUserFocus(bInAllUsers);
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& CaptureMouse(UWidget Widget)",
+	FEventReply_.Method("FEventReply& CaptureMouse(UWidget Widget) accept_temporary_this",
 		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
 		{
 			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
@@ -151,7 +151,7 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& UseHighPrecisionMouseMovement(UWidget Widget)",
+	FEventReply_.Method("FEventReply& UseHighPrecisionMouseMovement(UWidget Widget) accept_temporary_this",
 		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
 		{
 			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
@@ -162,14 +162,14 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& ReleaseMouseCapture()",
+	FEventReply_.Method("FEventReply& ReleaseMouseCapture() accept_temporary_this",
 		[](FEventReply& Reply) -> FEventReply&
 		{
 			Reply.NativeReply.ReleaseMouseCapture();
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& LockMouseToWidget(UWidget Widget)",
+	FEventReply_.Method("FEventReply& LockMouseToWidget(UWidget Widget) accept_temporary_this",
 		[](FEventReply& Reply, UWidget* CaptureWidget) -> FEventReply&
 		{
 			TSharedPtr<SWidget> CapturingSlateWidget = CaptureWidget->GetCachedWidget();
@@ -180,28 +180,28 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& ReleaseMouseLock()",
+	FEventReply_.Method("FEventReply& ReleaseMouseLock() accept_temporary_this",
 		[](FEventReply& Reply) -> FEventReply&
 		{
 			Reply.NativeReply.ReleaseMouseLock();
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& SetMousePos(const FIntPoint& NewMousePos)",
+	FEventReply_.Method("FEventReply& SetMousePos(const FIntPoint& NewMousePos) accept_temporary_this",
 		[](FEventReply& Reply, const FIntPoint& NewMousePos) -> FEventReply&
 		{
 			Reply.NativeReply.SetMousePos(NewMousePos);
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& SetNavigation(EUINavigation NavigationType, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget)",
+	FEventReply_.Method("FEventReply& SetNavigation(EUINavigation NavigationType, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget) accept_temporary_this",
 		[](FEventReply& Reply, EUINavigation NavigationType, ENavigationGenesis Genesis, ENavigationSource Source) -> FEventReply&
 		{
 			Reply.NativeReply.SetNavigation(NavigationType, Genesis, Source);
 			return Reply;
 		});
 
-	FEventReply_.Method("FEventReply& SetNavigation(UWidget NavigationDestination, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget)",
+	FEventReply_.Method("FEventReply& SetNavigation(UWidget NavigationDestination, ENavigationGenesis Genesis, ENavigationSource Source = ENavigationSource::FocusedWidget) accept_temporary_this",
 		[](FEventReply& Reply, UWidget* NavigationDestination, ENavigationGenesis Genesis, ENavigationSource Source) -> FEventReply&
 		{
 			TSharedPtr<SWidget> CapturingSlateWidget = NavigationDestination->GetCachedWidget();
