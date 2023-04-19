@@ -671,16 +671,6 @@ asCScriptObject& asCScriptObject::PerformCopy(asCScriptObject* OtherObject, asCO
 					else
 						CopyHandle((asPWORD*)src, (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
 				}
-				else if (prop->type.IsFuncdef())
-				{
-					asCScriptFunction **dst = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
-					asCScriptFunction **src = (asCScriptFunction**)(((char*)&other) + prop->byteOffset);
-					if (*dst)
-						(*dst)->Release();
-					*dst = *src;
-					if (*dst)
-						(*dst)->AddRef();
-				}
 				else
 				{
 					void *dst = ((char*)this) + prop->byteOffset;
@@ -851,19 +841,18 @@ void asIScriptObject::CopyObject(void *src, void *dst, asCObjectType *in_objType
 			engine->CallObjectMethod(dst, src, funcIndex);
 	}
 	else if( in_objType->size && (in_objType->flags & asOBJ_POD) )
+	{
 		memcpy(dst, src, in_objType->size);
+	}
+	else
+	{
+		ensureMsgf(false, TEXT("Attempted to copy script object type %s which does not have an opAssign"), ANSI_TO_TCHAR(in_objType->name.AddressOf()));
+	}
 }
 
 void asIScriptObject::CopyHandle(asPWORD *src, asPWORD *dst, asCObjectType *in_objType, asCScriptEngine *engine)
 {
-	// asOBJ_NOCOUNT doesn't have addref or release behaviours
-	asASSERT( (in_objType->flags & asOBJ_NOCOUNT) || (in_objType->beh.release && in_objType->beh.addref) );
-
-	if( *dst && in_objType->beh.release )
-		engine->CallObjectMethod(*(void**)dst, in_objType->beh.release);
 	*dst = *src;
-	if( *dst && in_objType->beh.addref )
-		engine->CallObjectMethod(*(void**)dst, in_objType->beh.addref);
 }
 
 // TODO: weak: Should move to its own file
