@@ -253,4 +253,12 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 	{
 		new (SlateColor) FSlateColor(Color);
 	});
+
+#if WITH_EDITOR
+	// The GetIsVisible() function is deprecated, but conflicts with IsVisible() due to being treated as a
+	// property accessor function. Make sure it has the meta tag to remove it from being bound:
+	UFunction* Function_GetIsVisible = FindObject<UFunction>(nullptr, TEXT("/Script/UMG.UserWidget:GetIsVisible"));
+	if (Function_GetIsVisible != nullptr)
+		Function_GetIsVisible->SetMetaData(TEXT("NotInAngelscript"), TEXT("true"));
+#endif
 });

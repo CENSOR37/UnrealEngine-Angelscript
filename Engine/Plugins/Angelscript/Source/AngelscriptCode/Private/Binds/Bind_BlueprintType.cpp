@@ -16,6 +16,7 @@
 #include "Helper_CppType.h"
 #include "Helper_ToString.h"
 #include "Helper_PropertyBind.h"
+#include "Helper_FunctionSignature.h"
 
 #include "AngelscriptDocs.h"
 
@@ -34,6 +35,8 @@ static const FName NAME_BlueprintType("BlueprintType");
 static const FName NAME_NotBlueprintType("NotBlueprintType");
 static const FName NAME_NotInAngelscript("NotInAngelscript");
 static const FName NAME_ScriptCallable("ScriptCallable");
+static const FName NAME_Property_BlueprintGetter("BlueprintGetter");
+static const FName NAME_Property_BlueprintSetter("BlueprintSetter");
 static const FName NAME_Func_Tooltip("ToolTip");
 
 static void BindUClassLookup();
@@ -651,13 +654,13 @@ static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, U
 	}
 }
 
+#if AS_USE_BIND_DB
 // From Bind_BlueprintEvent.cpp
 extern void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBMethod);
 
 // From Bind_BlueprintCallable.cpp
 extern void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBMethod);
 
-#if AS_USE_BIND_DB
 FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
 {
 	for (auto& DBBind : FAngelscriptBindDatabase::Get().Classes)
@@ -821,6 +824,12 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 });
 
 #elif !AS_USE_BIND_DB
+
+// From Bind_BlueprintEvent.cpp
+extern void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBMethod, const TCHAR* OverrideName = nullptr);
+
+// From Bind_BlueprintCallable.cpp
+extern void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBMethod, const TCHAR* OverrideName = nullptr);
 
 /**
  * Binds declarations of all BlueprintType UObjects at the earliest possible
@@ -1049,6 +1058,14 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 						return Prop->ContainerPtrToValuePtr<void>(Object);
 					}, (void*)Property);
 				}
+
+#if WITH_EDITOR
+				if (Tooltip.Len() != 0)
+					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+#endif
 			}
 
 			// Bind a generated setter if the property should be writable
@@ -1072,6 +1089,14 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
 					}, Params, (void*)Property);
 				}
+
+#if WITH_EDITOR
+				if (Tooltip.Len() != 0)
+					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+#endif
 			}
 
 			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly) && (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter))
@@ -1094,6 +1119,20 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				DBProperties.Add(DBProp);
 		}
 	}
+}
+
+void BindFunctionWithAdditionalName(TSharedRef<FAngelscriptType> InType, UFunction* Function, FString TargetName, FAngelscriptMethodBind& DBMethod)
+{
+	if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent | FUNC_NetFuncFlags))
+		BindBlueprintEvent(InType, Function, DBMethod, *TargetName);
+#if WITH_ANGELSCRIPT_HAZE
+	else if (Function->HasAnyFunctionFlags(FUNC_NetFunction))
+		BindBlueprintEvent(InType, Function, DBMethod, *TargetName);
+#endif
+	else if (Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure))
+		BindBlueprintCallable(InType, Function, DBMethod, *TargetName);
+	else if (Function->HasMetaData(NAME_ScriptCallable))
+		BindBlueprintCallable(InType, Function, DBMethod, *TargetName);
 }
 
 FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+100, []
@@ -1188,6 +1227,82 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 			if (DBMethod.UnrealPath.Len() != 0 && !Function->HasAnyFunctionFlags(FUNC_EditorOnly))
 				BindOrder.DBBind.Methods.Add(DBMethod);
 		}
+
+#if WITH_EDITOR
+		// Bind BlueprintGetter and BlueprintSetter methods
+		for (TFieldIterator<FProperty> It(BindOrder.Class, EFieldIterationFlags::IncludeDeprecated); It; ++It)
+		{
+			FProperty* Property = *It;
+
+			// Don't bind editor-only stuff in simulate cooked mode
+			if (!FAngelscriptManager::bUseEditorScripts && Property->HasAnyPropertyFlags(CPF_EditorOnly))
+				continue;
+
+			FString BlueprintGetterName = Property->GetMetaData(NAME_Property_BlueprintGetter);
+			if (!BlueprintGetterName.IsEmpty())
+			{
+				FString TargetGetterName = TEXT("Get") + Property->GetName();
+				UFunction* GetterFunc = BindOrder.Class->FindFunctionByName(*BlueprintGetterName);
+				if (GetterFunc != nullptr)
+				{
+					bool bHasExistingBind =
+						GetterFunc->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent)
+						|| GetterFunc->HasMetaData(NAME_ScriptCallable)
+					;
+
+					if (FAngelscriptFunctionSignature::GetScriptNameForFunction(GetterFunc) != TargetGetterName || !bHasExistingBind)
+					{
+						FAngelscriptMethodBind DBMethod;
+						BindFunctionWithAdditionalName(ClassType.ToSharedRef(), GetterFunc, TargetGetterName, DBMethod);
+
+						if (DBMethod.UnrealPath.Len() != 0 && !GetterFunc->HasAnyFunctionFlags(FUNC_EditorOnly))
+						{
+							const FString& Tooltip = Property->GetMetaData(NAME_Func_Tooltip);
+							if (Tooltip.Len() != 0)
+								FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), GetterFunc);
+
+							if (auto* ScriptFunction = (asCScriptFunction*)FAngelscriptBinds::GetPreviousBind())
+								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+
+							BindOrder.DBBind.Methods.Add(DBMethod);
+						}
+					}
+				}
+			}
+
+			FString BlueprintSetterName = Property->GetMetaData(NAME_Property_BlueprintSetter);
+			if (!BlueprintSetterName.IsEmpty())
+			{
+				FString TargetSetterName = TEXT("Set") + Property->GetName();
+				UFunction* SetterFunc = BindOrder.Class->FindFunctionByName(*BlueprintSetterName);
+				if (SetterFunc != nullptr)
+				{
+					bool bHasExistingBind =
+						SetterFunc->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent)
+						|| SetterFunc->HasMetaData(NAME_ScriptCallable)
+					;
+
+					if (FAngelscriptFunctionSignature::GetScriptNameForFunction(SetterFunc) != TargetSetterName || !bHasExistingBind)
+					{
+						FAngelscriptMethodBind DBMethod;
+						BindFunctionWithAdditionalName(ClassType.ToSharedRef(), SetterFunc, TargetSetterName, DBMethod);
+
+						if (DBMethod.UnrealPath.Len() != 0 && !SetterFunc->HasAnyFunctionFlags(FUNC_EditorOnly))
+						{
+							const FString& Tooltip = Property->GetMetaData(NAME_Func_Tooltip);
+							if (Tooltip.Len() != 0)
+								FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), SetterFunc);
+
+							if (auto* ScriptFunction = (asCScriptFunction*)FAngelscriptBinds::GetPreviousBind())
+								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+
+							BindOrder.DBBind.Methods.Add(DBMethod);
+						}
+					}
+				}
+			}
+		}
+#endif
 	}
 
 	for (auto& BindOrder : ClassesToBind)

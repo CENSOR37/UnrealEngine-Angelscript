@@ -147,6 +147,22 @@ void FAngelscriptBinds::DeprecatePreviousBind(const ANSICHAR* DeprecationMessage
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(bool bIsProperty)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_PROPERTY, bIsProperty);
+	}
+}
+
+void FAngelscriptBinds::SetPreviousBindIsGeneratedAccessor(bool bIsAccessor)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_GENERATED_ACCESSOR, bIsAccessor);
+	}
+}
+
 void FAngelscriptBinds::SetPreviousBindIsCallable(bool bIsCallable)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())

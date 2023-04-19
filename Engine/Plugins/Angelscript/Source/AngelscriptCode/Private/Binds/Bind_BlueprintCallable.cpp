@@ -14,7 +14,14 @@ extern void RegisterBlueprintEventByScriptName(UClass* Class, const FString& Scr
 // argument and return types are known as FAngelscriptTypes.
 static const FName NAME_Function_NotInAngelscript("NotInAngelscript");
 static const FName NAME_Function_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
-void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
+void BindBlueprintCallable(
+	TSharedRef<FAngelscriptType> InType,
+	UFunction* Function,
+	FAngelscriptMethodBind& DBBind
+#if !AS_USE_BIND_DB
+	, const TCHAR* OverrideName
+#endif
+)
 {
 #if !AS_USE_BIND_DB
 	// Don't bind functions that aren't native
@@ -46,7 +53,7 @@ void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Funct
 	Signature.InitFromDB(InType, Function, DBBind, /* bInitTypes= */ false);
 
 #elif !AS_USE_BIND_DB
-	FAngelscriptFunctionSignature Signature(InType, Function);
+	FAngelscriptFunctionSignature Signature(InType, Function, OverrideName);
 
 	// Don't bind things that have types that are unknown to us
 	if (!Signature.bAllTypesValid)

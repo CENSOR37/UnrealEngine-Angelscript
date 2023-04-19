@@ -119,20 +119,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 
 	static FAngelscriptBinds ValueClass(FBindString Name, UScriptStruct* StructType, FBindFlags Flags)
 	{
-		/*
-		* NOTE: std::is_trivially_copy_constructible() is weird on MVSC compiler.
-		* it returns false when the type has a non-trivial destructor, even if the
-		* copy constructor is in fact trivial (ie not user specified).
-		*
-		* Unfortunately, types are passed in registers even if they have a non-trivial
-		* destructor, it only checks for trivial copy-constructors, so we have no way
-		* of detecting the _K flag to angelscript properly :/
-		*
-		*  This will break if a small struct has no user-declared copy-constructor,
-		*  but does have a user-declared destructor, because MSVC will pass it in 
-		*  a register, but angelscript thinks it should go on the stack.
-		*/
-
 		int Size;
 		auto* Ops = StructType->GetCppStructOps();
 		if (Ops != nullptr)
@@ -425,6 +411,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static asIScriptFunction* GetPreviousBind();
 	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }
 	static void DeprecatePreviousBind(const ANSICHAR* DeprecationMessage);
+	static void SetPreviousBindIsGeneratedAccessor(bool bIsAccessor);
+	static void SetPreviousBindIsPropertyAccessor(bool bIsProperty);
 	static void SetPreviousBindIsCallable(bool bIsCallable);
 
 private:

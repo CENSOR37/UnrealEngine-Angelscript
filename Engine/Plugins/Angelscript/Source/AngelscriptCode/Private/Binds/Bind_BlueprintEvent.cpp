@@ -443,7 +443,15 @@ static const FName NAME_Event_BlueprintInternalUseOnly("BlueprintInternalUseOnly
 static const FName NAME_Event_ConstructionScript("UserConstructionScript");
 static const FName NAME_Event_AllowAngelscriptOverride("AllowAngelscriptOverride");
 static const FName NAME_Event_ScriptCallable("ScriptCallable");
-void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
+
+void BindBlueprintEvent(
+	TSharedRef<FAngelscriptType> InType,
+	UFunction* Function,
+	FAngelscriptMethodBind& DBBind
+#if !AS_USE_BIND_DB
+	, const TCHAR* OverrideName
+#endif
+)
 {
 
 #if AS_USE_BIND_DB
@@ -463,7 +471,7 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 	if (Function->HasMetaData(NAME_Event_BlueprintInternalUseOnly) && Function->GetFName() != NAME_Event_ConstructionScript && !Function->HasMetaData(NAME_Event_AllowAngelscriptOverride))
 		return;
 
-	FAngelscriptFunctionSignature Signature(InType, Function);
+	FAngelscriptFunctionSignature Signature(InType, Function, OverrideName);
 #endif
 
 	// Don't bind things that have types that are unknown to us

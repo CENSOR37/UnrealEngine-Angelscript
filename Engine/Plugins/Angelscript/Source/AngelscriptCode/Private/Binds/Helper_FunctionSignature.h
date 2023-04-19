@@ -58,9 +58,9 @@ struct FAngelscriptFunctionSignature
 	}
 
 #if WITH_EDITOR
-	FAngelscriptFunctionSignature(TSharedRef<FAngelscriptType> InType, UFunction* InFunction)
+	FAngelscriptFunctionSignature(TSharedRef<FAngelscriptType> InType, UFunction* InFunction, const TCHAR* OverrideName = nullptr)
 	{
-		InitFromFunction(InType, InFunction);
+		InitFromFunction(InType, InFunction, OverrideName);
 	}
 
 	static FString GetScriptNameForFunction(UFunction* InFunction)
@@ -101,7 +101,7 @@ struct FAngelscriptFunctionSignature
 		return OutScriptName;
 	}
 	
-	void InitFromFunction(TSharedRef<FAngelscriptType> InType, UFunction* InFunction)
+	void InitFromFunction(TSharedRef<FAngelscriptType> InType, UFunction* InFunction, const TCHAR* OverrideName = nullptr)
 	{
 		Function = InFunction;
 
@@ -160,7 +160,10 @@ struct FAngelscriptFunctionSignature
 			}
 		}
 
-		ScriptName = GetScriptNameForFunction(Function);
+		if (OverrideName)
+			ScriptName = OverrideName;
+		else
+			ScriptName = GetScriptNameForFunction(Function);
 
 		// Functions with - as their script name are excluded from being bound
 		if (ScriptName == TEXT("-"))
