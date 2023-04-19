@@ -1,11 +1,14 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptSettings.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptType.h"
 
 #include "Helper_PODType.h"
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_ToString.h"
+
+static const FName NAME_Property_ToolTip("ToolTip");
 
 template<typename NativeType, typename PropertyType>
 struct TPrimitiveAngelscriptType : public TAngelscriptPODType<NativeType>
@@ -173,6 +176,8 @@ struct FUIntType : TIntegralAngelscriptType<uint32, FUInt32Property>
 	}
 };
 
+static const FName NAME_Property_Bool_DeprecatedProperty("DeprecatedProperty");
+static const FName NAME_Property_Bool_DeprecationMessage("DeprecationMessage");
 struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 {
 	FString GetAngelscriptTypeName() const override
@@ -223,6 +228,13 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		else
 			PropName = NativeProperty->GetName();
 
+#if WITH_EDITOR
+		bool bIsDeprecated = BoolProp->HasMetaData(NAME_Property_Bool_DeprecatedProperty);
+		FString DeprecationMessage;
+		if (bIsDeprecated)
+			DeprecationMessage = BoolProp->GetMetaData(NAME_Property_Bool_DeprecationMessage);
+#endif
+
 		auto& BindClass = *Params.BindClass;
 		if (Params.bCanRead && !BindClass.HasGetter(NativeProperty->GetName()))
 		{
@@ -232,6 +244,17 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
 				return Prop->GetPropertyValue_InContainer(Object);
 			}, (void*)NativeProperty);
+
+#if WITH_EDITOR
+			if (bIsDeprecated)
+				BindClass.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
+			BindClass.SetPreviousBindIsGeneratedAccessor(true);
+
+			const FString& Tooltip = BoolProp->GetMetaData(NAME_Property_ToolTip);
+			if (Tooltip.Len() != 0)
+				FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+#endif
 		}
 
 		if ((Params.bCanWrite || Params.bCanEdit) && !BindClass.HasSetter(NativeProperty->GetName()))
@@ -242,6 +265,17 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
 				Prop->SetPropertyValue_InContainer(Object, Value);
 			}, Params, (void*)NativeProperty);
+
+#if WITH_EDITOR
+			if (bIsDeprecated)
+				BindClass.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
+			BindClass.SetPreviousBindIsGeneratedAccessor(true);
+
+			const FString& Tooltip = BoolProp->GetMetaData(NAME_Property_ToolTip);
+			if (Tooltip.Len() != 0)
+				FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+#endif
 		}
 
 		return true;

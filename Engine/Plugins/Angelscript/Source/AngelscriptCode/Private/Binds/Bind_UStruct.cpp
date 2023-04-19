@@ -1066,6 +1066,9 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 	BindStructTypeLookups();
 });
 
+static const FName NAME_Property_Struct_ScriptName("ScriptName");
+static const FName NAME_Property_Struct_DeprecatedProperty("DeprecatedProperty");
+static const FName NAME_Property_Struct_DeprecationMessage("DeprecationMessage");
 FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+105, []
 {
 	for (UScriptStruct* Struct : TObjectRange<UScriptStruct>())
@@ -1117,6 +1120,13 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 
 			// Don't bind properties that have a Get or Set accessor bound already
 			FString PropertyName = Property->GetName();
+
+#if WITH_EDITOR
+			const FString& ScriptName = Property->GetMetaData(NAME_Property_Struct_ScriptName);
+			if (ScriptName.Len() != 0)
+				PropertyName = ScriptName;
+#endif
+
 			bool bHasGetter = Binds.HasGetter(PropertyName);
 			bool bHasSetter = Binds.HasSetter(PropertyName);
 
@@ -1135,6 +1145,11 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 			}
 
 #if WITH_EDITOR
+			bool bIsDeprecated = Property->HasMetaData(NAME_Property_Struct_DeprecatedProperty);
+			FString DeprecationMessage;
+			if (bIsDeprecated)
+				DeprecationMessage = Property->GetMetaData(NAME_Property_Struct_DeprecationMessage);
+
 			const FString& PropertyTooltip = Property->GetMetaData(NAME_Struct_Tooltip);
 			if (PropertyTooltip.Len() != 0)
 				FAngelscriptDocs::AddUnrealDocumentationForProperty(ScriptType->GetTypeId(), Property->GetOffset_ForUFunction(), PropertyTooltip);
@@ -1197,6 +1212,17 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 							return Prop->ContainerPtrToValuePtr<void>(Object);
 						}, (void*)Property);
 					}
+
+#if WITH_EDITOR
+					if (bIsDeprecated)
+						Binds.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
+					if (Tooltip.Len() != 0)
+						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+#endif
 				}
 
 				// Bind a generated setter if the property should be writable
@@ -1220,6 +1246,17 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
 						}, Params, (void*)Property);
 					}
+
+#if WITH_EDITOR
+					if (bIsDeprecated)
+						Binds.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
+					if (Tooltip.Len() != 0)
+						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+#endif
 				}
 
 				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly) && (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter))
@@ -1240,6 +1277,26 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 
 				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
 					DBBind.Properties.Add(DBProp);
+
+#if WITH_EDITOR
+				if (bIsDeprecated)
+				{
+					auto* ObjectType = (asCObjectType*)Binds.GetTypeInfo();
+					if (ObjectType != nullptr)
+					{
+						asCObjectProperty* ScriptProperty = ObjectType->GetFirstProperty(TCHAR_TO_ANSI(*PropertyName));
+						if (ScriptProperty != nullptr)
+						{
+							ScriptProperty->isDeprecated = true;
+							ScriptProperty->DeprecationMessage = TCHAR_TO_ANSI(*DeprecationMessage);
+						}
+						else
+						{
+							ensure(false);
+						}
+					}
+				}
+#endif
 			}
 		}
 

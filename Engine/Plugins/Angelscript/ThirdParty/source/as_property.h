@@ -53,8 +53,21 @@ struct asSNameSpace;
 class asCObjectProperty
 {
 public:
-	asCObjectProperty() : byteOffset(-1), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false), isProtected(false), isAppBindProperty(false), exposedType(255) {}
-	asCObjectProperty(const asCObjectProperty &o) : name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset), isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), isAppBindProperty(o.isAppBindProperty), exposedType(o.exposedType) {}
+	asCObjectProperty()
+		: byteOffset(-1), accessMask(0xFFFFFFFF), compositeOffset(0), isCompositeIndirect(false), isPrivate(false),
+		isProtected(false), isAppBindProperty(false), exposedType(255)
+	{}
+
+	asCObjectProperty(const asCObjectProperty &o)
+		: name(o.name), type(o.type), byteOffset(o.byteOffset), accessMask(o.accessMask), compositeOffset(o.compositeOffset),
+		isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), isAppBindProperty(o.isAppBindProperty),
+		exposedType(o.exposedType)
+#if WITH_EDITOR
+		, isDeprecated(o.isDeprecated)
+		, DeprecationMessage(o.DeprecationMessage)
+#endif
+	{}
+
 	asCString   name;
 	asCDataType type;
 	int         byteOffset = -1;
@@ -66,6 +79,11 @@ public:
 	bool        isAppBindProperty;
 	asUINT		exposedType;
 	asSAccessSpecifier* accessSpecifier = nullptr;
+
+#if WITH_EDITOR
+	bool isDeprecated = false;
+	asCString DeprecationMessage;
+#endif
 
 	inline const char* GetName() const
 	{

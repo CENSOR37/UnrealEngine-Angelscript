@@ -333,6 +333,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		return NewObject<UObject>(Outer, Class, Name, Flags);
 	});
 
+#if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::BindGlobalFunction(
   	  "UObject LoadObject(UObject Outer, const FString& Name)",
 	[](UObject* Outer, const FString& Name) -> UObject*
@@ -340,6 +341,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
 		return LoadObject<UObject>(Outer, *Name);
 	});
+#endif
 
 	FAngelscriptBinds::BindGlobalFunction(
   	  "UObject FindObject(const FString& Name)",

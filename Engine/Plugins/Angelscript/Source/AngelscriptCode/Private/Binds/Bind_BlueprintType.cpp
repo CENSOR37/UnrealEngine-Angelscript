@@ -944,17 +944,15 @@ FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrd
  * Binds everything that was declared as a blueprint accessible UPROPERTY()
  */
 static const FName NAME_Property_ScriptName("ScriptName");
+static const FName NAME_Property_DeprecatedProperty("DeprecatedProperty");
+static const FName NAME_Property_DeprecationMessage("DeprecationMessage");
 void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, TArray<FAngelscriptPropertyBind>& DBProperties)
 {
 	UClass* Class = Type->GetClass(FAngelscriptTypeUsage::DefaultUsage);
 
-	for (TFieldIterator<FProperty> It(Class); It; ++It)
+	for (TFieldIterator<FProperty> It(Class, EFieldIterationFlags::IncludeDeprecated); It; ++It)
 	{
 		FProperty* Property = *It;
-
-		// Parent properties will be inherited, not bound
-		if (Property->GetOwnerClass() != Class)
-			continue;
 
 		// Don't bind editor-only stuff in simulate cooked mode
 		if (!FAngelscriptManager::bUseEditorScripts && Property->HasAnyPropertyFlags(CPF_EditorOnly))
@@ -1003,6 +1001,13 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 		FAngelscriptPropertyBind DBProp;
 		DBProp.UnrealPath = Property->GetName();
+
+#if WITH_EDITOR
+		bool bIsDeprecated = Property->HasMetaData(NAME_Property_DeprecatedProperty);
+		FString DeprecationMessage;
+		if (bIsDeprecated)
+			DeprecationMessage = Property->GetMetaData(NAME_Property_DeprecationMessage);
+#endif
 
 		if (bHasSetter || bHasGetter)
 		{
@@ -1060,6 +1065,9 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				}
 
 #if WITH_EDITOR
+				if (bIsDeprecated)
+					Binds.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
 				if (Tooltip.Len() != 0)
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
@@ -1091,6 +1099,9 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				}
 
 #if WITH_EDITOR
+				if (bIsDeprecated)
+					Binds.DeprecatePreviousBind(TCHAR_TO_ANSI(*DeprecationMessage));
+
 				if (Tooltip.Len() != 0)
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
@@ -1117,6 +1128,26 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
 				DBProperties.Add(DBProp);
+
+#if WITH_EDITOR
+			if (bIsDeprecated)
+			{
+				auto* ObjectType = (asCObjectType*)Binds.GetTypeInfo();
+				if (ObjectType != nullptr)
+				{
+					asCObjectProperty* ScriptProperty = ObjectType->GetFirstProperty(TCHAR_TO_ANSI(*PropertyName));
+					if (ScriptProperty != nullptr)
+					{
+						ScriptProperty->isDeprecated = true;
+						ScriptProperty->DeprecationMessage = TCHAR_TO_ANSI(*DeprecationMessage);
+					}
+					else
+					{
+						ensure(false);
+					}
+				}
+			}
+#endif
 		}
 	}
 }

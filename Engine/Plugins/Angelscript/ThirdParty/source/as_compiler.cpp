@@ -9973,6 +9973,16 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					Error(msg, errNode);
 				}
 
+#if WITH_EDITOR
+				// Show deprecation messages
+				if (prop->isDeprecated)
+				{
+					asCString msg;
+					msg.Format("%s is deprecated: %s", prop->name.AddressOf(), prop->DeprecationMessage.AddressOf());
+					Warning(msg, ctx->exprNode);
+				}
+#endif
+
 				if (prop->accessSpecifier != nullptr && inType->derivedFrom != nullptr && prop->byteOffset < inType->derivedFrom->size)
 				{
 					bool Read, Write, Edit;
@@ -13601,6 +13611,16 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 								isConst = true;
 						}
 					}
+
+#if WITH_EDITOR
+					// Show deprecation messages
+					if (prop->isDeprecated)
+					{
+						asCString msg;
+						msg.Format("%s is deprecated: %s", prop->name.AddressOf(), prop->DeprecationMessage.AddressOf());
+						Warning(msg, node);
+					}
+#endif
 
 					// Adjust the pointer for composite member
 					// This must always be done even if the offset is 0 because the asCWriter needs the meta data in ADDSi to identify the composite property
