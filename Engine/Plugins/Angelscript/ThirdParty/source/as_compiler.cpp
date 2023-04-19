@@ -11570,6 +11570,24 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			!(funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) &&
 			funcExpr.methodName == "" )
 		{
+			if (funcExpr.property_get || funcExpr.property_set)
+			{
+				// If a property is shadowing a method, make sure we alert the user of that fact
+				asCArray<int> shadowedFuncs;
+				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, shadowedFuncs, objIsConst, scope, node, script, bConstDueToTemporary);
+
+				if (shadowedFuncs.GetLength() != 0)
+				{
+					asCString msg;
+					if (funcExpr.property_get)
+						msg.Format("Ambiguous member access: could be method %s or property accessor Get%s()", name.AddressOf(), name.AddressOf());
+					else
+						msg.Format("Ambiguous member access: could be method %s or property accessor Set%s()", name.AddressOf(), name.AddressOf());
+					Error(msg, node);
+					return -1;
+				}
+			}
+
 			// The variable is not a function or object with opCall
 			asCString msg;
 			msg.Format(TXT_NOT_A_FUNC_s_IS_TYPE_s, name.AddressOf(), funcExpr.type.dataType.Format(outFunc->nameSpace).AddressOf());
