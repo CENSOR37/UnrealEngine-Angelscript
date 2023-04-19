@@ -16514,6 +16514,14 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		Error(msg, ctx->exprNode);
 	}
 
+	// If the function is not marked callable we need to error out
+	if( descr->traits.GetTrait(asTRAIT_NOT_CALLABLE) )
+	{
+		asCString msg;
+		msg.Format("Function %s is not BlueprintCallable or ScriptCallable and cannot be called from here", descr->GetName());
+		Error(msg, ctx->exprNode);
+	}
+
 	// Check if the function is private or protected
 	if (descr->IsPrivate())
 	{

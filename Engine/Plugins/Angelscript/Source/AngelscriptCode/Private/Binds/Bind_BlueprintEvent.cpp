@@ -442,6 +442,7 @@ static const FName NAME_Event_NotInAngelscript("NotInAngelscript");
 static const FName NAME_Event_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
 static const FName NAME_Event_ConstructionScript("UserConstructionScript");
 static const FName NAME_Event_AllowAngelscriptOverride("AllowAngelscriptOverride");
+static const FName NAME_Event_ScriptCallable("ScriptCallable");
 void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBBind)
 {
 
@@ -515,6 +516,11 @@ void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* Function
 			asFUNCTION(CallEventWithSignature), asCALL_GENERIC, ASAutoCaller::FunctionCaller::Make(), Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
+
+#if WITH_EDITOR
+	if (!Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure) && !Function->HasMetaData(NAME_Event_ScriptCallable))
+		FAngelscriptBinds::SetPreviousBindIsCallable(false);
+#endif
 
 	GBlueprintEventsByScriptName.FindOrAdd(CastChecked<UClass>(Function->GetOuter())).Add(Signature.ScriptName, Function);
 

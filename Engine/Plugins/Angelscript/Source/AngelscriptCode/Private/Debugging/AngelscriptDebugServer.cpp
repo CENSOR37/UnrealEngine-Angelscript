@@ -872,7 +872,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	TArray<TSharedPtr<FJsonValueObject>> Constructors;
 	int32 UnsentCount = 0;
 
-	auto MakeFuncDesc = [&](asIScriptFunction* ScriptFunction) -> TSharedPtr<FJsonObject>
+	auto MakeFuncDesc = [&](asCScriptFunction* ScriptFunction) -> TSharedPtr<FJsonObject>
 	{
 		auto FuncDesc = MakeShared<FJsonObject>();
 
@@ -898,6 +898,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		if (((asCScriptFunction*)ScriptFunction)->IsSetterAndOnlyValidDuringInitDefaults())
 			FuncDesc->SetBoolField(TEXT("defaultsonly"), true);
+
+		if (ScriptFunction->traits.GetTrait(asTRAIT_NOT_CALLABLE))
+			FuncDesc->SetBoolField(TEXT("callable"), false);
 
 		const FString& Doc = FAngelscriptDocs::GetUnrealDocumentation(ScriptFunction->GetId());
 		if (Doc.Len() != 0)
@@ -1247,7 +1250,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			}
 		}
 		
-		for (asIScriptFunction* ScriptFunction : NS.Value.Functions)
+		for (asCScriptFunction* ScriptFunction : NS.Value.Functions)
 		{
 			auto FuncDesc = MakeFuncDesc(ScriptFunction);
 			if (FuncDesc.IsValid())

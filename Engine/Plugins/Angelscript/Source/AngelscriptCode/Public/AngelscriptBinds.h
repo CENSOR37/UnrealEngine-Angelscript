@@ -425,6 +425,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static asIScriptFunction* GetPreviousBind();
 	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }
 	static void DeprecatePreviousBind(const ANSICHAR* DeprecationMessage);
+	static void SetPreviousBindIsCallable(bool bIsCallable);
 
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);

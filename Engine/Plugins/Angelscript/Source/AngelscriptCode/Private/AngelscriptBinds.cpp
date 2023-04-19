@@ -147,6 +147,14 @@ void FAngelscriptBinds::DeprecatePreviousBind(const ANSICHAR* DeprecationMessage
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindIsCallable(bool bIsCallable)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_NOT_CALLABLE, !bIsCallable);
+	}
+}
+
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();
