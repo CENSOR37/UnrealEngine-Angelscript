@@ -622,9 +622,14 @@ void asCModule::InternalReset()
 	bindInformations.SetLength(0);
 
 	// Free declared types, including classes, typedefs, and enums
-	for(asCObjectType* TemplateInstance : templateInstances)
-		TemplateInstance->ReleaseInternal();
+	TSet<asCObjectType*> oldTemplateInstances = MoveTemp(templateInstances);
 	templateInstances.Empty();
+
+	for(asCObjectType* TemplateInstance : oldTemplateInstances)
+	{
+		engine->DiscardTemplateInstance(TemplateInstance);
+		TemplateInstance->ReleaseInternal();
+	}
 
 	for( n = 0; n < classTypes.GetLength(); n++ )
 	{
