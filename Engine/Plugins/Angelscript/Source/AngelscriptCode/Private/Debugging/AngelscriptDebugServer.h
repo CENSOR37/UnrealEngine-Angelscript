@@ -55,6 +55,8 @@ enum class EDebugMessageType : uint8
 	AssetDatabaseFinished,
 	FindAssets,
 	DebugDatabaseSettings,
+
+	PingAlive,
 };
 
 struct FDebugMessage
@@ -322,6 +324,8 @@ class FAngelscriptDebugServer
 	TQueue<class FSocket*, EQueueMode::Mpsc> PendingClients;
 	TArray<class FSocket*> Clients;
 	TArray<class FSocket*> ClientsThatWantDebugDatabase;
+	TArray<class FSocket*> ClientsThatAreDebugging;
+	double NextPingDebuggerAliveTime = 0.0;
 
 	bool HandleConnectionAccepted(class FSocket* ClientSocket, const FIPv4Endpoint& ClientEndpoint);
 
@@ -357,6 +361,8 @@ public:
 
 	bool GetDebuggerValue(const FString& Path, FDebuggerValue& Value, int32* InOutFrame = nullptr, TArray<FDebuggerValue>* OutInnerValues = nullptr);
 	bool GetDebuggerScope(const FString& Path, FDebuggerScope& Scope);
+
+	int ResolveDebuggerFrame(int DebuggerFrame);
 
 	void GoToDefinition(const FAngelscriptGoToDefinition GoTo);
 
@@ -452,7 +458,7 @@ public:
 	class asIScriptFunction* ConditionBreakFunction = nullptr;
 	int32 ConditionBreakFrame = -1;
 
-	void* StackFrameThis[32];
+	TArray<void*> StackFrameThis;
 
 	bool bAssetRegistryBound = false;
 	void BindAssetRegistry();

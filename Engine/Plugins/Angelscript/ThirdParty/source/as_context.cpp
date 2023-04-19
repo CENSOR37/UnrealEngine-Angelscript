@@ -59,7 +59,7 @@ BEGIN_AS_NAMESPACE
 const int RESERVE_STACK = 2*AS_PTR_SIZE;
 
 // For each script function call we push 9 PTRs on the call stack
-const int CALLSTACK_FRAME_SIZE = 10;
+const int CALLSTACK_FRAME_SIZE = 11;
 
 bool asCContext::CanEverRunLineCallback = false;
 bool asCContext::ShouldAlwaysRunLineCallback = false;
@@ -540,6 +540,15 @@ int asCContext::Prepare(asIScriptFunction *func)
 	m_originalStackPointer   = m_regs.stackPointer;
 	m_originalStackIndex     = m_stackIndex;
 	m_regs.stackPointer      = m_regs.stackFramePointer;
+
+#if DO_BLUEPRINT_GUARD
+	if (auto* BPStack = FBlueprintContextTracker::TryGet())
+		m_blueprintStackFrameIndex = BPStack->GetCurrentScriptStack().Num();
+	else
+		m_blueprintStackFrameIndex = 0;
+#else
+	m_blueprintStackFrameIndex = 0;
+#endif
 
 	// Set arguments to 0
 	memset(m_regs.stackPointer, 0, 4*m_argumentsSize);
@@ -1094,6 +1103,7 @@ int asCContext::PushState()
 	tmp[7] = (asPWORD)m_regs.objectRegister;
 	tmp[8] = (asPWORD)(m_returnIsExternal);
 	tmp[9] = (asPWORD)m_originalStackIndex;
+	tmp[10] = (asPWORD)m_blueprintStackFrameIndex;
 
 	// Decrease stackpointer to prevent the top value from being overwritten
 	m_regs.stackPointer -= 2;
@@ -1132,6 +1142,7 @@ int asCContext::PopState()
 	m_callingSystemFunction= reinterpret_cast<asCScriptFunction*>(tmp[1]);
 	m_originalStackPointer = (asDWORD*)tmp[3];
 	m_originalStackIndex   = (asUINT)tmp[9];
+	m_blueprintStackFrameIndex = (asUINT)tmp[10];
 	m_argumentsSize        = (int)tmp[4];
 	m_returnIsExternal     = (bool)tmp[8];
 
@@ -1170,12 +1181,13 @@ void asCContext::PushCallState()
     // for all the compiler knows. So introducing the local variable s, which is never referred to by
     // its address we avoid this issue.
 
-	asPWORD s[5];
+	asPWORD s[6];
 	s[0] = (asPWORD)m_regs.stackFramePointer;
 	s[1] = (asPWORD)m_currentFunction;
 	s[2] = (asPWORD)m_regs.programPointer;
 	s[3] = (asPWORD)m_regs.stackPointer;
 	s[4] = m_stackIndex;
+	s[5] = (asPWORD)m_blueprintStackFrameIndex;
 
 	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
 	tmp[0] = s[0];
@@ -1183,24 +1195,27 @@ void asCContext::PushCallState()
 	tmp[2] = s[2];
 	tmp[3] = s[3];
 	tmp[4] = s[4];
+	tmp[10] = s[5];
 }
 
 void asCContext::PopCallState()
 {
 	// See comments in PushCallState about pointer aliasing and data cache trashing
 	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
-	asPWORD s[5];
+	asPWORD s[6];
 	s[0] = tmp[0];
 	s[1] = tmp[1];
 	s[2] = tmp[2];
 	s[3] = tmp[3];
 	s[4] = tmp[4];
+	s[5] = tmp[10];
 
 	m_regs.stackFramePointer = (asDWORD*)s[0];
 	m_currentFunction        = (asCScriptFunction*)s[1];
 	m_regs.programPointer    = (asDWORD*)s[2];
 	m_regs.stackPointer      = (asDWORD*)s[3];
 	m_stackIndex             = (int)s[4];
+	m_blueprintStackFrameIndex = (asUINT)s[5];
 
 	m_callStack.SetLength(m_callStack.GetLength() - CALLSTACK_FRAME_SIZE);
 }
@@ -1225,6 +1240,16 @@ asIScriptFunction *asCContext::GetFunction(asUINT stackLevel)
 	asCScriptFunction *func = (asCScriptFunction*)s[1];
 
 	return func;
+}
+
+asUINT asCContext::GetBlueprintCallstackFrame(asUINT stackLevel)
+{
+	if( stackLevel >= GetCallstackSize() ) return 0;
+
+	if( stackLevel == 0 ) return m_blueprintStackFrameIndex;
+
+	asPWORD *s = m_callStack.AddressOf() + (GetCallstackSize() - stackLevel - 1)*CALLSTACK_FRAME_SIZE;
+	return (asUINT)s[10];
 }
 
 // interface
@@ -4916,6 +4941,7 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 	void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
 
 	asDWORD* StackArgs = m_regs.stackPointer;
+	m_callingSystemFunction = descr;
 
 	void* FunctionArgs[32];
 	void* ReturnAddress;
@@ -4991,6 +5017,7 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 
 	tld->activeFunction = prevActiveFunction;
 	m_regs.objectType = descr->returnType.GetTypeInfo();
+	m_callingSystemFunction = nullptr;
 
 	// Return how much should be popped from the stack
 	return descr->totalSpaceBeforeFunction;

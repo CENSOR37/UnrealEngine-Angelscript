@@ -118,6 +118,7 @@ public:
 	void               ClearLineCallback();
 	asUINT             GetCallstackSize() const;
 	asIScriptFunction *GetFunction(asUINT stackLevel);
+	asUINT             GetBlueprintCallstackFrame(asUINT stackLevel);
 	int                GetLineNumber(asUINT stackLevel, int *column, const char **sectionName);
 	int                GetVarCount(asUINT stackLevel);
 	const char        *GetVarName(asUINT varIndex, asUINT stackLevel);
@@ -195,6 +196,7 @@ public:
 	asUINT              m_stackIndex;
 	asDWORD            *m_originalStackPointer;
 	asUINT              m_originalStackIndex;
+	asUINT              m_blueprintStackFrameIndex;
 
 	// Exception handling
 	bool      m_isStackMemoryNotAllocated;

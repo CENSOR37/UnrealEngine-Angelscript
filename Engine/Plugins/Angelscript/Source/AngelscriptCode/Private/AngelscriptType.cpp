@@ -616,10 +616,34 @@ FString FAngelscriptType::BuildFunctionDeclaration(const FAngelscriptTypeUsage& 
 	return Declaration;
 }
 
-bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* ScriptFunction, void* Object, FDebuggerValue& OutValue)
+bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptFunction, void* Object, FDebuggerValue& OutValue)
 {
-	if (ScriptFunction->GetParamCount() != 0)
-		return false;
+	asCScriptFunction* ScriptFunction = (asCScriptFunction*)InScriptFunction;
+
+	bool bHasWorldContext = false;
+	if (Object == nullptr)
+	{
+		if (ScriptFunction->GetObjectType() != nullptr)
+			return false;
+		if (ScriptFunction->GetParamCount() == 1)
+		{
+			if (ScriptFunction->hiddenArgumentIndex != 0 || ScriptFunction->hiddenArgumentDefault != "__WorldContext")
+				return false;
+			else
+				bHasWorldContext = true;
+		}
+		else if (ScriptFunction->GetParamCount() != 0)
+		{
+			return false;
+		}
+	}
+	else
+	{
+		if (ScriptFunction->GetObjectType() == nullptr)
+			return false;
+		if (ScriptFunction->GetParamCount() != 0)
+			return false;
+	}
 
 	FAngelscriptTypeUsage ReturnValue = FAngelscriptTypeUsage::FromReturn(ScriptFunction);
 	if (ReturnValue.IsValid() && ReturnValue.CanCopy() && ReturnValue.CanBeReturned())
@@ -635,7 +659,10 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* ScriptFun
 		{
 			FAngelscriptContext Context;
 			Context->Prepare(ScriptFunction);
-			Context->SetObject(Object);
+			if (Object != nullptr)
+				Context->SetObject(Object);
+			if (bHasWorldContext)
+				Context->SetArgObject(0, FAngelscriptManager::CurrentWorldContext);
 			Context->Execute();
 
 			if (ReturnValue.bIsReference)

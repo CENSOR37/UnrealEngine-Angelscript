@@ -58,6 +58,7 @@ public:
 
 	static UASClass* GetFirstASClass(UClass* Object);
 	static UASClass* GetFirstASClass(UObject* Object);
+	static UClass* GetFirstASOrNativeClass(UClass* Object);
 
 	static UObject* GetConstructingASObject();
 

@@ -11,6 +11,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AngelscriptSettings.h"
+#include "ClassGenerator/ASClass.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
@@ -254,6 +255,18 @@ void FAngelscriptDebugServer::ProcessMessages()
 			UE_LOG(Angelscript, Log, TEXT("Removing angelscript debug client from %s"), *Clients[ClientIndex]->GetDescription());
 			Clients[ClientIndex]->Close();
 
+			if (ClientsThatAreDebugging.Contains(Clients[ClientIndex]))
+			{
+				ClientsThatAreDebugging.RemoveSwap(Clients[ClientIndex]);
+				if (ClientsThatAreDebugging.Num() == 0)
+				{
+					bIsDebugging = false;
+					bIsPaused = false;
+					ClearAllBreakpoints();
+					FAngelscriptManager::Get().UpdateLineCallbackState();
+				}
+			}
+
 			ClientsThatWantDebugDatabase.RemoveSwap(Clients[ClientIndex]);
 			QueuedSends.Remove(Clients[ClientIndex]);
 			Clients.RemoveAtSwap(ClientIndex);
@@ -307,6 +320,18 @@ void FAngelscriptDebugServer::ProcessMessages()
 		}
 
 		TrySendingMessages(Client);
+	}
+
+	// Send pings to actively debugging clients every once in a while to detect disconnections
+	if (bIsDebugging && FPlatformTime::Seconds() >= NextPingDebuggerAliveTime)
+	{
+		for (auto* Client : ClientsThatAreDebugging)
+		{
+			FEmptyMessage EmptyMessage;
+			SendMessageToClient(Client, EDebugMessageType::PingAlive, EmptyMessage);
+		}
+
+		NextPingDebuggerAliveTime = FPlatformTime::Seconds() + 5.0;
 	}
 
 	if (bIsPaused && CallstackRequests.Num() > 0)
@@ -400,6 +425,7 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		BreakOptions.Empty();
 		ClearAllBreakpoints();
 
+		ClientsThatAreDebugging.Add(Client);
 		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::StopDebugging)
@@ -408,6 +434,7 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		bIsPaused = false;
 		ClearAllBreakpoints();
 
+		ClientsThatAreDebugging.Remove(Client);
 		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::RequestCallStack)
@@ -772,39 +799,77 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 {
 	FAngelscriptCallStack Stack;
 
-	auto* Context = asGetActiveContext();
+	auto* Context = (asCContext*)asGetActiveContext();
 	if (Context != nullptr)
 	{
 		int32 StackSize = Context->GetCallstackSize();
+
+#if DO_BLUEPRINT_GUARD
+		auto* BPStack = FBlueprintContextTracker::TryGet();
+		int BPStackIndex = 0;
+#endif
+
 		for (int32 i = StackSize-1; i >= 0; --i)
 		{
 			auto* ScriptFunction = Context->GetFunction(i);
 
 			FAngelscriptCallFrame Frame;
 
-			if (ScriptFunction == nullptr)
+			// Append any blueprint stack frames if we have them
+#if DO_BLUEPRINT_GUARD
+			int BPFrame = Context->GetBlueprintCallstackFrame(i);
+			for (; BPStackIndex < BPFrame; ++BPStackIndex)
 			{
-				if (Stack.Frames.Num() != 0)
-					Frame = Stack.Frames[0];
-				Frame.Name = TEXT("(C++) Unknown");
+				if (BPStack == nullptr)
+					continue;
+
+				auto StackView = BPStack->GetCurrentScriptStack();
+				if (!StackView.IsValidIndex(BPStackIndex))
+					continue;
+
+				UFunction* Function = StackView[BPStackIndex]->Node;
+				if (Function == nullptr || Function->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
+					continue;
+				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction))
+					continue;
+
+#if WITH_EDITOR
+				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetDisplayNameText().ToString());
+#else
+				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
+#endif
+				Frame.Source = FString::Printf(TEXT("::%s"), *Function->GetOuter()->GetName());
 				Stack.Frames.Insert(Frame, 0);
 			}
-			else if (ScriptFunction->GetFuncType() == asEFuncType::asFUNC_SYSTEM)
-			{
-				if (Stack.Frames.Num() != 0)
-					Frame = Stack.Frames[0];
-				Frame.Name = FString::Printf(TEXT("(C++) %s"), ANSI_TO_TCHAR(ScriptFunction->GetName()));
-				Stack.Frames.Insert(Frame, 0);
-			}
-			else
-			{
-				Frame.Name = ANSI_TO_TCHAR(ScriptFunction->GetName());
+#endif
 
-				const char* SectionName = nullptr;
-				Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
-				Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
+			// Append the script stack frame
+			if (ScriptFunction != nullptr)
+			{
+				if (ScriptFunction->GetFuncType() == asEFuncType::asFUNC_SYSTEM)
+				{
+					FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+					if (!FunctionName.StartsWith(TEXT("__")))
+					{
+						Frame.Name = FString::Printf(TEXT("(C++) %s"), *FunctionName);
+						if (ScriptFunction->GetObjectType() != nullptr)
+							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetObjectType()->GetName()));
+						else
+							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetNamespace()));
 
-				Stack.Frames.Insert(Frame, 0);
+						Stack.Frames.Insert(Frame, 0);
+					}
+				}
+				else
+				{
+					Frame.Name = ANSI_TO_TCHAR(ScriptFunction->GetName());
+
+					const char* SectionName = nullptr;
+					Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
+					Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
+
+					Stack.Frames.Insert(Frame, 0);
+				}
 			}
 		}
 	}
@@ -852,8 +917,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		const char* DeclRaw = ScriptEngine->GetTypeDeclaration(TypeId);
 		FString Decl = ANSI_TO_TCHAR(DeclRaw);
-		if (Decl.EndsWith(TEXT("@")))
-			Decl = Decl.LeftChop(1);
 		if (Flags != nullptr)
 		{
 			if ((*Flags & asTM_CONST) == 0)
@@ -1039,6 +1102,11 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			ScriptType->GetProperty(PropertyIndex, &Name, &TypeId, nullptr, nullptr, &Offset);
 			asCObjectProperty* ObjProp = ((asCObjectType*)ScriptType)->properties[PropertyIndex];
 
+#if WITH_EDITOR
+			if (ObjProp->isDeprecated)
+				continue;
+#endif
+
 			FString Decl = GetDecl(TypeId);
 
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
@@ -1076,11 +1144,52 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			if (ScriptFunction->traits.GetTrait(asTRAIT_DEPRECATED))
 				continue;
 
-			auto FuncDesc = MakeFuncDesc(ScriptFunction);
-			if (FuncDesc.IsValid())
+			if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_ACCESSOR))
 			{
-				Methods.Add(MakeShared<FJsonValueObject>(FuncDesc));
+				FString PropertyName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+				int TypeId = -1;
+
+				if (PropertyName.StartsWith(TEXT("Get")))
+				{
+					PropertyName = PropertyName.Mid(3);
+					TypeId = ScriptEngine->GetTypeIdFromDataType(ScriptFunction->returnType);
+				}
+				else if (PropertyName.StartsWith(TEXT("Set")))
+				{
+					PropertyName = PropertyName.Mid(3);
+					TypeId = ScriptEngine->GetTypeIdFromDataType(ScriptFunction->parameterTypes[0]);
+				}
+
+				if (TypeId == -1)
+					continue;
+
+				// If the property is already documented, don't add it again
+				if (Properties->HasField(PropertyName))
+					continue;
+
+				// Document the generated accessor function as if it is a property, to be transparent
+				// and match what is in C++
+				FString Decl = GetDecl(TypeId);
+
+				TArray<TSharedPtr<FJsonValue>> PropDesc;
+				PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
+
+				const FString& Doc = FAngelscriptDocs::GetUnrealDocumentation(ScriptFunction->GetId());
+				if (Doc.Len() != 0 )
+					PropDesc.Add(MakeShared<FJsonValueString>(Doc));
+
 				UnsentCount += 1;
+
+				Properties->SetArrayField(PropertyName, PropDesc);
+			}
+			else
+			{
+				auto FuncDesc = MakeFuncDesc(ScriptFunction);
+				if (FuncDesc.IsValid())
+				{
+					Methods.Add(MakeShared<FJsonValueObject>(FuncDesc));
+					UnsentCount += 1;
+				}
 			}
 		}
 
@@ -1538,9 +1647,73 @@ static void ParseExpression(TArray<FExprElem>& Arr, const FString& Expr)
 	}
 }
 
+static const int FLAG_BlueprintFrame = 0x10000000;
+int FAngelscriptDebugServer::ResolveDebuggerFrame(int DebuggerFrame)
+{
+	// Resolve the debugger frame number to either a script frame number or a blueprint frame number
+	TArray<int, TInlineAllocator<32>> ResolvedFrames;
+
+	auto* Context = (asCContext*)asGetActiveContext();
+	if (Context != nullptr)
+	{
+		int32 StackSize = Context->GetCallstackSize();
+
+#if DO_BLUEPRINT_GUARD
+		auto* BPStack = FBlueprintContextTracker::TryGet();
+		int BPStackIndex = 0;
+#endif
+
+		for (int32 i = StackSize-1; i >= 0; --i)
+		{
+			auto* ScriptFunction = Context->GetFunction(i);
+			FAngelscriptCallFrame Frame;
+
+#if DO_BLUEPRINT_GUARD
+			// Append any blueprint stack frames if we have them
+			int BPFrame = Context->GetBlueprintCallstackFrame(i);
+			for (; BPStackIndex < BPFrame; ++BPStackIndex)
+			{
+				if (BPStack == nullptr)
+					continue;
+
+				auto StackView = BPStack->GetCurrentScriptStack();
+				if (!StackView.IsValidIndex(BPStackIndex))
+					continue;
+
+				UFunction* Function = StackView[BPStackIndex]->Node;
+				if (Function == nullptr || Function->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
+					continue;
+				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction))
+					continue;
+
+				ResolvedFrames.Insert(FLAG_BlueprintFrame | BPStackIndex, 0);
+			}
+#endif
+
+			// Append the script stack frame
+			if (ScriptFunction != nullptr)
+			{
+				if (ScriptFunction->GetFuncType() == asEFuncType::asFUNC_SYSTEM)
+				{
+					FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+					if (FunctionName.StartsWith(TEXT("__")))
+						continue;
+				}
+				ResolvedFrames.Insert(i, 0);
+			}
+		}
+	}
+
+	if (ResolvedFrames.IsValidIndex(DebuggerFrame))
+		return ResolvedFrames[DebuggerFrame];
+	else
+		return 0;
+}
+
 bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerValue& CurrentValue, int32* InOutFrame, TArray<FDebuggerValue>* OutInnerValues)
 {
 	TGuardValue<bool> ScopeEvaluateWatch(bIsEvaluatingDebuggerWatch, true);
+	StackFrameThis.Reset();
 
 	int32 Frame = 0;
 	if (InOutFrame != nullptr)
@@ -1551,9 +1724,14 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 	int32 ColonIndex;
 	if (Path.FindChar(':', ColonIndex))
 	{
-		LexFromString(Frame, *Path.Left(ColonIndex));
-		NamePath = Path.RightChop(ColonIndex+1);
+		if (!Path.IsValidIndex(ColonIndex+1) || Path[ColonIndex+1] != ':')
+		{
+			LexFromString(Frame, *Path.Left(ColonIndex));
+			NamePath = Path.RightChop(ColonIndex+1);
+		}
 	}
+
+	Frame = ResolveDebuggerFrame(Frame);
 
 	TArray<FExprElem> Expr;
 	ParseExpression(Expr, NamePath);
@@ -1601,95 +1779,222 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 			Expr.RemoveAt(0);
 	}
 
+	auto* Context = (asCContext*)asGetActiveContext();
 	bool bValidValue = false;
 
-	auto* Context = asGetActiveContext();
-	auto AnsiStartVar = TCHAR_TO_ANSI(*Expr[0].Name);
-
-	// First lookup is special, it goes through scope detection
-	// * Local variable Scope
-	if (Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixLocal))
+	if ((Frame & FLAG_BlueprintFrame) != 0)
 	{
-		int32 VarCount = Context->GetVarCount(Frame);
-		for (int32 i = 0; i < VarCount; ++i)
-		{
-			if (!Context->IsVarInScope(i, Frame))
-				continue;
+#if DO_BLUEPRINT_GUARD
+		// If this is a blueprint stack frame, we only support evaluating the 'this' pointer
+		int BPFrame = Frame & ~FLAG_BlueprintFrame;
+		auto* BPStack = FBlueprintContextTracker::TryGet();
 
-			const char* VarName = Context->GetVarName(i, Frame);
-			if (FCStringAnsi::Strcmp(VarName, AnsiStartVar) == 0)
+		if ((!bHasPrefix || bPrefixThis) && BPStack != nullptr && BPStack->GetCurrentScriptStack().IsValidIndex(BPFrame))
+		{
+			UObject* StackFrameObject = BPStack->GetCurrentScriptStack()[BPFrame]->Object;
+			if (StackFrameObject != nullptr)
 			{
-				auto Usage = FAngelscriptTypeUsage::FromTypeId(Context->GetVarTypeId(i, Frame));
-				if (auto* VarAddress = Context->GetAddressOfVar(i, Frame))
+				StackFrameThis.Add(StackFrameObject);
+				void* Address = &StackFrameThis.Last();
+
+				auto Usage = FAngelscriptTypeUsage::FromClass(UASClass::GetFirstASOrNativeClass(StackFrameObject->GetClass()));
+				if (Expr[0].Name == TEXT("this"))
 				{
-					if (Usage.GetDebuggerValue(VarAddress, CurrentValue))
-					{
+					if (Usage.GetDebuggerValue(Address, CurrentValue))
 						bValidValue = true;
-						break;
-					}
+				}
+				else
+				{
+					if (Usage.GetDebuggerMember(Address, Expr[0].Name, CurrentValue))
+						bValidValue = true;
 				}
 			}
 		}
+#endif
 	}
-
-	// * this Scope
-	if (!bValidValue && Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixThis) && Frame < 32)
+	else
 	{
-		int32 ThisTypeId = Context->GetThisTypeId(Frame);
-		StackFrameThis[Frame] = ThisTypeId != 0 ? Context->GetThisPointer(Frame) : nullptr;
-		if (StackFrameThis[Frame] != nullptr)
+		auto AnsiStartVar = TCHAR_TO_ANSI(*Expr[0].Name);
+
+		// First lookup is special, it goes through scope detection
+		// * Local variable Scope
+		if (Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixLocal))
 		{
-			auto Usage = FAngelscriptTypeUsage::FromTypeId(ThisTypeId);
-
-			bool bIsHandle = true;
-			if (Usage.ScriptClass != nullptr && (Usage.ScriptClass->GetFlags() & asOBJ_VALUE) != 0)
-				bIsHandle = false;
-
-			void* Address = bIsHandle ? &StackFrameThis[Frame] : StackFrameThis[Frame];
-
-			if (Expr[0].Name == TEXT("this"))
-			{
-				if (Usage.GetDebuggerValue(Address, CurrentValue))
-					bValidValue = true;
-			}
-			else
-			{
-				if (Usage.GetDebuggerMember(Address, Expr[0].Name, CurrentValue))
-					bValidValue = true;
-			}
-		}
-	}
-
-	// * Module Scope
-	if (!bValidValue && Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixModule))
-	{
-		auto* Function = Context->GetFunction(Frame);
-		auto* Module = Function != nullptr ? Function->GetModule() : nullptr;
-		if (Module != nullptr)
-		{
-			int32 VarCount = Module->GetGlobalVarCount();
+			int32 VarCount = Context->GetVarCount(Frame);
 			for (int32 i = 0; i < VarCount; ++i)
 			{
-				const char* VarName;
-				int32 TypeId;
-				Module->GetGlobalVar(i, &VarName, nullptr, &TypeId);
+				if (!Context->IsVarInScope(i, Frame))
+					continue;
 
+				const char* VarName = Context->GetVarName(i, Frame);
 				if (FCStringAnsi::Strcmp(VarName, AnsiStartVar) == 0)
 				{
-					auto Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
-
-					if (Usage.GetDebuggerValue(Module->GetAddressOfGlobalVar(i), CurrentValue))
+					auto Usage = FAngelscriptTypeUsage::FromTypeId(Context->GetVarTypeId(i, Frame));
+					if (auto* VarAddress = Context->GetAddressOfVar(i, Frame))
 					{
+						if (Usage.GetDebuggerValue(VarAddress, CurrentValue))
+						{
+							bValidValue = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		// * this Scope
+		if (!bValidValue && Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixThis))
+		{
+			int32 ThisTypeId = Context->GetThisTypeId(Frame);
+			StackFrameThis.Add(ThisTypeId != 0 ? Context->GetThisPointer(Frame) : nullptr);
+			if (StackFrameThis.Last() != nullptr)
+			{
+				auto Usage = FAngelscriptTypeUsage::FromTypeId(ThisTypeId);
+
+				bool bIsHandle = true;
+				if (Usage.ScriptClass != nullptr && (Usage.ScriptClass->GetFlags() & asOBJ_VALUE) != 0)
+					bIsHandle = false;
+
+				void* Address = bIsHandle ? &StackFrameThis.Last() : StackFrameThis.Last();
+
+				if (Expr[0].Name == TEXT("this"))
+				{
+					if (Usage.GetDebuggerValue(Address, CurrentValue))
 						bValidValue = true;
-						break;
+				}
+				else
+				{
+					if (Usage.GetDebuggerMember(Address, Expr[0].Name, CurrentValue))
+						bValidValue = true;
+				}
+			}
+		}
+
+		// * Module Scope
+		if (!bValidValue && Context != nullptr && Frame < (int32)Context->GetCallstackSize() && (!bHasPrefix || bPrefixModule))
+		{
+			auto* Function = Context->GetFunction(Frame);
+			auto* Module = Function != nullptr ? Function->GetModule() : nullptr;
+			if (Module != nullptr)
+			{
+				int32 VarCount = Module->GetGlobalVarCount();
+				for (int32 i = 0; i < VarCount; ++i)
+				{
+					const char* VarName;
+					int32 TypeId;
+					Module->GetGlobalVar(i, &VarName, nullptr, &TypeId);
+
+					if (FCStringAnsi::Strcmp(VarName, AnsiStartVar) == 0)
+					{
+						auto Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
+
+						if (Usage.GetDebuggerValue(Module->GetAddressOfGlobalVar(i), CurrentValue))
+						{
+							bValidValue = true;
+							break;
+						}
 					}
 				}
 			}
 		}
 	}
 
-	// * Engine global Scope
-	// TODO?
+	// * Global Scope
+	if (!bValidValue && Context != nullptr)
+	{
+		auto* Engine = Context->m_engine;
+		asSNameSpace* ns = Engine->defaultNamespace;
+
+		FString VariableName = Expr[0].Name;
+		FString NamespaceName;
+
+		int32 SepIndex = -1;
+		if (Expr[0].Name.FindLastChar(':', SepIndex))
+		{
+			if (SepIndex > 0 && Expr[0].Name[SepIndex-1] == ':')
+			{
+				VariableName = Expr[0].Name.Mid(SepIndex+1);
+				NamespaceName = Expr[0].Name.Mid(0, SepIndex-1);
+
+				ns = Engine->FindNameSpace(TCHAR_TO_ANSI(*NamespaceName));
+			}
+		}
+
+		if (ns != nullptr)
+		{
+			auto AnsiVariableName = TCHAR_TO_ANSI(*VariableName);
+
+			// Is it a registered global variable?
+			asCGlobalProperty* GlobalProperty = Engine->registeredGlobalProps.GetFirst(ns, AnsiVariableName);
+
+			// Is it a script global variable?
+			if (GlobalProperty == nullptr)
+			{
+				Engine->allScriptGlobalVariables.FindAllUntil(AnsiVariableName, [&](asCGlobalProperty* Property)
+				{
+					if (Property->nameSpace == ns)
+					{
+						GlobalProperty = Property;
+						return true;
+					}
+					else
+					{
+						return false;
+					}
+				});
+			}
+
+			if (GlobalProperty != nullptr)
+			{
+				auto Usage = FAngelscriptTypeUsage::FromDataType(GlobalProperty->type);
+
+				auto* GlobalAddress = GlobalProperty->GetAddressOfValue();
+				if (GlobalAddress != nullptr)
+				{
+					// Value types are still stored as a pointer inside the global variable and allocated on the heap
+					if (GlobalProperty->type.IsObject() && !GlobalProperty->type.IsObjectHandle())
+						GlobalAddress = *(void**)GlobalAddress;
+
+					if (GlobalAddress != nullptr && Usage.GetDebuggerValue(GlobalAddress, CurrentValue))
+					{
+						bValidValue = true;
+					}
+				}
+			}
+
+			// Is it a registered global property accessor?
+			if (!bValidValue)
+			{
+				auto AnsiGetterName = TCHAR_TO_ANSI(*(TEXT("Get") + VariableName));
+				asCScriptFunction* GlobalFunction = Engine->registeredGlobalFuncs.GetFirst(ns, AnsiGetterName);
+
+				// Is it a script global property accessor?
+				if (GlobalFunction == nullptr)
+				{
+					Engine->allScriptGlobalFunctions.FindAllUntil(AnsiGetterName, [&](asCScriptFunction* Function)
+					{
+						if (Function->nameSpace == ns)
+						{
+							GlobalFunction = Function;
+							return true;
+						}
+						else
+						{
+							return false;
+						}
+					});
+				}
+
+				if (GlobalFunction != nullptr)
+				{
+					if (FAngelscriptType::GetDebuggerValueFromFunction(GlobalFunction, nullptr, CurrentValue))
+					{
+						bValidValue = true;
+					}
+				}
+			}
+		}
+	}
 
 	// No value was found in scope, nothing to show
 	if (!bValidValue)
@@ -1751,6 +2056,7 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerScope& Scope)
 {
 	TGuardValue<bool> ScopeEvaluateWatch(bIsEvaluatingDebuggerWatch, true);
+	StackFrameThis.Reset();
 
 	int32 Frame;
 	FDebuggerValue CurrentValue;
@@ -1764,90 +2070,116 @@ bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerSco
 
 	auto* Context = asGetActiveContext();
 
-	// Special scopes are implemented here
-	// * Local variable Scope
-	if (CurrentValue.Name == TEXT("%local%"))
+	if ((Frame & FLAG_BlueprintFrame) != 0)
 	{
-		if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
+#if DO_BLUEPRINT_GUARD
+		// If this is a blueprint stack frame, we only support evaluating the 'this' pointer
+		if (CurrentValue.Name == TEXT("%this%"))
 		{
-			int32 VarCount = Context->GetVarCount(Frame);
-			for (int32 i = 0; i < VarCount; ++i)
+			int BPFrame = Frame & ~FLAG_BlueprintFrame;
+			auto* BPStack = FBlueprintContextTracker::TryGet();
+
+			if (BPStack != nullptr && BPStack->GetCurrentScriptStack().IsValidIndex(BPFrame))
 			{
-				if (!Context->IsVarInScope(i, Frame))
-					continue;
-
-				const char* VarName = Context->GetVarName(i, Frame);
-				auto Usage = FAngelscriptTypeUsage::FromTypeId(Context->GetVarTypeId(i, Frame));
-
-				FDebuggerValue VarValue;
-				if (void* VarAddress = Context->GetAddressOfVar(i, Frame))
+				UObject* StackFrameObject = BPStack->GetCurrentScriptStack()[BPFrame]->Object;
+				if (StackFrameObject != nullptr)
 				{
-					if (Usage.GetDebuggerValue(VarAddress, VarValue))
-					{
-						VarValue.Name = ANSI_TO_TCHAR(VarName);
-						Scope.Values.Add(MoveTemp(VarValue));
-					}
+					StackFrameThis.Add(StackFrameObject);
+
+					auto Usage = FAngelscriptTypeUsage::FromClass(UASClass::GetFirstASOrNativeClass(StackFrameObject->GetClass()));
+					return Usage.GetDebuggerScope(&StackFrameThis.Last(), Scope);
 				}
 			}
 		}
-
-		return true;
+#endif
 	}
-
-	// * this Scope
-	if (CurrentValue.Name == TEXT("%this%"))
+	else
 	{
-		if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
+		// Special scopes are implemented here
+		// * Local variable Scope
+		if (CurrentValue.Name == TEXT("%local%"))
 		{
-			int32 ThisTypeId = Context->GetThisTypeId(Frame);
-			void* ThisPtr = ThisTypeId != 0 ? Context->GetThisPointer(Frame) : nullptr;
-			if (ThisPtr != nullptr)
+			if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
 			{
-				auto Usage = FAngelscriptTypeUsage::FromTypeId(ThisTypeId);
-
-				bool bIsHandle = true;
-				if (Usage.ScriptClass != nullptr && (Usage.ScriptClass->GetFlags() & asOBJ_VALUE) != 0)
-					bIsHandle = false;
-
-				void* Address = bIsHandle ? &ThisPtr : ThisPtr;
-				return Usage.GetDebuggerScope(Address, Scope);
-			}
-		}
-
-		return false;
-	}
-
-	// * Module Scope
-	if (CurrentValue.Name == TEXT("%module%"))
-	{
-		if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
-		{
-			auto* Function = Context->GetFunction(Frame);
-			auto* Module = Function != nullptr ? Function->GetModule() : nullptr;
-			if (Module != nullptr)
-			{
-				int32 VarCount = Module->GetGlobalVarCount();
+				int32 VarCount = Context->GetVarCount(Frame);
 				for (int32 i = 0; i < VarCount; ++i)
 				{
-					const char* VarName;
-					int32 TypeId;
-					Module->GetGlobalVar(i, &VarName, nullptr, &TypeId);
-					auto Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
+					if (!Context->IsVarInScope(i, Frame))
+						continue;
+
+					const char* VarName = Context->GetVarName(i, Frame);
+					auto Usage = FAngelscriptTypeUsage::FromTypeId(Context->GetVarTypeId(i, Frame));
 
 					FDebuggerValue VarValue;
-					if (Usage.GetDebuggerValue(Module->GetAddressOfGlobalVar(i), VarValue))
+					if (void* VarAddress = Context->GetAddressOfVar(i, Frame))
 					{
-						VarValue.Name = ANSI_TO_TCHAR(VarName);
-						if (!VarValue.Name.StartsWith(TEXT("__")))
+						if (Usage.GetDebuggerValue(VarAddress, VarValue))
 						{
+							VarValue.Name = ANSI_TO_TCHAR(VarName);
 							Scope.Values.Add(MoveTemp(VarValue));
 						}
 					}
 				}
 			}
+
+			return true;
 		}
 
-		return true;
+		// * this Scope
+		if (CurrentValue.Name == TEXT("%this%"))
+		{
+			if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
+			{
+				int32 ThisTypeId = Context->GetThisTypeId(Frame);
+				void* ThisPtr = ThisTypeId != 0 ? Context->GetThisPointer(Frame) : nullptr;
+				if (ThisPtr != nullptr)
+				{
+					auto Usage = FAngelscriptTypeUsage::FromTypeId(ThisTypeId);
+
+					bool bIsHandle = true;
+					if (Usage.ScriptClass != nullptr && (Usage.ScriptClass->GetFlags() & asOBJ_VALUE) != 0)
+						bIsHandle = false;
+
+					void* Address = bIsHandle ? &ThisPtr : ThisPtr;
+					return Usage.GetDebuggerScope(Address, Scope);
+				}
+			}
+
+			return false;
+		}
+
+		// * Module Scope
+		if (CurrentValue.Name == TEXT("%module%"))
+		{
+			if (Context != nullptr && Frame < (int32)Context->GetCallstackSize())
+			{
+				auto* Function = Context->GetFunction(Frame);
+				auto* Module = Function != nullptr ? Function->GetModule() : nullptr;
+				if (Module != nullptr)
+				{
+					int32 VarCount = Module->GetGlobalVarCount();
+					for (int32 i = 0; i < VarCount; ++i)
+					{
+						const char* VarName;
+						int32 TypeId;
+						Module->GetGlobalVar(i, &VarName, nullptr, &TypeId);
+						auto Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
+
+						FDebuggerValue VarValue;
+						if (Usage.GetDebuggerValue(Module->GetAddressOfGlobalVar(i), VarValue))
+						{
+							VarValue.Name = ANSI_TO_TCHAR(VarName);
+							if (!VarValue.Name.StartsWith(TEXT("__")))
+							{
+								Scope.Values.Add(MoveTemp(VarValue));
+							}
+						}
+					}
+				}
+			}
+
+			return true;
+		}
 	}
 
 	// This was a regular variable scope, so perform its lookup

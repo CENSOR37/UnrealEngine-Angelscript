@@ -1,6 +1,7 @@
 //#define AS_DEBUG
 //__pragma(optimize("",off))
 
+#include "UObject/Script.h"
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
 

@@ -882,6 +882,20 @@ UASClass* UASClass::GetFirstASClass(UObject* Object)
 	return nullptr;
 }
 
+UClass* UASClass::GetFirstASOrNativeClass(UClass* Class)
+{
+	UClass* Parent = Class;
+	while (Parent != nullptr)
+	{
+		if (Cast<UASClass>(Parent) != nullptr)
+			return Parent;
+		if (Parent->HasAnyClassFlags(CLASS_Native))
+			return Parent;
+		Parent = Parent->GetSuperClass();
+	}
+	return nullptr;
+}
+
 void UASClass::RuntimeDestroyObject(UObject* Object)
 {
 #if WITH_AS_DEBUGVALUES
