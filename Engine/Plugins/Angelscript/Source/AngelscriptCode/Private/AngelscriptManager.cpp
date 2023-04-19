@@ -127,8 +127,15 @@ UPackage* FAngelscriptManager::GetPackage()
 
 bool FAngelscriptManager::ShouldInitializeThreaded()
 {
+#if WITH_EDITOR
+	// In editor we default to un-threaded
+	static bool bForceThreadedInitialize = FParse::Param(FCommandLine::Get(), TEXT("as-force-threaded-initialize"));
+	return bForceThreadedInitialize;
+#else
+	// In cooked we default to threaded
 	static bool bSkipThreadedInitialize = FParse::Param(FCommandLine::Get(), TEXT("as-skip-threaded-initialize"));
-	return !WITH_EDITOR && !bSkipThreadedInitialize;
+	return !bSkipThreadedInitialize;
+#endif
 }
 
 void FAngelscriptManager::Initialize()
