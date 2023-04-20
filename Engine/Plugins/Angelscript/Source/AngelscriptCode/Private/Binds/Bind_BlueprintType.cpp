@@ -1276,12 +1276,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 				UFunction* GetterFunc = BindOrder.Class->FindFunctionByName(*BlueprintGetterName);
 				if (GetterFunc != nullptr)
 				{
-					bool bHasExistingBind =
-						GetterFunc->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent)
-						|| GetterFunc->HasMetaData(NAME_ScriptCallable)
-					;
-
-					if (FAngelscriptFunctionSignature::GetScriptNameForFunction(GetterFunc) != TargetGetterName || !bHasExistingBind)
+					if (BindOrder.ScriptType != nullptr && BindOrder.ScriptType->GetMethodByName(TCHAR_TO_ANSI(*TargetGetterName)) == nullptr)
 					{
 						FAngelscriptMethodBind DBMethod;
 						BindFunctionWithAdditionalName(ClassType.ToSharedRef(), GetterFunc, TargetGetterName, DBMethod);
@@ -1308,12 +1303,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 				UFunction* SetterFunc = BindOrder.Class->FindFunctionByName(*BlueprintSetterName);
 				if (SetterFunc != nullptr)
 				{
-					bool bHasExistingBind =
-						SetterFunc->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure | FUNC_BlueprintEvent)
-						|| SetterFunc->HasMetaData(NAME_ScriptCallable)
-					;
-
-					if (FAngelscriptFunctionSignature::GetScriptNameForFunction(SetterFunc) != TargetSetterName || !bHasExistingBind)
+					if (BindOrder.ScriptType != nullptr && BindOrder.ScriptType->GetMethodByName(TCHAR_TO_ANSI(*TargetSetterName)) == nullptr)
 					{
 						FAngelscriptMethodBind DBMethod;
 						BindFunctionWithAdditionalName(ClassType.ToSharedRef(), SetterFunc, TargetSetterName, DBMethod);
