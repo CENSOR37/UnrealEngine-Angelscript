@@ -4329,6 +4329,15 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 #endif
 }
 
+
+bool FAngelscriptManager::IsValidIdentifierCharacter(TCHAR Character)
+{
+	return (Character >= 'A' && Character <= 'Z')
+			|| (Character >= 'a' && Character <= 'z')
+			|| (Character >= '0' && Character <= '9')
+			|| Character == '_';
+}
+
 UStruct* FAngelscriptManager::GetUnrealStructFromAngelscriptTypeId(int TypeId)
 {
 	auto* TypeInfo = (asCTypeInfo*)Engine->GetTypeInfoById(TypeId);

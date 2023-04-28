@@ -45,10 +45,10 @@ void Bind_AddNewGameplayTag(int32 GameplayTagIndex)
 
 	FString TagAsString = GameplayTag.ToString();
 
-	// Exchange dots in the tag for underscores
+	// Exchange dots and other invalid characters in the tag for underscores
 	for (int32 Index = TagAsString.Len() - 1; Index >= 0; --Index)
 	{
-		if (TagAsString[Index] == '.')
+		if (!FAngelscriptManager::IsValidIdentifierCharacter(TagAsString[Index]))
 		{
 			TagAsString[Index] = '_';
 		}

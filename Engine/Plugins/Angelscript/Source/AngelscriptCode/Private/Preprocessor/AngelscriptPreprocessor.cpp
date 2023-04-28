@@ -1667,11 +1667,7 @@ FString FAngelscriptPreprocessor::MakeIdentifier(const FString& Str)
 
 	for (int16 Char : Str)
 	{
-		if ((Char >= 'A' && Char <= 'Z')
-			|| (Char >= 'a' && Char <= 'z')
-			|| (Char >= '0' && Char <= '9')
-			|| Char == '_'
-			)
+		if (FAngelscriptManager::IsValidIdentifierCharacter(Char))
 		{
 			Result += (TCHAR)Char;
 		}

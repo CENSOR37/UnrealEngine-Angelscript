@@ -151,7 +151,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	/* Show an error with a script stack trace, but continue the script flow without throwing an exception. */
 	static void TraceError(const ANSICHAR* Error);
 
-	/* Get string represtantions of all levels of the current angelscript callstack. */
+	/* Get string representations of all levels of the current angelscript callstack. */
 	static TArray<FString> GetAngelscriptCallstack();
 
 	/* Get a string representation of the current angelscript callstack. */
@@ -168,6 +168,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	/* If the angelscript debugger is attached, do an angelscript breakpoint. Returns whether we broke in AS debugging. */
 	static bool TryBreakpointAngelscriptDebugging(const TCHAR* Message = nullptr);
+
+	/* Checks if the character is a valid alphanumeric character or an underscore. */
+	static bool IsValidIdentifierCharacter(TCHAR Character);
 
 	/* The root angelscript UPackage everything should belong to. */
 	UPackage* AngelscriptPackage = nullptr;
