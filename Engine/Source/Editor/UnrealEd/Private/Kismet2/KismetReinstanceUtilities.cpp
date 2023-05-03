@@ -2016,6 +2016,8 @@ static void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*&
 				// AS FIX(LV): If the component belongs to an actor that is about to be replaced, don't register it
 				if (!OwningActor->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
 					Component->RegisterComponent();
+				else
+					Component->UpdateComponentToWorld();
 				// END AS FIX
 			}
 		}
