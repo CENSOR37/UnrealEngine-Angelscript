@@ -9,7 +9,7 @@
 #include "AngelscriptGASCharacter.generated.h"
 
 UCLASS(abstract, meta = (ChildCanTick))
-class ANGELSCRIPTGAS_API AAngelscriptGASCharacter : public ACharacter, public IAbilitySystemInterface
+class ANGELSCRIPTGAS_API AAngelscriptGASCharacter : public ACharacter, public IAbilitySystemInterface, public IGameplayTagAssetInterface
 {
 	GENERATED_BODY()
 
@@ -35,4 +35,10 @@ public:
 	/************************************************************************/
 public:
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
+
+	/************************************************************************/
+	/* IGameplayTagAssetInterface                                           */
+	/************************************************************************/
+public:
+	virtual void GetOwnedGameplayTags(FGameplayTagContainer& TagContainer) const override;
 };

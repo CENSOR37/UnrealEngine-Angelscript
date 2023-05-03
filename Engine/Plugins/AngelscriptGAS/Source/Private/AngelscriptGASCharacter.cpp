@@ -17,3 +17,11 @@ UAbilitySystemComponent* AAngelscriptGASCharacter::GetAbilitySystemComponent() c
 {
 	return AbilitySystem;
 }
+
+void AAngelscriptGASCharacter::GetOwnedGameplayTags(FGameplayTagContainer& TagContainer) const
+{
+	if(AbilitySystem)
+	{
+		AbilitySystem->GetOwnedGameplayTags(TagContainer);
+	}
+}
