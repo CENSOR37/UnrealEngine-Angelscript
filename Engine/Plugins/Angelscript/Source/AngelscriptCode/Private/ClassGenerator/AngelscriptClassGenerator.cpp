@@ -2285,11 +2285,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		// Update progress indicator
 		SlowTask.EnterProgressFrame(0.5f, FText::FromString(TEXT("Unreal Editor Refresh")));
 
-		{
-			FAngelscriptScopeTimer Timer(TEXT("new class propagation"));
-			OnPostReload.Broadcast(bIsDoingFullReload);
-		}
-
+		// Classes that are no longer present in script should be marked as such
 		TSet<void*> RemovedScriptTypes;
 		for (auto& ModuleData : Modules)
 		{
@@ -2301,6 +2297,12 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 
 				CleanupRemovedClass(RemovedClass);
 			}
+		}
+
+		// Notify that a reload has just been performed
+		{
+			FAngelscriptScopeTimer Timer(TEXT("new class propagation"));
+			OnPostReload.Broadcast(bIsDoingFullReload);
 		}
 
 		// Null out script types on old classes, we're
@@ -4643,6 +4645,11 @@ void FAngelscriptClassGenerator::CleanupRemovedClass(TSharedPtr<FAngelscriptClas
 		Class->ScriptTypePtr = nullptr;
 		Class->ConstructFunction = nullptr;
 		Class->DefaultsFunction = nullptr;
+
+		// Classes that no longer exist should be removed from placement and menus
+		Class->ClassFlags |= CLASS_NotPlaceable;
+		Class->ClassFlags |= CLASS_HideDropDown;
+		Class->ClassFlags |= CLASS_Hidden;
 
 		for (auto& Elem : Class->GetFunctionMap())
 		{
