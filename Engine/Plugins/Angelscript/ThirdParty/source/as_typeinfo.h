@@ -80,7 +80,7 @@ public:
 	const char      *GetNamespace() const final;
 	asITypeInfo     *GetBaseType() const { return 0; }
 	bool             DerivesFrom(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
-	bool             IsShadowing(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
+	bool             ShadowsFrom(const asITypeInfo *objType) const { UNUSED_VAR(objType); return 0; }
 	asDWORD          GetFlags() const final;
 	asUINT           GetSize() const final;
 	int              GetTypeId() const final;

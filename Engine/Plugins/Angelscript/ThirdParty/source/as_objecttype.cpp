@@ -203,11 +203,8 @@ bool asCObjectType::DerivesFrom(const asITypeInfo *objType) const
 	return false;
 }
 
-bool asCObjectType::IsShadowing(const asITypeInfo *objType) const
+bool asCObjectType::ShadowsFrom(const asITypeInfo *objType) const
 {
-	if( this == objType )
-		return false;
-
 	asCObjectType *base = (asCObjectType*)shadowType;
 	while( base )
 	{

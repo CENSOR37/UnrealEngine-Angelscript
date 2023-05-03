@@ -7420,8 +7420,8 @@ asUINT asCCompiler::ImplicitConvObjectRef(asCExprContext *ctx, const asCDataType
 			ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 			return asCC_REF_CONV;
 		}
-		// If the to type is the shadow type for this script class, then wwe can convert it immediately
-		else if((typeInfo->GetFlags() & asOBJ_SCRIPT_OBJECT) != 0 && ctx->type.dataType.GetTypeInfo()->IsShadowing(to.GetTypeInfo()))
+		// If the to type is a shadow type for this class, then we can convert it immediately
+		else if(ctx->type.dataType.GetTypeInfo()->ShadowsFrom(to.GetTypeInfo()))
 		{
 			ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 			return asCC_SHADOW_CONV;
@@ -9914,13 +9914,26 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 	{
 		if( name == THIS_TOKEN && !objType )
 		{
-			asCDataType dt = asCDataType::CreateType(outFunc->objectType, outFunc->IsReadOnly());
+			if ((outFunc->objectType->flags & asOBJ_VALUE) != 0)
+			{
+				asCDataType dt = asCDataType::CreateType(outFunc->objectType, outFunc->IsReadOnly());
 
-			// The object pointer is located at stack position 0
-			ctx->bc.InstrSHORT(asBC_PSF, 0);
-			ctx->type.SetVariable(dt, 0, false);
-			ctx->type.dataType.MakeReference(true);
-			ctx->type.isLValue = true;
+				// The object pointer is located at stack position 0
+				ctx->bc.InstrSHORT(asBC_PSF, 0);
+				ctx->type.SetVariable(dt, 0, false);
+				ctx->type.dataType.MakeReference(true);
+				ctx->type.isLValue = true;
+			}
+			else
+			{
+				asCDataType dt = asCDataType::CreateObjectHandle(outFunc->objectType, true);
+				dt.MakeHandleToConst(outFunc->IsReadOnly());
+
+				// The object pointer is located at stack position 0
+				ctx->bc.InstrSHORT(asBC_PshVPtr, 0);
+				ctx->type.SetVariable(dt, 0, false);
+				ctx->type.isLValue = true;
+			}
 
 			found = true;
 		}
@@ -11752,8 +11765,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 					asCScriptFunction* desc = builder->GetFunctionDescription(funcs[n]);
 					if( desc->parameterTypes.GetLength() == 0
 						|| !desc->parameterTypes[0].IsObject()
-						|| (!availableObjectType->DerivesFrom(desc->parameterTypes[0].GetTypeInfo())
-							&& !availableObjectType->IsShadowing(desc->parameterTypes[0].GetTypeInfo())))
+						|| !availableObjectType->DerivesOrShadows(desc->parameterTypes[0].GetTypeInfo())
+					)
 					{
 						if( n == funcs.GetLength() - 1 )
 							funcs.PopLast();

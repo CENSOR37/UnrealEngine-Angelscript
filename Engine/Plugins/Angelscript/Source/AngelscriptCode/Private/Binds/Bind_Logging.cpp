@@ -132,8 +132,8 @@ FAngelscriptBinds::FBind Bind_Logging([]
 	}));
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
-	"void PrintFromObject(UObject WorldContextObject, const FString& Text, float32 Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
-		[](UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
+	"void PrintFromObject(const UObject WorldContextObject, const FString& Text, float32 Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
+		[](const UObject* WorldContextObject, const FString& Text, float Duration, FLinearColor Color)
 	{
 		UKismetSystemLibrary::PrintString(WorldContextObject, Text, true, true, Color, Duration);
 	}));

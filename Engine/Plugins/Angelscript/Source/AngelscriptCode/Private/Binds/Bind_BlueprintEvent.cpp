@@ -328,7 +328,7 @@ FAngelscriptBinds::FBind Bind_BlueprintEvents(FAngelscriptBinds::EOrder::Late, [
 	SCRIPT_NATIVE_PUSH_ARG_REF();
 
 	// Bind the actual call execution
-	FAngelscriptBinds::BindGlobalFunction("void __Evt_Execute(UObject Object, const FName& Name)", [](UObject* Object, const FName& Name)
+	FAngelscriptBinds::BindGlobalFunction("void __Evt_Execute(const UObject Object, const FName& Name)", [](UObject* Object, const FName& Name)
 	{
 		CurrentCall().ExecuteEvent(Object, Name);
 	});

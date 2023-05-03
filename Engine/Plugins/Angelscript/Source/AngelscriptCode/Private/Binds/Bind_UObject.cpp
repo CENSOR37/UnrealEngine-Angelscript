@@ -59,12 +59,12 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 
 	UObject_.Method("FName GetName() const", METHODPR_TRIVIAL(FName, UObject, GetFName, () const));
 
-	UObject_.Method("FString GetFullName(UObject StopOuter = nullptr) const", [](UObject* Object, UObject* StopOuter) -> FString
+	UObject_.Method("FString GetFullName(const UObject StopOuter = nullptr) const", [](const UObject* Object, const UObject* StopOuter) -> FString
 	{
 		return Object->GetFullName(StopOuter);
 	});
 
-	UObject_.Method("FString GetPathName(UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
+	UObject_.Method("FString GetPathName(const UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
 
 	UObject_.Method("bool IsA(UClass Class) const", [](UObject* Object, UClass* Class)
 	{
@@ -96,8 +96,8 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	});
 
 	// Ability to copy all properties from a different object
-	UObject_.Method("void CopyScriptPropertiesFrom(UObject OtherObject)",
-	[](UObject* Object, UObject* OtherObject)
+	UObject_.Method("void CopyScriptPropertiesFrom(const UObject OtherObject)",
+	[](UObject* Object, const UObject* OtherObject)
 	{
 		*(asIScriptObject*)Object = *(asIScriptObject*)OtherObject;
 	});
@@ -311,7 +311,7 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 
 	FAngelscriptBinds::BindGlobalFunction(
 	  "UObject NewObject(UObject Outer, UClass Class, FName Name = NAME_None, bool bTransient = false)",
-	[](UObject* Outer, UClass* Class, FName Name, bool bTransient) -> UObject*
+	[](UObject* Outer, const UClass* Class, FName Name, bool bTransient) -> UObject*
 	{
 		if (Class == nullptr)
 		{

@@ -102,8 +102,8 @@ class ANGELSCRIPTCODE_API asCObjectType final : public asCTypeInfo
 {
 public:
 	asITypeInfo       *GetBaseType() const;
-	bool               DerivesFrom(const asITypeInfo *objType) const;
-	bool               IsShadowing(const asITypeInfo *objType) const;
+	bool               DerivesFrom(const asITypeInfo *objType) const override;
+	bool               ShadowsFrom(const asITypeInfo *objType) const override;
 	bool               DerivesOrShadows(const asITypeInfo *objType) const;
 	int                GetSubTypeId(asUINT subtypeIndex = 0) const;
 	asITypeInfo       *GetSubType(asUINT subtypeIndex = 0) const;

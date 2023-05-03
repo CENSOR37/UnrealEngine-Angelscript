@@ -5,7 +5,7 @@ FAngelscriptBinds::FBind Bind_FAngelscriptGameThreadScopeWorldContext(FAngelscri
 {
 	auto Bind_ = FAngelscriptBinds::ValueClass<FAngelscriptGameThreadScopeWorldContext>("FAngelscriptGameThreadScopeWorldContext", FBindFlags());
 
-	Bind_.Constructor("void f(UObject WorldContext)", [](FAngelscriptGameThreadScopeWorldContext* Address, UObject* WorldContext)
+	Bind_.Constructor("void f(const UObject WorldContext)", [](FAngelscriptGameThreadScopeWorldContext* Address, UObject* WorldContext)
 	{
 		new(Address) FAngelscriptGameThreadScopeWorldContext(WorldContext);
 	});
