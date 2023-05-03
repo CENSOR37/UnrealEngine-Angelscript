@@ -51,6 +51,23 @@ struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 			OutValue.RemoveFromEnd(TEXT(")"));
 		}
 
+		// FName literals have been turned into __STATIC_NAME calls by the script preprocessor
+		if (OutValue.RemoveFromStart(TEXT("__STATIC_NAME (")))
+		{
+			int32 Index = -1;
+			LexFromString(Index, *OutValue);
+
+			if (FAngelscriptManager::StaticNames.IsValidIndex(Index))
+			{
+				OutValue = FAngelscriptManager::StaticNames[Index].ToString();
+				return true;
+			}
+			else
+			{
+				return false;
+			}
+		}
+
 		OutValue.TrimStartAndEndInline();
 		OutValue = OutValue.TrimQuotes();
 		return true;
