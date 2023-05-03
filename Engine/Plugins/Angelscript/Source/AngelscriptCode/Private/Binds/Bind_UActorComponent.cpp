@@ -190,7 +190,9 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 	Binds.Method("void MarkRenderStateDirty()", [](UActorComponent* Component)
 	{
 		Component->MarkRenderStateDirty();
-	});;
+	});
+
+	Binds.Method("bool HasBegunPlay() const", METHOD_TRIVIAL(UActorComponent, HasBegunPlay));
 
 	Binds.Method("void SetbTickInEditor(bool Value)", [](UActorComponent* Component, bool bTickInEditor)
 	{

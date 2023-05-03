@@ -30,6 +30,10 @@ namespace UnrealBuildTool.Rules
 				"Projects",
 				"GameplayTags",
 				"Settings",
+				"LevelEditor",
+				"PropertyEditor",
+				"ContentBrowser",
+				"ToolMenus",
 			});
 		}
 	}

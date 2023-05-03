@@ -5,6 +5,7 @@
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptBinds/Bind_FGameplayTag.h"
+#include "EditorMenuExtensions/ScriptEditorMenuExtension.h"
 
 #include "ISettingsModule.h"
 #include "HAL/FileManager.h"
@@ -108,6 +109,8 @@ void FAngelscriptEditorModule::StartupModule()
 
 	IGameplayTagsModule::OnTagSettingsChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 	IGameplayTagsModule::OnGameplayTagTreeChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
+
+	UScriptEditorMenuExtension::InitializeExtensions();
 
 	// Register a directory watch on the script directory so we know when to reload
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>("DirectoryWatcher");
