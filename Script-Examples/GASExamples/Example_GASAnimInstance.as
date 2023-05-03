@@ -5,7 +5,7 @@
 class UExample_GASAnimInstance : UAnimInstance
 {
 	// It's generally a good idea to store a cached version of the attribute if you intend to use it outside of the immediate callbacks.
-	private float CachedSpeed = 1.0f;
+	private float32 CachedSpeed = 1.0f;
 
 	UFUNCTION(BlueprintOverride)
 	void BlueprintBeginPlay()
@@ -22,13 +22,14 @@ class UExample_GASAnimInstance : UAnimInstance
 		if(NewAttributeSet.IsA(UExample_GASAttributes::StaticClass()))
 		{
 			// Here we use the auxillary namespace to avoid having magic strings in our code as much as possible.
+			AAngelscriptGASCharacter Character = Cast<AAngelscriptGASCharacter>(OwningActor);
 			Character.AbilitySystem.GetAndRegisterCallbackForAttribute(UExample_GASAttributes::StaticClass(), UExample_GASAttributes::SpeedName, CachedSpeed);
 			Character.AbilitySystem.OnAttributeChanged.AddUFunction(this, n"OnAttributeChanged");
 		}
 	}
 
 	UFUNCTION()
-	void OnAttributeChanged(FAngelscriptModifiedAttribute& AttributeChangeData)
+	private void OnAttributeChanged(const FAngelscriptModifiedAttribute&in AttributeChangeData)
 	{
 		// Here we can test the attribute name using the auxillary namespace again, and perform our callback logic.
 		if(AttributeChangeData.Name == UExample_GASAttributes::SpeedName)
