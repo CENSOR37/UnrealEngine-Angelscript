@@ -4352,6 +4352,8 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 		originalTypeInfo = expr.type.dataType.GetTypeInfo();
 	}
 
+	IsVariableInitialized(&expr.type, snode);
+
 	// Make sure the value is in a variable
 	if( expr.type.dataType.IsReference() )
 		ConvertToVariable(&expr);
@@ -4676,6 +4678,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 			{
 				ProcessPropertyGetAccessor(&expr, inode);
 
+				IsVariableInitialized(&expr.type, inode);
 				ConvertToVariable(&expr);
 
 				// Add a test
@@ -4837,6 +4840,8 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 				ProcessPropertyGetAccessor(&expr, second);
 
+				IsVariableInitialized(&expr.type, second);
+
 				// If expression is false exit the loop
 				ConvertToVariable(&expr);
 				expr.bc.InstrSHORT(asBC_CpyVtoR4, expr.type.stackOffset);
@@ -4954,6 +4959,7 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 			ProcessDeferredParams(&expr);
 
 			ProcessPropertyGetAccessor(&expr, wnode);
+			IsVariableInitialized(&expr.type, wnode);
 
 			// Add byte code for the expression
 			ConvertToVariable(&expr);
@@ -5047,6 +5053,7 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 		ProcessDeferredParams(&expr);
 
 		ProcessPropertyGetAccessor(&expr, wnode);
+		IsVariableInitialized(&expr.type, wnode);
 
 		// Add byte code for the expression
 		ConvertToVariable(&expr);
