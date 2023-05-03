@@ -9,6 +9,7 @@ FAngelscriptBinds::FBind Bind_FAngelscriptGameThreadScopeWorldContext(FAngelscri
 	{
 		new(Address) FAngelscriptGameThreadScopeWorldContext(WorldContext);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	Bind_.Destructor("void f()", [](FAngelscriptGameThreadScopeWorldContext& Scope)
 	{

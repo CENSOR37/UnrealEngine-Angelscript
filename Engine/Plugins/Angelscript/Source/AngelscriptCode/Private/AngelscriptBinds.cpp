@@ -171,6 +171,14 @@ void FAngelscriptBinds::SetPreviousBindIsCallable(bool bIsCallable)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindNoDiscard(bool bNoDiscard)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_NODISCARD, bNoDiscard);
+	}
+}
+
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();

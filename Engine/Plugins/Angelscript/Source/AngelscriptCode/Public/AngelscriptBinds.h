@@ -414,6 +414,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void SetPreviousBindIsGeneratedAccessor(bool bIsAccessor);
 	static void SetPreviousBindIsPropertyAccessor(bool bIsProperty);
 	static void SetPreviousBindIsCallable(bool bIsCallable);
+	static void SetPreviousBindNoDiscard(bool bNoDiscard);
 
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);

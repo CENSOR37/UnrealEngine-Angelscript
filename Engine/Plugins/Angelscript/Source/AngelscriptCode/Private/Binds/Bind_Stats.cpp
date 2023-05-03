@@ -54,6 +54,7 @@ FAngelscriptBinds::FBind Bind_Stats([]
 	{
 		new(Counter) FScriptStatID(Name);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FStatID_.Destructor("void f()",
 	[](FScriptStatID* Counter)
@@ -69,12 +70,14 @@ FAngelscriptBinds::FBind Bind_Stats([]
 	{
 		new(Counter) FScriptScopeCycleCounter(Stat);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FScopeCycleCounter_.Constructor("void f(const UObject Object)",
 	[](FScriptScopeCycleCounter* Counter, const UObject* Object)
 	{
 		new(Counter) FScriptScopeCycleCounter(Object);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FScopeCycleCounter_.Destructor("void f()",
 	[](FScriptScopeCycleCounter* Counter)

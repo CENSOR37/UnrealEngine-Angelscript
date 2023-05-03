@@ -16735,8 +16735,13 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		builder->MarkDependency(descr, ctx->exprNode, script);
 	}
 
-	if (descr->returnType.GetTokenType() != ttVoid && descr->traits.GetTrait(asTRAIT_NODISCARD))
-		ctx->noDiscardFunction = descr->GetName();
+	if (descr->traits.GetTrait(asTRAIT_NODISCARD))
+	{
+		if (descr->returnType.GetTokenType() != ttVoid)
+			ctx->noDiscardFunction = descr->GetName();
+		else if (descr->traits.GetTrait(asTRAIT_CONSTRUCTOR) && descr->objectType != nullptr)
+			ctx->noDiscardFunction = descr->objectType->GetName();
+	}
 
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
 	{
