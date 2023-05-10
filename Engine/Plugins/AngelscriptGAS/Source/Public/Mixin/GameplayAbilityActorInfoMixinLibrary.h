@@ -20,7 +20,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static AActor* GetOwnerActor(FGameplayAbilityActorInfo& Info)
+	static AActor* GetOwnerActor(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.OwnerActor.IsValid() ? Info.OwnerActor.Get() : nullptr;
 	}
@@ -32,7 +32,7 @@ public:
 	}
 	
 	UFUNCTION(ScriptCallable)
-	static AActor* GetAvatarActor(FGameplayAbilityActorInfo& Info)
+	static AActor* GetAvatarActor(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.AvatarActor.IsValid() ? Info.AvatarActor.Get() : nullptr;
 	}
@@ -44,7 +44,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static APlayerController* GetPlayerController(FGameplayAbilityActorInfo& Info)
+	static APlayerController* GetPlayerController(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.PlayerController.IsValid() ? Info.PlayerController.Get() : nullptr;
 	}
@@ -56,7 +56,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static UAbilitySystemComponent* GetAbilitySystemComponent(FGameplayAbilityActorInfo& Info)
+	static UAbilitySystemComponent* GetAbilitySystemComponent(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.AbilitySystemComponent.IsValid() ? Info.AbilitySystemComponent.Get() : nullptr;
 	}
@@ -68,7 +68,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static USkeletalMeshComponent* GetSkeletalMeshComponent(FGameplayAbilityActorInfo& Info)
+	static USkeletalMeshComponent* GetSkeletalMeshComponent(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.SkeletalMeshComponent.IsValid() ? Info.SkeletalMeshComponent.Get() : nullptr;
 	}
@@ -80,7 +80,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static UAnimInstance* GetAnimInstance(FGameplayAbilityActorInfo& Info)
+	static UAnimInstance* GetAnimInstance(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.AnimInstance.IsValid() ? Info.AnimInstance.Get() : nullptr;
 	}
@@ -92,7 +92,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static UMovementComponent* GetMovementComponent(FGameplayAbilityActorInfo& Info)
+	static UMovementComponent* GetMovementComponent(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.MovementComponent.IsValid() ? Info.MovementComponent.Get() : nullptr;
 	}
@@ -104,7 +104,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static FName GetAffectedAnimInstanceTag(FGameplayAbilityActorInfo& Info)
+	static FName GetAffectedAnimInstanceTag(const FGameplayAbilityActorInfo& Info)
 	{
 		return Info.AffectedAnimInstanceTag;
 	}
