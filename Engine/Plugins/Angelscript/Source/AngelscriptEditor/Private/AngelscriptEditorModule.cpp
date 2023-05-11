@@ -21,6 +21,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "LevelEditor.h"
 #include "GameplayTagsModule.h"
+#include "Misc/ScopedSlowTask.h"
 
 #include "Editor.h"
 
@@ -99,6 +100,21 @@ void OnScriptFileChanges(const TArray<FFileChangeData>& Changes)
 	}
 }
 
+void ForceEditorWindowToFront()
+{
+	TSharedPtr<SWindow> ParentWindow = FSlateApplication::Get().GetActiveTopLevelWindow();
+	if (!ParentWindow.IsValid())
+	{
+		TSharedPtr<SDockTab> LevelEditorTab = FModuleManager::Get().GetModuleChecked<FLevelEditorModule>("LevelEditor").GetLevelEditorTab();
+		ParentWindow = LevelEditorTab->GetParentWindow();
+		check(ParentWindow.IsValid());
+	}
+	if (ParentWindow.IsValid())
+	{
+		ParentWindow->HACK_ForceToFront();
+	}
+}
+
 void FAngelscriptEditorModule::StartupModule()
 {
 	FClassReloadHelper::Init();
@@ -152,8 +168,15 @@ void FAngelscriptEditorModule::StartupModule()
 			if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
 				return;
 
+			ForceEditorWindowToFront();
+
 			if (AssetPaths.Num() == 1)
 			{
+				// Show a progress bar after a short while, we might need to wait for assets to load
+				FScopedSlowTask ProgressBar(2.f, FText::FromString(FString::Printf(TEXT("Opening %s"), *AssetPaths[0])));
+				ProgressBar.EnterProgressFrame(0.5f);
+				ProgressBar.MakeDialog(false, true);
+
 				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(AssetPaths[0]);
 			}
 			else
