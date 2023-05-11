@@ -101,6 +101,57 @@ struct FAngelscriptFunctionSignature
 		return OutScriptName;
 	}
 	
+	static FString GetScriptNamespaceForClass(TSharedRef<FAngelscriptType> InType, UFunction* InFunction)
+	{
+		FString Namespace;
+
+		bool bIsScriptName = false;
+		if(FAngelscriptManager::bUseScriptNameForBlueprintLibraryNamespaces && InFunction->GetOuterUClass()->HasMetaData(NAME_Signature_ScriptName))
+		{
+			// Use the ScriptName meta data instead of the type name if available
+			// We assume that the ScriptName does not start with U
+			Namespace = InFunction->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptName);
+			bIsScriptName = true;
+		}
+		else
+		{
+			Namespace = InType->GetAngelscriptTypeName();
+		}
+
+		// Remove the first prefix that matches the start of the namespace
+		// The prefixes are sorted by length, so that the longes found prefix is removed
+		bool bFoundPrefix = false;
+		for(const auto& Prefix : FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip)
+		{
+			if(Namespace.RemoveFromStart(Prefix))
+			{
+				bFoundPrefix = true;
+				break;
+			}
+		}
+
+		// Remove the first suffix that matches the end of the namespace
+		// The suffixes are sorted by length, so that the longest found suffix is removed
+		bool bFoundSuffix = false;
+		for(const auto& Suffix : FAngelscriptManager::BlueprintLibraryNamespaceSuffixesToStrip)
+		{
+			if(Namespace.RemoveFromEnd(Suffix))
+			{
+				bFoundSuffix = true;
+				break;
+			}
+		}
+
+		if(!bIsScriptName && !bFoundPrefix && bFoundSuffix)
+		{
+			// Make sure that anything with a stripped suffix that hasn't already had the prefix removed has U stripped from the front
+			// Does not apply to ScriptName namespaces, since we assume those have already simplified the name
+			Namespace.RemoveFromStart("U");
+		}
+
+		return Namespace;
+	}
+
 	void InitFromFunction(TSharedRef<FAngelscriptType> InType, UFunction* InFunction, const TCHAR* OverrideName = nullptr)
 	{
 		Function = InFunction;
@@ -181,48 +232,8 @@ struct FAngelscriptFunctionSignature
 		bStaticInUnreal = Function->HasAnyFunctionFlags(FUNC_Static);
 		if (bStaticInUnreal)
 		{
-			FString Namespace = InType->GetAngelscriptTypeName();
+			FString Namespace = GetScriptNamespaceForClass(InType, Function);
 			bGlobalScope = Function->HasMetaData(NAME_Signature_ScriptGlobalScope);
-
-			// Chop off common redundant prefixes from static namespaces
-			if (Namespace.EndsWith(TEXT("Statics")))
-			{
-				if (Namespace.StartsWith(TEXT("UHaze")))
-					Namespace = Namespace.Mid(5, Namespace.Len() - 5 - 7);
-				else if (Namespace.StartsWith(TEXT("U")))
-					Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 7);
-			}
-			else if (Namespace.EndsWith(TEXT("Library")))
-			{
-				if (Namespace.EndsWith(TEXT("BlueprintLibrary")) && FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix)
-				{
-					if (Namespace.StartsWith(TEXT("U")))
-						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 16);
-				}
-				else if (Namespace.EndsWith(TEXT("BlueprintFunctionLibrary")) && FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix)
-				{
-					if (Namespace.StartsWith(TEXT("U")))
-						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 24);
-				}
-				else if (Namespace.EndsWith(TEXT("FunctionLibrary")))
-				{
-					if (Namespace.StartsWith(TEXT("UKismet")))
-						Namespace = Namespace.Mid(7, Namespace.Len() - 7 - 15);
-					else if (Namespace.StartsWith(TEXT("UBlueprint")))
-						Namespace = Namespace.Mid(10, Namespace.Len() - 10 - 15);
-					else if (Namespace.StartsWith(TEXT("U")))
-						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 15);
-				}
-				else
-				{
-					if (Namespace.StartsWith(TEXT("UKismet")))
-						Namespace = Namespace.Mid(7, Namespace.Len() - 7 - 7);
-					else if (Namespace.StartsWith(TEXT("UBlueprint")))
-						Namespace = Namespace.Mid(10, Namespace.Len() - 10 - 7);
-					else if (Namespace.StartsWith(TEXT("U")))
-						Namespace = Namespace.Mid(1, Namespace.Len() - 1 - 7);
-				}
-			}
 
 			// If our class is marked as a 'script mixin', and our argument matches, bind it as a member
 			bool bFoundMixin = false;

@@ -79,9 +79,26 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bMarkNonUpropertyPropertiesAsTransient = false;
 
-	/* Strips the 'BlueprintLibrary' suffix from namespaced binds entirely. For example: `WidgetBlueprint::IsDragDropping()` becomes `Widget::IsDragDropping()` */
+	/* Whether we should use the ScriptName meta tag for namespaced binds if available. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
-	bool bStripBlueprintLibraryNamespaceSuffix = true;
+	bool bUseScriptNameForBlueprintLibraryNamespaces = true;
+
+	/* Strip these prefixes from namespaced binds. For example, when stripping "Kismet": `UKismetSystemLibrary::IsStandalone()` becomes `SystemLibrary::IsStandalone()` */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	TArray<FString> BlueprintLibraryNamespacePrefixesToStrip = {
+		"UKismet",
+		"UBlueprint",
+	};
+
+	/* Strip these suffixes from namespaced binds. For example, when stripping "Library": `SystemLibrary::IsStandalone()` becomes `System::IsStandalone()` */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	TArray<FString> BlueprintLibraryNamespaceSuffixesToStrip = {
+		"Statics",
+		"Library",
+		"BlueprintLibrary",
+		"BlueprintFunctionLibrary",
+		"FunctionLibrary",
+	};
 
 	/**
 	 * Only in editor:

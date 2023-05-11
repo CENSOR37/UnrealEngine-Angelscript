@@ -69,7 +69,9 @@ bool FAngelscriptManager::bForcePreprocessEditorCode = false;
 bool FAngelscriptManager::bGeneratePrecompiledData = false;
 bool FAngelscriptManager::bUseAutomaticImportMethod = false;
 bool FAngelscriptManager::bStaticJITTranspiledCodeLoaded = false;
-bool FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix = true;
+bool FAngelscriptManager::bUseScriptNameForBlueprintLibraryNamespaces = true;
+TArray<FString> FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip;
+TArray<FString> FAngelscriptManager::BlueprintLibraryNamespaceSuffixesToStrip;
 
 static int32 GAngelscriptRecompileAvoidance = 1;
 static FAutoConsoleVariableRef CVar_AngelscriptRecompileAvoidance(TEXT("angelscript.UseRecompileAvoidance"), GAngelscriptRecompileAvoidance, TEXT(""));
@@ -186,7 +188,22 @@ void FAngelscriptManager::PreInitialize_GameThread()
 
 	ConfigSettings = GetMutableDefault<UAngelscriptSettings>();
 	FAngelscriptManager::bUseAutomaticImportMethod = ConfigSettings->bAutomaticImports;
-	FAngelscriptManager::bStripBlueprintLibraryNamespaceSuffix = ConfigSettings->bStripBlueprintLibraryNamespaceSuffix;
+
+	FAngelscriptManager::bUseScriptNameForBlueprintLibraryNamespaces = ConfigSettings->bUseScriptNameForBlueprintLibraryNamespaces;
+	FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip = ConfigSettings->BlueprintLibraryNamespacePrefixesToStrip;
+	FAngelscriptManager::BlueprintLibraryNamespaceSuffixesToStrip = ConfigSettings->BlueprintLibraryNamespaceSuffixesToStrip;
+
+	// Sort the prefixes and suffixes by length
+	// We sort to prioritize stripping long prefixes/suffixes, since eg. Library should not be stripped if we can strip BlueprintFunctionLibrary instead
+	const auto SortByStringLength = [](const FString& LHS, const FString& RHS)
+	{
+		if(LHS.Len() == RHS.Len())
+			return LHS > RHS;
+		else
+			return LHS.Len() > RHS.Len();
+	};
+	FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip.Sort(SortByStringLength);
+	FAngelscriptManager::BlueprintLibraryNamespaceSuffixesToStrip.Sort(SortByStringLength);
 
 #if WITH_EDITOR && ENGINE_MAJOR_VERSION >= 5
 	// In editor, we need to be able to resolve object pointers to make

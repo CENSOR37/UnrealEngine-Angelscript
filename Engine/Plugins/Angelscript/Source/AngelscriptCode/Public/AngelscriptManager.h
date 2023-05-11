@@ -74,7 +74,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bForcePreprocessEditorCode;
 	static bool bGeneratePrecompiledData;
 	static bool bStaticJITTranspiledCodeLoaded;
-	static bool bStripBlueprintLibraryNamespaceSuffix;
+	static bool bUseScriptNameForBlueprintLibraryNamespaces;
+	static TArray<FString> BlueprintLibraryNamespacePrefixesToStrip;
+	static TArray<FString> BlueprintLibraryNamespaceSuffixesToStrip;
 
 	void Initialize();
 
