@@ -6,6 +6,7 @@
 #include "UObject/MetaData.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
+#include "UObject/GarbageCollection.h"
 
 #include "Misc/ScopedSlowTask.h"
 
@@ -4518,11 +4519,16 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 
 	// Pop the End-Of-Stream token from the end of the class' existing stream
 	FGCStackSizeHelper StackSizeHelper;
+	UE::GC::FTokenStreamBuilder Tokens(*Class);
+
+	// We want script references to be killable, just like blueprint ones, so set them to be non-native
+	Tokens.SetTokenType(EGCTokenType::NonNative);
+
 	FAngelscriptType::FGCReferenceParams RefParams;
 	RefParams.Class = Class;
 	RefParams.StackSizeHelper = &StackSizeHelper;
+	RefParams.Tokens = &Tokens;
 
-	Class->ReferenceTokenStream.PopEOS();
 	StackSizeHelper.Push(nullptr);
 
 	for (int32 i = 0, PropertyCount = ScriptType->GetPropertyCount(); i < PropertyCount; ++i)
@@ -4569,13 +4575,17 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 
 	StackSizeHelper.Pop();
 
-	// Re-add reference token end of stream
-	static const FName EOSDebugName("EndOfStreamToken");
-	Class->EmitObjectReference(0, EOSDebugName, GCRT_EndOfStream);
-	Class->ReferenceTokenStream.Shrink();
+	if (Tokens.Num() != 0)
+	{
+		UE::GC::FTokenStreamBuilder StrongTokens(*Class);
+		StrongTokens.SetStackSize(Tokens.GetStackSize());
+		StrongTokens.SetTokenType(Tokens.GetTokenType());
 
-	Class->ReferenceTokenStream.SetStackSize(FMath::Max(Class->ReferenceTokenStream.GetStackSize(), StackSizeHelper.GetMaxStackSize()));
-	FGCReferenceTokenStream::SetMaxStackSize(FMath::Max(FGCReferenceTokenStream::GetMaxStackSize(), Class->ReferenceTokenStream.GetStackSize()));
+		UE::GC::FTokenStreamBuilder::AS_CopyStrongTokensFromBuilder(Tokens, /* out */ StrongTokens);
+
+		UE::GC::FTokenStreamBuilder::AS_InsertTokensIntoClassStream(Tokens, Class->ReferenceTokens.Mixed);
+		UE::GC::FTokenStreamBuilder::AS_InsertTokensIntoClassStream(StrongTokens, Class->ReferenceTokens.Strong);
+	}
 }
 
 void FAngelscriptClassGenerator::CreateDebugValuePrototype(TSharedPtr<FAngelscriptClassDesc> ClassDesc)

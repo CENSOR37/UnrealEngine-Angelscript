@@ -76,6 +76,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 
 		return Object->IsA(Class);
 	});
+	SCRIPT_BIND_DOCUMENTATION("Returns true if this object is of the specified type, or a child of that type.")
 
 	// Save config property changes to ini files
 	UObject_.Method("void SaveConfig()", [](UObject* Object)
@@ -192,6 +193,7 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 	});
 
 	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UClass, IsChildOf, (const UStruct*) const));
+	SCRIPT_BIND_DOCUMENTATION("Returns true if this class either is the same class, or is a child class of the other class.")
 
 	{
 		FAngelscriptBinds::FNamespace ns("UClass");

@@ -119,7 +119,7 @@ struct FAngelscriptFunctionSignature
 		}
 
 		// Remove the first prefix that matches the start of the namespace
-		// The prefixes are sorted by length, so that the longes found prefix is removed
+		// The prefixes are sorted by length, so that the longest found prefix is removed
 		bool bFoundPrefix = false;
 		for(const auto& Prefix : FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip)
 		{
@@ -144,6 +144,10 @@ struct FAngelscriptFunctionSignature
 
 		if(!bIsScriptName && !bFoundPrefix && bFoundSuffix)
 		{
+#if WITH_ANGELSCRIPT_HAZE
+			Namespace.RemoveFromStart("UHaze");
+#endif
+
 			// Make sure that anything with a stripped suffix that hasn't already had the prefix removed has U stripped from the front
 			// Does not apply to ScriptName namespaces, since we assume those have already simplified the name
 			Namespace.RemoveFromStart("U");

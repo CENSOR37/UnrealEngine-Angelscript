@@ -3,9 +3,20 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
-#include "Helper_CppType.h"
+#include "Helper_StructType.h"
 
-struct FSphereType : TAngelscriptCppType<FSphere>
+struct FGetSphere
+{
+	static UScriptStruct* Get();
+};
+
+UScriptStruct* FGetSphere::Get()
+{
+	static UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CoreUObject.Sphere"));
+	return ScriptStruct;
+}
+
+struct FSphereType : TAngelscriptCoreStructType<FSphere, FGetSphere>
 {
 	FString GetAngelscriptTypeName() const override
 	{

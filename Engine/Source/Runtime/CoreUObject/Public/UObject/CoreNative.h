@@ -273,7 +273,7 @@ namespace ASAutoCaller
 	}
 
 	template<typename ReturnType, typename... ParamTypes>
-	typename TEnableIf<!TIsVoidType<ReturnType>::Value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
+	typename TEnableIf<!std::is_void<ReturnType>::value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
 	{
 		IndexedFunctionCaller<ReturnType, ParamTypes...>(FunctionPtr, Arguments, ReturnValue, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
 	}
@@ -294,7 +294,7 @@ namespace ASAutoCaller
 	}
 
 	template<typename ReturnType, typename... ParamTypes>
-	typename TEnableIf<TIsVoidType<ReturnType>::Value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
+	typename TEnableIf<std::is_void<ReturnType>::value>::Type RedirectFunctionCaller(TFunctionPtr FunctionPtr, void** Arguments, void* ReturnValue)
 	{
 		IndexedFunctionCallerVoid<ParamTypes...>(FunctionPtr, Arguments, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
 	}
@@ -320,7 +320,7 @@ namespace ASAutoCaller
 	}
 
 	template<typename ReturnType, typename ObjectType, typename... ParamTypes>
-	typename TEnableIf<!TIsVoidType<ReturnType>::Value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
+	typename TEnableIf<!std::is_void<ReturnType>::value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
 	{
 		IndexedMethodCaller<ReturnType, ObjectType, ParamTypes...>(MethodPtr, Arguments, ReturnValue, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
 	}
@@ -341,7 +341,7 @@ namespace ASAutoCaller
 	}
 
 	template<typename ReturnType, typename ObjectType, typename... ParamTypes>
-	typename TEnableIf<TIsVoidType<ReturnType>::Value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
+	typename TEnableIf<std::is_void<ReturnType>::value>::Type RedirectMethodCaller(TMethodPtr MethodPtr, void** Arguments, void* ReturnValue)
 	{
 		IndexedMethodCallerVoid<ObjectType, ParamTypes...>(MethodPtr, Arguments, TMakeIntegerSequence<int, sizeof...(ParamTypes)>());
 	}

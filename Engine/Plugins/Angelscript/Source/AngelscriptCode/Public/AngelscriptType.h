@@ -165,6 +165,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		class UASClass* Class = nullptr;
 		SIZE_T AtOffset;
 		class FGCStackSizeHelper* StackSizeHelper;
+		UE::GC::FTokenStreamBuilder* Tokens;
 	};
 
 	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const {}

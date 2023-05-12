@@ -119,7 +119,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 			FSlateDrawElement::MakeBox(
 				PaintContext.OutDrawElements,
 				PaintContext.MaxLayer,
-				PaintContext.AllottedGeometry.ToPaintGeometry(Position, Size),
+				PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				WhiteBrush,
 				ESlateDrawEffect::None,
 				Color);
@@ -137,7 +137,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 			FSlateDrawElement::MakeBox(
 				PaintContext.OutDrawElements,
 				PaintContext.MaxLayer,
-				PaintContext.AllottedGeometry.ToPaintGeometry(Position, Size),
+				PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				SlateBrush,
 				ESlateDrawEffect::None,
 				TintColor * SlateBrush->TintColor.GetColor(PaintContext.WidgetStyle));
@@ -151,7 +151,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 		FSlateDrawElement::MakeBox(
 			PaintContext.OutDrawElements,
 			PaintContext.MaxLayer,
-			PaintContext.AllottedGeometry.ToPaintGeometry(Position, Size),
+			PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 			&Brush,
 			ESlateDrawEffect::None,
 			TintColor * Brush.TintColor.GetColor(PaintContext.WidgetStyle));
@@ -166,7 +166,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 			FSlateDrawElement::MakeBox(
 				PaintContext.OutDrawElements,
 				PaintContext.MaxLayer,
-				PaintContext.AllottedGeometry.ToPaintGeometry(Position, Size),
+			PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				&Brush->Brush,
 				ESlateDrawEffect::None,
 				TintColor * PaintContext.WidgetStyle.GetForegroundColor());
@@ -178,9 +178,9 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 	{
 		PaintContext.MaxLayer++;
 
-		TArray<FVector2D> Points;
-		Points.Add(PositionA);
-		Points.Add(PositionB);
+		TArray<FVector2f> Points;
+		Points.Add(FVector2f(PositionA));
+		Points.Add(FVector2f(PositionB));
 
 		FSlateDrawElement::MakeLines(
 			PaintContext.OutDrawElements,
@@ -198,11 +198,16 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 	{
 		PaintContext.MaxLayer++;
 
+		TArray<FVector2f> FloatPoints;
+		FloatPoints.Reserve(Points.Num());
+		for (auto Point : Points)
+			FloatPoints.Add(FVector2f(Point));
+
 		FSlateDrawElement::MakeLines(
 			PaintContext.OutDrawElements,
 			PaintContext.MaxLayer,
 			PaintContext.AllottedGeometry.ToPaintGeometry(),
-			Points,
+			FloatPoints,
 			ESlateDrawEffect::None,
 			Color,
 			bAntiAlias,
@@ -218,7 +223,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 		FSlateDrawElement::MakeText(
 			PaintContext.OutDrawElements,
 			PaintContext.MaxLayer,
-			PaintContext.AllottedGeometry.ToOffsetPaintGeometry(Position),
+			PaintContext.AllottedGeometry.ToOffsetPaintGeometry(FVector2f(Position)),
 			InString,
 			FontInfo,
 			ESlateDrawEffect::None,
@@ -233,7 +238,7 @@ FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late
 		FSlateDrawElement::MakeText(
 			PaintContext.OutDrawElements,
 			PaintContext.MaxLayer,
-			PaintContext.AllottedGeometry.ToOffsetPaintGeometry(Position),
+			PaintContext.AllottedGeometry.ToOffsetPaintGeometry(FVector2f(Position)),
 			InString,
 			FontInfo,
 			ESlateDrawEffect::None,

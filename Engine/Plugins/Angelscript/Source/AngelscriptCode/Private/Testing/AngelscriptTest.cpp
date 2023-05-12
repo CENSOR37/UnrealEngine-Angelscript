@@ -406,10 +406,10 @@ void FAngelscriptTest::AddExpectedError(FString ExpectedPatternString, EAutomati
 	}
 	else
 	{
-		FAutomationExpectedError* FoundEntry = ExpectedErrors.FindByPredicate(
-			[ExpectedPatternString](const FAutomationExpectedError& InItem)
+		FAutomationExpectedMessage* FoundEntry = ExpectedErrors.FindByPredicate(
+			[ExpectedPatternString](const FAutomationExpectedMessage& InItem)
 				{
-					return InItem.ErrorPatternString == ExpectedPatternString;
+					return InItem.MessagePatternString == ExpectedPatternString;
 				}
 		);
 
@@ -419,7 +419,7 @@ void FAngelscriptTest::AddExpectedError(FString ExpectedPatternString, EAutomati
 			return;
 		}
 		UE_LOG(Angelscript, Warning, TEXT("Note: The following errors are expected (unit testing error paths): \"%s\"."), *ExpectedPatternString);
-		ExpectedErrors.Add(FAutomationExpectedError(ExpectedPatternString, CompareType, Occurrences));
+		ExpectedErrors.Add(FAutomationExpectedMessage(ExpectedPatternString, ELogVerbosity::Error, CompareType, Occurrences));
 	}
 }
 
@@ -433,7 +433,7 @@ bool FAngelscriptTest::IsExpectedError(const FString& Message)
 
 	for (auto& EError : ExpectedErrors)
 	{
-		FRegexMatcher ErrorMatcher(EError.ErrorPattern, Message);
+		FRegexMatcher ErrorMatcher(EError.MessagePattern, Message);
 
 		if (ErrorMatcher.FindNext())
 		{
@@ -465,7 +465,7 @@ bool FAngelscriptTest::HasMetExpectedErrors()
 			ReportError(FString::Printf(
 				TEXT("%s: Expected Error or Warning matching '%s' to occur %d times with %s match type, but it was found %d time(s).")
 					, *QualifiedTestName()
-					, *EError.ErrorPatternString
+					, *EError.MessagePatternString
 					, EError.ExpectedNumberOfOccurrences
 					, EAutomationExpectedErrorFlags::ToString(EError.CompareType)
 					, EError.ActualNumberOfOccurrences),
@@ -479,14 +479,14 @@ bool FAngelscriptTest::HasMetExpectedErrors()
 
 				ReportError(FString::Printf(TEXT("%s: Expected suppressed Error or Warning matching '%s' did not occur.")
 					, *QualifiedTestName()
-					, *EError.ErrorPatternString),
+					, *EError.MessagePatternString),
 				1, 0);
 			}
 			else
 			{
 				UE_LOG(Angelscript, Log,
 					TEXT("Suppressed expected Error or Warning matching '%s' %d times.")
-						, *EError.ErrorPatternString
+						, *EError.MessagePatternString
 						, EError.ActualNumberOfOccurrences);
 			}
 		}

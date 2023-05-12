@@ -151,10 +151,10 @@ struct FUStructType : FAngelscriptType
 			UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps();
 			check(CppStructOps); // else should not have STRUCT_AddStructReferencedObjects
 
-			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_AddStructReferencedObjects);
+			Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_AddStructReferencedObjects);
 
 			void *FunctionPtr = (void*)CppStructOps->AddStructReferencedObjects();
-			Params.Class->ReferenceTokenStream.EmitPointer(FunctionPtr);
+			Params.Tokens->EmitPointer(FunctionPtr);
 
 			return;
 		}
@@ -165,7 +165,7 @@ struct FUStructType : FAngelscriptType
 		while( Property )
 		{
 			Params.StackSizeHelper->Push(Property);
-			Property->EmitReferenceInfo(*Params.Class, Params.AtOffset, EncounteredStructProps, *Params.StackSizeHelper);
+			Property->EmitReferenceInfo(*Params.Tokens, Params.AtOffset, EncounteredStructProps, *Params.StackSizeHelper);
 			Params.StackSizeHelper->Pop();
 
 			Property = Property->PropertyLinkNext;
@@ -963,6 +963,16 @@ struct FGetBox3f
 	static UScriptStruct* Get();
 };
 
+struct FGetSphere
+{
+	static UScriptStruct* Get();
+};
+
+struct FGetSphere3f
+{
+	static UScriptStruct* Get();
+};
+
 bool ShouldBindEngineType(UScriptStruct* Struct)
 {
 	if (Struct == nullptr)
@@ -1004,6 +1014,10 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (Struct == TBaseStructure<FIntVector>::Get())
 			return false;
 		if (Struct == TBaseStructure<FRandomStream>::Get())
+			return false;
+		if (Struct == FGetSphere::Get())
+			return false;
+		if (Struct == FGetSphere3f::Get())
 			return false;
 		if (Struct == TBaseStructure<FBoxSphereBounds>::Get())
 			return false;

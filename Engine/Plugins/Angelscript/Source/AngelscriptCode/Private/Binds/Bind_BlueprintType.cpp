@@ -179,7 +179,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 	bool IsObjectPointer() const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -1502,7 +1502,7 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -1859,7 +1859,7 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -2159,7 +2159,7 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_WeakObject);
+		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_WeakObject);
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }

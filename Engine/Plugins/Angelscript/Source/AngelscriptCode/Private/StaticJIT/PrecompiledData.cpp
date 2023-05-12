@@ -2082,7 +2082,7 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 			// Look up global script function from a module
 			asCModule* Module = Engine->GetModule(*Ref.Module, false);
 
-			const asCArray<unsigned int> Indices = Module->globalFunctions.GetIndexes(ns, *Ref.Name);
+			const asCArray<unsigned int>& Indices = Module->globalFunctions.GetIndexes(ns, *Ref.Name);
 			for (int32 i = 0, Count = Indices.GetLength(); i < Count; ++i)
 			{
 				asCScriptFunction* CheckFunc = Module->globalFunctions.Get(Indices[i]);
@@ -2103,7 +2103,7 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 		else
 		{
 			// Look up global system function bound to the engine
-			const asCArray<unsigned int> Indices = Engine->registeredGlobalFuncs.GetIndexes(ns, *Ref.Name);
+			const asCArray<unsigned int>& Indices = Engine->registeredGlobalFuncs.GetIndexes(ns, *Ref.Name);
 			for (int32 i = 0, Count = Indices.GetLength(); i < Count; ++i)
 			{
 				asCScriptFunction* CheckFunc = Engine->registeredGlobalFuncs.Get(Indices[i]);

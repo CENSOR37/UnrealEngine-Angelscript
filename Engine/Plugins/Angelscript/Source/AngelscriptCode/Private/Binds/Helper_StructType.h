@@ -80,12 +80,23 @@ struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 		return true;
 	}
 
+	template<typename = decltype(typename NativeType::ToString)>
+	FString ToStringOrNot(NativeType& Value) const
+	{
+		return Value.ToString();
+	}
+
+	FString ToStringOrNot(NativeType& Value) const
+	{
+		return TEXT("{}");
+	}
+
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
 	{
 		NativeType& NativeValue = Usage.ResolvePrimitive<NativeType>(Address);
 		auto* Struct = GetStruct(Usage);
 
-		Value.Value = NativeValue.ToString();
+		Value.Value = ToStringOrNot(NativeValue);
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Address = Address;

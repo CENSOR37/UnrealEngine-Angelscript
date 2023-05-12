@@ -11,6 +11,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/MessageDialog.h"
 #include "Async/Async.h"
+#include "Async/ParallelFor.h"
 #include "Engine/Engine.h"
 #include "Engine/AssetManager.h"
 #include "UObject/Package.h"

@@ -100,9 +100,11 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FPointerEvent::GetPlatformUserId);
 	FPointerEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FPointerEvent::GetInputDeviceId);
 
-	FPointerEvent_.Method("const FVector2D& GetScreenSpacePosition() const", &FPointerEvent::GetScreenSpacePosition);
-	FPointerEvent_.Method("const FVector2D& GetLastScreenSpacePosition() const", &FPointerEvent::GetLastScreenSpacePosition);
-	FPointerEvent_.Method("const FVector2D& GetCursorDelta() const", &FPointerEvent::GetCursorDelta);
+	FPointerEvent_.Method("FVector2D GetScreenSpacePosition() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetScreenSpacePosition()); });
+	FPointerEvent_.Method("FVector2D GetLastScreenSpacePosition() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetLastScreenSpacePosition()); });
+	FPointerEvent_.Method("FVector2D GetCursorDelta() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetCursorDelta()); });
+	FPointerEvent_.Method("FVector2D GetGestureDelta() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetGestureDelta()); });
+
 	FPointerEvent_.Method("bool IsMouseButtonDown(FKey MouseButton) const", &FPointerEvent::IsMouseButtonDown);
 	FPointerEvent_.Method("FKey GetEffectingButton() const", &FPointerEvent::GetEffectingButton);
 	FPointerEvent_.Method("float32 GetWheelDelta() const", &FPointerEvent::GetWheelDelta);
@@ -112,7 +114,6 @@ FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 	FPointerEvent_.Method("bool IsTouchEvent() const", &FPointerEvent::IsTouchEvent);
 	FPointerEvent_.Method("bool IsTouchForceChangedEvent() const", &FPointerEvent::IsTouchForceChangedEvent);
 	FPointerEvent_.Method("bool IsTouchFirstMoveEvent() const", &FPointerEvent::IsTouchFirstMoveEvent);
-	FPointerEvent_.Method("const FVector2D& GetGestureDelta() const", &FPointerEvent::GetGestureDelta);
 	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", &FPointerEvent::IsDirectionInvertedFromDevice);
 
 	auto FEventReply_ = FAngelscriptBinds::ExistingClass("FEventReply");

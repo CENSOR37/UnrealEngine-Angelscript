@@ -14,5 +14,12 @@ int32 UAngelscriptTestCommandlet::Main(const FString& Params)
 		return 2;
 	}
 
+#if WITH_EDITOR
+	if (FStructUtils::AttemptToFindUninitializedScriptStructMembers() != 0)
+	{
+		return 3;
+	}
+#endif
+
 	return 0;
 }

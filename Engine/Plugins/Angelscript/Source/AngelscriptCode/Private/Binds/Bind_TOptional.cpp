@@ -264,23 +264,23 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 
 		if (Usage.SubTypes[0].Type->IsObjectPointer())
 		{
-			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayObject);
+			Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayObject);
 		}
 		else
 		{
 			FGCStackSizeHelperScope StackScope(*Params.StackSizeHelper, nullptr);
 
-			Params.Class->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayStruct);
+			Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayStruct);
 
-			Params.Class->ReferenceTokenStream.EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
-			const uint32 SkipIndexIndex = Params.Class->ReferenceTokenStream.EmitSkipIndexPlaceholder();
+			Params.Tokens->EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
+			const uint32 SkipIndexIndex = Params.Tokens->EmitSkipIndexPlaceholder();
 
 			FGCReferenceParams InnerParams = Params;
 			InnerParams.AtOffset = 0;
 			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
 
-			const uint32 SkipIndex = Params.Class->ReferenceTokenStream.EmitReturn();
-			Params.Class->ReferenceTokenStream.UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
+			const uint32 SkipIndex = Params.Tokens->EmitReturn();
+			Params.Tokens->UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
 		}
 	}
 

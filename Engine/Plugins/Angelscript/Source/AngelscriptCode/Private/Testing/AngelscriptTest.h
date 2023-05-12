@@ -124,7 +124,7 @@ private:
 
 	AssertFormatter* Formatter;
 
-	TArray<FAutomationExpectedError> ExpectedErrors;
+	TArray<FAutomationExpectedMessage> ExpectedErrors;
 };
 
 // Returns true if WITH_EDITOR is defined.
