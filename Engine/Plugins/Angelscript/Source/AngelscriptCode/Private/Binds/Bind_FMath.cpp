@@ -292,6 +292,14 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector3f& Start, const FVector3f& Dir, float32 Length, const FVector3f& Origin, float32 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<float>));
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector& Start, const FVector& Dir, float64 Length, const FVector& Origin, float64 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<double>));
 
+	FAngelscriptBinds::BindGlobalFunction("bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End)",
+	[](const FBox& Box, const FVector& Start, const FVector& End) -> bool
+	{
+		return FMath::LineBoxIntersection(Box, Start, End, End - Start);
+	});
+	
+	FAngelscriptBinds::BindGlobalFunction("bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End, const FVector& StartToEnd)", FUNCPR_TRIVIAL(bool, FMath::LineBoxIntersection, (const FBox&, const FVector&, const FVector&, const FVector&)));
+
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnLine));
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnInfiniteLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnInfiniteLine));
 
