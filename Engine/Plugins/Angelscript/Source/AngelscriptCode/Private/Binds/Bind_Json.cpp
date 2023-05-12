@@ -9,7 +9,7 @@
 #include "AngelscriptBinds.h"
 
 #if AS_ITERATOR_DEBUGGING
-static TArray<void*, TInlineAllocator<16>> GFieldMapsBeingIterated;
+thread_local static TArray<void*, TInlineAllocator<16>> GFieldMapsBeingIterated;
 
 static bool CheckObjectIteratorDebug(void* MapPtr)
 {

@@ -15,7 +15,7 @@
 #include "EndAngelscriptHeaders.h"
 
 #if AS_ITERATOR_DEBUGGING
-static TArray<void*, TInlineAllocator<16>> GMapsBeingIterated;
+thread_local static TArray<void*, TInlineAllocator<16>> GMapsBeingIterated;
 
 static bool CheckMapIteratorDebug(FScriptMap& Map)
 {

@@ -13,7 +13,7 @@
 #include "EndAngelscriptHeaders.h"
 
 #if AS_ITERATOR_DEBUGGING
-static TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
+thread_local static TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
 
 static bool CheckSetIteratorDebug(FScriptSet& Set)
 {
