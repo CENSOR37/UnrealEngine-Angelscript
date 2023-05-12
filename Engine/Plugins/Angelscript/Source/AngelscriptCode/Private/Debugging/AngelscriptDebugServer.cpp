@@ -1814,7 +1814,7 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 	}
 	else
 	{
-		auto AnsiStartVar = TCHAR_TO_ANSI(*Expr[0].Name);
+		auto AnsiStartVar = StringCast<ANSICHAR>(*Expr[0].Name);
 
 		// First lookup is special, it goes through scope detection
 		// * Local variable Scope
@@ -1827,7 +1827,7 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 					continue;
 
 				const char* VarName = Context->GetVarName(i, Frame);
-				if (FCStringAnsi::Strcmp(VarName, AnsiStartVar) == 0)
+				if (FCStringAnsi::Strcmp(VarName, AnsiStartVar.Get()) == 0)
 				{
 					auto Usage = FAngelscriptTypeUsage::FromTypeId(Context->GetVarTypeId(i, Frame));
 					if (auto* VarAddress = Context->GetAddressOfVar(i, Frame))
@@ -1884,7 +1884,7 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 					int32 TypeId;
 					Module->GetGlobalVar(i, &VarName, nullptr, &TypeId);
 
-					if (FCStringAnsi::Strcmp(VarName, AnsiStartVar) == 0)
+					if (FCStringAnsi::Strcmp(VarName, AnsiStartVar.Get()) == 0)
 					{
 						auto Usage = FAngelscriptTypeUsage::FromTypeId(TypeId);
 
@@ -1922,15 +1922,15 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 
 		if (ns != nullptr)
 		{
-			auto AnsiVariableName = TCHAR_TO_ANSI(*VariableName);
+			auto AnsiVariableName = StringCast<ANSICHAR>(*VariableName);
 
 			// Is it a registered global variable?
-			asCGlobalProperty* GlobalProperty = Engine->registeredGlobalProps.GetFirst(ns, AnsiVariableName);
+			asCGlobalProperty* GlobalProperty = Engine->registeredGlobalProps.GetFirst(ns, AnsiVariableName.Get());
 
 			// Is it a script global variable?
 			if (GlobalProperty == nullptr)
 			{
-				Engine->allScriptGlobalVariables.FindAllUntil(AnsiVariableName, [&](asCGlobalProperty* Property)
+				Engine->allScriptGlobalVariables.FindAllUntil(AnsiVariableName.Get(), [&](asCGlobalProperty* Property)
 				{
 					if (Property->nameSpace == ns)
 					{
@@ -1965,13 +1965,13 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 			// Is it a registered global property accessor?
 			if (!bValidValue)
 			{
-				auto AnsiGetterName = TCHAR_TO_ANSI(*(TEXT("Get") + VariableName));
-				asCScriptFunction* GlobalFunction = Engine->registeredGlobalFuncs.GetFirst(ns, AnsiGetterName);
+				auto AnsiGetterName = StringCast<ANSICHAR>(*(TEXT("Get") + VariableName));
+				asCScriptFunction* GlobalFunction = Engine->registeredGlobalFuncs.GetFirst(ns, AnsiGetterName.Get());
 
 				// Is it a script global property accessor?
 				if (GlobalFunction == nullptr)
 				{
-					Engine->allScriptGlobalFunctions.FindAllUntil(AnsiGetterName, [&](asCScriptFunction* Function)
+					Engine->allScriptGlobalFunctions.FindAllUntil(AnsiGetterName.Get(), [&](asCScriptFunction* Function)
 					{
 						if (Function->nameSpace == ns)
 						{

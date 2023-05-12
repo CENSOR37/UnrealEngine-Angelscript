@@ -80,7 +80,7 @@ struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 		return true;
 	}
 
-	template<typename = decltype(typename NativeType::ToString)>
+	template<typename = decltype(&NativeType::ToString)>
 	FString ToStringOrNot(NativeType& Value) const
 	{
 		return Value.ToString();
