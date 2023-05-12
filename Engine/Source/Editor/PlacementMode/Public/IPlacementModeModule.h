@@ -13,6 +13,7 @@
 #include "ActorPlacementInfo.h"
 #include "GameFramework/Volume.h"
 #include "Editor.h"
+#include "Textures/SlateIcon.h"
 
 class FNamePermissionList;
 
@@ -137,11 +138,8 @@ struct FPlaceableItem
 // HAZE FIX(LV): Runtime generated classes (angelscript)
 		UClass* Class = Cast<UClass>(AssetData.GetAsset());
 // END HAZE FIX
-		const bool bIsVolume = Class && Class->IsChildOf<AVolume>();
-		const bool bIsShape = Class ? false : AssetData.IsInstanceOf(UStaticMesh::StaticClass());
 
-		// Use the class unless its a volume or shape.  Those need custom names as the factory that spawns them does not properly represent what is being spawned.
-		if (Class && !bIsVolume && !bIsShape)
+		if (Class)
 		{
 			Class->GetName(NativeName);
 			DisplayName = Class->GetDisplayNameText();

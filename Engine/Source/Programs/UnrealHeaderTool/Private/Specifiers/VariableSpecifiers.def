@@ -37,6 +37,7 @@ VARIABLE_SPECIFIER(Ref)
 VARIABLE_SPECIFIER(Replicated)
 VARIABLE_SPECIFIER(ReplicatedUsing)
 VARIABLE_SPECIFIER(RepRetry)
+VARIABLE_SPECIFIER(Required)
 VARIABLE_SPECIFIER(SaveGame)
 VARIABLE_SPECIFIER(ScriptEditOnly) // HAZE FIX(Tyko): Script-only access specifiers
 VARIABLE_SPECIFIER(ScriptReadOnly) // HAZE FIX(LV): Script-only access specifiers

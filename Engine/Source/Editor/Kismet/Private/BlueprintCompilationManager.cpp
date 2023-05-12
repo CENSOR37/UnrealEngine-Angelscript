@@ -2,6 +2,7 @@
 
 #include "BlueprintCompilationManager.h"
 
+#include "Async/Async.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "BlueprintCompilerExtension.h"
 #include "BlueprintEditorSettings.h"
@@ -18,6 +19,7 @@
 #include "Engine/TimelineTemplate.h"
 #include "FileHelpers.h"
 #include "FindInBlueprintManager.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "IMessageLogListing.h"
 #include "K2Node_CreateDelegate.h"
 #include "K2Node_CustomEvent.h"
@@ -31,6 +33,7 @@
 #include "Serialization/ArchiveHasReferences.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
 #include "TickableEditorObject.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/MetaData.h"
 #include "UObject/ReferenceChainSearch.h"
 #include "UObject/UObjectHash.h"
@@ -123,10 +126,11 @@ struct FBlueprintCompilationManagerImpl : public FGCObject
 	void CompileSynchronouslyImpl(const FBPCompileRequestInternal& Request);
 	void FlushCompilationQueueImpl(bool bSuppressBroadcastCompiled, TArray<UBlueprint*>* BlueprintsCompiled, TArray<UBlueprint*>* BlueprintsCompiledOrSkeletonCompiled, FUObjectSerializeContext* InLoadContext);
 	void ProcessExtensions(const TArray<FCompilerData>& InCurrentlyCompilingBPs);
-	void FlushReinstancingQueueImpl();
+	void FlushReinstancingQueueImpl(bool bFindAndReplaceCDOReferences = false);
 	bool HasBlueprintsToCompile() const;
 	bool IsGeneratedClassLayoutReady() const;
 	void GetDefaultValue(const UClass* ForClass, const FProperty* Property, FString& OutDefaultValueAsString) const;
+	void VerifyNoQueuedRequests(const TArray<FCompilerData>& CurrentlyCompilingBPs);
 
 	static void ReparentHierarchies(const TMap<UClass*, UClass*>& OldClassToNewClass, EReparentClassOptions Options);
 	static void BuildDSOMap(UObject* OldObject, UObject* NewObject, TMap<UObject*, UObject*>& OutOldToNewDSO);
@@ -220,6 +224,19 @@ void FBlueprintCompilationManagerImpl::QueueForCompilation(const FBPCompileReque
 {
 	if(!CompileJob.UserData.BPToCompile->bQueuedForCompilation)
 	{
+		if(GCompilingBlueprint)
+		{
+			FString CurrentlyCompiling;
+			for (const FBPCompileRequestInternal& CompilerData : QueuedRequests)
+			{
+				CurrentlyCompiling += CompilerData.UserData.BPToCompile->GetName() + TEXT(" ");
+			}
+			ensureMsgf(false, 
+				TEXT("Attempting to enqueue %s for compile while compiling: %s"), 
+				*CompileJob.UserData.BPToCompile->GetName(),
+				*CurrentlyCompiling);
+		}
+
 		CompileJob.UserData.BPToCompile->bQueuedForCompilation = true;
 		QueuedRequests.Add(CompileJob);
 	}
@@ -231,13 +248,14 @@ void FBlueprintCompilationManagerImpl::CompileSynchronouslyImpl(const FBPCompile
 
 	Request.UserData.BPToCompile->bQueuedForCompilation = true;
 
-	const bool bIsRegeneratingOnLoad		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::IsRegeneratingOnLoad		) != EBlueprintCompileOptions::None;
-	const bool bRegenerateSkeletonOnly		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::RegenerateSkeletonOnly	) != EBlueprintCompileOptions::None;
-	const bool bSkipGarbageCollection		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipGarbageCollection	) != EBlueprintCompileOptions::None
+	const bool bIsRegeneratingOnLoad		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::IsRegeneratingOnLoad				) != EBlueprintCompileOptions::None;
+	const bool bRegenerateSkeletonOnly		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::RegenerateSkeletonOnly			) != EBlueprintCompileOptions::None;
+	const bool bSkipGarbageCollection		= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipGarbageCollection			) != EBlueprintCompileOptions::None
 		|| bRegenerateSkeletonOnly;
-	const bool bBatchCompile				= (Request.UserData.CompileOptions & EBlueprintCompileOptions::BatchCompile				) != EBlueprintCompileOptions::None;
-	const bool bSkipReinstancing			= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipReinstancing			) != EBlueprintCompileOptions::None;
-	const bool bSkipSaving					= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipSave					) != EBlueprintCompileOptions::None;
+	const bool bBatchCompile				= (Request.UserData.CompileOptions & EBlueprintCompileOptions::BatchCompile						) != EBlueprintCompileOptions::None;
+	const bool bSkipReinstancing			= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipReinstancing					) != EBlueprintCompileOptions::None;
+	const bool bSkipSaving					= (Request.UserData.CompileOptions & EBlueprintCompileOptions::SkipSave							) != EBlueprintCompileOptions::None;
+	const bool bFindAndReplaceCDOReferences	= (Request.UserData.CompileOptions & EBlueprintCompileOptions::IncludeCDOInReferenceReplacement	) != EBlueprintCompileOptions::None;
 
 	ensure(!bIsRegeneratingOnLoad); // unexpected code path, compile on load handled with different function call
 // HAZE FIX(LV): Obey SkipReinstancing here
@@ -271,7 +289,7 @@ void FBlueprintCompilationManagerImpl::CompileSynchronouslyImpl(const FBPCompile
 // HAZE FIX(LV): Obey SkipReinstancing here
 	if (bSkipReinstancing)
 		ClassesToReinstance.Empty();
-	FlushReinstancingQueueImpl();
+	FlushReinstancingQueueImpl(bFindAndReplaceCDOReferences);
 // END HAZE FIX
 	
 	if( Request.UserData.ClientResultsLog && Request.UserData.ClientResultsLog->bLogDetailedResults)
@@ -1652,10 +1670,28 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 
 			if(CompilerData.ShouldRegisterCompilerResults())
 			{
-				// This helper structure registers the results log messages with the UI control that displays them:
-				FScopedBlueprintMessageLog MessageLog(BP);
-				MessageLog.Log->ClearMessages();
-				MessageLog.Log->AddMessages(CompilerData.ActiveResultsLog->Messages, false);
+				if (IsInGameThread())
+				{
+					// This helper structure registers the results log messages with the UI control that displays them:
+					FScopedBlueprintMessageLog MessageLog(BP);
+					MessageLog.Log->ClearMessages();
+					MessageLog.Log->AddMessages(CompilerData.ActiveResultsLog->Messages, false);
+				}
+				else
+				{
+					Async(EAsyncExecution::TaskGraphMainThread,
+						[Messages = CompilerData.ActiveResultsLog->Messages, WeakBP = TWeakObjectPtr<UBlueprint>(BP)]()
+						{
+							if (WeakBP.IsValid())
+							{
+								FScopedBlueprintMessageLog MessageLog(WeakBP.Get());
+								MessageLog.Log->ClearMessages();
+								MessageLog.Log->AddMessages(Messages, false);
+							}
+						}
+					);
+				}
+				
 			}
 
 			if(CompilerData.ShouldSetTemporaryBlueprintFlags())
@@ -1735,9 +1771,7 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 	UE_LOG(LogBlueprint, Display, TEXT("Time Compiling: %f, Time Reinstancing: %f"),  GTimeCompiling, GTimeReinstancing);
 	//GTimeCompiling = 0.0;
 	//GTimeReinstancing = 0.0;
-
-	// HAZE FIX(LV): Let's hope this ensure isn't important
-	//ensure(QueuedRequests.Num() == 0);
+	VerifyNoQueuedRequests(CurrentlyCompilingBPs);
 }
 
 void FBlueprintCompilationManagerImpl::ProcessExtensions(const TArray<FCompilerData>& InCurrentlyCompilingBPs)
@@ -1793,7 +1827,7 @@ void FBlueprintCompilationManagerImpl::ProcessExtensions(const TArray<FCompilerD
 	}
 }
 
-void FBlueprintCompilationManagerImpl::FlushReinstancingQueueImpl()
+void FBlueprintCompilationManagerImpl::FlushReinstancingQueueImpl(bool bFindAndReplaceCDOReferences)
 {
 	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
 
@@ -1814,11 +1848,14 @@ void FBlueprintCompilationManagerImpl::FlushReinstancingQueueImpl()
 		
 		TGuardValue<bool> ReinstancingGuard(GIsReinstancing, true);
 		
-		FBatchReplaceInstancesOfClassParameters Options;
+		FReplaceInstancesOfClassParameters Options;
 		Options.bArchetypesAreUpToDate = true;
+		Options.bReplaceReferencesToOldCDOs = bFindAndReplaceCDOReferences;
 		FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass(ClassesToReinstance, Options);
 
-		if (IsAsyncLoading())
+		// Special case when we run on ALT, we want to cleanup all classes flagged for reinstanciation right away.
+		const bool bIsInActualAsyncLoadingThread = IsInAsyncLoadingThread() && !IsInGameThread();
+		if (IsAsyncLoading() && IsAsyncLoadingMultithreaded() && !bIsInActualAsyncLoadingThread)
 		{
 			// While async loading we only remove classes that have no instances being
 			// async loaded. Those instances will need to be reinstanced once they finish
@@ -1895,6 +1932,27 @@ void FBlueprintCompilationManagerImpl::GetDefaultValue(const UClass* ForClass, c
 				}
 			}
 		}
+	}
+}
+
+void FBlueprintCompilationManagerImpl::VerifyNoQueuedRequests(const TArray<FCompilerData>& CurrentlyCompilingBPs)
+{
+	if (QueuedRequests.Num() != 0)
+	{
+		FString QueuedBlueprints = TEXT("");
+		for (const FBPCompileRequestInternal& Request: QueuedRequests)
+		{
+			QueuedBlueprints += Request.UserData.BPToCompile->GetName() + TEXT(" ");
+		}
+		FString CompilingBlueprints = TEXT("");
+		for (const FCompilerData& CompilerData : CurrentlyCompilingBPs)
+		{
+			CompilingBlueprints += CompilerData.BP->GetName() + TEXT(" ");
+		}
+
+		ensureMsgf(false, 
+			TEXT("Blueprints requested compilation while compiling other blueprints: %s\nWhile Compiling: %s"),
+			*QueuedBlueprints, *CompilingBlueprints);
 	}
 }
 
@@ -2001,8 +2059,13 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 // END AS FIX
 			if(NewParent)
 			{
+// AS FIX(JM): Set OldSparseClassDataStruct if a new one wasn't set in SetSuperStruct
+				UScriptStruct* OldSparseClassDataStruct = ClassToReinstance->GetSparseClassDataStruct();
 				ClassToReinstance->ClearSparseClassDataStruct(false);
 				ClassToReinstance->SetSuperStruct(*NewParent);
+				if (ClassToReinstance->GetSparseClassDataStruct() == nullptr)
+					ClassToReinstance->SetSparseClassDataStruct(OldSparseClassDataStruct);
+// END AS FIX
 			}
 
 			ClassToReinstance->Bind();
@@ -2029,7 +2092,7 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 		OldClassToNewClassDerivedTypes.Add(ReinstancingJob.OldToNew);
 	}
 	TGuardValue<bool> ReinstancingGuard(GIsReinstancing, true);
-	FBatchReplaceInstancesOfClassParameters BatchOptions;
+	FReplaceInstancesOfClassParameters BatchOptions;
 	BatchOptions.bArchetypesAreUpToDate = true;
 	BatchOptions.bReplaceReferencesToOldClasses = bReplaceReferencesToOldClasses;
 
@@ -2065,7 +2128,7 @@ void FBlueprintCompilationManagerImpl::ReparentHierarchies(const TMap<UClass*, U
 		BatchOptions.bReplaceClassReferences = true;
 // END AS FIX
 
-	FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass( OldClassToNewClassDerivedTypes, BatchOptions);
+	FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass(OldClassToNewClassDerivedTypes, BatchOptions );
 }
 
 
@@ -2224,13 +2287,16 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 		NewestReinstancer->ClassToReinstance->SetUpRuntimeReplicationData();
 	}
 
-	// run UpdateBytecodeReferences:
-	for (const FReinstancingJob& ReinstancingJob : Reinstancers)
+		// run UpdateBytecodeReferences:
+	TSet<UBlueprint*> DependentBPs;
+	TMap<FFieldVariant, FFieldVariant> FieldMappings;
 	{
-		if (ReinstancingJob.OldToNew.Key)
+		for (const FReinstancingJob& ReinstancingJob : Reinstancers)
 		{
-			check(ReinstancingJob.OldToNew.Key != ReinstancingJob.OldToNew.Value);
-			InOutOldToNewClassMap.Add(ReinstancingJob.OldToNew.Key, ReinstancingJob.OldToNew.Value);
+			if (ReinstancingJob.OldToNew.Key)
+			{
+				InOutOldToNewClassMap.Add(ReinstancingJob.OldToNew.Key, ReinstancingJob.OldToNew.Value);
+			}
 		}
 // AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
 		// -- removed, code put below
@@ -2262,7 +2328,7 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 		if(ReinstancingJob.Reinstancer.IsValid())
 		{
 			UBlueprint* CompiledBlueprint = UBlueprint::GetBlueprintFromClass(ReinstancingJob.OldToNew.Value);
-			ReinstancingJob.Reinstancer->UpdateBytecodeReferences();
+			ReinstancingJob.Reinstancer->UpdateBytecodeReferences(DependentBPs, FieldMappings);
 		}
 // END AS FIX
 
@@ -2333,6 +2399,10 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 		}
 	}
 
+// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
+	FBlueprintCompileReinstancer::FinishUpdateBytecodeReferences(DependentBPs, FieldMappings);
+// END AS FIX
+
 	TMap<UObject*, UObject*> OldArchetypeToNewArchetype;
 
 	// 3. Update any remaining instances that are tagged as RF_ArchetypeObject or RF_InheritableComponentTemplate - 
@@ -2391,9 +2461,10 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 					while(Iter)
 					{
 						UBlueprintGeneratedClass* IterAsBPGC = Cast<UBlueprintGeneratedClass>(Iter);
+						UBlueprint* IterAsBP = Cast<UBlueprint>(Iter);
 						if(Iter->HasAnyFlags(RF_ClassDefaultObject)
 							|| (IterAsBPGC && !IterAsBPGC->HasAnyClassFlags(CLASS_NewerVersionExists))
-							|| Cast<UBlueprint>(Iter) )
+							|| IterAsBP)
 						{
 							ArchetypeReferencers.Add(Iter);
 
@@ -2403,6 +2474,14 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 							if(IterAsBPGC)
 							{
 								ArchetypeReferencers.Add(IterAsBPGC->ClassGeneratedBy);
+								IterAsBP = Cast<UBlueprint>(IterAsBPGC->ClassGeneratedBy);
+							}
+							if (IterAsBP)
+							{
+								if (IterAsBP->SkeletonGeneratedClass)
+								{
+									ArchetypeReferencers.Add(IterAsBP->SkeletonGeneratedClass);
+								}
 							}
 
 							// this handles nested subobjects:
@@ -3317,6 +3396,7 @@ void FBlueprintCompilationManager::FlushCompilationQueue(FUObjectSerializeContex
 {
 	if(BPCMImpl)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Blueprints"));
 		BPCMImpl->FlushCompilationQueueImpl(false, nullptr, nullptr, InLoadContext);
 
 		// We can't support save on compile or keeping old CDOs from GCing when reinstancing is deferred:
