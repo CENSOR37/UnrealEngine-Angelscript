@@ -16,7 +16,7 @@ UScriptStruct* FGetSphere::Get()
 	return ScriptStruct;
 }
 
-struct FSphereType : TAngelscriptCoreStructType<FSphere, FGetSphere>
+struct FSphereType : TAngelscriptCoreStructType<FSphere, FGetSphere, false>
 {
 	FString GetAngelscriptTypeName() const override
 	{

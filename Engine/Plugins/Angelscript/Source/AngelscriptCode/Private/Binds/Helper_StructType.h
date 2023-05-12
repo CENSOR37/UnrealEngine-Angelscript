@@ -1,5 +1,4 @@
 #pragma once
-
 #include "AngelscriptType.h"
 
 #include "UObject/UnrealType.h"
@@ -7,7 +6,7 @@
 
 #include "Helper_CppType.h"
 
-template<typename NativeType, typename StructureType>
+template<typename NativeType, typename StructureType, bool THasToString = true>
 struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 {
 	UStruct* GetUnrealStruct(const FAngelscriptTypeUsage& Usage) const override
@@ -80,23 +79,16 @@ struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 		return true;
 	}
 
-	template<typename = decltype(&NativeType::ToString)>
-	FString ToStringOrNot(NativeType& Value) const
-	{
-		return Value.ToString();
-	}
-
-	FString ToStringOrNot(NativeType& Value) const
-	{
-		return TEXT("{}");
-	}
-
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
 	{
 		NativeType& NativeValue = Usage.ResolvePrimitive<NativeType>(Address);
 		auto* Struct = GetStruct(Usage);
 
-		Value.Value = ToStringOrNot(NativeValue);
+		if constexpr (THasToString)
+			Value.Value = NativeValue.ToString();
+		else
+			Value.Value = TEXT("{}");
+
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Address = Address;
