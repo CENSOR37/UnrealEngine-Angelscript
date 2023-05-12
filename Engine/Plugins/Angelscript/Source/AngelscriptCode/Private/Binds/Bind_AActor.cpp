@@ -557,6 +557,11 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 	  "void FinishSpawningActor(AActor Actor)",
 	[](AActor* Actor)
 	{
+		if (Actor == nullptr)
+		{
+			return;
+		}
+
 		if (Actor->HasActorBegunPlay())
 		{
 			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
@@ -569,6 +574,11 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 		"void FinishSpawningActor(AActor Actor, const FTransform& SpawnTransform)",
 		[](AActor* Actor, const FTransform& SpawnTransform)
 	{
+		if (Actor == nullptr)
+		{
+			return;
+		}
+
 		if (Actor->HasActorBegunPlay())
 		{
 			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
