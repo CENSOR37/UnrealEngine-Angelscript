@@ -3,6 +3,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Binds/Bind_Debugging.h"
+#include "GameFramework/OnlineReplStructs.h"
 #include "Misc/AutomationTest.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -19,6 +20,11 @@ bool WithEditor() {
 #else
 	return false;
 #endif
+}
+
+static FString LexToString(const FUniqueNetIdRepl& Value)
+{
+	return Value.ToString();
 }
 
 template <typename T>
@@ -216,6 +222,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertEq<FString>(T, "FString");
 	BindAssertEq<FVector>(T, "FVector");
 	BindAssertEq<FRotator>(T, "FRotator");
+	BindAssertEq<FUniqueNetIdRepl>(T, "FUniqueNetIdRepl");
 
 	BindAssertNotEq<int>(T, "int");
 	BindAssertNotEq<float>(T, "float32");
@@ -225,6 +232,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertNotEq<FString>(T, "FString");
 	BindAssertNotEq<FVector>(T, "FVector");
 	BindAssertNotEq<FRotator>(T, "FRotator");
+	BindAssertNotEq<FUniqueNetIdRepl>(T, "FUniqueNetIdRepl");
 
 	BindAssertAlmostEq<float>(T, "float32");
 	BindAssertAlmostEq<double>(T, "float64");
@@ -252,13 +260,24 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 class AssertFormatter
 {
 public:
+	AssertFormatter(FString InTestNamespace, FString InTestFunctionName)
+	{
+		TestNamespace = InTestNamespace;
+		TestFunctionName = InTestFunctionName;
+	}
+
+private:
+	FString TestNamespace;
+	FString TestFunctionName;
+
+public:
 	template<typename T>
 	FString AssertFailed(
 		const FString& AssertMessage, const FString& CustomMessage, const T Expected, const T Actual)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\n Expected: `%s`\nActual: `%s`"),
-			*AssertMessage, *ToString(Expected), *ToString(Actual));
+			TEXT("%s::%s\n%s\n Expected: `%s`\nActual: `%s`"),
+			*TestNamespace, *TestFunctionName, *AssertMessage, *ToString(Expected), *ToString(Actual));
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -272,8 +291,8 @@ public:
 		const FString& AssertMessage, const FString& CustomMessage, const T Value)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s\n Got %s\nIn: %s"),
-			*AssertMessage, *ToString(Value));
+			TEXT("%s::%s\n%s\n Got %s\nIn: %s"),
+			*TestNamespace, *TestFunctionName, *AssertMessage, *ToString(Value));
 
 		if (!CustomMessage.IsEmpty())
 		{
@@ -320,7 +339,7 @@ private:
 FAngelscriptTest::FAngelscriptTest(FAngelscriptModuleDesc* Module, asIScriptFunction* TestFunction, FAngelscriptManager* AngelscriptManager)
 	: Module(Module), TestFunction(TestFunction), AngelscriptManager(AngelscriptManager)
 {
-    Formatter = new AssertFormatter();
+    Formatter = new AssertFormatter(FString(ANSI_TO_TCHAR(TestFunction->GetNamespace())), FString(ANSI_TO_TCHAR(TestFunction->GetName())));
 }
 
 FAngelscriptTest::~FAngelscriptTest()
@@ -535,6 +554,7 @@ void FAngelscriptTest::AssertEquals(const FRotator Expected, const FRotator Actu
 	}
 }
 
+PRAGMA_DISABLE_OPTIMIZATION
 template <typename T>
 void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const FString& Message)
 {
@@ -545,6 +565,7 @@ void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const F
 			Message, Expected, Actual));
 	}
 }
+PRAGMA_ENABLE_OPTIMIZATION
 
 template <>
 void FAngelscriptTest::AssertNotEquals(const FVector Expected, const FVector Actual, const FString& Message)

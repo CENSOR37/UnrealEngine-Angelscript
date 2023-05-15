@@ -323,6 +323,15 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 		FUnrealEdMisc::Get().AllowSavingLayoutOnClose(false);
 	}
 
+	const UEditorPerformanceSettings* Settings = GetDefault<UEditorPerformanceSettings>();
+	if (Settings->bThrottleCPUWhenNotForeground)
+	{
+		UE_LOG(Angelscript, Error, TEXT(
+			"bThrottleCPUWhenNotForeground is set: integration tests will run at 3 FPS in headless mode. "
+			"Please uncheck \"Use less CPU when in Background\" in Editor Preferences > Editor Performance "
+			"or edit the relevant .ini files."));
+	}
+
 	// Don't trigger breakpoints on ensures since tests intentionally trigger ensures all the time.
 	if (!GetDefault<UAngelscriptTestSettings>()->bEnableDebugBreaksInTests)
 	{
@@ -338,6 +347,7 @@ void RestoreEditorAfterTest(const FEditorState& OriginalState)
 	AngelscriptSettings->EditorMaximumScriptExecutionTime = OriginalState.EditorMaximumScriptExecutionTime;
 
 	ULevelEditorPlaySettings* PlayInSettings = GetMutableDefault<ULevelEditorPlaySettings>();
+
 	PlayInSettings->SetPlayNetMode(OriginalState.NetMode);
 	PlayInSettings->NewWindowWidth = OriginalState.WindowWidth;
 	PlayInSettings->NewWindowHeight = OriginalState.WindowHeight;
@@ -705,6 +715,15 @@ void BindGetParamIntegrationTest(FAngelscriptBinds& T)
 	});
 }
 
+void BindAddExpectedErrorIntegrationTest(FAngelscriptBinds& T)
+{
+	T.Method("void AddExpectedError(FString Regex, int Occurrences = 1)",
+		[](FAngelscriptIntegrationTest& Self, const FString& Regex, int Occurrences) {
+			// Only Contains is supported for now (need bindings for EAutomationExpectedErrorFlags?)
+			Self.AddExpectedError(Regex, EAutomationExpectedErrorFlags::MatchType::Contains, Occurrences);
+		});
+}
+
 FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::EOrder::Late, [] {
 	FBindFlags BindFlags;
 	BindFlags.bPOD = false;
@@ -714,6 +733,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::E
 
 	BindAddLatentAutomationCommand(T);
 	BindGetParamIntegrationTest(T);
+	BindAddExpectedErrorIntegrationTest(T);
 });
 
 FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {

@@ -4,6 +4,7 @@
 #include "AngelscriptSettings.h"
 #include "Binds/Bind_Debugging.h"
 #include "Preprocessor/AngelscriptPreprocessor.h"
+#include "DummyViewport.h"
 #include "Testing/AngelscriptTest.h"
 #include "Testing/AngelscriptTestSettings.h"
 #include "Testing/Network/FakeNetDriver.h"
@@ -20,6 +21,7 @@
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
+#include "as_module.h"
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
@@ -60,6 +62,10 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 			World->UnpausedTimeSeconds += DeltaSecs;
 			World->RealTimeSeconds += DeltaSecs;
 			World->AudioTimeSeconds += DeltaSecs;
+			World->DeltaTimeSeconds = DeltaSecs;
+
+			// Tick resets the net driver, so preserve our fake driver in that case.
+			UNetDriver* PrevNetDriver = World->GetNetDriver();
 
 			// Force pending timers to be added to the active timer queue
 			World->GetTimerManager().Tick(0.f);
@@ -68,7 +74,7 @@ void BindAdvanceTime(FAngelscriptBinds& T)
 			GFrameCounter++;
 			World->GetTimerManager().Tick(DeltaSecs);
 
-			GEngine->ConditionalCollectGarbage();
+			World->SetNetDriver(PrevNetDriver);
 		});
 }
 
@@ -145,7 +151,7 @@ void BindForceGarbageCollectionNow(FAngelscriptBinds& T)
 			// We set a random frame counter during garbage collection to ensure that garbage collection can run
 			// multiple times in a single frame if desired.
 			uint64 LastGFrameCounter = GFrameCounter;
-			do  { 
+			do  {
 				GFrameCounter = FMath::Rand();
 			} while (GFrameCounter == LastGFrameCounter);
 			GEngine->ConditionalCollectGarbage();
@@ -207,24 +213,14 @@ void MaybeGarbageCollect()
 	if (++TestsRun % N == 0)
 	{
 		UE_LOG(Angelscript, Log, TEXT("Unit tests: Forcing GC to avoid running out of engine resources..."));
-		GEngine->ForceGarbageCollection(true);
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
 	}
 }
 
 void ConfigureUnitTestWorld(UWorld* World)
 {
-	// No map is ever loaded in unit tests, so set game state, game mode and game instance. These can be configured
+	// No map is ever loaded in unit tests, so set game state and game mode. These can be configured
 	// in .ini files in some cases, and if they're not configured we set empty modes.
-	UClass* GameInstanceClass = GetDefault<UAngelscriptTestSettings>()->UnitTestGameInstanceClass.LoadSynchronous();
-	if (GameInstanceClass == nullptr)
-	{
-		GameInstanceClass = UGameInstance::StaticClass();
-	}
-	UGameInstance* GameInstance = NewObject<UGameInstance>(GetTransientPackage(), GameInstanceClass);
-	GameInstance->Init();
-
-	World->SetGameInstance(GameInstance);
-	
 	UNavigationSystemV1* NavigationSystem = NewObject<UNavigationSystemV1>(World);
 	World->SetNavigationSystem(NavigationSystem);
 
@@ -271,15 +267,32 @@ void RestoreAngelscriptAfterTest(const FAngelscriptState& OriginalState)
 void RunOneUnitTest(FAngelscriptTest& T)
 {
 	MaybeGarbageCollect();
-
 	FName UniquePackageName = MakeUniqueObjectName(nullptr, UPackage::StaticClass(), FName(TEXT("/Angelscript_Test")));
 	UPackage* Package = NewObject<UPackage>(GetTransientPackage(), UniquePackageName, RF_Transient);
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("UnitTestWorld"), Package);
+	UClass* GameInstanceClass = GetDefault<UAngelscriptTestSettings>()->UnitTestGameInstanceClass.LoadSynchronous();
+	if (GameInstanceClass == nullptr)
+	{
+		GameInstanceClass = UGameInstance::StaticClass();
+	}
 
-	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
-	WorldContext.SetCurrentWorld(World);
+	// InitializeStandalone creates a "dummy" world which is intended as a placeholder until the game loads a map.
+	// It never will in a unit test however. We need a world anyway so this is fine.
+	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine, GameInstanceClass);
 
+	// Note: subsystems are allowed to check the world name to determine if they're in a unit test, so be careful
+	// about changing this name!
+	GameInstance->InitializeStandalone(TEXT("UnitTestWorld"), Package);
+	UWorld* World = GameInstance->GetWorld();
+	FWorldContext* WorldContext = GameInstance->GetWorldContext();
 	ConfigureUnitTestWorld(World);
+
+	UGameViewportClient* TestViewport = NewObject<UGameViewportClient>(GEngine);
+	TestViewport->Init(*WorldContext, GameInstance, /*bCreateNewAudioDevice*/false);
+
+	TSharedRef<SOverlay> TestOverlay = SNew(SOverlay);
+	TestViewport->SetViewportOverlayWidget(nullptr, TestOverlay);
+	TestViewport->Viewport = new FDummyViewport(TestViewport);
+	WorldContext->GameViewport = TestViewport;
 
 	FAngelscriptState State;
 	ConfigureAngelscriptForTest(State);
@@ -464,9 +477,15 @@ void FHotReloadTestRunner::SortModulesForTestExecution(
 		for (auto& Module : ModuleNameToModule)
 		{
 			auto ModulePtr = &(Module.Value.Get());
-			for (const FString& ImportedModule : Module.Value->ImportedModules)
+			if (ModulePtr->Code.Num() == 0)
+				return;
+			auto* ScriptModule = (asCModule*)ModulePtr->ScriptModule;
+			if (ScriptModule == nullptr)
+				return;
+			for (const auto& Pair : ScriptModule->moduleDependencies)
 			{
-				auto ImportedModulePtr = &(ModuleNameToModule.Find(ImportedModule)->Get());
+				asCModule* Dependency = Pair.Key;
+				auto ImportedModulePtr = &(ModuleNameToModule.Find(Dependency->GetName())->Get());
 				ReverseDeps.FindOrAdd(ImportedModulePtr).Add(ModulePtr);
 			}
 		}
@@ -498,7 +517,7 @@ void FHotReloadTestRunner::PrepareTests(
 	const TArray<FString>& FileList,
 	bool AutomaticImport)
 {
-	if (!ShouldRunUnitTestsOnHotReload()) 
+	if (!ShouldRunUnitTestsOnHotReload())
 	{
 		return;
 	}
@@ -555,7 +574,7 @@ void FHotReloadTestRunner::PrepareTests(
 
 bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 {
-	if (!ShouldRunUnitTestsOnHotReload()) 
+	if (!ShouldRunUnitTestsOnHotReload())
 		return true;
 
 	bool AllUnitTestsPass = true;
@@ -660,7 +679,7 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 	{
 		if (!ModuleName.MatchesWildcard(NamingConvention))
 		{
-			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."), 
+			UE_LOG(Angelscript, Error, TEXT("Test '%s' found in module '%s', but tests should only be in modules matching '%s'."),
 				*TestFunctionName, *ModuleName, *NamingConvention);
 			return false;
 		}
