@@ -221,6 +221,27 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
+			"void GetDerivedClassNames(const TArray<FTopLevelAssetPath>& ClassNames, const TSet<FTopLevelAssetPath>& ExcludedClassNames, TSet<FTopLevelAssetPath>&OutDerivedClassNames)",
+			[](const TArray<FTopLevelAssetPath>& ClassNames, const TSet<FTopLevelAssetPath>& ExcludedClassNames, TSet<FTopLevelAssetPath>& OutDerivedClassNames) -> void {
+				GetAssetRegistry().GetDerivedClassNames(ClassNames, ExcludedClassNames, OutDerivedClassNames);
+			}
+		);
+
+		FAngelscriptBinds::BindGlobalFunction(
+			"bool GetGeneratedClassName(const FAssetData& AssetData, FTopLevelAssetPath& OutGeneratedClassName)",
+			[](const FAssetData& AssetData, FTopLevelAssetPath& OutGeneratedClassName) -> bool {
+				FAssetDataTagMapSharedView::FFindTagResult Result = AssetData.TagsAndValues.FindTag(TEXT("GeneratedClass"));
+				if (Result.IsSet())
+				{
+					const FString& GeneratedClassPathPtr = Result.GetValue();
+					OutGeneratedClassName = FTopLevelAssetPath(FPackageName::ExportTextPathToObjectPath(*GeneratedClassPathPtr));
+					return true;
+				}
+				return false;
+			}
+		);
+
+		FAngelscriptBinds::BindGlobalFunction(
 			"void AssetCreated(UObject NewAsset)",
 			[](UObject* NewAsset) -> void {
 				GetAssetRegistry().AssetCreated(NewAsset);
