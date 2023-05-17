@@ -4950,7 +4950,7 @@ IMPL_BYTECODE_BEGIN(asBC_MODi64)
 		ExceptionCleanup(Context);
 		Context.Line("     return false;");
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)");
+		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63))");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
