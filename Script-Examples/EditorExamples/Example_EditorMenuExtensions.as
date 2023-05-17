@@ -39,7 +39,7 @@ class UExampleActorMenuExtension : UScriptActorMenuExtension
 	void OpensPromptForParameters(AActor SelectedActor, bool bCheckboxParameter = true, FVector VectorParameter = FVector::ZeroVector)
 	{
 	}
-}
+};
 
 /**
  * Using UScriptAssetMenuExtension allows adding options to the context menu
@@ -58,7 +58,7 @@ class UExampleAssetMenuExtension : UScriptAssetMenuExtension
 		SelectedTexture.Modify();
 		SelectedTexture.LODBias = LODBias;
 	}
-}
+};
 
 /**
  * Other editor menus can be extended with UScriptEditorMenuExtension.
@@ -78,7 +78,7 @@ class UExampleEditorMenuExtension : UScriptEditorMenuExtension
 	void ExampleSubMenuOption()
 	{
 	}
-}
+};
 
 /**
  * Toolbars can also be extended. Each function will become its own toolbar button.
@@ -99,6 +99,6 @@ class UExampleToolbarExtension : UScriptEditorMenuExtension
 	void ExampleToolbarButtonWithDisplayName()
 	{
 	}
-}
+};
 
 #endif
