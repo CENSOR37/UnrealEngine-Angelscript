@@ -13,7 +13,7 @@ class ANGELSCRIPTGAS_API UGameplayModifierEvaluatedDataMixinLibrary : public UOb
 
 public:
 	UFUNCTION(ScriptCallable)
-	static FGameplayAttribute& GetAttribute(FGameplayModifierEvaluatedData& Data) 
+	static const FGameplayAttribute& GetAttribute(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.Attribute; 
 	}
@@ -25,7 +25,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static TEnumAsByte<EGameplayModOp::Type> GetModifierOp(FGameplayModifierEvaluatedData& Data) 
+	static TEnumAsByte<EGameplayModOp::Type> GetModifierOp(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.ModifierOp; 
 	}
@@ -37,7 +37,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static float GetMagnitude(FGameplayModifierEvaluatedData& Data) 
+	static float GetMagnitude(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.Magnitude; 
 	}
@@ -49,7 +49,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static FActiveGameplayEffectHandle GetHandle(FGameplayModifierEvaluatedData& Data) 
+	static FActiveGameplayEffectHandle GetHandle(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.Handle; 
 	}
@@ -61,7 +61,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static bool GetIsValid(FGameplayModifierEvaluatedData& Data) 
+	static bool GetIsValid(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.IsValid; 
 	}
@@ -72,7 +72,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static FString ToSimpleString(FGameplayModifierEvaluatedData& Data) 
+	static FString ToSimpleString(const FGameplayModifierEvaluatedData& Data) 
 	{
 		return Data.ToSimpleString(); 
 	}
