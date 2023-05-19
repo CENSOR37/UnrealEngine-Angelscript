@@ -10,4 +10,4 @@ class AExample_GASCharacter : AAngelscriptGASCharacter
 		// This is how we register an attribute set with an actor.
 		AbilitySystem.RegisterAttributeSet(UExample_GASAttributes::StaticClass());
 	}
-}
+};

@@ -27,10 +27,10 @@ class UExample_EI_InputComponent : UEnhancedInputComponent
     {
         Print(f"Input_Action[{ActionValue.ToString()}, {ElapsedTime}, {TriggeredTime}, {SourceAction.ToString()}]");
     }
-}
+};
 
 // class AExample_EI_PlayerController : APlayerController
 // {
 //   UPROPERTY(DefaultComponent)
 //   UExample_EI_InputComponent InputComponent;
-// }
+// };

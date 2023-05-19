@@ -37,4 +37,4 @@ class UExample_GASAnimInstance : UAnimInstance
 			CachedSpeed = AttributeChangeData.NewValue;	
 		}
 	}
-}
+};

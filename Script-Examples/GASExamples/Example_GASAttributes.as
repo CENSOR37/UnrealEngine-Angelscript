@@ -36,4 +36,4 @@ class UExample_GASAttributes : UAngelscriptAttributeSet
     {
         OnRep_Attribute(OldAttributeData);
     }
-}
+};
