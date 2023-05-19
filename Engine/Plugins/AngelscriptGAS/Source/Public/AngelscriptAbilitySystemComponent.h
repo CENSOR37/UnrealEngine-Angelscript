@@ -85,25 +85,25 @@ class ANGELSCRIPTGAS_API UAngelscriptAttributeChangedDataMixinLibrary : public U
 
 public:
 	UFUNCTION(ScriptCallable)
-	static FGameplayAttribute& GetGameplayAttribute(FAngelscriptAttributeChangedData& Data)
+	static const FGameplayAttribute& GetGameplayAttribute(const FAngelscriptAttributeChangedData& Data)
 	{
 		return Data.WrappedData.Attribute;
 	}
 
 	UFUNCTION(ScriptCallable)
-	static float GetNewValue(FAngelscriptAttributeChangedData& Data)
+	static float GetNewValue(const FAngelscriptAttributeChangedData& Data)
 	{
 		return Data.WrappedData.NewValue;
 	}
 
 	UFUNCTION(ScriptCallable)
-	static float GetOldValue(FAngelscriptAttributeChangedData& Data)
+	static float GetOldValue(const FAngelscriptAttributeChangedData& Data)
 	{
 		return Data.WrappedData.OldValue;
 	}
 
 	UFUNCTION(ScriptCallable)
-	static const FGameplayEffectSpec& GetEffectSpec(FAngelscriptAttributeChangedData& Data, bool& bIsValid)
+	static const FGameplayEffectSpec& GetEffectSpec(const FAngelscriptAttributeChangedData& Data, bool& bIsValid)
 	{
 		if (Data.WrappedData.GEModData)
 		{
@@ -117,7 +117,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static const FGameplayModifierEvaluatedData& GetGameplayModifierEvaluatedData(FAngelscriptAttributeChangedData& Data, bool& bIsValid)
+	static const FGameplayModifierEvaluatedData& GetGameplayModifierEvaluatedData(const FAngelscriptAttributeChangedData& Data, bool& bIsValid)
 	{
 		if (Data.WrappedData.GEModData)
 		{
@@ -131,7 +131,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static UAbilitySystemComponent* GetTargetAbilitySystemComponent(FAngelscriptAttributeChangedData& Data)
+	static UAbilitySystemComponent* GetTargetAbilitySystemComponent(const FAngelscriptAttributeChangedData& Data)
 	{
 		return Data.WrappedData.GEModData ? &Data.WrappedData.GEModData->Target : nullptr;
 	}
