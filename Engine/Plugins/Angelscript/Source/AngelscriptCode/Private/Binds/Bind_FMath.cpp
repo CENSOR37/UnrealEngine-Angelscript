@@ -333,6 +333,9 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float64 CeilToFloat(float64 F)", FUNCPR_TRIVIAL(double, FMath::CeilToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 CeilToFloat(float32 F)", FUNCPR_TRIVIAL(float, FMath::CeilToFloat, (float)));
 
+	FAngelscriptBinds::BindGlobalFunction("float64 RoundFromZero(float64 F)", FUNCPR_TRIVIAL(double, FMath::RoundFromZero, (double)));
+	FAngelscriptBinds::BindGlobalFunction("float32 RoundFromZero(float32 F)", FUNCPR_TRIVIAL(float, FMath::RoundFromZero, (float)));
+
 	FAngelscriptBinds::BindGlobalFunction("bool IsNaN(float64 F)", FUNCPR_TRIVIAL(bool, FMath::IsNaN, (double)));
 	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float64 F)", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (double)));
 
