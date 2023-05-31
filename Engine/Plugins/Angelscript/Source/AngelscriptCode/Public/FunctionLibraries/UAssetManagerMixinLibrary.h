@@ -11,7 +11,7 @@ class UAssetManagerMixinLibrary : public UObject
 public:
 	/** Gets the FAssetData for a primary asset with the specified type/name, will only work for once that have been scanned for already. Returns true if it found a valid data */
 	UFUNCTION(ScriptCallable)
-	static bool GetPrimaryAssetData(UAssetManager* AssetManager, FPrimaryAssetId& PrimaryAssetId, FAssetData& AssetData)
+	static bool GetPrimaryAssetData(UAssetManager* AssetManager, const FPrimaryAssetId& PrimaryAssetId, FAssetData& AssetData)
 	{
 		return AssetManager->GetPrimaryAssetData(PrimaryAssetId, AssetData);
 	}
