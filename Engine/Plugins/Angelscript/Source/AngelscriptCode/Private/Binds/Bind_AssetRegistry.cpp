@@ -205,6 +205,13 @@ FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 				return GetAssetRegistry().GetAllAssets(OutAssetData, bIncludeOnlyOnDiskAssets);
 			}
 		);
+		
+		FAngelscriptBinds::BindGlobalFunction(
+			"bool GetAssets(const FARFilter& Filter, TArray<FAssetData>& OutAssetData, bool bSkipARFilteredAssets = true)",
+			[](const FARFilter& Filter, TArray<FAssetData>& OutAssetData, bool bSkipARFilteredAssets = true) -> bool {
+				return GetAssetRegistry().GetAssets(Filter, OutAssetData, bSkipARFilteredAssets);
+			}
+		);
 
 		FAngelscriptBinds::BindGlobalFunction(
 			"bool GetDependencies(FName PackageName, const FAssetRegistryDependencyOptions& DependencyOptions, TArray<FName>& OutDependencies)",
