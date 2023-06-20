@@ -996,6 +996,11 @@ void FAngelscriptManager::InitialCompile()
 
 void FAngelscriptManager::DiscoverTests()
 {
+#if WITH_EDITOR
+	if (!GetDefault<UAngelscriptTestSettings>()->bEnableTestDiscovery)
+	{
+		return;
+	}
 	if (FAngelscriptManager::bSimulateCooked || IsRunningCookCommandlet())
 	{
 		// It doesn't make sense to run tests in simulate cooked mode since that's meant to simulate the
@@ -1007,6 +1012,7 @@ void FAngelscriptManager::DiscoverTests()
 		DiscoverUnitTests(*ActiveModule, ActiveModule->UnitTestFunctions);
 		DiscoverIntegrationTests(*ActiveModule, ActiveModule->IntegrationTestFunctions);
 	}
+#endif
 }
 
 bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArray<FFilenamePair>& InReloadFiles)
@@ -2829,8 +2835,10 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		if (PostCompileDelegate.IsBound())
 			PostCompileDelegate.Broadcast();
 
+#if WITH_EDITOR
 		if (FAngelscriptManager::Get().bIsInitialCompileFinished && bCompletedAssetScan
-			&& !FAngelscriptManager::bSimulateCooked && !IsRunningCookCommandlet())
+			&& !FAngelscriptManager::bSimulateCooked && !IsRunningCookCommandlet()
+			&& GetDefault<UAngelscriptTestSettings>()->bEnableTestDiscovery)
 		{
 			for (auto Module : CompiledModules)
 			{
@@ -2840,6 +2848,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				DiscoverIntegrationTests(*Module, Module->IntegrationTestFunctions);
 			}
 		}
+#endif
 	}
 
 	if (CompileType != ECompileType::Initial

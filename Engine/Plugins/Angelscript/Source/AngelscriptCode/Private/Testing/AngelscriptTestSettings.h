@@ -16,6 +16,10 @@ public:
 	virtual FName GetContainerName() const override;
 	virtual FName GetCategoryName() const override;
 public:
+	/** Whether to enable test discovery from script files. */
+	UPROPERTY(EditAnywhere, config, Category = Tests)
+	bool bEnableTestDiscovery = true;
+
 	/** Where integration test maps are stored. */
 	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
 	FString IntegrationTestMapRoot;
