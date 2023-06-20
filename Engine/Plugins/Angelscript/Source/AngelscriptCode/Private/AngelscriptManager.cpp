@@ -996,6 +996,12 @@ void FAngelscriptManager::InitialCompile()
 
 void FAngelscriptManager::DiscoverTests()
 {
+	if (FAngelscriptManager::bSimulateCooked || IsRunningCookCommandlet())
+	{
+		// It doesn't make sense to run tests in simulate cooked mode since that's meant to simulate the
+		// AS that runs in a server or client - tests will never run there. Likewise actually cooking.
+		return;
+	}
 	for (auto& ActiveModule : GetActiveModules())
 	{
 		DiscoverUnitTests(*ActiveModule, ActiveModule->UnitTestFunctions);
@@ -2823,7 +2829,8 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		if (PostCompileDelegate.IsBound())
 			PostCompileDelegate.Broadcast();
 
-		if (FAngelscriptManager::Get().bIsInitialCompileFinished && bCompletedAssetScan)
+		if (FAngelscriptManager::Get().bIsInitialCompileFinished && bCompletedAssetScan
+			&& !FAngelscriptManager::bSimulateCooked && !IsRunningCookCommandlet())
 		{
 			for (auto Module : CompiledModules)
 			{
