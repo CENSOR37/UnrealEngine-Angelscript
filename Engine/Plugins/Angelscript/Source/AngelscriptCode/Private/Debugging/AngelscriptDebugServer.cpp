@@ -715,15 +715,15 @@ void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition Go
 	{
 		FString Namespace = GoTo.TypeName.Mid(2);
 
-		auto AnsiNamespace = TCHAR_TO_ANSI(*Namespace);
-		auto AnsiSymbol = TCHAR_TO_ANSI(*GoTo.SymbolName);
+		auto AnsiNamespace = StringCast<ANSICHAR>(*Namespace);
+		auto AnsiSymbol = StringCast<ANSICHAR>(*GoTo.SymbolName);
 
 		int32 FuncCount = Engine->GetGlobalFunctionCount();
 		for (int32 i = 0; i < FuncCount; ++i)
 		{
 			asIScriptFunction* Func = Engine->GetGlobalFunctionByIndex(i);
-			if (FCStringAnsi::Strcmp(Func->GetNamespace(), AnsiNamespace) == 0
-				&& FCStringAnsi::Strcmp(Func->GetName(), AnsiSymbol) == 0)
+			if (FCStringAnsi::Strcmp(Func->GetNamespace(), AnsiNamespace.Get()) == 0
+				&& FCStringAnsi::Strcmp(Func->GetName(), AnsiSymbol.Get()) == 0)
 			{
 				ScriptFunction = Func;
 				break;
@@ -735,12 +735,12 @@ void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition Go
 	asITypeInfo* TypeInfo = Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*GoTo.TypeName));
 	if (TypeInfo != nullptr && ScriptFunction == nullptr)
 	{
-		auto AnsiSymbol = TCHAR_TO_ANSI(*GoTo.SymbolName);
+		auto AnsiSymbol = StringCast<ANSICHAR>(*GoTo.SymbolName);
 		int32 Methods = TypeInfo->GetMethodCount();
 		for (int32 i = 0; i < Methods; ++i)
 		{
 			asIScriptFunction* Method = TypeInfo->GetMethodByIndex(i);
-			if (FCStringAnsi::Strcmp(Method->GetName(), AnsiSymbol) == 0)
+			if (FCStringAnsi::Strcmp(Method->GetName(), AnsiSymbol.Get()) == 0)
 			{
 				ScriptFunction = Method;
 				break;
