@@ -479,10 +479,28 @@ struct FJsonObjectFieldIterator
 	bool bCanProceed;
 	MapType::TMapBase::ElementType CurrentValue;
 	bool bValidValue;
-	MapType* MapPtr;
 
-	FJsonObjectFieldIterator(MapType::TIterator InIterator) : Iterator(InIterator), bCanProceed(InIterator), bValidValue(false) {}
-	FJsonObjectFieldIterator() : Iterator(MapType().CreateIterator()), bCanProceed(false), bValidValue(false) {}
+#if AS_ITERATOR_DEBUGGING
+	MapType* MapPtr;
+#endif
+
+	FJsonObjectFieldIterator(TMap<FString, TSharedPtr<FJsonValue>>& JsonValues)
+		: Iterator(JsonValues.CreateIterator())
+		, bCanProceed(Iterator)
+		, bValidValue(false)
+#if AS_ITERATOR_DEBUGGING
+		, MapPtr(&JsonValues)
+#endif
+	{}
+
+	FJsonObjectFieldIterator()
+		: Iterator(MapType().CreateIterator())
+		, bCanProceed(false)
+		, bValidValue(false)
+#if AS_ITERATOR_DEBUGGING
+		, MapPtr(nullptr)
+#endif
+	{}
 
 	bool CheckValidIterator() const
 	{
@@ -694,7 +712,11 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 		JsonObjectFieldIterator.Destructor("void f()", [](FJsonObjectFieldIterator& Iterator)
 			{
 #if AS_ITERATOR_DEBUGGING
-				GFieldMapsBeingIterated.Remove(Iterator.MapPtr);
+				if (Iterator.MapPtr != nullptr)
+				{
+					int RemovedCount = GFieldMapsBeingIterated.RemoveSingleSwap(Iterator.MapPtr);
+					check(RemovedCount != 0);
+				}
 #endif
 				Iterator.~FJsonObjectFieldIterator();
 			});
@@ -724,7 +746,7 @@ FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 #if AS_ITERATOR_DEBUGGING
 					GFieldMapsBeingIterated.Add(&Object->JsonObject->Values);
 #endif
-					return FJsonObjectFieldIterator(Object->JsonObject->Values.CreateIterator());
+					return FJsonObjectFieldIterator(Object->JsonObject->Values);
 				}
 				else
 				{
