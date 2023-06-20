@@ -3265,6 +3265,9 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			NewFunction->FunctionFlags |= (ParentFunction->FunctionFlags & (FUNC_FuncInherit | FUNC_Public | FUNC_Protected | FUNC_Private | FUNC_BlueprintPure | FUNC_HasOutParms));
 #if WITH_EDITOR
 			UMetaData::CopyMetadata(ParentFunction, NewFunction);
+
+			if (!NewFunction->bIsNoOp)
+				NewFunction->RemoveMetaData(FUNCMETA_ScriptNoOp);
 #endif
 		}
 

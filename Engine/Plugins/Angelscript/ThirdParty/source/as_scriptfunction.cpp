@@ -1643,11 +1643,13 @@ bool asCScriptFunction::IsNoOp() const
 	{
 		asEBCInstr Instr = (asEBCInstr)*(asBYTE*)bc;
 
-		// Check which references to process in the bytecode
+		// If there's any instruction in here except the ones used during preamble, this is not a no-op
 		switch (Instr)
 		{
 		case asBC_SUSPEND:
 		case asBC_JitEntry:
+		case asBC_TrackRef:
+		case asBC_UntrackRef:
 		case asBC_RET:
 		break;
 		default:
