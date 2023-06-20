@@ -653,6 +653,9 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 		// Bind constructor
 		if (Ops->HasNoopConstructor())
 		{
+			// Binding an empty function here is a precaution, in case we are going to be reusing
+			// the bytecode between platforms and this function isn't a no-op on other platforms, we still want to generate
+			// calls to it even if it does nothing.
 			Binds.Constructor("void f()", [](void* Ptr) {});
 			SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 		}
@@ -687,6 +690,9 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 		}
 		else
 		{
+			// Binding an empty function here is a precaution, in case we are going to be reusing
+			// the bytecode between platforms and this function isn't a no-op on other platforms, we still want to generate
+			// calls to it even if it does nothing.
 			Binds.Destructor("void f()", [](void* Ptr) {});
 			SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
 		}
@@ -973,6 +979,11 @@ struct FGetSphere3f
 	static UScriptStruct* Get();
 };
 
+struct FGetIntVector2
+{
+	static UScriptStruct* Get();
+};
+
 bool ShouldBindEngineType(UScriptStruct* Struct)
 {
 	if (Struct == nullptr)
@@ -1012,6 +1023,10 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (Struct == TVariantStructure<FVector4f>::Get())
 			return false;
 		if (Struct == TBaseStructure<FIntVector>::Get())
+			return false;
+		if (Struct == TBaseStructure<FIntVector4>::Get())
+			return false;
+		if (Struct == FGetIntVector2::Get())
 			return false;
 		if (Struct == TBaseStructure<FRandomStream>::Get())
 			return false;
