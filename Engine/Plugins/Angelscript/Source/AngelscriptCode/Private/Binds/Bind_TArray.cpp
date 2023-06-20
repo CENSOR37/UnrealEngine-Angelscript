@@ -33,6 +33,17 @@ static bool CheckArrayIteratorDebug(FScriptArray& Array)
 }
 #endif
 
+#if AS_REFERENCE_DEBUGGING
+static void InvalidateReferencesToArray(FScriptArray& Array, FArrayOperations* Ops)
+{
+	asCContext* Context = (asCContext*)asGetActiveContext();
+	if (Context != nullptr)
+	{
+		Context->InvalidateReferencesToMemoryBlock(Array.GetData(), Array.GetAllocatedSize(Ops->NumBytesPerElement));
+	}
+}
+#endif
+
 FString FAngelscriptArrayType::GetAngelscriptTypeName() const 
 {
 	return TEXT("TArray");
@@ -633,6 +644,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(DestinationArray, Ops);
+#endif
+
 		int32 ElementSize = Ops->NumBytesPerElement;
 		int32 ElementAlignment = Ops->Alignment;
 		int32 SourceNum = SourceArray.Num();
@@ -709,6 +724,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 		void* DestinationAddr = Ops->Get(Arr, AddIndex);
 		if (Ops->bNeedConstruct)
@@ -728,6 +747,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(DestinationArray, Ops);
+#endif
 
 		int32 ElementSize = Ops->NumBytesPerElement;
 		int32 SourceNum = SourceArray.Num();
@@ -765,6 +788,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Array, Ops);
+#endif
+
 		int32 ElementSize = Ops->NumBytesPerElement;
 		int32 ArrayNum = Array.Num();
 
@@ -790,13 +817,19 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			return;
 #endif
 
+		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Arr.IsValidIndex(FirstIndexToSwap) || !Arr.IsValidIndex(SecondIndexToSwap))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
 			return;
 		}
 
-		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, GetOperations()->NumBytesPerElement);
+		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, Ops->NumBytesPerElement);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Swap the element at index FirstIndexToSwap with the element at index SecondIndexToSwap.\n")
 
@@ -816,6 +849,12 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+		InvalidateReferencesToArray(OtherArray, Ops);
+#endif
+
 		Arr.MoveAssign(OtherArray, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 	SCRIPT_BIND_DOCUMENTATION(
@@ -869,6 +908,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		const int32 ElementSize = Ops->NumBytesPerElement;
 		Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
 
@@ -891,6 +935,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (Ops->Type.CanCompare())
 		{
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
@@ -924,6 +973,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (Ops->bNeedDestruct)
 		{
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
@@ -940,6 +994,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (Ops->bNeedDestruct)
 		{
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
@@ -959,6 +1018,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 			ReservedSize = Arr.Num();
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		Arr.ResizeTo(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
 	});
 
@@ -970,6 +1034,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
 
 		// Destruct values we no longer have
 		if (Ops->bNeedDestruct && NewNum < Arr.Num())
@@ -995,8 +1063,6 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	{
 #if AS_ITERATOR_DEBUGGING
 		if (!CheckArrayIteratorDebug(Arr))
-			return;
-		if (!CheckArrayIteratorDebug(SourceArray))
 			return;
 #endif
 
@@ -1025,6 +1091,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		}
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		for (int32 i = 0; i < Count; ++i)
 		{
 			auto SourceAddr = Ops->Get(SourceArray, i + SourceIndex);
@@ -1045,6 +1116,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
 
 		if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
 		{
@@ -1100,6 +1175,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Ops->Type.CanCompare())
 			return 0;
 
@@ -1123,6 +1203,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Ops->Type.CanCompare())
 			return 0;
 
@@ -1147,6 +1232,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Ops->Type.CanCompare())
 			return 0;
 
@@ -1174,6 +1264,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Ops->Type.CanCompare())
 			return 0;
 
@@ -1204,6 +1299,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Arr.IsValidIndex(Index))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
@@ -1226,6 +1326,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
+
 		if (!Arr.IsValidIndex(Index))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
@@ -1253,6 +1358,10 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetOperations();
 		const int32 Size = Ops->NumBytesPerElement;
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToArray(Arr, Ops);
+#endif
 
 		if (Ops->CompareFunction != nullptr)
 		{

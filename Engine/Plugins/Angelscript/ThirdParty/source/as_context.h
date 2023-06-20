@@ -46,6 +46,7 @@
 #include "as_thread.h"
 #include "as_objecttype.h"
 #include "as_callfunc.h"
+#include "AngelscriptManager.h"
 
 BEGIN_AS_NAMESPACE
 
@@ -229,6 +230,12 @@ public:
 
 	// Registers available to JIT compiler functions
 	asSVMRegisters m_regs;
+
+#if AS_REFERENCE_DEBUGGING
+	TArray<void**> TrackedReferences;
+
+	void InvalidateReferencesToMemoryBlock(void* Address, SIZE_T Size);
+#endif
 };
 
 struct FScriptExecution

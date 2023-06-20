@@ -373,6 +373,17 @@ struct FMapOperations
 	}
 };
 
+#if AS_REFERENCE_DEBUGGING
+static void InvalidateReferencesToMap(FScriptMap& Map, FMapOperations* Ops)
+{
+	asCContext* Context = (asCContext*)asGetActiveContext();
+	if (Context != nullptr)
+	{
+		Context->InvalidateReferencesToMemoryBlock(Map.GetData(0, Ops->Layout), Map.GetMaxIndex() * Ops->Layout.SetLayout.SparseArrayLayout.Size);
+	}
+}
+#endif
+
 struct FAngelscriptMapType : public FAngelscriptType
 {
 	FString GetAngelscriptTypeName() const override
@@ -901,6 +912,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
+
 		Ops->Add(Map, Key, Value);
 	});
 
@@ -919,6 +935,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
 
 		int32 Index = Ops->FindPairIndex(Map, Key);
 		if (Index == INDEX_NONE)
@@ -942,6 +962,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
 
 		int32 Index = Ops->FindPairIndex(Map, Key);
 		if (Index == INDEX_NONE)
@@ -972,6 +996,10 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 			CheckMapIteratorDebug(Map);
 #endif
 
+#if AS_REFERENCE_DEBUGGING
+			InvalidateReferencesToMap(Map, Ops);
+#endif
+
 			TArray<uint8, TInlineAllocator<64>> TempValue;
 			TempValue.SetNumZeroed(Ops->ValueSize + 16);
 
@@ -999,6 +1027,9 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		{
 #if AS_ITERATOR_DEBUGGING
 			CheckMapIteratorDebug(Map);
+#endif
+#if AS_REFERENCE_DEBUGGING
+			InvalidateReferencesToMap(Map, Ops);
 #endif
 
 			Ops->Add(Map, Key, ValuePtr);
@@ -1035,6 +1066,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Destination, Ops);
+#endif
+
 		Ops->Empty(Destination, Source.Num());
 
 		for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
@@ -1054,6 +1090,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
+
 		Ops->Empty(Map, Slack);
 	});
 
@@ -1065,6 +1106,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetMapOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
+
 		Ops->Empty(Map, Map.Num());
 	});
 

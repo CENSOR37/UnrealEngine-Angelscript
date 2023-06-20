@@ -260,6 +260,17 @@ struct FSetOperations
 	}
 };
 
+#if AS_REFERENCE_DEBUGGING
+static void InvalidateReferencesToSet(FScriptSet& Set, FSetOperations* Ops)
+{
+	asCContext* Context = (asCContext*)asGetActiveContext();
+	if (Context != nullptr)
+	{
+		Context->InvalidateReferencesToMemoryBlock(Set.GetData(0, Ops->Layout), Set.GetMaxIndex() * Ops->Layout.SparseArrayLayout.Size);
+	}
+}
+#endif
+
 struct FAngelscriptSetType : public FAngelscriptType
 {
 	FString GetAngelscriptTypeName() const override
@@ -606,6 +617,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetSetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToSet(Set, Ops);
+#endif
+
 		Ops->Add(Set, Value);
 	});
 
@@ -625,6 +641,10 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 		auto* Ops = GetSetOperations();
 
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToSet(Set, Ops);
+#endif
+
 		int32 Index = Ops->FindIndex(Set, Value);
 		if (Index == INDEX_NONE)
 			return false;
@@ -642,6 +662,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetSetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToSet(DestinationSet, Ops);
+#endif
+
 		Ops->Empty(DestinationSet, SourceSet.Num());
 
 		for (int32 i = 0, Num = SourceSet.GetMaxIndex(); i < Num; ++i)
@@ -661,6 +686,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetSetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToSet(Set, Ops);
+#endif
+
 		Ops->Empty(Set, Slack);
 	});
 
@@ -672,6 +702,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 #endif
 
 		auto* Ops = GetSetOperations();
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToSet(Set, Ops);
+#endif
+
 		Ops->Empty(Set, Set.Num());
 	});
 
@@ -793,7 +828,7 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 
 	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)", &FSetIterator::Assignment);
 	TSetIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
-	TSetIterator_.Method("T& Proceed()", &FSetIterator::Proceed);
+	TSetIterator_.Method("const T& Proceed()", &FSetIterator::Proceed);
 
 	auto TSetConstIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetConstIterator<class T>", ItFlags);
 	TSetConstIterator_.Constructor("void f(const TSetConstIterator<T>& Other)", &FSetIterator::CopyConstruct);

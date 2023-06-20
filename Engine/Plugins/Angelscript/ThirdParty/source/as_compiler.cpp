@@ -502,6 +502,12 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 			byteCode.VarDecl((int)outFunc->scriptData->variables.GetLength());
 			outFunc->AddVariable(name, type, stackPos);
 
+#if AS_REFERENCE_DEBUGGING
+			// Potentially track any reference parameters
+			if (type.IsReference())
+				byteCode.InstrSHORT(asBC_TrackRef, (short)stackPos);
+#endif
+
 			// Check for shadowing with any class members
 			if (outFunc->objectType != nullptr)
 			{
@@ -1413,6 +1419,23 @@ void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnH
 				bc->ObjInfo(offset, asOBJ_UNINIT);
 			}
 		}
+	}
+	else
+	{
+#if AS_REFERENCE_DEBUGGING
+		if (offset <= 0)
+		{
+			bc->InstrSHORT(asBC_UntrackRef, (short)offset);
+		}
+		else
+		{
+			int slot = GetVariableSlot(offset);
+			if (slot != -1 && !variableIsTemporary[slot])
+			{
+				bc->InstrSHORT(asBC_UntrackRef, (short)offset);
+			}
+		}
+#endif
 	}
 }
 
@@ -3270,6 +3293,9 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 					bc->Instr(asBC_PopRPtr);
 				}
 				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+#if AS_REFERENCE_DEBUGGING
+				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+#endif
 			}
 			else
 			{
@@ -3277,6 +3303,9 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 					bc->InstrSHORT(asBC_PSF, expr->type.stackOffset);
 				bc->Instr(asBC_PopRPtr);
 				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+#if AS_REFERENCE_DEBUGGING
+				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+#endif
 			}
 
 			return false;
@@ -9896,6 +9925,10 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		{
 			if( v->type.IsReference() )
 			{
+#if AS_REFERENCE_DEBUGGING
+				ctx->bc.InstrSHORT(asBC_ValidateRef, (short)v->stackOffset);
+#endif
+
 				// Copy the reference into the register
 				ctx->bc.InstrSHORT(asBC_PshVPtr, (short)v->stackOffset);
 				ctx->bc.Instr(asBC_PopRPtr);
@@ -9910,6 +9943,13 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		}
 		else
 		{
+#if AS_REFERENCE_DEBUGGING
+			if( v->type.IsReference() )
+			{
+				ctx->bc.InstrSHORT(asBC_ValidateRef, (short)v->stackOffset);
+			}
+#endif
+
 			ctx->bc.InstrSHORT(asBC_PSF, (short)v->stackOffset);
 			ctx->type.SetVariable(v->type, v->stackOffset, false);
 

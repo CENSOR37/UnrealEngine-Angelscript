@@ -1654,7 +1654,10 @@ enum asEBCInstr
 	asBC_CopyScript 	= 203,
 	asBC_ResolveObjectPtr = 204,
 	asBC_FreeNullV8 = 205,
-	asBC_MAXBYTECODE	= 206,
+	asBC_TrackRef = 206,
+	asBC_UntrackRef = 207,
+	asBC_ValidateRef = 208,
+	asBC_MAXBYTECODE	= 209,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1956,10 +1959,10 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(CopyScript,	PTR_ARG,		-AS_PTR_SIZE),
 	asBCINFO(ResolveObjectPtr,	NO_ARG,		0),
 	asBCINFO(FreeNullV8,		wW_ARG,		0),
+	asBCINFO(TrackRef,		wW_ARG,		0),
+	asBCINFO(UntrackRef,		wW_ARG,		0),
+	asBCINFO(ValidateRef,		wW_ARG,		0),
 
-	asBCINFO_DUMMY(206),
-	asBCINFO_DUMMY(207),
-	asBCINFO_DUMMY(208),
 	asBCINFO_DUMMY(209),
 	asBCINFO_DUMMY(210),
 	asBCINFO_DUMMY(211),

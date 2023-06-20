@@ -1043,6 +1043,14 @@ int asCContext::Execute()
 		}
 	}
 
+#if AS_REFERENCE_DEBUGGING
+	if (m_callStack.GetLength() == 0)
+	{
+		ensureMsgf(TrackedReferences.Num() == 0, TEXT("Tracked reference leak. Script compiler did not correctly untrack a reference variable."));
+		TrackedReferences.Reset();
+	}
+#endif
+
 	if( m_status == asEXECUTION_FINISHED )
 	{
 		m_regs.objectType = m_initialFunction->returnType.GetTypeInfo();
@@ -4155,11 +4163,46 @@ void asCContext::ExecuteNext()
 		}
 		break;
 
+	case asBC_TrackRef:
+#if AS_REFERENCE_DEBUGGING
+		{
+			void** RefPtr = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			TrackedReferences.Add(RefPtr);
+		}
+#endif
+		l_bc += 1;
+		break;
+
+	case asBC_UntrackRef:
+#if AS_REFERENCE_DEBUGGING
+		{
+			void** RefPtr = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			TrackedReferences.RemoveSingleSwap(RefPtr);
+		}
+#endif
+		l_bc += 1;
+		break;
+
+	case asBC_ValidateRef:
+#if AS_REFERENCE_DEBUGGING
+		{
+			void** RefPtr = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			if (*RefPtr == nullptr)
+			{
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
+
+				SetInternalException("Reference has been invalidated because the referenced container was modified");
+				return;
+			}
+		}
+#endif
+		l_bc += 1;
+		break;
+
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 206: l_bc = (asDWORD*)206; break;
-	case 207: l_bc = (asDWORD*)207; break;
-	case 208: l_bc = (asDWORD*)208; break;
 	case 209: l_bc = (asDWORD*)209; break;
 	case 210: l_bc = (asDWORD*)210; break;
 	case 211: l_bc = (asDWORD*)211; break;
@@ -4254,6 +4297,10 @@ void asCContext::SetInternalException(const char *descr)
 
 	m_exceptionString       = descr;
 	m_exceptionFunction     = m_currentFunction->id;
+
+#if AS_REFERENCE_DEBUGGING
+	TrackedReferences.Reset();
+#endif
 
 	if( m_currentFunction->scriptData )
 	{
@@ -5613,6 +5660,24 @@ asQWORD as_powu64(asQWORD base, asQWORD exponent, bool& isOverflow)
 		}
 	}
 }
+
+#if AS_REFERENCE_DEBUGGING
+void asCContext::InvalidateReferencesToMemoryBlock(void* Address, SIZE_T Size)
+{
+	SIZE_T LowerBound = (SIZE_T)Address;
+	SIZE_T UpperBound = LowerBound + Size;
+
+	for (void** Reference : TrackedReferences)
+	{
+		SIZE_T TrackedAddress = (SIZE_T)*Reference;
+		if (TrackedAddress >= LowerBound && TrackedAddress < UpperBound)
+		{
+			// This reference points to the invalidated memory block, so null it out
+			*Reference = nullptr;
+		}
+	}
+}
+#endif
 
 END_AS_NAMESPACE
 
