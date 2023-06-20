@@ -4321,10 +4321,10 @@ UObject* FAngelscriptManager::GetAngelscriptExecutionThisObject(int32 StackFrame
 	void* ThisPtr = Context->GetThisPointer(StackFrame);
 	if (ThisPtr != nullptr)
 	{
-		asITypeInfo* ThisType = Context->GetEngine()->GetTypeInfoById(Context->GetThisTypeId());
+		asITypeInfo* ThisType = Context->GetEngine()->GetTypeInfoById(Context->GetThisTypeId(StackFrame));
 		if (ThisType != nullptr && (ThisType->GetFlags() & asOBJ_REF) != 0)
 		{
-			return(UObject*)ThisPtr;
+			return (UObject*)ThisPtr;
 		}
 	}
 	return nullptr;
