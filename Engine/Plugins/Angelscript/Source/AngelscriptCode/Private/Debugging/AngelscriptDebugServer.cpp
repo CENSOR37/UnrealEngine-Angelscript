@@ -981,6 +981,14 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 				bIsBlueprintEvent = true;
 			}
 
+			if (UnrealFunction->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure))
+			{
+				FuncDesc->SetBoolField(TEXT("ufunction"), true);
+			}
+
+			if (Name != UnrealFunction->GetName())
+				FuncDesc->SetStringField(TEXT("unrealname"), UnrealFunction->GetName());
+
 #if WITH_EDITOR
 			const FString& Keywords = UnrealFunction->GetMetaData(NAME_ScriptKeywords);
 			if (Keywords.Len() != 0)
