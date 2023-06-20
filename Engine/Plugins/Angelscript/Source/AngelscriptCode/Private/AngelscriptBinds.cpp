@@ -1,6 +1,7 @@
 #include "AngelscriptBinds.h"
 
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 
 #include "AngelscriptInclude.h"
 #include "as_property.h"
@@ -179,6 +180,14 @@ void FAngelscriptBinds::SetPreviousBindNoDiscard(bool bNoDiscard)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindForceConstArgumentExpressions(bool bForceConst)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS, bForceConst);
+	}
+}
+
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();
@@ -233,23 +242,37 @@ int FAngelscriptBinds::BindMethodDirect(FBindString ClassName, FBindString Signa
 
 int FAngelscriptBinds::CompileOutInTest(int FunctionId)
 {
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
+
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
-		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
+
+	if (Manager.ConfigSettings->bForceConstWithinDevelopmentOnlyFunctions)
+	{
+		Function->traits.SetTrait(asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS, true);
+	}
+
 	return FunctionId;
 }
 
 int FAngelscriptBinds::CompileOutIfNoLog(int FunctionId)
 {
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
+
 	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
-		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
+
+	if (Manager.ConfigSettings->bForceConstWithinDevelopmentOnlyFunctions)
+	{
+		Function->traits.SetTrait(asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS, true);
+	}
+
 	return FunctionId;
 }
 
@@ -268,12 +291,19 @@ int FAngelscriptBinds::CompileOutAsEnsure(int FunctionId)
 
 int FAngelscriptBinds::CompileOutAsCheck(int FunctionId)
 {
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
+
 	if (UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
-		auto& Manager = FAngelscriptManager::Get();
-		auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
+
+	if (Manager.ConfigSettings->bForceConstWithinDevelopmentOnlyFunctions)
+	{
+		Function->traits.SetTrait(asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS, true);
+	}
+
 	return FunctionId;
 }
 
@@ -293,6 +323,13 @@ void FAngelscriptBinds::CompileOutPreviousBind()
 	auto& Manager = FAngelscriptManager::Get();
 	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
 	Function->compileOutType = asECompileOutType::CompileOutEntirely;
+}
+
+void FAngelscriptBinds::CompileOutPreviousBindAsMethodChain()
+{
+	auto& Manager = FAngelscriptManager::Get();
+	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(PreviouslyBoundFunction);
+	Function->compileOutType = asECompileOutType::CompileOutAsMethodChain;
 }
 
 int FAngelscriptBinds::BindExternMethod(FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData)

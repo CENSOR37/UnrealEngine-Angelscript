@@ -426,6 +426,9 @@ protected:
 
 	bool bDelayTempVariableDeallocs = false;
 	asCArray<int> DelayedTempVariableDeallocs;
+
+	bool bForceAllCodeIsConst = false;
+	asCString ForceConstFunction;
 };
 
 END_AS_NAMESPACE

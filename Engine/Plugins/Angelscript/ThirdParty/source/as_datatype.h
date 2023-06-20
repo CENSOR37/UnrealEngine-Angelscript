@@ -85,6 +85,8 @@ public:
 	void SetAutoConstRef(bool b) { autoConstRef = b; }
 	bool HasAutoConstRef() const { return autoConstRef; }
 
+	void MakeConstValueOrConstObject(bool b);
+
 	bool IsTemplate()             const;
 	bool IsScriptObject()         const;
 	bool IsPrimitive()            const;

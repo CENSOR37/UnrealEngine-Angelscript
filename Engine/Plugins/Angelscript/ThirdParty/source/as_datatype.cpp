@@ -362,6 +362,11 @@ int asCDataType::MakeReadOnly(bool b)
 	return 0;
 }
 
+void asCDataType::MakeConstValueOrConstObject(bool b)
+{
+	isReadOnly = b;
+}
+
 int asCDataType::MakeHandleToConst(bool b)
 {
 	if( !isObjectHandle ) return -1;

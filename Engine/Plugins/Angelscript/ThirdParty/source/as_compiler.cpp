@@ -1067,6 +1067,10 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
 		int func = beh ? beh->copyconstruct : 0;
 		if( func > 0 )
 		{
+			asCScriptFunction *descr = builder->GetFunctionDescription(func);
+			if (descr->compileOutType == asECompileOutType::CompileOutEntirely)
+				return 0;
+
 			// Push the address where the object will be stored on the stack, before the argument
 			// TODO: When the context is serializable this probably has to be changed, since this
 			//       pointer can remain on the stack while the context is suspended. There is no
@@ -1390,15 +1394,18 @@ void asCCompiler::CallDestructor(asCDataType &type, int offset, bool isObjectOnH
 				if( type.GetBehaviour()->destruct )
 				{
 					auto* function = builder->GetFunctionDescription(type.GetBehaviour()->destruct);
-					if (function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
-						engine->GenerateTemplateFunction(CastToObjectType(type.GetTypeInfo()), function);
+					if (function->compileOutType != asECompileOutType::CompileOutEntirely)
+					{
+						if (function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+							engine->GenerateTemplateFunction(CastToObjectType(type.GetTypeInfo()), function);
 
-					// Call the destructor as a regular function
-					asCExprContext ctx(builder);
-					ctx.bc.InstrSHORT(asBC_PSF, (short)offset);
-					PerformFunctionCall(type.GetBehaviour()->destruct, &ctx);
-					ctx.bc.OptimizeLocally(tempVariableOffsets);
-					bc->AddCode(&ctx.bc);
+						// Call the destructor as a regular function
+						asCExprContext ctx(builder);
+						ctx.bc.InstrSHORT(asBC_PSF, (short)offset);
+						PerformFunctionCall(type.GetBehaviour()->destruct, &ctx);
+						ctx.bc.OptimizeLocally(tempVariableOffsets);
+						bc->AddCode(&ctx.bc);
+					}
 				}
 
 				// TODO: Value on stack: This probably needs to be done in PerformFunctionCall
@@ -2568,7 +2575,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 		if( funcs.GetLength() == 0 )
 		{
 			bool bIsInvalidConstCall = false;
-			if ((isConstMethod || bConstDueToTemporary) && objectType != nullptr)
+			if ((isConstMethod || bConstDueToTemporary || bForceAllCodeIsConst) && objectType != nullptr)
 			{
 				// Check if we actually have a non-const version of this function available
 				asCArray<int> nonConstFuncs;
@@ -2585,9 +2592,18 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 			if (bIsInvalidConstCall)
 			{
 				if (bConstDueToTemporary)
+				{
 					Error("Cannot call non-const method on a temporary object", node);
+				}
+				else if (bForceAllCodeIsConst)
+				{
+					str.Format("Cannot call non-const method from inside development-only function call to %s().", ForceConstFunction.AddressOf());
+					Error(str, node);
+				}
 				else
+				{
 					Error(TXT_NON_CONST_METHOD_ON_CONST_OBJ, node);
+				}
 			}
 			else
 			{
@@ -3382,6 +3398,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 			if (funcs.GetLength() == 1)
 			{
 				asCScriptFunction *f = engine->scriptFunctions[funcs[0]];
+				if (f->compileOutType == asECompileOutType::CompileOutEntirely)
+					return false;
 				if (!f->parameterTypes[0].IsEqualExceptRefAndConst(expr->type.dataType))
 					funcs.PopLast();
 			}
@@ -10462,6 +10480,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		return -1;
 	}
 
+	if (bForceAllCodeIsConst)
+		ctx->type.dataType.MakeConstValueOrConstObject(true);
+
 	return 0;
 }
 
@@ -11576,6 +11597,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	asCExprContext funcExpr(builder);
 	bool isMixinCall = false;
 	bool bConstDueToTemporary = !objIsConst && objectType != nullptr && ctx->type.isTemporary && ctx->type.dataType.IsNonPrimitiveValueType();
+	bool bPreviousForceAllCodeIsConst = bForceAllCodeIsConst;
 
 	asCScriptNode *nm = node->lastChild->prev;
 	asCString name(&script->code[nm->tokenPos], nm->tokenLength);
@@ -11662,27 +11684,38 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, funcs, objIsConst, scope, node, script, bConstDueToTemporary);
 
 				// Remove all non-const methods if we're compiling a const function
-				if (objectType == nullptr && outFunc->IsReadOnly())
+				if (objectType == nullptr && (outFunc->IsReadOnly() || bForceAllCodeIsConst))
 				{
-					bool bIsOnlyFunction = (funcs.GetLength() == 1);
+					bool bHadAnyFunctions = funcs.GetLength() != 0;
 					for (asUINT n = 0; n < funcs.GetLength(); n++)
 					{
 						auto desc = builder->GetFunctionDescription(funcs[n]);
 						if (!desc->IsReadOnly())
 						{
-							if (bIsOnlyFunction)
-							{
-								asCString msg;
-								msg.Format("Cannot call non-const method %s from within const method %s.", name.AddressOf(), outFunc->name.AddressOf());
-								Error(msg, node);
-								return -1;
-							}
-
 							if (n == funcs.GetLength() - 1)
 								funcs.PopLast();
 							else
 								funcs[n] = funcs.PopLast();
 							n--;
+						}
+					}
+
+					// If all functions were removed by constness, show that as an error
+					if (bHadAnyFunctions && funcs.GetLength() == 0)
+					{
+						if (bForceAllCodeIsConst)
+						{
+							asCString msg;
+							msg.Format("Cannot call non-const method %s from inside development-only function call to %s().", name.AddressOf(), ForceConstFunction.AddressOf());
+							Error(msg, node);
+							return -1;
+						}
+						else
+						{
+							asCString msg;
+							msg.Format("Cannot call non-const method %s from within const method %s.", name.AddressOf(), outFunc->name.AddressOf());
+							Error(msg, node);
+							return -1;
 						}
 					}
 				}
@@ -11840,58 +11873,6 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 						break;
 					ns = engine->GetParentNameSpace(ns);
 				}
-
-				// Compile out the entire function call if we're instructed to do so
-				if (funcs.GetLength() != 0)
-				{
-					asCScriptFunction* firstFunc = builder->GetFunctionDescription(funcs[0]);
-					for (int i = 1, Count = funcs.GetLength(); i < Count; ++i)
-					{
-						asCScriptFunction* otherFunc = builder->GetFunctionDescription(funcs[0]);
-						if (otherFunc->compileOutType != firstFunc->compileOutType)
-						{
-							asCString msg;
-							msg.Format("Compile out type does not match between several functions named %s.", name.AddressOf());
-							Error(msg, node);
-							return -1;
-						}
-					}
-
-					if (firstFunc->compileOutType == asECompileOutType::CompileOutEntirely)
-					{
-						ctx->SetVoidExpression();
-						return 0;
-					}
-					else if (firstFunc->compileOutType == asECompileOutType::ReplaceWithFirstParam)
-					{
-						// Count arguments
-						asCScriptNode* arg = node->lastChild->firstChild;
-						int argCount = 0;
-						for (; arg; arg = arg->next)
-						{
-							asCScriptNode* valueNode = arg;
-							if (arg->nodeType == snNamedArgument)
-							{
-								auto argName = asCString(&script->code[arg->firstChild->tokenPos], arg->firstChild->tokenLength);
-								if (firstFunc->parameterNames.GetLength() == 0 || argName != firstFunc->parameterNames[0])
-									continue;
-								valueNode = arg->firstChild->next;
-							}
-
-							asCExprContext expr(builder);
-							int r = CompileAssignment(valueNode, &expr);
-							if (r < 0) return r;
-
-							MergeExprBytecodeAndType(ctx, &expr);
-							return 0;
-						}
-
-						asCString msg;
-						msg.Format("Compile out type is replace with first argument, but function has no arguments.", name.AddressOf());
-						Error(msg, node);
-						return -1;
-					}
-				}
 			}
 			else
 			{
@@ -11900,6 +11881,79 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				Error(msg, node);
 				return -1;
 			}
+		}
+	}
+
+	// Compile out the entire function call if we're instructed to do so
+	if (funcs.GetLength() != 0)
+	{
+		asCScriptFunction* firstFunc = builder->GetFunctionDescription(funcs[0]);
+		for (int i = 1, Count = funcs.GetLength(); i < Count; ++i)
+		{
+			asCScriptFunction* otherFunc = builder->GetFunctionDescription(funcs[0]);
+			if (otherFunc->compileOutType != firstFunc->compileOutType)
+			{
+				asCString msg;
+				msg.Format("Compile out type does not match between several functions named %s.", name.AddressOf());
+				Error(msg, node);
+				return -1;
+			}
+		}
+
+		if (firstFunc->compileOutType == asECompileOutType::CompileOutEntirely)
+		{
+			ctx->SetVoidExpression();
+			return 0;
+		}
+		else if (firstFunc->compileOutType == asECompileOutType::CompileOutAsMethodChain)
+		{
+			if (objectType == nullptr)
+			{
+				// If we didn't have a method to chain, we still want to pretend we have something so
+				// compilation can succeed even if nothing is going to be called.
+				asCDataType Type = firstFunc->returnType;
+				Type.MakeReference(true);
+
+				ctx->bc.Instr(asBC_PshNull);
+				ctx->type.Set(Type);
+			}
+
+			return 0;
+		}
+		else if (firstFunc->compileOutType == asECompileOutType::ReplaceWithFirstParam)
+		{
+			// Count arguments
+			asCScriptNode* arg = node->lastChild->firstChild;
+			int argCount = 0;
+			for (; arg; arg = arg->next)
+			{
+				asCScriptNode* valueNode = arg;
+				if (arg->nodeType == snNamedArgument)
+				{
+					auto argName = asCString(&script->code[arg->firstChild->tokenPos], arg->firstChild->tokenLength);
+					if (firstFunc->parameterNames.GetLength() == 0 || argName != firstFunc->parameterNames[0])
+						continue;
+					valueNode = arg->firstChild->next;
+				}
+
+				asCExprContext expr(builder);
+				int r = CompileAssignment(valueNode, &expr);
+				if (r < 0) return r;
+
+				MergeExprBytecodeAndType(ctx, &expr);
+				return 0;
+			}
+
+			asCString msg;
+			msg.Format("Compile out type is replace with first argument, but function has no arguments.", name.AddressOf());
+			Error(msg, node);
+			return -1;
+		}
+
+		if (firstFunc->traits.GetTrait(asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS))
+		{
+			bForceAllCodeIsConst = true;
+			ForceConstFunction = firstFunc->name;
 		}
 	}
 
@@ -12059,6 +12113,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		ctx->type.SetDummy();
 		isOK = false;
 	}
+
+	bForceAllCodeIsConst = bPreviousForceAllCodeIsConst;
 
 	// Cleanup
 	for( asUINT n = 0; n < args.GetLength(); n++ )
@@ -13731,6 +13787,9 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					}
 
 					ctx->type.dataType.MakeReadOnly(isConst ? true : prop->type.IsReadOnly());
+
+					if (bForceAllCodeIsConst)
+						ctx->type.dataType.MakeConstValueOrConstObject(true);
 
 					if (auto* TypeInfo = prop->type.GetTypeInfo())
 						builder->MarkDependency(TypeInfo, node, script);
@@ -16815,6 +16874,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		{
 			ctx->bc.InstrSHORT(asBC_PSF, (short)returnOffset);
 		}
+
+		if (bForceAllCodeIsConst && !descr->returnType.IsNonPrimitiveValueType())
+			ctx->type.dataType.MakeConstValueOrConstObject(true);
 	}
 	else if( descr->returnType.IsReference() )
 	{
@@ -16856,6 +16918,14 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		// A returned reference can be used as lvalue
 		ctx->type.isLValue = true;
+
+		if (bForceAllCodeIsConst)
+		{
+			const bool bIsReferenceToUObject = !descr->returnType.IsNonPrimitiveValueType();
+			const bool bWasReturnOfUObjectMethod = (descr->objectType != nullptr && (descr->objectType->flags & asOBJ_VALUE) == 0);
+			if (bIsReferenceToUObject || bWasReturnOfUObjectMethod)
+				ctx->type.dataType.MakeConstValueOrConstObject(true);
+		}
 	}
 	else
 	{

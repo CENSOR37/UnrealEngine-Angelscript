@@ -83,6 +83,13 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bUseScriptNameForBlueprintLibraryNamespaces = true;
 
+	/**
+	 * Whether any code that is placed within check() asserts, Print() statements and other development-only functions should only be allowed to call const methods.
+	 * This is intended to help catch issues with side-effects being placed inside expressions that get compiled out in shipping builds.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bForceConstWithinDevelopmentOnlyFunctions = true;
+
 	/* Strip these prefixes from namespaced binds. For example, when stripping "Kismet": `UKismetSystemLibrary::IsStandalone()` becomes `SystemLibrary::IsStandalone()` */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	TArray<FString> BlueprintLibraryNamespacePrefixesToStrip = {

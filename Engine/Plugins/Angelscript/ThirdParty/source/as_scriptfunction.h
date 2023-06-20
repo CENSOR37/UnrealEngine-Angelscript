@@ -119,6 +119,7 @@ enum asEFuncTrait
 	asTRAIT_ACCEPT_TEMPORARY_OBJECT = 0x20000,
 	asTRAIT_GENERATED_ACCESSOR = 0x40000,
 	asTRAIT_NOT_CALLABLE = 0x80000,
+	asTRAIT_FORCE_CONST_ARGUMENT_EXPRESSIONS = 0x100000,
 };
 
 enum class asECompileOutType
@@ -126,6 +127,7 @@ enum class asECompileOutType
 	CompileCalls,
 	CompileOutEntirely,
 	ReplaceWithFirstParam,
+	CompileOutAsMethodChain,
 };
 
 struct asSFunctionTraits
