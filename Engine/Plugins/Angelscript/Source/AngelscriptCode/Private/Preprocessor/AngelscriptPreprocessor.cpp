@@ -1390,7 +1390,8 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 		{
 			for (auto& Elem : Spec.List)
 			{
-				FunctionDesc->Meta.Add(Elem.Name, Elem.Value);
+				if (!Elem.Name.IsNone())
+					FunctionDesc->Meta.Add(Elem.Name, Elem.Value);
 			}
 		}
 		else if (Spec.Name == PP_NAME_ForcedAssets)
@@ -1969,7 +1970,8 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		{
 			for (auto& Elem : Spec.List)
 			{
-				ClassDesc->Meta.Add(Elem.Name, Elem.Value);
+				if (!Elem.Name.IsNone())
+					ClassDesc->Meta.Add(Elem.Name, Elem.Value);
 			}
 		}
 		else
@@ -2322,7 +2324,8 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		{
 			for (auto& Elem : Spec.List)
 			{
-				PropDesc->Meta.Add(Elem.Name, Elem.Value);
+				if (!Elem.Name.IsNone())
+					PropDesc->Meta.Add(Elem.Name, Elem.Value);
 			}
 		}
 		else if (Spec.Name == PP_NAME_Instanced)
@@ -2427,7 +2430,8 @@ void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
 				{
 					for (auto& Elem : Spec.List)
 					{
-						EnumDesc->Meta.Add(TPair<FName,int32>(Elem.Name, INDEX_NONE), Elem.Value);
+						if (!Elem.Name.IsNone())
+							EnumDesc->Meta.Add(TPair<FName,int32>(Elem.Name, INDEX_NONE), Elem.Value);
 					}
 				}
 				else
