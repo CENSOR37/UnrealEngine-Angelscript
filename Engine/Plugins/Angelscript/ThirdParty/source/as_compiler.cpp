@@ -2248,7 +2248,13 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 		// Parse the default arg string
 		asCParser parser(builder);
 		asCScriptCode code;
-		code.SetCode("default arg", defaultValue->AddressOf(), false);
+		code.SetCode(script->name.AddressOf(), defaultValue->AddressOf(), false);
+
+		int origRow, origCol;
+		script->ConvertPosToRowCol(node->tokenPos, &origRow, &origCol);
+
+		code.lineOffset = origRow - 1;
+
 		int r = parser.ParseExpression(&code);
 		if( r < 0 )
 		{
@@ -2296,7 +2302,14 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 
 			if( MatchArgument(funcs, matches, &expr, n, true, true) == 0 )
 			{
-				Error(TXT_DEF_ARG_TYPE_DOESNT_MATCH, arg);
+				asCString msg;
+				msg.Format("Default argument value %s has type %s, but function wants type %s.",
+					defaultValue->AddressOf(),
+					expr.type.dataType.Format(origNameSpace).AddressOf(),
+					func->parameterTypes[n].Format(origNameSpace).AddressOf()
+				);
+
+				Error(msg, node);
 				r = -1;
 			}
 		}
