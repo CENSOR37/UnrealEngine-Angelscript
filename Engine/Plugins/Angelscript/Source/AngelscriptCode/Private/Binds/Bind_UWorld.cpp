@@ -28,9 +28,9 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	});
 
 	auto UWorld_ = FAngelscriptBinds::ExistingClass("UWorld");
-	UWorld_.Method("bool IsGameWorld()", METHOD_TRIVIAL(UWorld, IsGameWorld));
-	UWorld_.Method("bool IsEditorWorld()", METHOD_TRIVIAL(UWorld, IsEditorWorld));
-	UWorld_.Method("bool IsPreviewWorld()", METHOD_TRIVIAL(UWorld, IsPreviewWorld));
+	UWorld_.Method("bool IsGameWorld() const", METHOD_TRIVIAL(UWorld, IsGameWorld));
+	UWorld_.Method("bool IsEditorWorld() const", METHOD_TRIVIAL(UWorld, IsEditorWorld));
+	UWorld_.Method("bool IsPreviewWorld() const", METHOD_TRIVIAL(UWorld, IsPreviewWorld));
 	UWorld_.Method("bool ServerTravel(const FString& FURL, bool bAbsolute, bool bShouldSkipGameNotify)", METHOD_TRIVIAL(UWorld, ServerTravel));
 	
 	UWorld_.Method("float64 GetTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetTimeSeconds));

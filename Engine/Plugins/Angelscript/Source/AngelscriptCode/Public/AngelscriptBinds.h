@@ -401,7 +401,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int CompileOutAsEnsure(int FunctionId);
 	static int CompileOutAsCheck(int FunctionId);
 	static int CompileReplaceWithFirstArgInTest(int FunctionId);
+
 	static void CompileOutPreviousBind();
+	static void CompileOutPreviousBindAsMethodChain();
 
 	asITypeInfo* GetTypeInfo();
 	bool HasMethod(const FString& MethodName);
@@ -415,6 +417,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void SetPreviousBindIsPropertyAccessor(bool bIsProperty);
 	static void SetPreviousBindIsCallable(bool bIsCallable);
 	static void SetPreviousBindNoDiscard(bool bNoDiscard);
+	static void SetPreviousBindForceConstArgumentExpressions(bool bForceConst);
 
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);

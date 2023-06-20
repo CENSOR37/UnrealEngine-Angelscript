@@ -75,7 +75,10 @@ public:
 
 	virtual bool IsSafeForRootSet() const override { return true; }
 
+	UFUNCTION(ScriptCallable, Category = "Angelscript")
 	FString GetSourceFilePath() const;
+
+	UFUNCTION(ScriptCallable, Category = "Angelscript")
 	bool IsDeveloperOnly() const;
 
 	static UObject* GetDefaultConstructorOuter();

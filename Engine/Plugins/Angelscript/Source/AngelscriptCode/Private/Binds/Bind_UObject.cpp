@@ -54,6 +54,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 	UObject_.Property("UClass Class", &UObject::ClassPrivate);
 	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
 	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
+	UObject_.Method("UPackage GetPackage() const", METHOD_TRIVIAL(UObject, GetPackage));
 	UObject_.Method("bool MarkPackageDirty() const", METHOD_TRIVIAL(UObject, MarkPackageDirty));
 	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
@@ -66,7 +67,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 
 	UObject_.Method("FString GetPathName(const UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
 
-	UObject_.Method("bool IsA(UClass Class) const", [](UObject* Object, UClass* Class)
+	UObject_.Method("bool IsA(const UClass Class) const", [](UObject* Object, UClass* Class)
 	{
 		if (Class == nullptr)
 		{
@@ -195,6 +196,16 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UClass, IsChildOf, (const UStruct*) const));
 	SCRIPT_BIND_DOCUMENTATION("Returns true if this class either is the same class, or is a child class of the other class.")
 
+	UClass_.Method("bool IsAbstract() const", [](UClass* Class)
+	{
+		return Class->HasAnyClassFlags(CLASS_Abstract);
+	});
+
+	UClass_.Method("UClass GetSuperClass() const", [](UClass* Class) -> UClass*
+	{
+		return Class->GetSuperClass();
+	});
+
 	{
 		FAngelscriptBinds::FNamespace ns("UClass");
 		FAngelscriptBinds::BindGlobalFunction("TArray<UClass> GetAllSubclassesOf(UClass Class, bool bIncludeAbstractClasses = false)",
@@ -223,11 +234,6 @@ FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late
 			return Subclasses;
 		});
 	}
-
-	UClass_.Method("bool IsAbstract() const", [](UClass* Class)
-	{
-		return Class->HasAnyClassFlags(CLASS_Abstract);
-	});
 });
 
 static UObject* GetASConstructionScriptObject()

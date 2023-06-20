@@ -1717,20 +1717,6 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 	});
 });
 
-FAngelscriptBinds::FBind Bind_UClass((int32)FAngelscriptBinds::EOrder::Late, []
-{
-	auto UClass_ = FAngelscriptBinds::ExistingClass("UClass");
-	UClass_.Method("bool IsChildOf(UClass OtherClass)", [](UClass* Class, UClass* CheckClass)
-	{
-		if (CheckClass == nullptr)
-		{
-			FAngelscriptManager::Throw("Null class specified to IsChildOf.");
-			return false;
-		}
-		return Class->IsChildOf(CheckClass);
-	});
-});
-
 struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 {
 	static asITypeInfo* BaseTypeInfo;
