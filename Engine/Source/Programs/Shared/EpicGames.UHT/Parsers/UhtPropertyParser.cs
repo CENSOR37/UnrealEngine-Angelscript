@@ -721,11 +721,19 @@ namespace EpicGames.UHT.Parsers
 			{
 				if (tokenReader.TryOptional("const"))
 				{
+// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
+					if (outProperty is UhtObjectPropertyBase)
+					{
+						outProperty.MetaData.Add("PointerConst", "");
+					}
+					else
+					{
+						outProperty.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+					}
+// END HAZE FIX
+
 					outProperty.MetaData.Add(UhtNames.NativeConst, "");
 					outProperty.PropertyFlags |= EPropertyFlags.ConstParm;
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					outProperty.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
-// END HAZE FIX
 				}
 			}
 
@@ -1398,10 +1406,6 @@ namespace EpicGames.UHT.Parsers
 				if (propertySettings.PropertyCategory == UhtPropertyCategory.Member)
 				{
 					tokenReader.TryOptional("const");
-
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					propertySettings.MetaData.Add("PointerConst", "");
-// END HAZE FIX
 				}
 
 				propertySettings.PointerType = UhtPointerType.Native;
