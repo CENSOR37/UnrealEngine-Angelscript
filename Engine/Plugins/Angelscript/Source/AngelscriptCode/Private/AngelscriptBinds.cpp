@@ -4,6 +4,7 @@
 #include "AngelscriptSettings.h"
 
 #include "AngelscriptInclude.h"
+#include "AngelscriptSettings.h"
 #include "as_property.h"
 #include "as_scriptfunction.h"
 
@@ -204,10 +205,13 @@ void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscrip
 			ScriptFunction->SetProtected(true);
 		}
 
-		// All C++ bound functions are implicitly treated as property accessors
-		ScriptFunction->SetProperty(true);
+		// All C++ bound functions can implicitly be treated as property accessors
+		if (Manager.ConfigSettings->bAllowImplicitPropertyAccessors)
+		{
+			ScriptFunction->SetProperty(true);
+		}
 	}
-	
+
 	PreviouslyBoundFunction = FunctionId;
 }
 

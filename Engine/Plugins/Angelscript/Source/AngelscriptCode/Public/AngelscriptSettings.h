@@ -47,6 +47,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bAllowScriptAssetReferences = false;
 
+	/* Whether to allow any C++ function that starts with Get...() to be accessed as a property. (Requires editor restart) */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bAllowImplicitPropertyAccessors = true;
+
 	/* Whether to use the new automatic import system (explicit import statements no longer used) */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bAutomaticImports = true;
