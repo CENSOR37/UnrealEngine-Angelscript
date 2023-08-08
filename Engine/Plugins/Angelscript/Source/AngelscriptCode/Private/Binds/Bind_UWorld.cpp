@@ -18,6 +18,16 @@ FAngelscriptBinds::FBind Bind_WorldType((int32)FAngelscriptBinds::EOrder::Early,
 	WorldType_["Inactive"]		= EWorldType::Inactive;
 });
 
+FAngelscriptBinds::FBind Bind_NetMode((int32)FAngelscriptBinds::EOrder::Early, []
+{
+	auto NetMode_ = FAngelscriptBinds::Enum("ENetMode");
+	NetMode_["NM_Client"] = ENetMode::NM_Client;
+	NetMode_["NM_DedicatedServer"] = ENetMode::NM_DedicatedServer;
+	NetMode_["NM_ListenServer"] = ENetMode::NM_ListenServer;
+	NetMode_["NM_Standalone"] = ENetMode::NM_Standalone;
+	NetMode_["NM_MAX"] = ENetMode::NM_MAX;
+});
+
 FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::BindGlobalVariable("UObject __WorldContext", &FAngelscriptManager::CurrentWorldContext);
@@ -38,6 +48,7 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	UWorld_.Method("float64 GetRealTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetRealTimeSeconds));
 	UWorld_.Method("float64 GetAudioTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetAudioTimeSeconds));
 	UWorld_.Method("float32 GetDeltaSeconds() const", METHOD_TRIVIAL(UWorld, GetDeltaSeconds));
+	UWorld_.Method("ENetMode GetNetMode() const", METHOD_TRIVIAL(UWorld, GetNetMode));
 	UWorld_.Method("bool IsStartingUp() const", [](UWorld* World) -> bool
 	{
 		return World->bStartup;
