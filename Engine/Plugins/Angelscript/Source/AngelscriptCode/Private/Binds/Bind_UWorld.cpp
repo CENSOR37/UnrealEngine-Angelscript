@@ -62,6 +62,10 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	{
 		return World->GetGameInstance();
 	});
+	UWorld_.Method("AGameStateBase GetGameState() const", [](UWorld* World) -> AGameStateBase*
+	{
+		return World->GetGameState();
+	});
 	UWorld_.Method("ALevelScriptActor GetLevelScriptActor() const", [](UWorld* World) -> ALevelScriptActor*
 	{
 		return World->GetLevelScriptActor();
