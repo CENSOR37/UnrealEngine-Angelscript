@@ -44,6 +44,7 @@ FAngelscriptDebugServer::FAngelscriptDebugServer(int Port)
 {
 	Listener = new FTcpListener(FIPv4Endpoint(FIPv4Address::Any, Port));
 	Listener->OnConnectionAccepted().BindRaw(this, &FAngelscriptDebugServer::HandleConnectionAccepted);
+
 	UE_LOG(Angelscript, Log, TEXT("Angelscript debug server listening on %s"), *Listener->GetLocalEndpoint().ToText().ToString());
 }
 
@@ -144,9 +145,12 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 			TSharedPtr<FFileBreakpoints>& ActiveBreakpoints = SectionBreakpoints.FindOrAdd(Section);
 			if (!ActiveBreakpoints.IsValid())
 			{
-				TSharedPtr<FFileBreakpoints>& BreakpointStore = Breakpoints.FindOrAdd(ANSI_TO_TCHAR(Section));
+				TSharedPtr<FFileBreakpoints>& BreakpointStore = Breakpoints.FindOrAdd(ANSI_TO_TCHAR(Context->m_currentFunction->GetModuleName()));
 				if (!BreakpointStore.IsValid())
+				{
 					BreakpointStore = MakeShared<FFileBreakpoints>();
+				}
+
 				ActiveBreakpoints = BreakpointStore;
 			}
 
@@ -421,7 +425,16 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 	}
 	else if (MessageType == EDebugMessageType::StartDebugging)
 	{
+		FStartDebuggingMessage Msg;
+		*Datagram << Msg;
+		
 		bIsDebugging = true;
+		DebugAdapterVersion = Msg.DebugAdapterVersion;
+
+		FDebugServerVersionMessage DebugServerVersionMessage;
+		DebugServerVersionMessage.DebugServerVersion = DEBUG_SERVER_VERSION;
+		SendMessageToClient(Client, EDebugMessageType::DebugServerVersion, DebugServerVersionMessage);
+		
 		BreakOptions.Empty();
 		ClearAllBreakpoints();
 
@@ -447,10 +460,16 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		*Datagram << BP;
 
 		BP.Filename = CanonizeFilename(BP.Filename);
+		
+		auto& Manager = FAngelscriptManager::Get();
+		auto ModuleDesc = Manager.GetModuleByFilenameOrModuleName(BP.Filename, BP.ModuleName);
 
-		TSharedPtr<FFileBreakpoints>& Active = Breakpoints.FindOrAdd(BP.Filename);
+		const FString& Key = ModuleDesc.IsValid() ? ModuleDesc->ModuleName : BP.Filename;
+		TSharedPtr<FFileBreakpoints>& Active = Breakpoints.FindOrAdd(Key);
 		if (!Active.IsValid())
+		{
 			Active = MakeShared<FFileBreakpoints>();
+		}
 
 		BreakpointCount -= Active->Lines.Num();
 		Active->Lines.Empty();
@@ -469,17 +488,23 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 
 		FString OriginalFilename = BP.Filename;
 		BP.Filename = CanonizeFilename(BP.Filename);
+		
+		auto& Manager = FAngelscriptManager::Get();
+		auto ModuleDesc = Manager.GetModuleByFilenameOrModuleName(BP.Filename, BP.ModuleName);
 
-		TSharedPtr<FFileBreakpoints>& Active = Breakpoints.FindOrAdd(BP.Filename);
+		// If the module wasn't found, use the filename as a fallback so the rest of the
+		// breakpoint bookkeeping logic has an FFileBreakpoints struct to use.
+		const FString& Key = ModuleDesc.IsValid() ? ModuleDesc->ModuleName : BP.Filename;
+		TSharedPtr<FFileBreakpoints>& Active = Breakpoints.FindOrAdd(Key);
 		if (!Active.IsValid())
+		{
 			Active = MakeShared<FFileBreakpoints>();
+		}
 
 		int32 WantedLine = BP.LineNumber;
 		int32 CodeLine = -1;
 
 		// Find the next code line in the specified file
-		auto& Manager = FAngelscriptManager::Get();
-		auto ModuleDesc = Manager.GetModuleByFilename(BP.Filename);
 		if (!ModuleDesc.IsValid())
 		{
 			UE_LOG(Angelscript, Warning, TEXT("Breakpoint on file '%s' could not find module to detect code from. Filename was canonized to '%s'."),
@@ -672,7 +697,7 @@ void FAngelscriptDebugServer::ReapplyBreakpoints()
 		}
 		else
 		{
-			auto ModuleDesc = Manager.GetModuleByFilename(BreakpointElem.Key);
+			auto ModuleDesc = Manager.GetModuleByModuleName(BreakpointElem.Key);
 			FileBreakpoints->Module = ModuleDesc;
 
 			if (ModuleDesc.IsValid())
@@ -867,6 +892,10 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 					const char* SectionName = nullptr;
 					Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
 					Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
+				if (DebugAdapterVersion > 0)
+				{
+					Frame.ModuleName = ScriptFunction->GetModuleName() ? ANSI_TO_TCHAR(ScriptFunction->GetModuleName()) : TEXT("");
+				}
 
 					Stack.Frames.Insert(Frame, 0);
 				}

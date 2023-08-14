@@ -1750,6 +1750,28 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModule(asIScri
 	return *FoundModule;
 }
 
+TSharedPtr<FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByModuleName(const FString& ModuleName)
+{
+	auto ModulePtr = GetModule(ModuleName);
+	if (ModulePtr.IsValid())
+	{
+		return ModulePtr;
+	}
+
+	return TSharedPtr<struct FAngelscriptModuleDesc>();
+}
+
+TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilenameOrModuleName(const FString& Filename, const FString& ModuleName)
+{
+	auto Module = GetModuleByFilename(Filename);
+	if (Module.IsValid())
+	{
+		return Module;
+	}
+
+	return GetModuleByModuleName(ModuleName);
+}
+
 TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilename(const FString& Filename)
 {
 	for (auto RootDir : AllRootPaths)

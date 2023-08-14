@@ -10,6 +10,8 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 
+#define DEBUG_SERVER_VERSION 1
+
 enum class EDebugMessageType : uint8
 {
 	Diagnostics,
@@ -57,6 +59,8 @@ enum class EDebugMessageType : uint8
 	DebugDatabaseSettings,
 
 	PingAlive,
+
+	DebugServerVersion,
 };
 
 struct FDebugMessage
@@ -67,6 +71,32 @@ struct FEmptyMessage : FDebugMessage
 {
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FEmptyMessage& Msg)
 	{
+		return Ar;
+	}
+};
+
+struct FStartDebuggingMessage : FDebugMessage
+{
+	int32 DebugAdapterVersion;
+	
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FStartDebuggingMessage& Msg)
+	{
+		if (!Ar.AtEnd())
+		{
+			Ar << Msg.DebugAdapterVersion;
+		}
+		
+		return Ar;
+	}
+};
+
+struct FDebugServerVersionMessage : FDebugMessage
+{
+	int32 DebugServerVersion = 0;
+	
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FDebugServerVersionMessage& Msg)
+	{
+		Ar << Msg.DebugServerVersion;
 		return Ar;
 	}
 };
@@ -143,12 +173,17 @@ struct FAngelscriptCallFrame : FDebugMessage
 	FString Name;
 	FString Source;
 	int32 LineNumber;
+	TOptional<FString> ModuleName;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptCallFrame& Frame)
 	{
 		Ar << Frame.Name;
 		Ar << Frame.Source;
 		Ar << Frame.LineNumber;
+		if (Frame.ModuleName.IsSet())
+		{
+			Ar << Frame.ModuleName.GetValue();
+		}
 		return Ar;
 	}
 };
@@ -169,15 +204,27 @@ struct FAngelscriptBreakpoint : FDebugMessage
 	FString Filename;
 	int32 LineNumber;
 	int32 Id = -1;
+	FString ModuleName;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptBreakpoint& BP)
 	{
 		Ar << BP.Filename;
 		Ar << BP.LineNumber;
+		
 		if (Ar.IsSaving() || !Ar.AtEnd())
+		{
 			Ar << BP.Id;
+		}
 		else
+		{
 			BP.Id = -1;
+		}
+
+		if (!Ar.AtEnd())
+		{
+			Ar << BP.ModuleName;
+		}
+		
 		return Ar;
 	}
 };
@@ -185,10 +232,17 @@ struct FAngelscriptBreakpoint : FDebugMessage
 struct FAngelscriptClearBreakpoints : FDebugMessage
 {
 	FString Filename;
+	FString ModuleName;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptClearBreakpoints& BP)
 	{
 		Ar << BP.Filename;
+		
+		if (!Ar.AtEnd())
+		{
+			Ar << BP.ModuleName;
+		}
+		
 		return Ar;
 	}
 };
@@ -462,4 +516,6 @@ public:
 
 	bool bAssetRegistryBound = false;
 	void BindAssetRegistry();
+
+	int32 DebugAdapterVersion = 0;
 };

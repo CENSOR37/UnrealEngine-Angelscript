@@ -215,6 +215,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	TSharedPtr<struct FAngelscriptEnumDesc> GetEnum(const FString& EnumName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 	TSharedPtr<struct FAngelscriptDelegateDesc> GetDelegate(const FString& DelegateName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 
+	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByModuleName(const FString& ModuleName);
+
+	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByFilenameOrModuleName(const FString& Filename, const FString& ModuleName);
+
 	// Captured diagnostic messages during compilation
 	struct FDiagnostic
 	{
