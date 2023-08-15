@@ -2804,6 +2804,9 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			if (PropDesc->bInterp)
 				NewProperty->SetPropertyFlags(CPF_Interp);
 
+			if (PropDesc->bAssetRegistrySearchable)
+				NewProperty->SetPropertyFlags(CPF_AssetRegistrySearchable);
+
 			if (PropDesc->bNoClear)
 				NewProperty->SetPropertyFlags(CPF_NoClear);
 

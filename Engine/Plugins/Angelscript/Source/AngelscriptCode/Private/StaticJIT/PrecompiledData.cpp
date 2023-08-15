@@ -663,6 +663,7 @@ void FAngelscriptPrecompiledProperty::InitFrom(FAngelscriptPrecompiledData& Cont
 		bRepNotify = PropertyDesc->bRepNotify;
 		bConfig = PropertyDesc->bConfig;
 		bInterp = PropertyDesc->bInterp;
+		bAssetRegistrySearchable = PropertyDesc->bAssetRegistrySearchable;
 		ReplicationCondition = (int32)PropertyDesc->ReplicationCondition;
 	}
 	else
@@ -2812,6 +2813,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 				PropertyDesc->bSaveGame = Property.bSaveGame;
 				PropertyDesc->bConfig = Property.bConfig;
 				PropertyDesc->bInterp = Property.bInterp;
+				PropertyDesc->bAssetRegistrySearchable = Property.bAssetRegistrySearchable;
 
 				ClassDesc->Properties.Add(PropertyDesc.ToSharedRef());
 			}

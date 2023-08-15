@@ -628,6 +628,9 @@ struct FAngelscriptPropertyDesc
 	/* Whether the property is exposed for Matinee or Sequencer to modify. */
 	bool bInterp = false;
 
+	/* Whether the property should be searchable in the Asset Registry. */
+	bool bAssetRegistrySearchable = false;
+
 	/* Whether the property should not be clearable (disallow being set to None). */
 	bool bNoClear = false;
 
@@ -657,6 +660,7 @@ struct FAngelscriptPropertyDesc
 			&& Other.bTransient == bTransient
 			&& Other.bConfig == bConfig
 			&& Other.bInterp == bInterp
+			&& Other.bAssetRegistrySearchable == bAssetRegistrySearchable
 			&& Other.bNoClear == bNoClear
 			&& Other.bReplicated == bReplicated
 			&& Other.ReplicationCondition == ReplicationCondition

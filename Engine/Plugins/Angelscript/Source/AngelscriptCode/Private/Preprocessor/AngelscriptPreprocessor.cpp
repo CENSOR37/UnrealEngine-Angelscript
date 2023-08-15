@@ -1898,6 +1898,7 @@ static FName PP_NAME_Deprecated("Deprecated");
 static FName PP_NAME_Config("Config");
 static FName PP_NAME_DefaultConfig("DefaultConfig");
 static FName PP_NAME_Interp("Interp");
+static FName PP_NAME_AssetRegistrySearchable("AssetRegistrySearchable");
 static FName PP_NAME_NoClear("NoClear");
 static FName PP_NAME_ClassGroup("ClassGroup");
 static FName PP_NAME_ClassGroupNames("ClassGroupNames");
@@ -2255,6 +2256,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_Interp)
 		{
 			PropDesc->bInterp = true;
+		}
+		else if (Spec.Name == PP_NAME_AssetRegistrySearchable)
+		{
+			PropDesc->bAssetRegistrySearchable = true;
 		}
 		else if (Spec.Name == PP_NAME_NoClear)
 		{

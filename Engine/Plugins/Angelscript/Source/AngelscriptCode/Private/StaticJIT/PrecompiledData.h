@@ -214,6 +214,7 @@ struct FAngelscriptPrecompiledProperty
 	bool bRepNotify;
 	bool bConfig;
 	bool bInterp;
+	bool bAssetRegistrySearchable;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledProperty& Data)
 	{
@@ -247,6 +248,7 @@ struct FAngelscriptPrecompiledProperty
 			}
 			Ar << Data.bConfig;
 			Ar << Data.bInterp;
+			Ar << Data.bAssetRegistrySearchable;
 		}
 		return Ar;
 	}
