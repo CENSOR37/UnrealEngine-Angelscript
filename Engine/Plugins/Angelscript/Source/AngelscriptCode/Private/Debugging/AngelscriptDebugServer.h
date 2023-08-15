@@ -77,7 +77,7 @@ struct FEmptyMessage : FDebugMessage
 
 struct FStartDebuggingMessage : FDebugMessage
 {
-	int32 DebugAdapterVersion;
+	int32 DebugAdapterVersion = 0;
 	
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FStartDebuggingMessage& Msg)
 	{

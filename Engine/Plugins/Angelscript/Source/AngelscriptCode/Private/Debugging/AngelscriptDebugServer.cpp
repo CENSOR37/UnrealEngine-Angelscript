@@ -864,6 +864,8 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
 #endif
 				Frame.Source = FString::Printf(TEXT("::%s"), *Function->GetOuter()->GetName());
+				if (DebugAdapterVersion > 0)
+					Frame.ModuleName = TEXT("");
 				Stack.Frames.Insert(Frame, 0);
 			}
 #endif
@@ -881,6 +883,8 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetObjectType()->GetName()));
 						else
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetNamespace()));
+						if (DebugAdapterVersion > 0)
+							Frame.ModuleName = TEXT("");
 
 						Stack.Frames.Insert(Frame, 0);
 					}
@@ -892,10 +896,9 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 					const char* SectionName = nullptr;
 					Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
 					Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
-				if (DebugAdapterVersion > 0)
-				{
-					Frame.ModuleName = ScriptFunction->GetModuleName() ? ANSI_TO_TCHAR(ScriptFunction->GetModuleName()) : TEXT("");
-				}
+
+					if (DebugAdapterVersion > 0)
+						Frame.ModuleName = ScriptFunction->GetModuleName() ? ANSI_TO_TCHAR(ScriptFunction->GetModuleName()) : TEXT("");
 
 					Stack.Frames.Insert(Frame, 0);
 				}
