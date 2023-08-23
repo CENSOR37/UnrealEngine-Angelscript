@@ -639,7 +639,7 @@
 		#define AS_WIIU
 
 		// Native calling conventions are not yet supported
-		#define AS_MAX_PORTABILITY
+		// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 
 		// x86 64bit
 		#define AS_X64_GCC
@@ -757,7 +757,7 @@
 			// AngelScript currently doesn't support native calling
 			// for 64bit ARM processors so it's necessary to turn on
 			// portability mode
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 
 		#elif (defined(i386) || defined(__i386) || defined(__i386__)) && !defined(__LP64__)
 			// Support native calling conventions on Mac OS X + Intel 32bit CPU
@@ -797,7 +797,7 @@
 			#define AS_PPC_64
 		#else
 			// Unknown CPU type
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 		#define AS_POSIX_THREADS
 
@@ -843,7 +843,7 @@
 			#define AS_LARGE_OBJ_MIN_SIZE 3
 			#define COMPLEX_OBJS_PASSED_BY_REF
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 		#define AS_WIN
 		#define AS_WINDOWS_THREADS
@@ -931,7 +931,7 @@
 				#undef AS_NO_THISCALL_FUNCTOR_METHOD
 			#else
 				// For other ABIs the native calling convention is not available (yet)
-				#define AS_MAX_PORTABILITY
+				// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 			#endif
 		#elif defined(__PPC64__)
 			// PPC 64bit
@@ -939,9 +939,9 @@
 			// The code in as_callfunc_ppc_64.cpp was built for PS3 and XBox 360, that 
 			// although use 64bit PPC only uses 32bit pointers.
 			// TODO: Add support for native calling conventions on Linux with PPC 64bit
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 		#define AS_LINUX
 		#define AS_POSIX_THREADS
@@ -972,7 +972,7 @@
 			#define AS_LARGE_OBJS_PASSED_BY_REF
 			#define AS_LARGE_OBJ_MIN_SIZE 5
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 		#define AS_POSIX_THREADS
 		#if !( ( (__GNUC__ == 4) && (__GNUC_MINOR__ >= 1) || __GNUC__ > 4) )
@@ -987,7 +987,7 @@
 			#define AS_MIPS
 			#define AS_USE_DOUBLE_AS_FLOAT
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 
 	// PS3
@@ -1078,7 +1078,7 @@
 				#undef AS_NO_THISCALL_FUNCTOR_METHOD
 			#else
 				// For other ABIs the native calling convention is not available (yet)
-				#define AS_MAX_PORTABILITY
+				// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 			#endif
 		#endif
 
@@ -1095,7 +1095,7 @@
 			#define CDECL_RETURN_SIMPLE_IN_MEMORY
 			#define STDCALL_RETURN_SIMPLE_IN_MEMORY
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 
 		#define AS_POSIX_THREADS
@@ -1119,7 +1119,7 @@
 			#define HAS_128_BIT_PRIMITIVES
 			#define SPLIT_OBJS_BY_MEMBER_TYPES
 		#else
-			#define AS_MAX_PORTABILITY
+			// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 		#endif
 		#define AS_ILLUMOS
 		#define AS_POSIX_THREADS
@@ -1146,7 +1146,7 @@
 
 	// Native calling conventions is not yet supported for Sun CC
 	#if !defined(AS_MAX_PORTABILITY)
-		#define AS_MAX_PORTABILITY
+		// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 	#endif
 
 	// I presume Sun CC uses a similar structure of method pointers as gnuc
@@ -1194,7 +1194,7 @@
 // conventions, then compile with AS_MAX_PORTABILITY
 #if (!defined(AS_X86) && !defined(AS_SH4) && !defined(AS_MIPS) && !defined(AS_PPC) && !defined(AS_PPC_64) && !defined(AS_XENON) && !defined(AS_X64_GCC) && !defined(AS_X64_MSVC) && !defined(AS_ARM) && !defined(AS_X64_MINGW)) && !defined(AS_ARM64)
 	#ifndef AS_MAX_PORTABILITY
-		#define AS_MAX_PORTABILITY
+		// #define AS_MAX_PORTABILITY // AS FIX - native calling conventions were replaced with template incantations
 	#endif
 #endif
 
