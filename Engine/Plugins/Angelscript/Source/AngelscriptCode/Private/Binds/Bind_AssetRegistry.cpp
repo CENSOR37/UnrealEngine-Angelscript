@@ -23,6 +23,10 @@ FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
 
 	FAssetData_.Method("FSoftObjectPath GetSoftObjectPath() const", METHOD_TRIVIAL(FAssetData, GetSoftObjectPath));
 	FAssetData_.Method("FString GetObjectPathString() const", METHOD_TRIVIAL(FAssetData, GetObjectPathString));
+	FAssetData_.Method("bool IsInstanceOf(const UClass BaseClass, bool bResolveClass = false) const", [](const FAssetData* AssetData, const UClass* BaseClass, bool bResolveClass = false) -> bool
+	{
+		return AssetData->IsInstanceOf(BaseClass, bResolveClass ? EResolveClass::Yes : EResolveClass::No);
+	});
 });
 
 FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
