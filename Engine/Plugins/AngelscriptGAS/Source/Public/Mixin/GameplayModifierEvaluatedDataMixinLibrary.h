@@ -19,7 +19,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static void SetAttribute(FGameplayModifierEvaluatedData& Data, FGameplayAttribute& NewValue) 
+	static void SetAttribute(FGameplayModifierEvaluatedData& Data, const FGameplayAttribute& NewValue) 
 	{
 		Data.Attribute = NewValue; 
 	}
