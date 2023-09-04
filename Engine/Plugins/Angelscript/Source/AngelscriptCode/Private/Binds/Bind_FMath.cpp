@@ -220,6 +220,7 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FRotator RotatorFromAxisAndAngle(FVector Axis, float32 Angle)", FUNC_TRIVIAL(UKismetMathLibrary::RotatorFromAxisAndAngle));
 	
 	FAngelscriptBinds::BindGlobalFunction("FVector RandomPointInBoundingBox(const FVector& Center, const FVector& HalfSize)", FUNC_TRIVIAL(UKismetMathLibrary::RandomPointInBoundingBox));
+	FAngelscriptBinds::BindGlobalFunction("FRotator RandomRotator(bool bRoll)", FUNC_TRIVIAL(UKismetMathLibrary::RandomRotator));
 	
 	// Helper function for lerping rotators using shortest path
 	FAngelscriptBinds::BindGlobalFunction("FRotator LerpShortestPath(const FRotator& A, const FRotator& B, float64 Alpha)",
