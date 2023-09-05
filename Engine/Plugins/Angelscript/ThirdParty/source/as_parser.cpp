@@ -795,25 +795,11 @@ asCScriptNode *asCParser::ParseParameterList()
 			node->AddChildLast(ParseTypeMod(true));
 			if( isSyntaxError ) return node;
 
-			// Parse optional identifier
+			// Parse name of the parameter
+			node->AddChildLast(ParseIdentifier());
+			if( isSyntaxError ) return node;
+
 			GetToken(&t1);
-
-			// We might have a close parenthesis right away, if it ended with a trailing comma
-			if (t1.type == ttCloseParanthesis)
-			{
-				node->UpdateSourcePos(t1.pos, t1.length);
-				return node;
-			}
-
-			if( t1.type == ttIdentifier )
-			{
-				RewindTo(&t1);
-
-				node->AddChildLast(ParseIdentifier());
-				if( isSyntaxError ) return node;
-
-				GetToken(&t1);
-			}
 
 			// Parse optional expression for the default arg
 			if( t1.type == ttAssignment )
@@ -833,7 +819,20 @@ asCScriptNode *asCParser::ParseParameterList()
 				return node;
 			}
 			else if( t1.type == ttListSeparator )
+			{
+				GetToken(&t1);
+
+				// Check if we should close the parameter list or continue
+				if( t1.type == ttCloseParanthesis )
+				{
+					// Parameter list ended with a trailing comma
+					node->UpdateSourcePos(t1.pos, t1.length);
+					return node;
+				}
+
+				RewindTo(&t1);
 				continue;
+			}
 			else
 			{
 				Error(ExpectedTokens(")", ","), &t1);
