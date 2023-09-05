@@ -2212,6 +2212,7 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 		SlowTask.EnterProgressFrame(0.1f);
 
 		// Initialize default objects for all classes after reload
+		CallPostInitFunctions();
 		InitDefaultObjects();
 
 		// Very last verification step after all default objects are created
@@ -5246,6 +5247,35 @@ void FAngelscriptClassGenerator::InitClassTickSettings(FClassData& ClassData)
 	NewClass->bStartWithTickEnabled = bStartWithTickEnabled;
 
 	ClassData.bHasEvalTick = true;
+}
+
+void FAngelscriptClassGenerator::CallPostInitFunctions()
+{
+	// Ensure that all literal assets have been created now that we can
+	for (auto& ModuleData : Modules)
+	{
+		if (ModuleData.NewModule->ScriptModule == nullptr)
+			continue;
+
+		for (const FString& InitFunctionName : ModuleData.NewModule->PostInitFunctions)
+		{
+			auto AnsiFunctionName = StringCast<ANSICHAR>(*InitFunctionName);
+			auto Iterator = ModuleData.NewModule->ScriptModule->globalFunctions.List();
+			bool bFound = false;
+			for (; Iterator; Iterator++)
+			{
+				asCScriptFunction* ScriptFunction = *Iterator;
+				if (ScriptFunction->name != AnsiFunctionName.Get())
+					continue;
+
+				FAngelscriptContext Context;
+				Context->Prepare(ScriptFunction);
+				Context->Execute();
+				bFound = true;
+				break;
+			}
+		}
+	}
 }
 
 void FAngelscriptClassGenerator::InitDefaultObjects()

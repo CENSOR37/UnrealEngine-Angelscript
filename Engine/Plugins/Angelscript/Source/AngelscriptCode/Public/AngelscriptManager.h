@@ -177,6 +177,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	/* The root angelscript UPackage everything should belong to. */
 	UPackage* AngelscriptPackage = nullptr;
+	/* The package that all literal assets are put into. */
+	UPackage* AssetsPackage = nullptr;
 
 	/* Root paths where all scripts are loaded from. */
 	TArray<FString> AllRootPaths;
@@ -1062,6 +1064,9 @@ struct FAngelscriptModuleDesc
 
 	/* Names of modules that should be imported into this module. */
 	TArray<FString> ImportedModules;
+
+	/* Names of functions in this module that should be executed after CDOs for classes are created. */
+	TArray<FString> PostInitFunctions;
 
 #if WITH_EDITOR
 	/* Usage restrictions specified in this file with preprocessor macros. */

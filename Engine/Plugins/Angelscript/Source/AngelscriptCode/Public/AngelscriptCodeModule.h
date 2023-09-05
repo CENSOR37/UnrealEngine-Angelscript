@@ -14,7 +14,7 @@ DECLARE_DELEGATE_ThreeParams(FAngelscriptClassAnalyzeDelegate, FString&, TShared
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPostCompileClassCollection, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPreGenerateClasses, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
 DECLARE_MULTICAST_DELEGATE(FAngelscriptCompilationDelegate);
-DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptLiteralAssetCreated, UObject*);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAngelscriptLiteralAssetCreated, UObject*, const FString&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptDebugListAssets, TArray<FString>);
 
 class ANGELSCRIPTCODE_API FAngelscriptCodeModule : public FDefaultModuleImpl

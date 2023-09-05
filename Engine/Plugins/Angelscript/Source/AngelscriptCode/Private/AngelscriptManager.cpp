@@ -270,9 +270,11 @@ void FAngelscriptManager::Initialize_AnyThread()
 		&& !FAngelscriptManager::bSimulateCooked;
 
 	// Store the angelscript package we create everything into
-	AngelscriptPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/Angelscript")), RF_Public | RF_Standalone);
+	AngelscriptPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/Angelscript")), RF_Public | RF_Standalone | RF_MarkAsRootSet);
 	AngelscriptPackage->SetPackageFlags(PKG_CompiledIn);
-	AngelscriptPackage->AddToRoot();
+
+	AssetsPackage = NewObject<UPackage>(nullptr, FName(TEXT("/Script/AngelscriptAssets")), RF_Public | RF_Standalone | RF_MarkAsRootSet);
+	AssetsPackage->SetPackageFlags(PKG_CompiledIn);
 
 	Engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 1);
 	Engine->SetEngineProperty(asEP_USE_CHARACTER_LITERALS, 1);

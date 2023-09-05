@@ -3563,7 +3563,10 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 	{
 		int32 ForStart = MatchSettings.GetMatchBeginning();
 		if (ForStart > PrevPosition)
+		{
+			NewCode.Reserve(File.ProcessedCode.Len() + 500);
 			NewCode += File.ProcessedCode.Mid(PrevPosition, ForStart - PrevPosition);
+		}
 
 		FString AssetName = MatchSettings.GetCaptureGroup(1);
 		FString SettingsType = MatchSettings.GetCaptureGroup(2);
@@ -3577,10 +3580,10 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 			TEXT("")
 			TEXT("	__Asset_{Name} = Cast<{Type}>(__CreateLiteralAsset({Type}::StaticClass(), \"{Name}\"));")
 			TEXT("	__Init_{Name}(__Asset_{Name});")
-			TEXT("	__PostLiteralAssetSetup(__Asset_{Name});")
+			TEXT("	__PostLiteralAssetSetup(__Asset_{Name}, \"{Name}\");")
 			TEXT("	return __Asset_{Name};")
 			TEXT("} ")
-			TEXT("void __Init_{Name}({Type} {Name})\n");
+			TEXT("void __Init_{Name}({Type} {Name}) external_implicit_this\n");
 
 
 		TMap<FString, FStringFormatArg> Args;
@@ -3589,6 +3592,9 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 
 		NewCode += FString::Format(FormatStr, Args);
 		PrevPosition = MatchSettings.GetMatchEnding();
+
+		// Execute the getter as a postinit function so we ensure the asset is created
+		File.Module->PostInitFunctions.Add(TEXT("Get") + AssetName);
 	}
 
 	// If no matches were found at all, don't need to do anything

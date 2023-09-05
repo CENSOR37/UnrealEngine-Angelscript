@@ -370,8 +370,8 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 	  "UObject __CreateLiteralAsset(UClass AssetClass, const FString& Name)",
 	[](UClass* AssetClass, const FString& AssetName) -> UObject*
 	{
-		auto* ScriptPackage = FAngelscriptManager::Get().AngelscriptPackage;
-		auto* ExistingObject = FindObject<UObject>(ScriptPackage, *(TEXT("Asset_") + AssetName));
+		auto* AssetsPackage = FAngelscriptManager::Get().AssetsPackage;
+		auto* ExistingObject = FindObject<UObject>(AssetsPackage, *AssetName);
 		if (ExistingObject != nullptr)
 		{
 			if (ExistingObject->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
@@ -394,21 +394,31 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 		{
 			// Create a new object for this asset
 			ExistingObject = NewObject<UObject>(
-				ScriptPackage,
+				AssetsPackage,
 				AssetClass,
-				*(TEXT("Asset_") + AssetName),
+				*AssetName,
 				RF_Public | RF_Standalone | RF_MarkAsRootSet);
 
 #if WITH_EDITOR
-			if (ScriptPackage->HasMetaData())
+			// Add a redirector from the old location where these assets used to live
+			auto* ScriptPackage = FAngelscriptManager::Get().AngelscriptPackage;
+
+			FString RedirectorName = TEXT("Asset_") + AssetName;
+			UObjectRedirector* Redirector = FindObject<UObjectRedirector>(ScriptPackage, *RedirectorName);
+			if (Redirector == nullptr)
+				Redirector = NewObject<UObjectRedirector>(ScriptPackage, *RedirectorName, RF_Standalone | RF_Public);
+			Redirector->DestinationObject = ExistingObject;
+
+			// Add metadata so the script can be located
+			if (AssetsPackage->HasMetaData())
 			{
 				FString Filename;
 				int LineNumber;
 
 				FAngelscriptManager::GetAngelscriptExecutionFileAndLine(Filename, LineNumber);
 
-				ScriptPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
-				ScriptPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
+				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
+				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
 			}
 #endif
 		}
@@ -423,19 +433,19 @@ FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrde
 			}
 		}
 
-		FAngelscriptCodeModule::GetOnLiteralAssetCreated().Broadcast(ExistingObject);
+		FAngelscriptCodeModule::GetOnLiteralAssetCreated().Broadcast(ExistingObject, AssetName);
 		return ExistingObject;
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "void __PostLiteralAssetSetup(UObject Asset)",
-	[](UObject* Asset)
+	  "void __PostLiteralAssetSetup(UObject Asset, const FString& Name)",
+	[](UObject* Asset, const FString& Name)
 	{
 		// Tell the loading system the literal asset exists
-		NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *Asset->GetName(), ENotifyRegistrationType::NRT_NoExportObject,
+		NotifyRegistrationEvent(TEXT("/Script/AngelscriptAssets"), *Asset->GetName(), ENotifyRegistrationType::NRT_NoExportObject,
 			ENotifyRegistrationPhase::NRP_Finished, nullptr, false, Asset);
 
-		FAngelscriptCodeModule::GetPostLiteralAssetSetup().Broadcast(Asset);
+		FAngelscriptCodeModule::GetPostLiteralAssetSetup().Broadcast(Asset, Name);
 	});
 
 	if (UAngelscriptSettings::Get().bAllowScriptAssetReferences)
