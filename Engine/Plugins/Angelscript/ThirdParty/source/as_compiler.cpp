@@ -9446,6 +9446,38 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 				return -1;
 			}
 
+			// If selecting between two object handles of unequal types, the resulting type should be
+			// their first common baseclass
+			if (le.type.dataType.IsObjectHandle() && re.type.dataType.IsObjectHandle())
+			{
+				asCObjectType* rightType = CastToObjectType(re.type.dataType.GetTypeInfo());
+				asCObjectType* targetType = CastToObjectType(le.type.dataType.GetTypeInfo());
+
+				if (rightType != targetType && rightType != nullptr && targetType != nullptr)
+				{
+					while (targetType != nullptr && !rightType->DerivesOrShadows(targetType))
+					{
+						if (targetType->derivedFrom != nullptr)
+							targetType = targetType->derivedFrom;
+						else if (targetType->shadowType != nullptr)
+							targetType = (asCObjectType*)targetType->shadowType;
+					}
+
+					if (targetType != nullptr && targetType != le.type.dataType.GetTypeInfo())
+					{
+						asCDataType commonType = le.type.dataType;
+						commonType.SetTypeInfo(targetType);
+						commonType.MakeReference(false);
+
+						ImplicitConversion(&le, commonType, cexpr->next, asIC_IMPLICIT_CONV);
+						ImplicitConversion(&re, commonType, cexpr->next->next, asIC_IMPLICIT_CONV);
+
+						le.type.isVariable = false;
+						re.type.isVariable = false;
+					}
+				}
+			}
+
 			//---------------------------------
 			// Output the byte code
 			int afterLabel = nextLabel++;
@@ -9538,7 +9570,10 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 					// Start of the left expression
 					MergeExprBytecode(ctx, &le);
-					if( !le.type.dataType.IsReference() && le.type.isVariable )
+
+					const bool bConvertToReferences = !le.type.dataType.IsReference() && le.type.isVariable && re.type.isVariable && (le.type.dataType.IsPrimitive() || le.type.dataType.IsObjectHandle());
+
+					if( !le.type.dataType.IsReference() && bConvertToReferences )
 					{
 						// Load the address of the variable into the register
 						ctx->bc.InstrSHORT(asBC_LDV, le.type.stackOffset);
@@ -9550,7 +9585,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 					ctx->bc.Label((short)elseLabel);
 
 					MergeExprBytecode(ctx, &re);
-					if( !re.type.dataType.IsReference() && re.type.isVariable )
+					if( !re.type.dataType.IsReference() && bConvertToReferences )
 					{
 						// Load the address of the variable into the register
 						ctx->bc.InstrSHORT(asBC_LDV, re.type.stackOffset);
@@ -9558,22 +9593,17 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 
 					ctx->bc.Label((short)afterLabel);
 
-					// In case the options were to objects, it is necessary to dereference the pointer on
-					// the stack so it will point to the actual object, instead of the variable
-					if( le.type.dataType.IsReference() && le.type.dataType.IsObject() && !le.type.dataType.IsObjectHandle() )
-					{
-						asASSERT( re.type.dataType.IsReference() && re.type.dataType.IsObject() && !re.type.dataType.IsObjectHandle() );
-
-						ctx->bc.Instr(asBC_RDSPtr);
-					}
-
 					// The result is an lvalue
 					ctx->type.isLValue = true;
 					ctx->type.dataType = le.type.dataType;
-					if( ctx->type.dataType.IsPrimitive() || ctx->type.dataType.IsObjectHandle() )
+					if(bConvertToReferences)
 						ctx->type.dataType.MakeReference(true);
-					else
+
+					if (le.type.dataType.IsReference() && le.type.dataType.IsObject() && !le.type.dataType.IsObjectHandle())
+					{
+						ctx->bc.Instr(asBC_RDSPtr);
 						ctx->type.dataType.MakeReference(false);
+					}
 
 					// It can't be a treated as a variable, since we don't know which one was used
 					ctx->type.isVariable = false;
@@ -16590,7 +16620,11 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 		// Find a common base type
 		asCExprContext tmp(builder);
 		tmp.type = rctx->type;
-		ImplicitConversion(&tmp, lctx->type.dataType, 0, asIC_IMPLICIT_CONV, false);
+
+		asCDataType tmpTargetType = lctx->type.dataType;
+		tmpTargetType.MakeReference(false);
+
+		ImplicitConversion(&tmp, tmpTargetType, 0, asIC_IMPLICIT_CONV, false);
 		if( tmp.type.dataType.GetTypeInfo() == lctx->type.dataType.GetTypeInfo() )
 			to = lctx->type.dataType;
 		else
