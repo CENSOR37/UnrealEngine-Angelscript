@@ -4,9 +4,11 @@
 #include "ScriptWorldSubsystem.generated.h"
 
 UCLASS(Blueprintable, Abstract)
-class ANGELSCRIPTCODE_API UScriptWorldSubsystem : public UTickableWorldSubsystem
+class ANGELSCRIPTCODE_API UScriptWorldSubsystem : public UWorldSubsystem, public FTickableGameObject
 {
 	GENERATED_BODY()
+
+	bool bInitialized = false;
 
 public:
 
@@ -17,6 +19,10 @@ public:
 	// Create this subsystem for worlds in gameplay (including Play-In-Editor)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Subsystem")
 	bool bCreateForGameWorlds = true;
+
+	// Whether this subsystem should continue ticking when the game is paused
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Subsystem")
+	bool bTickWhenPaused = false;
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override
 	{
@@ -47,15 +53,16 @@ public:
 	{
 		Super::Initialize(Collection);
 
+		bInitialized = true;
 		if (!IsUnreachable())
 			BP_Initialize();
 	}
 
 	virtual void Deinitialize() override
 	{
-		if (!IsUnreachable())
+		if (!IsUnreachable() && bInitialized)
 			BP_Deinitialize();
-
+		bInitialized = false;
 		Super::Deinitialize();
 	}
 
@@ -69,8 +76,6 @@ public:
 
 	virtual void Tick(float DeltaTime) override
 	{
-		Super::Tick(DeltaTime);
-
 		if (!IsUnreachable())
 			BP_Tick(DeltaTime);
 	}
@@ -124,9 +129,31 @@ public:
 	UFUNCTION(BlueprintImplementableEvent)
 	void BP_Tick(float DeltaTime);
 
+	virtual UWorld* GetTickableGameObjectWorld() const override { return GetWorld(); }
+
+	virtual ETickableTickType GetTickableTickType() const override
+	{
+		return IsTemplate() ? ETickableTickType::Never : FTickableGameObject::GetTickableTickType(); 
+	}
+
+	virtual bool IsAllowedToTick() const override final
+	{
+		return !IsTemplate() && bInitialized;
+	}
+
 	virtual TStatId GetStatId() const override
 	{
 		return GetStatID();
+	}
+
+	virtual bool IsTickableInEditor() const override
+	{
+		return bCreateForLevelEditorWorlds;
+	}
+
+	virtual bool IsTickableWhenPaused() const override
+	{
+		return bTickWhenPaused;
 	}
 
 };

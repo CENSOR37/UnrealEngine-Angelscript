@@ -14,6 +14,7 @@
 #include "Components/ActorComponent.h"
 #include "Components/SceneComponent.h"
 #include "Subsystems/SubsystemCollection.h"
+#include "Subsystems/WorldSubsystem.h"
 
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/UserDefinedEnum.h"
@@ -2350,18 +2351,18 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 			GEngine->ForceGarbageCollection(true);
 
 		// If we've created any dynamic subsystem classes, inform subsystem collections
-		if (ReinstancedDynamicSubsystems.Num() != 0)
+		if (ReinstancedSubsystems.Num() != 0)
 		{
 			if (GEngine != nullptr)
 			{
 				// The engine is initialized so we can activate our subsystems now
-				for (UClass* NewSubsystem : ReinstancedDynamicSubsystems)
+				for (UClass* NewSubsystem : ReinstancedSubsystems)
 					FSubsystemCollectionBase::ActivateExternalSubsystem(NewSubsystem);
 			}
 			else
 			{
 				// This is likely an initial compile, we should wait with activating subsystems until the engine is inited
-				FCoreDelegates::OnPostEngineInit.AddLambda([AddedSubsystems = ReinstancedDynamicSubsystems]()
+				FCoreDelegates::OnPostEngineInit.AddLambda([AddedSubsystems = ReinstancedSubsystems]()
 					{
 						for (UClass* NewSubsystem : AddedSubsystems)
 							FSubsystemCollectionBase::ActivateExternalSubsystem(NewSubsystem);
@@ -2500,18 +2501,18 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	SetScriptStaticClass(ClassDesc, NewClass);
 
 	// If we're creating a new dynamic subsystem class, mark it
-	if (ClassDesc->CodeSuperClass->IsChildOf<UDynamicSubsystem>())
+	if (ClassDesc->CodeSuperClass->IsChildOf<UDynamicSubsystem>() || ClassDesc->CodeSuperClass->IsChildOf<UWorldSubsystem>())
 	{
 		if (ReplacedClass != nullptr)
 			FSubsystemCollectionBase::DeactivateExternalSubsystem(ReplacedClass);
-		ReinstancedDynamicSubsystems.Add(NewClass);
+		ReinstancedSubsystems.Add(NewClass);
 	}
 }
 
 void FAngelscriptClassGenerator::FullReloadRemoveClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> RemovedClass)
 {
 	// If we're removing a new dynamic subsystem class, deactivate it
-	if (RemovedClass->Class != nullptr && RemovedClass->Class->IsChildOf<UDynamicSubsystem>())
+	if (RemovedClass->Class != nullptr && (RemovedClass->Class->IsChildOf<UDynamicSubsystem>() || RemovedClass->Class->IsChildOf<UWorldSubsystem>()))
 		FSubsystemCollectionBase::DeactivateExternalSubsystem(RemovedClass->Class);
 }
 

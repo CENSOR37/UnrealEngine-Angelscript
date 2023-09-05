@@ -132,7 +132,7 @@ private:
 	TMap<class asIScriptModule*, int32> ModuleIndexByNewScriptModule;
 	TMap<FString, FDataRef> DataRefByName;
 	TMap<class asITypeInfo*, FDataRef> DataRefByNewScriptType;
-	TArray<UClass*> ReinstancedDynamicSubsystems;
+	TArray<UClass*> ReinstancedSubsystems;
 
 	bool bIsDoingFullReload = false;
 	bool bReinstancingAny = false;
@@ -222,6 +222,7 @@ private:
 	void VerifyClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc);
 
 	void InitClassTickSettings(FClassData& ClassData);
+	void CallPostInitFunctions();
 	void InitDefaultObjects();
 	void InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData);
 
