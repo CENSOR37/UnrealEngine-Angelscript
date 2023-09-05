@@ -130,6 +130,9 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
 	numLambdas = 0;
 
 	byteCode.ClearAll();
+
+	ExternalThisType = nullptr;
+	ExternalThisOffset = 0;
 }
 
 int asCCompiler::CompileDefaultConstructor(asCBuilder *in_builder, asCScriptCode *in_script, asCScriptNode *in_node, asCScriptFunction *in_outFunc, sClassDeclaration *in_classDecl)
@@ -556,6 +559,13 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 
 		if (auto* TypeInfo = type.GetTypeInfo())
 			builder->MarkDependency(TypeInfo, func, script);
+
+		// If we have an external implicit this, store the data for that now
+		if (outFunc->traits.GetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS) && n == 0 && type.GetTypeInfo() != nullptr)
+		{
+			ExternalThisType = CastToObjectType(type.GetTypeInfo());
+			ExternalThisOffset = stackPos;
+		}
 
 		// Move to next parameter
 		stackPos -= type.GetSizeOnStackDWords();
@@ -9986,30 +9996,47 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 		}
 	}
 
+	asCObjectType* ThisObjectType = nullptr;
+	int ThisObjectStackOffset = 0;
+
+	if (outFunc)
+	{
+		if (outFunc->objectType != nullptr)
+		{
+			ThisObjectType = outFunc->objectType;
+			ThisObjectStackOffset = 0;
+		}
+		else if (ExternalThisType != nullptr)
+		{
+			ThisObjectType = ExternalThisType;
+			ThisObjectStackOffset = ExternalThisOffset;
+		}
+	}
+
 	// Is it a class member?
 	// This is not accessible by default arg expressions
-	if( !isCompilingDefaultArg && !found && ((objType) || (outFunc && outFunc->objectType && scope == "")) )
+	if( !isCompilingDefaultArg && !found && ((objType) || (ThisObjectType != nullptr && scope == "")) )
 	{
 		if( name == THIS_TOKEN && !objType )
 		{
-			if ((outFunc->objectType->flags & asOBJ_VALUE) != 0)
+			if ((ThisObjectType->flags & asOBJ_VALUE) != 0)
 			{
-				asCDataType dt = asCDataType::CreateType(outFunc->objectType, outFunc->IsReadOnly());
+				asCDataType dt = asCDataType::CreateType(ThisObjectType, outFunc->IsReadOnly());
 
 				// The object pointer is located at stack position 0
-				ctx->bc.InstrSHORT(asBC_PSF, 0);
-				ctx->type.SetVariable(dt, 0, false);
+				ctx->bc.InstrSHORT(asBC_PSF, ThisObjectStackOffset);
+				ctx->type.SetVariable(dt, ThisObjectStackOffset, false);
 				ctx->type.dataType.MakeReference(true);
 				ctx->type.isLValue = true;
 			}
 			else
 			{
-				asCDataType dt = asCDataType::CreateObjectHandle(outFunc->objectType, true);
+				asCDataType dt = asCDataType::CreateObjectHandle(ThisObjectType, true);
 				dt.MakeHandleToConst(outFunc->IsReadOnly());
 
 				// The object pointer is located at stack position 0
-				ctx->bc.InstrSHORT(asBC_PshVPtr, 0);
-				ctx->type.SetVariable(dt, 0, false);
+				ctx->bc.InstrSHORT(asBC_PshVPtr, ThisObjectStackOffset);
+				ctx->type.SetVariable(dt, ThisObjectStackOffset, false);
 				ctx->type.isLValue = true;
 			}
 
@@ -10027,8 +10054,8 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			}
 			else
 			{
-				dt = asCDataType::CreateType(outFunc->objectType, false);
-				inType = outFunc->objectType;
+				dt = asCDataType::CreateType(ThisObjectType, false);
+				inType = ThisObjectType;
 			}
 
 			asCObjectProperty *prop = builder->GetObjectProperty(dt, name.AddressOf());
@@ -10097,8 +10124,8 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				{
 					// The object pointer is located at stack position 0
 					// This is only done when accessing through the implicit this pointer
-					ctx->bc.InstrSHORT(asBC_PSF, 0);
-					ctx->type.SetVariable(dt, 0, false);
+					ctx->bc.InstrSHORT(asBC_PSF, ThisObjectStackOffset);
+					ctx->type.SetVariable(dt, ThisObjectStackOffset, false);
 					ctx->type.dataType.MakeReference(true);
 					Dereference(ctx, true);
 				}
@@ -10145,38 +10172,6 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 				found = true;
 			}
-			/*else if (outFunc->objectType)
-			{
-				// If it is not a property, it may still be the name of a method which can be used to create delegates
-				asCObjectType *ot = outFunc->objectType;
-				asCScriptFunction *func = 0;
-
-				ot->FindMethod(name.AddressOf(), [&](asCScriptFunction* f)
-				{
-					func = f;
-				});
-
-				if( func )
-				{
-					// An object method was found. Keep the name of the method in the expression, but
-					// don't actually modify the bytecode at this point since it is not yet known what
-					// the method will be used for, or even what overloaded method should be used.
-					ctx->methodName = name;
-
-					// Place the object pointer on the stack, as if the expression was this.func
-					if( !objType )
-					{
-						// The object pointer is located at stack position 0
-						// This is only done when accessing through the implicit this pointer
-						ctx->bc.InstrSHORT(asBC_PSF, 0);
-						ctx->type.SetVariable(asCDataType::CreateType(outFunc->objectType, false), 0, false);
-						ctx->type.dataType.MakeReference(true);
-						Dereference(ctx, true);
-					}
-
-					found = true;
-				}
-			}*/
 		}
 
 		if( !found )
@@ -10186,16 +10181,10 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			if( objType )
 				access.type.Set(asCDataType::CreateType(objType, false));
 			else
-				access.type.Set(asCDataType::CreateType(outFunc->objectType, outFunc->IsReadOnly()));
+				access.type.Set(asCDataType::CreateType(ThisObjectType, outFunc->IsReadOnly()));
 			access.type.dataType.MakeReference(true);
 
 			int r = 0;
-			/*if( errNode->next && errNode->next->tokenType == ttOpenBracket )
-			{
-				// This is an index access, check if there is a property accessor that takes an index arg
-				asCExprContext dummyArg(builder);
-				r = FindPropertyAccessor(name, &access, &dummyArg, errNode, 0, true);
-			}*/
 			if( r == 0 )
 			{
 				// Normal property access
@@ -10208,7 +10197,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				{
 					// Prepare the bytecode for the member access
 					// This is only done when accessing through the implicit this pointer
-					ctx->bc.InstrSHORT(asBC_PSF, 0);
+					ctx->bc.InstrSHORT(asBC_PSF, ThisObjectStackOffset);
 				}
 				MergeExprBytecodeAndType(ctx, &access);
 
@@ -10220,7 +10209,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			// Check if the property access is shadowing any accessors
 			asCObjectType* accessorObj = objType;
 			if (objType == nullptr)
-				accessorObj = outFunc->objectType;
+				accessorObj = ThisObjectType;
 
 			if (accessorObj != nullptr)
 			{
@@ -11655,6 +11644,23 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	asCScriptNode *nm = node->lastChild->prev;
 	asCString name(&script->code[nm->tokenPos], nm->tokenLength);
 
+	asCObjectType* ThisObjectType = nullptr;
+	int ThisObjectStackOffset = 0;
+
+	if (outFunc)
+	{
+		if (outFunc->objectType != nullptr)
+		{
+			ThisObjectType = outFunc->objectType;
+			ThisObjectStackOffset = 0;
+		}
+		else if (ExternalThisType != nullptr)
+		{
+			ThisObjectType = ExternalThisType;
+			ThisObjectStackOffset = ExternalThisOffset;
+		}
+	}
+
 	// First check for a local variable as it would take precedence
 	// Must not allow function names, nor global variables to be returned in this instance
 	// If objectType is set then this is a post op expression and we shouldn't look for local variables
@@ -11669,7 +11675,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			{
 				// If a property is shadowing a method, make sure we alert the user of that fact
 				asCArray<int> shadowedFuncs;
-				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, shadowedFuncs, objIsConst, scope, node, script, bConstDueToTemporary);
+				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : ThisObjectType, shadowedFuncs, objIsConst, scope, node, script, bConstDueToTemporary);
 
 				if (shadowedFuncs.GetLength() != 0)
 				{
@@ -11699,7 +11705,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 	{
 		// If this is an expression post op, or if a class method is
 		// being compiled, then we should look for matching class methods
-		if( objectType || (outFunc && outFunc->objectType && scope != "::") )
+		if( objectType || (ThisObjectType != nullptr && scope != "::") )
 		{
 			// If we're compiling a constructor and the name of the function is super then
 			// the constructor of the base class is being called.
@@ -11707,8 +11713,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			if( scope == "" && m_isConstructor && name == SUPER_TOKEN )
 			{
 				// If the class is not derived from anyone else, calling super should give an error
-				if( outFunc && outFunc->objectType->derivedFrom )
-					funcs = outFunc->objectType->derivedFrom->beh.constructors;
+				if( ThisObjectType && ThisObjectType->derivedFrom )
+					funcs = ThisObjectType->derivedFrom->beh.constructors;
 
 				// Must not allow calling base class' constructor multiple times
 				if( continueLabels.GetLength() > 0 )
@@ -11734,7 +11740,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			else
 			{
 				// The scope can be used to specify the base class
-				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : outFunc->objectType, funcs, objIsConst, scope, node, script, bConstDueToTemporary);
+				builder->GetObjectMethodDescriptions(name.AddressOf(), objectType ? objectType : ThisObjectType, funcs, objIsConst, scope, node, script, bConstDueToTemporary);
 
 				// Remove all non-const methods if we're compiling a const function
 				if (objectType == nullptr && (outFunc->IsReadOnly() || bForceAllCodeIsConst))
@@ -11812,14 +11818,14 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			// If a class method is being called implicitly, then add the this pointer for the call
 			if( funcs.GetLength() && !objectType )
 			{
-				objectType = outFunc->objectType;
+				objectType = ThisObjectType;
 				objIsConst = outFunc->IsReadOnly();
 
 				asCDataType dt = asCDataType::CreateType(objectType, false);
 
 				// The object pointer is located at stack position 0
-				ctx->bc.InstrSHORT(asBC_PSF, 0);
-				ctx->type.SetVariable(dt, 0, false);
+				ctx->bc.InstrSHORT(asBC_PSF, ThisObjectStackOffset);
+				ctx->type.SetVariable(dt, ThisObjectStackOffset, false);
 				ctx->type.dataType.MakeReference(true);
 
 				Dereference(ctx, true);
@@ -11827,7 +11833,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		}
 
 		// Look for mixin functions
-		if ( (objectType != 0 || outFunc->objectType != nullptr) && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) && scope.GetLength() == 0)
+		if ( (objectType != 0 || ThisObjectType != nullptr) && funcs.GetLength() == 0 && (!funcExpr.type.dataType.IsFuncdef() || funcExpr.type.dataType.IsObject()) && scope.GetLength() == 0)
 		{
 			// The scope is used to define the namespace
 			const bool lookForMixins = true;
@@ -11852,7 +11858,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			// Filter out incompatible mixins
 			if (funcs.GetLength() != 0)
 			{
-				asCObjectType* availableObjectType = objectType != nullptr ? objectType : outFunc->objectType;
+				asCObjectType* availableObjectType = objectType != nullptr ? objectType : ThisObjectType;
 				for( asUINT n = 0; n < funcs.GetLength(); n++ )
 				{
 					asCScriptFunction* desc = builder->GetFunctionDescription(funcs[n]);
@@ -11877,14 +11883,14 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 
 				if (objectType == nullptr)
 				{
-					objectType = outFunc->objectType;
+					objectType = ThisObjectType;
 					objIsConst = outFunc->IsReadOnly();
 
 					asCDataType dt = asCDataType::CreateType(objectType, false);
 
 					// The object pointer is located at stack position 0
-					ctx->bc.InstrSHORT(asBC_PSF, 0);
-					ctx->type.SetVariable(dt, 0, false);
+					ctx->bc.InstrSHORT(asBC_PSF, ThisObjectStackOffset);
+					ctx->type.SetVariable(dt, ThisObjectStackOffset, false);
 					ctx->type.dataType.MakeReference(true);
 
 					Dereference(ctx, true);

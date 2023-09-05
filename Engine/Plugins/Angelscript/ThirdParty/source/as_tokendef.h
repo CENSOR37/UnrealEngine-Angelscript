@@ -332,6 +332,7 @@ const char * const READONLY_TOKEN  = "readonly";
 const char * const EDITDEFAULTS_TOKEN  = "editdefaults";
 const char * const INHERITED_TOKEN  = "inherited";
 const char * const ACCEPT_TEMPORARY_TOKEN     = "accept_temporary_this";
+const char * const EXTERNAL_IMPLICIT_THIS_TOKEN     = "external_implicit_this";
 
 END_AS_NAMESPACE
 

@@ -23,6 +23,10 @@
 #include "GameplayTagsModule.h"
 #include "Misc/ScopedSlowTask.h"
 
+#include "AngelscriptContentBrowserDataSource.h"
+#include "IContentBrowserDataModule.h"
+#include "ContentBrowserDataSubsystem.h"
+
 #include "Editor.h"
 
 IMPLEMENT_MODULE(FAngelscriptEditorModule, AngelscriptEditor);
@@ -115,6 +119,16 @@ void ForceEditorWindowToFront()
 	}
 }
 
+void OnEngineInitDone()
+{
+	// Register the content browser data source
+	auto* DataSource = NewObject<UAngelscriptContentBrowserDataSource>(GetTransientPackage(), "AngelscriptData", RF_MarkAsRootSet | RF_Transient);
+	DataSource->Initialize();
+
+	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+	ContentBrowserData->ActivateDataSource("AngelscriptData");
+}
+
 void FAngelscriptEditorModule::StartupModule()
 {
 	FClassReloadHelper::Init();
@@ -125,6 +139,7 @@ void FAngelscriptEditorModule::StartupModule()
 
 	IGameplayTagsModule::OnTagSettingsChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 	IGameplayTagsModule::OnGameplayTagTreeChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
+	FCoreDelegates::OnPostEngineInit.AddStatic(&OnEngineInitDone);
 
 	UScriptEditorMenuExtension::InitializeExtensions();
 

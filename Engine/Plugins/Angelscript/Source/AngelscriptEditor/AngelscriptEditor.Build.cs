@@ -33,6 +33,7 @@ namespace UnrealBuildTool.Rules
 				"LevelEditor",
 				"PropertyEditor",
 				"ContentBrowser",
+				"ContentBrowserData",
 				"ToolMenus",
 			});
 		}

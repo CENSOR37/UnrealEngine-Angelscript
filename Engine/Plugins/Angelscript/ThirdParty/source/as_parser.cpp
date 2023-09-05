@@ -3205,6 +3205,7 @@ bool asCParser::IsFuncDecl(bool isMethod)
 						&& !IdentifierIs(t1, PROPERTY_TOKEN)
 						&& !IdentifierIs(t1, MIXIN_TOKEN)
 						&& !IdentifierIs(t1, ACCEPT_TEMPORARY_TOKEN)
+						&& !IdentifierIs(t1, EXTERNAL_IMPLICIT_THIS_TOKEN)
 					)
 					{
 						RewindTo(&t1);
@@ -4912,6 +4913,7 @@ void asCParser::ParseMethodAttributes(asCScriptNode* funcNode)
 			|| IdentifierIs(t1, PROPERTY_TOKEN)
 			|| IdentifierIs(t1, MIXIN_TOKEN)
 			|| IdentifierIs(t1, ACCEPT_TEMPORARY_TOKEN)
+			|| IdentifierIs(t1, EXTERNAL_IMPLICIT_THIS_TOKEN)
 		)
 		{
 			funcNode->AddChildLast(ParseIdentifier());

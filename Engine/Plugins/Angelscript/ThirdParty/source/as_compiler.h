@@ -429,6 +429,9 @@ protected:
 
 	bool bForceAllCodeIsConst = false;
 	asCString ForceConstFunction;
+
+	asCObjectType* ExternalThisType = nullptr;
+	int32 ExternalThisOffset = 0;
 };
 
 END_AS_NAMESPACE

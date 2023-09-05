@@ -1455,6 +1455,8 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 			func->SetProperty(true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, ACCEPT_TEMPORARY_TOKEN))
 			func->traits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, EXTERNAL_IMPLICIT_THIS_TOKEN))
+			func->traits.SetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS, true);
 		else
 			return asINVALID_DECLARATION;
 
@@ -4541,6 +4543,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_PROPERTY, true);
 			else if( objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, ACCEPT_TEMPORARY_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
+			else if( !objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, EXTERNAL_IMPLICIT_THIS_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS, true);
 
 			decorator = decorator->next;
 		}
