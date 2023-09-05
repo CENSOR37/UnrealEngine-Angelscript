@@ -3320,15 +3320,32 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 				bc->InstrSHORT(asBC_TrackRef, (short)offset);
 #endif
 			}
-			else
+			else if (expr->type.isVariable && expr->type.dataType.IsPrimitive())
 			{
-				if (expr->type.isVariable && expr->type.dataType.IsPrimitive())
-					bc->InstrSHORT(asBC_PSF, expr->type.stackOffset);
+				bc->InstrSHORT(asBC_PSF, expr->type.stackOffset);
 				bc->Instr(asBC_PopRPtr);
 				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
 #if AS_REFERENCE_DEBUGGING
 				bc->InstrSHORT(asBC_TrackRef, (short)offset);
 #endif
+			}
+			else if (expr->type.dataType.IsNonPrimitiveValueType())
+			{
+				bc->Instr(asBC_PopRPtr);
+				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+#if AS_REFERENCE_DEBUGGING
+				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+#endif
+			}
+			else
+			{
+				asCString str;
+				str.Format("Cannot initialize reference variable of type %s with temporary expression of type %s.",
+					type.Format(outFunc->nameSpace).AddressOf(),
+					expr->type.dataType.Format(outFunc->nameSpace).AddressOf()
+				);
+				Error(str, node);
+				return false;
 			}
 
 			return false;
@@ -7479,6 +7496,9 @@ asUINT asCCompiler::ImplicitConvObjectRef(asCExprContext *ctx, const asCDataType
 		return asCC_NO_CONV;
 	}
 
+	if (to.IsReference() && !to.IsReadOnly())
+		return asCC_NO_CONV;
+
 	asASSERT(ctx->type.dataType.GetTypeInfo() || ctx->methodName != "");
 
 	// First attempt to convert the base type without instantiating another instance
@@ -8168,7 +8188,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 				// correct, so nothing should be done other than remove the mark as reference.
 				// For types allocated on the heap, it is necessary to dereference the pointer
 				// that is currently on the stack
-				if( IsVariableOnHeapOrReference(ctx->type.stackOffset) )
+				if( !ctx->type.isVariable || IsVariableOnHeapOrReference(ctx->type.stackOffset) )
 					Dereference(ctx, generateCode);
 				else
 					ctx->type.dataType.MakeReference(false);
