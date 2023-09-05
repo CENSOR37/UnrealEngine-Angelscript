@@ -189,6 +189,22 @@ void FAngelscriptBinds::SetPreviousBindForceConstArgumentExpressions(bool bForce
 	}
 }
 
+void FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam()
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->sysFuncIntf->passFirstParamMetaData = asEFirstParamMetaData::ScriptFunction;
+	}
+}
+
+void FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam()
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->sysFuncIntf->passFirstParamMetaData = asEFirstParamMetaData::ScriptObjectType;
+	}
+}
+
 void FAngelscriptBinds::OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams)
 {
 	auto& Manager = FAngelscriptManager::Get();

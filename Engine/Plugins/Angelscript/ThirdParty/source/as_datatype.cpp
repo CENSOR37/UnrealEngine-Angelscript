@@ -693,6 +693,14 @@ int asCDataType::GetSizeInMemoryBytes() const
 	return 4;
 }
 
+int asCDataType::GetSizeOfVariableBytes() const
+{
+	if (typeInfo != nullptr && (typeInfo->flags & asOBJ_REF) != 0)
+		return 4*AS_PTR_SIZE;
+
+	return GetSizeInMemoryBytes();
+}
+
 int asCDataType::GetSizeInMemoryDWords() const
 {
 	int s = GetSizeInMemoryBytes();

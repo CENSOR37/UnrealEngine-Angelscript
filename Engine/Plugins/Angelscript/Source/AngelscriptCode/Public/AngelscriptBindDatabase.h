@@ -10,6 +10,8 @@ struct FAngelscriptPropertyBind
 {
 	FString Declaration;
 	FString UnrealPath;
+	FString GeneratedName;
+	int32 Offset = 0;
 	bool bCanWrite = false;
 	bool bCanRead = false;
 	bool bCanEdit = false;
@@ -17,8 +19,6 @@ struct FAngelscriptPropertyBind
 	bool bGeneratedSetter = false;
 	bool bGeneratedHandle = false;
 	bool bGeneratedUnresolvedObject = false;
-	FString GeneratedName;
-	int32 Offset = 0;
 
 	inline friend FArchive& operator<<(FArchive& Archive, FAngelscriptPropertyBind& Data)
 	{
@@ -59,13 +59,14 @@ struct FAngelscriptMethodBind
 {
 	FString Declaration;
 	FString UnrealPath;
+	int32 WorldContextArgument = -1;
+	FString ClassName;
+	FString ScriptName;
 	bool bStaticInUnreal = false;
 	bool bStaticInScript = false;
 	bool bGlobalScope = false;
 	bool bNotAngelscriptProperty = false;
-	int32 WorldContextArgument = -1;
-	FString ClassName;
-	FString ScriptName;
+	bool bTrivial = false;
 
 	// * Temporary state
 	class UFunction* ResolvedFunction = nullptr;
@@ -78,6 +79,7 @@ struct FAngelscriptMethodBind
 		Archive << Data.bStaticInScript;
 		Archive << Data.bGlobalScope;
 		Archive << Data.bNotAngelscriptProperty;
+		Archive << Data.bTrivial;
 		Archive << Data.WorldContextArgument;
 		Archive << Data.ClassName;
 		Archive << Data.ScriptName;

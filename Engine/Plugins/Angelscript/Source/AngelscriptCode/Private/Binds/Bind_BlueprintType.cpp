@@ -17,6 +17,8 @@
 #include "Helper_ToString.h"
 #include "Helper_PropertyBind.h"
 #include "Helper_FunctionSignature.h"
+#include "AngelscriptBinds/Bind_Helpers.h"
+#include "AngelscriptBinds/Bind_TSubclassOf.h"
 
 #include "AngelscriptDocs.h"
 
@@ -647,10 +649,8 @@ static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, U
 	// Bind the StaticClass() function.
 	{
 		FAngelscriptBinds::FNamespace ns(TypeName);
-		FAngelscriptBinds::BindGlobalFunction("UClass StaticClass()", []()
-		{
-			return FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
-		}, Class);
+		FAngelscriptBinds::BindGlobalFunction("UClass StaticClass()", FUNC_TRIVIAL(FAngelscriptBindHelpers::GetStaticClassFromClass), Class);
+		FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 	}
 }
 
@@ -754,27 +754,18 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 
 					if (DBProp.bGeneratedHandle)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else if (DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object) -> void*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
 
@@ -784,19 +775,13 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 
 
 					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object, void* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object, void* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
 			}
@@ -1041,27 +1026,18 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 				if (DBProp.bGeneratedHandle)
 				{
-					Binds.Method(Decl, [](UObject* Object) -> UObject*
-					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
-					}, (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else if (DBProp.bGeneratedUnresolvedObject)
 				{
-					Binds.Method(Decl, [](UObject* Object) -> UObject*
-					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
-					}, (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else
 				{
-					Binds.Method(Decl, [](UObject* Object) -> void*
-					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						return Prop->ContainerPtrToValuePtr<void>(Object);
-					}, (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 
 #if WITH_EDITOR
@@ -1083,19 +1059,13 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
 				if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 				{
-					Binds.Method(Decl, [](UObject* Object, UObject* NewValue)
-					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
-					}, Params, (void*)Property);
+					Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), Params, (void*)Property);
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else
 				{
-					Binds.Method(Decl, [](UObject* Object, void* NewValue)
-					{
-						auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-						Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
-					}, Params, (void*)Property);
+					Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), Params, (void*)Property);
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 
 #if WITH_EDITOR
@@ -1364,21 +1334,9 @@ FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::
 	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_CASTABLE;
 
 	auto TSubclassOf_ = FAngelscriptBinds::ValueClass<TSubclassOf<UObject>>("TSubclassOf<class T>", Flags);
-	TSubclassOf_.Constructor("void f()", [](TSubclassOf<UObject>* Ptr)
-	{
-		new (Ptr) TSubclassOf<UObject>(nullptr);
-	});
-
-	TSubclassOf_.Constructor("void f(const TSubclassOf<T>& Other)", [](TSubclassOf<UObject>* Ptr, TSubclassOf<UObject>* Other)
-	{
-		new (Ptr) TSubclassOf<UObject>(*Other);
-	});
-
-	TSubclassOf_.Method("TSubclassOf<T>& opAssign(const TSubclassOf<T>& Other)", [](TSubclassOf<UObject>* Ptr, TSubclassOf<UObject>* Other) -> TSubclassOf<UObject>&
-	{
-		*Ptr = *Other;
-		return *Ptr;
-	});
+	TSubclassOf_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::Construct));
+	TSubclassOf_.Constructor("void f(const TSubclassOf<T>& Other)", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::CopyConstruct));
+	TSubclassOf_.Method("TSubclassOf<T>& opAssign(const TSubclassOf<T>& Other)", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::Assign));
 
 	TSubclassOf_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
 	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
@@ -1578,6 +1536,7 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 		}
 
 		OutCppForm.CppGenericType = TEXT("TSubclassOf<UObject>");
+		OutCppForm.TemplateObjectForm = TEXT("TSubclassOf<UObject>");
 		return true;
 	}
 
@@ -1612,109 +1571,20 @@ FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late
 	auto TSubclassOf_ = FAngelscriptBinds::ExistingClass("TSubclassOf<T>");
 	FSubclassOfType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TSubclassOf");
 
-	TSubclassOf_.ImplicitConstructor("void f(UClass Class)", [](TSubclassOf<UObject>* Ptr, UClass* InClass)
-	{
-		if (InClass == nullptr)
-		{
-			new (Ptr) TSubclassOf<UObject>(nullptr);
-			return;
-		}
+	TSubclassOf_.ImplicitConstructor("void f(UClass Class)", FUNC(FAngelscriptSubclassOfHelpers::ImplicitConstruct));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	TSubclassOf_.Method("UClass opImplConv() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetClass));
 
-		auto* TemplateType = (asCObjectType*)FAngelscriptManager::GetCurrentFunctionObjectType();
-		auto* SubType = TemplateType->GetSubType(0);
-		if (SubType->GetFlags() & asOBJ_VALUE)
-		{
-			new (Ptr) TSubclassOf<UObject>(nullptr);
-			return;
-		}
+	TSubclassOf_.Method("void Set(UClass Class) const", FUNC(FAngelscriptSubclassOfHelpers::SetClass));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	TSubclassOf_.Method("void opAssign(UClass Class)", FUNC(FAngelscriptSubclassOfHelpers::SetClass));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		UClass* TemplateClass = (UClass*)SubType->GetUserData();
-		if (InClass->IsChildOf(TemplateClass))
-		{
-			new (Ptr) TSubclassOf<UObject>(InClass);
-		}
-		else
-		{
-			FAngelscriptManager::Throw("Class set to TSubclassOf<> was not a child of templated class.");
-			new (Ptr) TSubclassOf<UObject>(nullptr);
-		}
-	});
+	TSubclassOf_.Method("bool opEquals(const TSubclassOf<T>& Other) const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::OpEquals));
+	TSubclassOf_.Method("bool opEquals(UClass Other) const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::OpEqualsClass));
 
-	TSubclassOf_.Method("UClass opImplConv() const", [](TSubclassOf<UObject>* Ptr)
-	{
-		return Ptr->Get();
-	});
-
-	auto SetTSubclassOf = [](TSubclassOf<UObject>* Ptr, UClass* InClass)
-	{
-		if (InClass == nullptr)
-		{
-			*Ptr = nullptr;
-			return;
-		}
-
-		asITypeInfo* TemplateType = FAngelscriptManager::GetCurrentFunctionObjectType();
-		auto* SubType = TemplateType->GetSubType(0);
-
-		if (SubType->GetFlags() & asOBJ_VALUE)
-		{
-			*Ptr = nullptr;
-			return;
-		}
-
-		UClass* TemplateClass = (UClass*)SubType->GetUserData();
-
-		bool bWillBecomeCorrect = false;
-
-#if AS_CAN_HOTRELOAD
-		// We could be inside a hotreload, and have an asset that isn't
-		// reinstanced to the new class yet set to a property of the new class.
-		// We should allow this, the class asset will be reinstanced later to the correct class.
-		if (auto* ASTemplate = Cast<UASClass>(TemplateClass))
-		{
-			if (UASClass* ASAsset = UASClass::GetFirstASClass(InClass))
-			{
-				if (ASAsset->GetMostUpToDateClass()->IsChildOf(ASTemplate))
-					bWillBecomeCorrect = true;
-			}
-		}
-#endif
-
-		if (InClass->IsChildOf(TemplateClass) || bWillBecomeCorrect)
-		{
-			*Ptr = InClass;
-		}
-		else
-		{
-			FAngelscriptManager::Throw("Class set to TSubclassOf<> was not a child of templated class.");
-			*Ptr = nullptr;
-		}
-	};
-
-	TSubclassOf_.Method("void Set(UClass Class) const", SetTSubclassOf);
-	TSubclassOf_.Method("void opAssign(UClass Class)", SetTSubclassOf);
-
-	TSubclassOf_.Method("bool opEquals(const TSubclassOf<T>& Other) const",
-	[](const TSubclassOf<UObject>& Self, const TSubclassOf<UObject>& Other) -> bool
-	{
-		return Self == Other;
-	});
-
-	TSubclassOf_.Method("bool opEquals(UClass Other) const",
-	[](const TSubclassOf<UObject>& Self, UClass* Other) -> bool
-	{
-		return Self == Other;
-	});
-
-	TSubclassOf_.Method("UClass Get() const", [](TSubclassOf<UObject>* Ptr)
-	{
-		return Ptr->Get();
-	});
-
-	TSubclassOf_.Method("bool IsValid() const", [](TSubclassOf<UObject>* Ptr)
-	{
-		return Ptr->Get() != nullptr;
-	});
+	TSubclassOf_.Method("UClass Get() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetClass));
+	TSubclassOf_.Method("bool IsValid() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::IsValid));
 });
 
 struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
@@ -2344,6 +2214,16 @@ FAngelscriptBinds::FBind Bind_TWeakObjectPtr((int32)FAngelscriptBinds::EOrder::L
 	TWeakObjectPtr_.Method("bool IsValid() const", [](TWeakObjectPtr<UObject>* Ptr)
 	{
 		return Ptr->IsValid();
+	});
+
+	TWeakObjectPtr_.Method("bool IsStale() const", [](TWeakObjectPtr<UObject>* Ptr)
+	{
+		return Ptr->IsStale();
+	});
+
+	TWeakObjectPtr_.Method("bool IsExplicitlyNull() const", [](TWeakObjectPtr<UObject>* Ptr)
+	{
+		return Ptr->IsExplicitlyNull();
 	});
 });
 

@@ -596,10 +596,19 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 		TArray<FString> ArgumentTypes;
 		bool bConstMethod = false;
 		bool bPropertyMethod = false;
+
 		FString Arguments = ExtractArgumentList(Chunk, FakeMacro, ArgumentNames, ArgumentTypes, bConstMethod, bPropertyMethod);
-		FString ReturnType = ExtractReturnType(Chunk, FakeMacro);
-		ReturnType.RemoveFromStart(TEXT("delegate "));
-		ReturnType.RemoveFromStart(TEXT("event "));
+
+		bool bReturnIsConst = false;
+		FString AccessSpecifier;
+		FString ReturnType = ExtractReturnType(Chunk, FakeMacro, bReturnIsConst, AccessSpecifier);
+
+		FString QualifiedReturnType = ReturnType;
+		if (bReturnIsConst)
+			QualifiedReturnType = TEXT("const ") + ReturnType;
+
+		ReturnType.RemoveFromStart(TEXT("delegate"));
+		ReturnType.RemoveFromStart(TEXT("event"));
 
 		FString PushArgumentCode;
 		for (int32 ArgIndex = 0, ArgCount = ArgumentNames.Num(); ArgIndex < ArgCount; ++ArgIndex)
@@ -627,7 +636,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 
 		if (Delegate.bIsMulticast)
 		{
-			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const {"), *ReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += TEXT("if (!_Inner.IsBound()) return;");
 			GeneratedCode += PushArgumentCode;
 			GeneratedCode += TEXT(" __Evt_ExecuteDelegate(_Inner);");
@@ -662,7 +671,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedBody += TEXT(" return __ReturnValue;");
 			GeneratedBody += TEXT("}");
 
-			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const {"), *ReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return __ReturnValue; }");
@@ -670,7 +679,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const {"), *ReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return __ReturnValue; }");
@@ -1096,7 +1105,10 @@ void FAngelscriptPreprocessor::ReplaceWithBlank(FChunk& Chunk, int32 StartPos, i
 	if (!Chunk.Content.IsValidIndex(StartPos) || !Chunk.Content.IsValidIndex(EndPos-1))
 		return;
 	for (int32 Pos = StartPos; Pos < EndPos; ++Pos)
-		Chunk.Content[Pos] = ' ';
+	{
+		if (!IsWhitespace(Chunk.Content[Pos]))
+			Chunk.Content[Pos] = ' ';
+	}
 }
 
 void FAngelscriptPreprocessor::ReplaceInChunk(FChunk& Chunk, int32 StartPos, int32 EndPos, const FString& Replacement)
@@ -1442,17 +1454,17 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 	{
 		// Read backwards from end to get name, we are currently on the ; or ( that ends the variable/function name
 		int32 EndOfWord = Pos-1;
-		while (EndOfWord > 0 && (Chunk.Content[EndOfWord] == ' ' || Chunk.Content[EndOfWord] == '\t'))
+		while (EndOfWord > 0 && IsWhitespace(Chunk.Content[EndOfWord]))
 			EndOfWord -= 1;
 		int32 StartOfWord = EndOfWord;
-		while (StartOfWord > 0 && Chunk.Content[StartOfWord] != ' ' && Chunk.Content[StartOfWord] != '\t')
+		while (StartOfWord > 0 && !IsWhitespace(Chunk.Content[StartOfWord]))
 			StartOfWord -= 1;
 
 		bool bMadeArg = false;
 		if (EndOfWord > StartOfWord)
 		{
 			FString Arg = Chunk.Content.Mid(StartOfWord + 1, EndOfWord - StartOfWord).TrimStartAndEnd();
-			if (Arg.Len() > 0)
+			if (Arg.Len() > 0 && Arg[Arg.Len() - 1] != ',')
 			{
 				bMadeArg = true;
 				OutArgNames.Add(Arg);
@@ -1584,20 +1596,70 @@ FString FAngelscriptPreprocessor::ExtractArgumentList(FChunk& Chunk, FMacro& Mac
 	if (ArgEnd == -1)
 		return TEXT("invalid");
 
-	return Chunk.Content.Mid(ArgStart+1, ArgEnd - ArgStart - 1);
+	FString ArgList = Chunk.Content.Mid(ArgStart+1, ArgEnd - ArgStart - 1);
+	for (TCHAR& Char : ArgList)
+	{
+		if (Char == '\n' || Char == '\r')
+			Char = ' ';
+	}
+	return ArgList;
 }
 
-FString FAngelscriptPreprocessor::ExtractReturnType(FChunk& Chunk, FMacro& Macro)
+FString FAngelscriptPreprocessor::ExtractReturnType(FChunk& Chunk, FMacro& Macro, bool& OutIsConst, FString& OutAccessSpecifier)
 {
 	// Read backwards from name to get return type
 	int32 EndOfWord = Macro.NameStartPos-1;
-	while (EndOfWord >= 0 && (Chunk.Content[EndOfWord] == ' ' || Chunk.Content[EndOfWord] == '\t'))
+	while (EndOfWord >= 0 && IsWhitespace(Chunk.Content[EndOfWord]))
 		EndOfWord -= 1;
 	int32 StartOfWord = EndOfWord;
-	while (StartOfWord >= 0 && Chunk.Content[StartOfWord] != '\n' && Chunk.Content[StartOfWord] != '\r')
+	while (StartOfWord >= 0 && !IsWhitespace(Chunk.Content[StartOfWord]))
 		StartOfWord -= 1;
 
-	return Chunk.Content.Mid(StartOfWord+1, EndOfWord - StartOfWord + 1).TrimStartAndEnd();
+	// Check if there are any qualifiers in front
+	int32 EndOfQualifier = StartOfWord - 1;
+	while (true)
+	{
+		while (EndOfQualifier >= 0 && IsWhitespace(Chunk.Content[EndOfQualifier]))
+			EndOfQualifier -= 1;
+
+		int32 StartOfQualifier = EndOfQualifier;
+		while (StartOfQualifier >= 0 && !IsWhitespace(Chunk.Content[StartOfQualifier]))
+			StartOfQualifier -= 1;
+
+		if (StartOfQualifier != EndOfQualifier)
+		{
+			FString Qualifier = Chunk.Content.Mid(StartOfQualifier+1, EndOfQualifier - StartOfQualifier);
+			if (Qualifier == TEXTVIEW("const"))
+			{
+				OutIsConst = true;
+				EndOfQualifier = StartOfQualifier;
+				continue;
+			}
+			else if (Qualifier == TEXTVIEW("private") || Qualifier == TEXTVIEW("protected"))
+			{
+				OutAccessSpecifier = Qualifier;
+				break;
+			}
+			else
+			{
+				break;
+			}
+		}
+		else
+		{
+			break;
+		}
+	}
+
+	FString ReturnType = Chunk.Content.Mid(StartOfWord+1, EndOfWord - StartOfWord + 1);
+	for (TCHAR& Char : ReturnType)
+	{
+		if (Char == '\n' || Char == '\r')
+			Char = ' ';
+	}
+
+	ReturnType.TrimStartAndEndInline();
+	return ReturnType;
 }
 
 void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk& Chunk, FMacro& Macro, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc)
@@ -1607,12 +1669,17 @@ void FAngelscriptPreprocessor::GenerateBlueprintEventWrapper(FFile& File, FChunk
 	bool bConstMethod = false;
 	bool bPropertyMethod = false;
 	FString Arguments = ExtractArgumentList(Chunk, Macro, ArgumentNames, ArgumentTypes, bConstMethod, bPropertyMethod);
-	FString ReturnType = ExtractReturnType(Chunk, Macro);
+
+	FString AccessSpecifier;
+	bool bReturnIsConst = false;
+	FString ReturnType = ExtractReturnType(Chunk, Macro, bReturnIsConst, AccessSpecifier);
 
 	// Remove any visibility specifiers we may have in front of the return type
 	FString ReturnTypeWithVisibility = ReturnType;
-	ReturnType.RemoveFromStart(TEXT("private "));
-	ReturnType.RemoveFromStart(TEXT("protected "));
+	if (bReturnIsConst)
+		ReturnTypeWithVisibility = TEXT("const ") + ReturnTypeWithVisibility;
+	if (!AccessSpecifier.IsEmpty())
+		ReturnTypeWithVisibility = AccessSpecifier + TEXT(" ") + ReturnTypeWithVisibility;
 
 	bool bHaveReturn = ReturnType != TEXT("void");
 	check(!FunctionDesc->bIsStatic);
@@ -2909,7 +2976,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case 'c':
 			// Does this start a class?
 			if ((RawSize - ChunkEnd) >= 6
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("class "), 6) == 0
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("class"), 5) == 0
+				&& IsWhitespace(File.RawCode[ChunkEnd+5])
 				&& IsTopLevelScope()
 				&& !bInString
 				&& !bInComment
@@ -2934,7 +3002,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case 's':
 			// Does this start a struct?
 			if ((RawSize - ChunkEnd) >= 7
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("struct "), 7) == 0
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("struct"), 6) == 0
+				&& IsWhitespace(File.RawCode[ChunkEnd+6])
 				&& IsTopLevelScope()
 				&& !bInComment
 				&& !bInString
@@ -3101,7 +3170,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& IsStartOfIdentifier())
 			{
 				if ((RawSize - ChunkEnd) >= 8
-					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("default "), 8) == 0)
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("default"), 7) == 0
+					&& IsWhitespace(File.RawCode[ChunkEnd + 7]))
 				{
 					FDefaultsCode Code;
 					Code.StartPos = ChunkEnd - ChunkStart;
@@ -3120,13 +3190,15 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				bool bIsMulticast = false;
 
 				if ((RawSize - ChunkEnd) >= 6
-					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("event "), 6) == 0)
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("event"), 5) == 0
+					&& IsWhitespace(File.RawCode[ChunkEnd + 5]))
 				{
 					bIsDelegate = true;
 					bIsMulticast = true;
 				}
 				else if ((RawSize - ChunkEnd) >= 9
-					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("delegate "), 9) == 0)
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("delegate"), 8) == 0
+					&& IsWhitespace(File.RawCode[ChunkEnd + 8]))
 				{
 					bIsDelegate = true;
 				}
@@ -3134,39 +3206,33 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				if (bIsDelegate)
 				{
 					bool bInvalidDelegate = false;
-					int32 DelegateEnd = ChunkEnd;
-					while (DelegateEnd < File.RawCode.Len() && File.RawCode[DelegateEnd] != ';')
-					{
-						if (File.RawCode[DelegateEnd] == '\n')
-							bInvalidDelegate = true;
-						DelegateEnd += 1;
-					}
 
 					int32 BracketPos = ChunkEnd;
-					while (BracketPos < DelegateEnd && File.RawCode[BracketPos] != '(')
-					{
-						if (File.RawCode[BracketPos] == '\n')
-							bInvalidDelegate = true;
+					while (BracketPos < File.RawCode.Len() && File.RawCode[BracketPos] != '(')
 						BracketPos += 1;
+
+					int32 CloseBracket = FindScopeCloseBracket(File.RawCode, BracketPos);
+					if (CloseBracket != -1)
+					{
+						int32 SemiColon = FindSemicolonDirectlyAfter(File.RawCode, CloseBracket);
+						if (SemiColon != -1)
+						{
+							FDelegateDesc Delegate;
+							Delegate.ChunkIndex = File.ChunkedCode.Num();
+							Delegate.StartPosInChunk = ChunkEnd - ChunkStart;
+							Delegate.EndPosInChunk = SemiColon - ChunkStart;
+							Delegate.BracketPos = BracketPos - ChunkStart;
+							Delegate.bIsMulticast = bIsMulticast;
+							Delegate.FileLineNumber = LineNumber;
+
+							File.Delegates.Add(Delegate);
+						}
 					}
-
-					if (BracketPos == DelegateEnd)
-						bInvalidDelegate = true;
-
-					FDelegateDesc Delegate;
-					Delegate.ChunkIndex = File.ChunkedCode.Num();
-					Delegate.StartPosInChunk = ChunkEnd - ChunkStart;
-					Delegate.EndPosInChunk = DelegateEnd - ChunkStart;
-					Delegate.BracketPos = BracketPos - ChunkStart;
-					Delegate.bIsMulticast = bIsMulticast;
-					Delegate.FileLineNumber = LineNumber;
-
-					if(BracketPos < DelegateEnd && !bInvalidDelegate)
-						File.Delegates.Add(Delegate);
 				}
 
 				if ((RawSize - ChunkEnd) >= 5
-					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("enum "), 5) == 0)
+					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("enum"), 4) == 0
+					&& IsWhitespace(File.RawCode[ChunkEnd + 4]))
 				{
 					SubmitChunk();
 
@@ -3204,7 +3270,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				NameLiteralStart = ChunkEnd;
 			}
 			else if ((RawSize - ChunkEnd) >= 10
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("namespace "), 10) == 0
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("namespace"), 9) == 0
+				&& IsWhitespace(File.RawCode[ChunkEnd+9])
 				&& IsTopLevelScope()
 				&& !bInString
 				&& !bInComment)
@@ -3225,7 +3292,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		case 'i':
 			// Does this start an import?
 			if ((RawSize - ChunkEnd) >= 7
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("import "), 7) == 0
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("import"), 6) == 0
+				&& IsWhitespace(File.RawCode[ChunkEnd+6])
 				&& IsTopLevelScope()
 				&& !bInString
 				&& !bInComment
@@ -3626,6 +3694,32 @@ int32 FAngelscriptPreprocessor::FindScopeCloseBracket(const FString& InString, i
 			}
 		}
 		Pos += 1;
+	}
+
+	return -1;
+}
+
+int32 FAngelscriptPreprocessor::FindSemicolonDirectlyAfter(const FString& InString, int32 AfterPos)
+{
+	int32 Len = InString.Len();
+	int32 Pos = AfterPos + 1;
+
+	while (Pos < Len)
+	{
+		auto Char = InString[Pos];
+		if (Char == ';')
+		{
+			return Pos;
+		}
+		else if (Char == '\t' || Char == ' ' || Char == '\n' || Char == '\r')
+		{
+			Pos += 1;
+			continue;
+		}
+		else
+		{
+			return -1;
+		}
 	}
 
 	return -1;

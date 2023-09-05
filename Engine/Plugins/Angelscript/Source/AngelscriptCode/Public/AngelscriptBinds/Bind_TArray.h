@@ -37,25 +37,3 @@ struct ANGELSCRIPTCODE_API FAngelscriptArrayType : public FAngelscriptType
 	bool IsParamForcedOutParam() const override { return true; }
 	bool CanBeTemplateSubType() const override { return false; }
 };
-
-struct ANGELSCRIPTCODE_API FArrayOperations
-{
-	int32 NumBytesPerElement;
-	int32 Alignment;
-	bool bValid = false;
-	FAngelscriptTypeUsage Type;
-	class asCScriptFunction* CompareFunction = nullptr;
-
-	bool bNeedConstruct;
-	bool bNeedDestruct;
-	bool bNeedCopy;
-	bool bIsObjectPointer;
-
-	FORCEINLINE void* Get(FScriptArray& Arr, int32 Index)
-	{
-		return (void*)((SIZE_T)Arr.GetData() + (SIZE_T)(Index * NumBytesPerElement));
-	}
-};
-
-ANGELSCRIPTCODE_API FArrayOperations* ValidateArrayOperations(class asITypeInfo* TemplateType, class asCString* ErrorMessage);
-ANGELSCRIPTCODE_API FArrayOperations* GetArrayOperations();

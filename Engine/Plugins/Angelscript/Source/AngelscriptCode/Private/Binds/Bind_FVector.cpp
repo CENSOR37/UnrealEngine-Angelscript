@@ -224,24 +224,6 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("float64 Size2D() const", METHOD_TRIVIAL(FVector, Size2D));
 	FVector_.Method("float64 SizeSquared2D() const", METHOD_TRIVIAL(FVector, SizeSquared2D));
 
-	FVector_.Method("float64 Size2D(const FVector& Up) const",
-	[](const FVector& Vector, const FVector& Up)
-	{
-		return FVector::VectorPlaneProject(Vector, Up).Size();
-	});
-
-	FVector_.Method("float64 SizeSquared2D(const FVector& Up) const",
-	[](const FVector& Vector, const FVector& Up)
-	{
-		return FVector::VectorPlaneProject(Vector, Up).SizeSquared();
-	});
-
-	FVector_.Method("FVector PointPlaneProject(const FVector& PlaneBase, const FVector& PlaneNormal) const",
-	[](const FVector& Vector, const FVector& PlaneBase, const FVector& PlaneNormal)
-	{
-		return FVector::PointPlaneProject(Vector, PlaneBase, PlaneNormal);
-	});
-
 	FVector_.Method("bool IsNearlyZero(float64 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, IsNearlyZero));
 	FVector_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector, IsZero));
 
@@ -309,32 +291,6 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	FVector_.Method("float64 DistSquaredXY(const FVector& Other) const", FUNC_TRIVIAL(FVector::DistSquaredXY));
 	FVector_.Method("float64 DistSquared2D(const FVector& Other) const", FUNC_TRIVIAL(FVector::DistSquared2D));
 
-	FVector_.Method("float64 Dist2D(const FVector& Other, const FVector& Up) const",
-	[](const FVector& Vector, const FVector& Other, const FVector& Up)
-	{		
-		return FMath::Sqrt(FVector::DistSquaredXY(FVector::VectorPlaneProject(Vector, Up), FVector::VectorPlaneProject(Other, Up)));
-	});
-
-	FVector_.Method("float64 DistSquared2D(const FVector& Other, const FVector& Up) const",
-	[](const FVector& Vector, const FVector& Other, const FVector& Up)
-	{
-		return FVector::DistSquaredXY(FVector::VectorPlaneProject(Vector, Up), FVector::VectorPlaneProject(Other, Up));
-	});
-
-	FVector_.Method("float64 AngularDistance(const FVector& Other) const",
-	[](const FVector& A, const FVector& B)
-	{
-		return FMath::Acos(FVector::DotProduct(A, B) / FMath::Sqrt(A.SizeSquared() * B.SizeSquared()));
-	});
-	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two vectors. Vectors are not assumed to be normalized.")
-
-	FVector_.Method("float64 AngularDistanceForNormals(const FVector& Other) const",
-	[](const FVector& A, const FVector& B)
-	{
-		return FMath::Acos(FVector::DotProduct(A, B));
-	});
-	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two normal vectors. Both vectors are assumed to be unit length, or a wrong value will be returned.")
-
 	{
 		FAngelscriptBinds::FNamespace ns("FVector");
 		FAngelscriptBinds::BindGlobalVariable("const FVector ZeroVector", &FVector::ZeroVector);
@@ -383,35 +339,7 @@ FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late
 	FVector_.Method("FQuat ToOrientationQuat() const", METHOD_TRIVIAL(FVector, ToOrientationQuat));
 	FVector_.Method("FRotator Rotation() const", METHOD_TRIVIAL(FVector, Rotation));
 
-	FVector_.Method("FVector ConstrainToPlane(const FVector& PlaneUp) const",
-	[](const FVector& Vector, const FVector& PlaneUp)
-	{
-		return FVector::VectorPlaneProject(Vector, PlaneUp);
-	});
-
-	FVector_.Method("FVector ConstrainToDirection(const FVector& Direction) const",
-	[](const FVector& Vector, const FVector& Direction)
-	{
-		return Direction * FVector::DotProduct(Vector, Direction);
-	});
-
-	FVector_.Method("FString ToColorString() const",
-	[](const FVector& Vector)
-	{
-		FString XString = FString::Printf(TEXT("<Red>X=%3.3f </>"), Vector.X);
-		FString YString = FString::Printf(TEXT("<Green>Y=%3.3f </>"), Vector.Y);
-		FString ZString = FString::Printf(TEXT("<Blue>Z=%3.3f </>"), Vector.Z);
-		return XString + YString + ZString;
-	});
-
 	FVector_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector, InitFromString));
-
-
-	FVector_.Method("FVector MoveTowards(const FVector& Current, const FVector& Target, float64 StepSize) const",
-	[](const FVector& Current, const FVector& Target, double StepSize)
-	{
-		return FMath::VInterpConstantTo(Current, Target, StepSize, 1.0f);
-	});
 
 	FVector_.Constructor("void f(const FVector3f& Other)", [](FVector* Address, const FVector3f& Other)
 	{

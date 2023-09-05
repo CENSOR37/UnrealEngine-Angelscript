@@ -313,6 +313,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		FString CppHeader;
 		FString CppGenericType;
 		FString OverrideFuncCastType;
+		FString TemplateObjectForm;
 		bool bIsPrimitive = false;
 		bool bDisallowNativeNest = false;
 		bool bNativeCannotBeGeneric = false;

@@ -1638,28 +1638,35 @@ static void ParseExpression(TArray<FExprElem>& Arr, const FString& Expr)
 		auto Char = Expr[Pos];
 		if (Char == '.')
 		{
-			if (TermStart != Pos)
+			if (Depth == 0)
 			{
-				FExprElem Elem;
-				Elem.Name = Expr.Mid(TermStart, Pos - TermStart);
-				Elem.bIsSubscript = false;
-				Arr.Add(Elem);
-			}
+				if (TermStart != Pos)
+				{
+					FExprElem Elem;
+					Elem.Name = Expr.Mid(TermStart, Pos - TermStart);
+					Elem.bIsSubscript = false;
+					Arr.Add(Elem);
+				}
 
-			TermStart = Pos + 1;
+				TermStart = Pos + 1;
+			}
 		}
 		else if (Char == '[')
 		{
-			if (Depth == 0 && TermStart != Pos)
+			if (Depth == 0)
 			{
-				FExprElem Elem;
-				Elem.Name = Expr.Mid(TermStart, Pos - TermStart);
-				Elem.bIsSubscript = false;
-				Arr.Add(Elem);
+				if (TermStart != Pos)
+				{
+					FExprElem Elem;
+					Elem.Name = Expr.Mid(TermStart, Pos - TermStart);
+					Elem.bIsSubscript = false;
+					Arr.Add(Elem);
+				}
+
+				TermStart = Pos + 1;
 			}
 
 			Depth += 1;
-			TermStart = Pos + 1;
 		}
 		else if (Char == ']')
 		{

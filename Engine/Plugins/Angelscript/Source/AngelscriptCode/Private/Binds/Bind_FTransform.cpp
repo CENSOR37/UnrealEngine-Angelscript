@@ -109,16 +109,6 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("FTransform& opAssign(const FTransform& Other)", METHODPR_TRIVIAL(FTransform&, FTransform, operator=, (const FTransform&)));
 	FTransform_.Method("FTransform Inverse() const", METHOD_TRIVIAL(FTransform, Inverse));
 
-	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float64 Alpha)", [](FTransform& Transform, const FTransform& Atom1, const FTransform& Atom2, double Alpha)
-	{
-		return Transform.Blend(Atom1, Atom2, (float)Alpha);
-	});
-
-	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float64 Alpha)", [](FTransform& Transform, const FTransform& OtherAtom, double Alpha)
-	{
-		return Transform.BlendWith(OtherAtom, Alpha);
-	});
-
 	FTransform_.Method("void Blend(const FTransform& Atom1, const FTransform& Atom2, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform, Blend, (const FTransform&,const FTransform&,float)));
 	FTransform_.Method("void BlendWith(const FTransform& OtherAtom, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform, BlendWith, (const FTransform&, float)));
 
@@ -162,18 +152,7 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("FVector InverseTransformVectorNoScale(const FVector& V) const", METHOD_TRIVIAL(FTransform, InverseTransformVectorNoScale));
 
 	FTransform_.Method("FQuat TransformRotation(const FQuat& Q) const", METHOD_TRIVIAL(FTransform, TransformRotation));
-	FTransform_.Method("FRotator TransformRotation(const FRotator& R) const", 
-	[](FTransform& Transform, const FRotator& R) 
-	{
-		return Transform.TransformRotation(R.Quaternion()).Rotator();
-	});
-
 	FTransform_.Method("FQuat InverseTransformRotation(const FQuat& Q) const", METHOD_TRIVIAL(FTransform, InverseTransformRotation));
-	FTransform_.Method("FRotator InverseTransformRotation(const FRotator& R) const", 
-	[](FTransform& Transform, const FRotator& R) 
-	{
-		return Transform.InverseTransformRotation(R.Quaternion()).Rotator();
-	});
 
 	FTransform_.Method("FVector SubtractTranslations(const FTransform& B) const", FUNC_TRIVIAL(FTransform::SubtractTranslations));
 
@@ -198,6 +177,10 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
 	FTransform_.Method("FVector GetTranslation() const", METHOD_TRIVIAL(FTransform, GetTranslation));
 	FTransform_.Method("FVector GetScale3D() const", METHOD_TRIVIAL(FTransform, GetScale3D));
 	FTransform_.Method("FQuat GetRotation() const", METHOD_TRIVIAL(FTransform, GetRotation));
+	
+	FTransform_.Method("FMatrix ToMatrixWithScale() const", METHOD_TRIVIAL(FTransform, ToMatrixWithScale));
+	FTransform_.Method("FMatrix ToMatrixNoScale() const", METHOD_TRIVIAL(FTransform, ToMatrixNoScale));
+	FTransform_.Method("FMatrix ToInverseMatrixWithScale() const", METHOD_TRIVIAL(FTransform, ToInverseMatrixWithScale));
 
 	FTransform_.Method("void SetLocation(const FVector& Origin)", METHOD_TRIVIAL(FTransform, SetLocation));
 	FTransform_.Method("void SetTranslation(const FVector& Origin)", METHOD_TRIVIAL(FTransform, SetTranslation));
@@ -211,53 +194,8 @@ FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder:
     );
 
 	FTransform_.Method("void SetRotation(const FQuat& NewRotation)", METHOD_TRIVIAL(FTransform, SetRotation));
-	FTransform_.Method("void SetRotation(const FRotator& NewRotation)", 
-	[](FTransform& Tranform, const FRotator& Rotation)
-	{
-		Tranform.SetRotation(Rotation.Quaternion());
-	});
 	
 	FTransform_.Method("void SetScale3D(const FVector& NewScale3D)", METHOD_TRIVIAL(FTransform, SetScale3D));
 	FTransform_.Method("void SetTranslationAndScale3D(const FVector& NewTranslation, const FVector& NewScale3D)", METHOD_TRIVIAL(FTransform, SetTranslationAndScale3D));
-
-	{
-		FAngelscriptBinds::FNamespace ns("FTransform");
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromXY(const FVector& XAxis, const FVector& YAxis)", 
-		[](const FVector& XAxis, const FVector& YAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromXY(XAxis, YAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)",
-		[](const FVector& XAxis, const FVector& ZAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromXZ(XAxis, ZAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromYX(const FVector& YAxis, const FVector& XAxis)",
-		[](const FVector& YAxis, const FVector& XAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromYX(YAxis, XAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)",
-		[](const FVector& YAxis, const FVector& ZAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromYZ(YAxis, ZAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromZX(const FVector& ZAxis, const FVector& XAxis)",
-		[](const FVector& ZAxis, const FVector& XAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromZX(ZAxis, XAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform MakeFromZY(const FVector& ZAxis, const FVector& YAxis)",
-		[](const FVector& ZAxis, const FVector& YAxis)
-		{
-			return FTransform(FRotationMatrix::MakeFromZY(ZAxis, YAxis));
-		});
-	}
-
 	FTransform_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FTransform, InitFromString));
 });

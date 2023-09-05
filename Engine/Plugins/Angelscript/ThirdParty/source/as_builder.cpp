@@ -245,6 +245,9 @@ void asCBuilder::EvaluateTemplateInstances(bool keepSilent)
 			// If the callback said this template instance won't be garbage collected then remove the flag
 			tmpl->flags &= ~asOBJ_GC;
 		}
+
+		if ((tmpl->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+			tmpl->CalculateTemplateSize();
 	}
 
 	// Restore message callback
@@ -3382,6 +3385,18 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 bool asCBuilder::EnsureClassLayouted(asITypeInfo* TypeInfo)
 {
 	auto flags = TypeInfo->GetFlags();
+	if ((flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+	{
+		auto* objType = (asCObjectType*)(TypeInfo);
+		if (auto* subType = objType->templateSubTypes[0].GetTypeInfo())
+		{
+			if ((subType->flags & asOBJ_REF) == 0)
+				EnsureClassLayouted(subType);
+		}
+		objType->CalculateTemplateSize();
+		return true;
+	}
+
 	if (!(flags & asOBJ_SCRIPT_OBJECT))
 		return true;
 
@@ -3408,6 +3423,7 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 	asCObjectType *ot = CastToObjectType(decl->typeInfo);
 
 	bool bIsStruct = (ot->flags & asOBJ_VALUE) != 0;
+	bool bIsPOD = bIsStruct;
 	bool hasBaseClass = ot->derivedFrom != 0;
 	if (hasBaseClass)
 		EnsureClassLayouted(ot->derivedFrom);
@@ -3429,7 +3445,7 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 		if (auto* TypeInfo = prop->type.GetTypeInfo())
 		{
 			if ((TypeInfo->flags & asOBJ_VALUE)
-				&& (TypeInfo->flags & asOBJ_SCRIPT_OBJECT))
+				&& (TypeInfo->flags & (asOBJ_SCRIPT_OBJECT | asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE)))
 			{
 				EnsureClassLayouted(TypeInfo);
 			}
@@ -3457,6 +3473,29 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 
 		prop->byteOffset = ot->size;
 		ot->size += propSize;
+	}
+
+	// Check if the struct is POD or not
+	if (bIsPOD)
+	{
+		for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
+		{
+			asCObjectProperty* prop = ot->properties[p];
+
+			if (auto* TypeInfo = prop->type.GetTypeInfo())
+			{
+				if ((TypeInfo->flags & asOBJ_VALUE) && !(TypeInfo->flags & asOBJ_POD))
+				{
+					bIsPOD = false;
+					break;
+				}
+			}
+		}
+
+		if (bIsPOD)
+		{
+			ot->flags |= asOBJ_POD;
+		}
 	}
 
 	// Add all properties and methods from the base class

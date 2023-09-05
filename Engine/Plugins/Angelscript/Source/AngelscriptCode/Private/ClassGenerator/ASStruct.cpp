@@ -56,7 +56,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 			if (ScriptType->GetFirstMethod("opEquals") != nullptr)
 			{
 				FString StructName = ANSI_TO_TCHAR(ScriptType->GetName());
-				FString EqualsDecl = FString::Printf(TEXT("bool opEquals(const %s&) const"), *StructName);
+				FString EqualsDecl = FString::Printf(TEXT("bool opEquals(const %s& Other) const"), *StructName);
 				EqualsFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*EqualsDecl));
 			}
 			else

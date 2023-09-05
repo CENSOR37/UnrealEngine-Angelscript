@@ -31,7 +31,6 @@ struct FCollisionQueryParamsType : TAngelscriptCppType<FCollisionQueryParams>
 FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.bPOD = true;
 
 	auto FCollisionQueryParams_ = FAngelscriptBinds::ValueClass<FCollisionQueryParams>("FCollisionQueryParams", Flags);
 	FAngelscriptType::Register(MakeShared<FCollisionQueryParamsType>());

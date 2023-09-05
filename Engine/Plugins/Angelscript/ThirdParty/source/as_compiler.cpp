@@ -1221,7 +1221,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 				{
 					// For scoped typed we must move the reference from the local
 					// variable rather than copy it as there is no AddRef behaviour
-					ctx.bc.InstrSHORT_DW(asBC_COPY, AS_PTR_SIZE, asTYPEID_OBJHANDLE | engine->GetTypeIdFromDataType(type));
+					ctx.bc.InstrSHORT_DW(asBC_COPY, AS_PTR_SIZE*4, asTYPEID_OBJHANDLE | engine->GetTypeIdFromDataType(type));
 
 					// Clear the local variable so the reference isn't released
 					ctx.bc.InstrSHORT(asBC_ClrVPtr, ctx.type.stackOffset);
@@ -1278,7 +1278,7 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
 		}
 
 		// Allocate and initialize with the default constructor
-		if( func != 0 || (type.GetTypeInfo()->flags & asOBJ_POD) )
+		if( func != 0 )
 		{
 			asCArray<asCExprContext *> args;
 			asCScriptFunction *f = engine->scriptFunctions[func];
@@ -4200,7 +4200,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 				asSTypeBehaviour *beh = dt.GetBehaviour();
 				int func = 0;
 				if( beh ) func = beh->construct;
-				if( func == 0 && (dt.GetTypeInfo()->flags & asOBJ_POD) == 0 )
+				if( func == 0 )
 				{
 					asCString str;
 					str.Format(TXT_NO_DEFAULT_CONSTRUCTOR_FOR_s, dt.GetTypeInfo()->GetName());
@@ -4270,7 +4270,7 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 					asSTypeBehaviour *beh = dt.GetBehaviour();
 					int func = 0;
 					if( beh ) func = beh->construct;
-					if( func == 0 && (dt.GetTypeInfo()->flags & asOBJ_POD) == 0 )
+					if( func == 0 )
 					{
 						asCString str;
 						str.Format(TXT_NO_DEFAULT_CONSTRUCTOR_FOR_s, dt.GetTypeInfo()->GetName());
@@ -6237,7 +6237,14 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 			&& lvalue->dataType.GetTypeInfo()->GetFlags() & asOBJ_SCRIPT_OBJECT
 			&& lvalue->dataType.GetTypeInfo()->GetFlags() & asOBJ_VALUE)
 		{
-			bc->InstrPTR(asBC_CopyScript, lvalue->dataType.GetTypeInfo());
+			if (lvalue->dataType.GetTypeInfo()->flags & asOBJ_POD)
+			{
+				bc->InstrSHORT_DW(asBC_COPY, (short)lvalue->dataType.GetTypeInfo()->size, engine->GetTypeIdFromDataType(lvalue->dataType));
+			}
+			else
+			{
+				bc->InstrPTR(asBC_CopyScript, lvalue->dataType.GetTypeInfo());
+			}
 		}
 		else if( beh && beh->copy == engine->scriptTypeBehaviours.beh.copy )
 		{
@@ -6264,7 +6271,7 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 
 			// Copy larger data types from a reference
 			// TODO: runtime optimize: COPY should pop both arguments and store the reference in the register.
-			bc->InstrSHORT_DW(asBC_COPY, (short)lvalue->dataType.GetSizeInMemoryDWords(), engine->GetTypeIdFromDataType(lvalue->dataType));
+			bc->InstrSHORT_DW(asBC_COPY, (short)lvalue->dataType.GetSizeInMemoryBytes(), engine->GetTypeIdFromDataType(lvalue->dataType));
 		}
 	}
 	else

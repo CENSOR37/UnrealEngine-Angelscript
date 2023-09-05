@@ -18,6 +18,8 @@
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "AngelscriptBinds/Bind_TArray_Functions.h"
+
 #if AS_ITERATOR_DEBUGGING
 thread_local static TArray<void*, TInlineAllocator<16>> GArraysBeingIterated;
 
@@ -437,8 +439,12 @@ bool FAngelscriptArrayType::GetDebuggerMember(const FAngelscriptTypeUsage& Usage
 
 	if (Member.StartsWith(TEXT("[")) && Member.EndsWith(TEXT("]")))
 	{
+		FString Number = Member.Mid(1, Member.Len() - 2);
+		if (!Number.IsNumeric())
+			return false;
+
 		int32 Index = -1;
-		LexFromString(Index, *Member.Mid(1, Member.Len() - 2));
+		LexFromString(Index, *Number);
 
 		if (!Array.IsValidIndex(Index))
 			return false;
@@ -471,34 +477,22 @@ bool FAngelscriptArrayType::GetCppForm(const FAngelscriptTypeUsage& Usage, FCppF
 		return false;
 
 	FCppForm CppInner;
-	if (!Usage.SubTypes[0].GetCppForm(CppInner))
-		return false;
-
-	if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
+	if (Usage.SubTypes[0].GetCppForm(CppInner))
 	{
-		OutCppForm.CppType = FString::Printf(TEXT("TArray<%s>"), *CppInner.CppType);
-		OutCppForm.CppHeader = CppInner.CppHeader;
+		if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
+		{
+			OutCppForm.CppType = FString::Printf(TEXT("TArray<%s>"), *CppInner.CppType);
+			OutCppForm.CppHeader = CppInner.CppHeader;
+		}
+
+		if (CppInner.CppGenericType.Len() != 0)
+		{
+			OutCppForm.CppGenericType = FString::Printf(TEXT("TArray<%s>"), *CppInner.CppGenericType);
+		}
 	}
 
-	if (CppInner.CppGenericType.Len() != 0)
-	{
-		OutCppForm.CppGenericType = FString::Printf(TEXT("TArray<%s>"), *CppInner.CppGenericType);
-	}
-
+	OutCppForm.TemplateObjectForm = TEXT("FScriptArray");
 	return true;
-}
-
-static FORCEINLINE_DEBUGGABLE FArrayOperations* GetOperations()
-{
-	asCScriptFunction* Function = (asCScriptFunction*)asGetActiveFunction();
-	check(Function != nullptr);
-	check(Function->objectType->plainUserData != 0);
-	return (FArrayOperations*)Function->objectType->plainUserData;
-}
-
-FArrayOperations* GetArrayOperations()
-{
-	return GetOperations();
 }
 
 template<int Size = 1>
@@ -573,6 +567,750 @@ struct FScriptArraySorter
 	}
 };
 
+FScriptArray& FArrayOperations::OpAssign(FScriptArray& DestinationArray, asCObjectType* Meta, FScriptArray& SourceArray)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(DestinationArray))
+		return DestinationArray;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(DestinationArray, Ops);
+#endif
+
+	int32 ElementSize = Ops->NumBytesPerElement;
+	int32 ElementAlignment = Ops->Alignment;
+	int32 SourceNum = SourceArray.Num();
+	int32 DestNum = DestinationArray.Num();
+	if (!Ops->bNeedCopy)
+	{
+		// Totally POD-typed, so just do a direct copy instead of shenanigans
+		if (SourceNum > DestNum)
+			DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
+		else if(DestNum > SourceNum)
+			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
+		FMemory::Memcpy(DestinationArray.GetData(), SourceArray.GetData(), SourceNum * ElementSize);
+		return DestinationArray;
+	}
+
+	if (SourceNum > DestNum)
+	{
+		DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
+
+		if (Ops->bNeedConstruct)
+		{
+			for (int32 i = DestNum; i < SourceNum; ++i)
+				Ops->Type.ConstructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
+		}
+	}
+	else if (DestNum > SourceNum)
+	{
+		if (Ops->bNeedDestruct)
+		{
+			for (int32 i = SourceNum; i < DestNum; ++i)
+				Ops->Type.DestructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
+		}
+
+		DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
+	}
+
+	for (int32 i = 0; i < SourceNum; ++i)
+	{
+		Ops->Type.CopyValue(
+			(void*)((SIZE_T)SourceArray.GetData() + (i * ElementSize)),
+			(void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
+	}
+
+	return DestinationArray;
+}
+
+bool FArrayOperations::OpEquals(FScriptArray& ArrayA, asCObjectType* Meta, FScriptArray& ArrayB)
+{
+	auto* Ops = GetArrayOperations(Meta);
+	if (!Ops->Type.CanCompare())
+	{
+		FAngelscriptManager::Throw("Cannot compare element type for equality.");
+		return false;
+	}
+
+	if (ArrayA.Num() != ArrayB.Num())
+		return false;
+
+	for (int32 i = 0, Count = ArrayA.Num(); i < Count; ++i)
+	{
+		if (!Ops->Type.IsValueEqual(Ops->Get(ArrayA, i), Ops->Get(ArrayB, i)))
+			return false;
+	}
+
+	return true;
+}
+
+void FArrayOperations::Add(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
+	void* DestinationAddr = Ops->Get(Arr, AddIndex);
+	if (Ops->bNeedConstruct)
+		Ops->Type.ConstructValue(DestinationAddr);
+
+	if (Ops->bNeedCopy)
+		Ops->Type.CopyValue(Value, DestinationAddr);
+	else
+		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
+}
+
+void FArrayOperations::Append(FScriptArray& DestinationArray, asCObjectType* Meta, FScriptArray& SourceArray)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(DestinationArray))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(DestinationArray, Ops);
+#endif
+
+	int32 ElementSize = Ops->NumBytesPerElement;
+	int32 SourceNum = SourceArray.Num();
+	int32 DestNum = DestinationArray.Num();
+
+	DestinationArray.Add(SourceNum, ElementSize, Ops->Alignment);
+
+	if (!Ops->bNeedCopy)
+	{
+		// Totally POD-typed, so just do a direct copy instead of shenanigans
+		FMemory::Memcpy(Ops->Get(DestinationArray, DestNum), SourceArray.GetData(), SourceNum * ElementSize);
+	}
+	else
+	{
+		for (int32 i = 0; i < SourceNum; ++i)
+		{
+			if (Ops->bNeedConstruct)
+			{
+				Ops->Type.ConstructValue(Ops->Get(DestinationArray, DestNum + i));
+			}
+
+			Ops->Type.CopyValue(
+				Ops->Get(SourceArray, i),
+				Ops->Get(DestinationArray, DestNum + i));
+		}
+	}
+}
+
+void FArrayOperations::Shuffle(FScriptArray& Array, asCObjectType* Meta)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Array))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Array, Ops);
+#endif
+
+	int32 ElementSize = Ops->NumBytesPerElement;
+	int32 ArrayNum = Array.Num();
+
+	int32 LastIndex = ArrayNum - 1;
+	for (int32 i = 0; i <= LastIndex; ++i)
+	{
+		int32 Index = FMath::RandRange(i, LastIndex);
+		if (i != Index)
+		{
+			FMemory::Memswap(
+				Ops->Get(Array, i),
+				Ops->Get(Array, Index),
+				ElementSize
+			);
+		}
+	}
+}
+
+void FArrayOperations::Swap(FScriptArray& Arr, asCObjectType* Meta, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Arr.IsValidIndex(FirstIndexToSwap) || !Arr.IsValidIndex(SecondIndexToSwap))
+	{
+		FAngelscriptManager::Throw("Array index out of bounds.");
+		return;
+	}
+
+	Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, Ops->NumBytesPerElement);
+}
+
+void FArrayOperations::MoveAssignFrom(FScriptArray& Arr, asCObjectType* Meta, FScriptArray& OtherArray)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+	if (!CheckArrayIteratorDebug(OtherArray))
+		return;
+#endif
+
+	if (&OtherArray == &Arr)
+	{
+		FAngelscriptManager::Throw("Cannot move assign an array into itself.");
+		return;
+	}
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+	InvalidateReferencesToArray(OtherArray, Ops);
+#endif
+
+	Arr.MoveAssign(OtherArray, Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::Insert(FScriptArray& Arr, asCObjectType* Meta, void* Value, int32 Index)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	if (Index > Arr.Num() || Index < 0)
+	{
+		FAngelscriptManager::Throw("Array index out of bounds. Need to insert between 0 and ArraySize");
+		return;
+	}
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	const int32 ElementSize = Ops->NumBytesPerElement;
+	Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
+
+	void* DestinationAddr = Ops->Get(Arr, Index);
+	if (Ops->bNeedConstruct)
+		Ops->Type.ConstructValue(DestinationAddr);
+
+	if (Ops->bNeedCopy)
+		Ops->Type.CopyValue(Value, DestinationAddr);
+	else
+		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);	
+}
+
+bool FArrayOperations::AddUnique(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return false;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (Ops->Type.CanCompare())
+	{
+		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+		{
+			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+				return false;
+		}
+	}
+
+	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
+	void* DestinationAddr = Ops->Get(Arr, AddIndex);
+	if (Ops->bNeedConstruct)
+		Ops->Type.ConstructValue(DestinationAddr);
+
+	if (Ops->bNeedCopy)
+		Ops->Type.CopyValue(Value, DestinationAddr);
+	else
+		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
+
+	return true;
+}
+
+void FArrayOperations::Empty(FScriptArray& Arr, asCObjectType* Meta, int32 ReservedSize)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (Ops->bNeedDestruct)
+	{
+		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+	}
+	Arr.Empty(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::Reset(FScriptArray& Arr, asCObjectType* Meta, int32 ReservedSize)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (Ops->bNeedDestruct)
+	{
+		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+	}
+	Arr.Empty(FMath::Max(Arr.GetSlack() + Arr.Num(), ReservedSize), Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::Reserve(FScriptArray& Arr, asCObjectType* Meta, int32 ReservedSize)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	if (Arr.Num() > ReservedSize)
+		ReservedSize = Arr.Num();
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	Arr.ResizeTo(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::SetNum(FScriptArray& Arr, asCObjectType* Meta, int32 NewNum)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	if (NewNum < 0)
+	{
+		FAngelscriptManager::Throw("Invalid negative Num");
+		return;
+	}
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	// Destruct values we no longer have
+	if (Ops->bNeedDestruct && NewNum < Arr.Num())
+	{
+		for (int32 i = NewNum, Num = Arr.Num(); i < Num; ++i)
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+	}
+
+	int32 PrevNum = Arr.Num();
+	Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
+	Arr.ArrayNum = NewNum;
+
+	// Default construct values we added
+	if (Ops->bNeedConstruct && NewNum > PrevNum)
+	{
+		for (int32 i = PrevNum; i < NewNum; ++i)
+			Ops->Type.ConstructValue(Ops->Get(Arr, i));
+	}
+}
+
+void FArrayOperations::Copy(FScriptArray& Arr, asCObjectType* Meta, FScriptArray& SourceArray, int32 SourceIndex, int32 Count, int32 TargetIndex)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	if (&SourceArray == &Arr)
+	{
+		FAngelscriptManager::Throw("Cannot copy an array into itself.");
+		return;
+	}
+
+	if (Count < 0)
+	{
+		FAngelscriptManager::Throw("Count should not be negative.");
+		return;
+	}
+
+	if (SourceIndex < 0 || (SourceIndex + Count) > SourceArray.ArrayNum)
+	{
+		FAngelscriptManager::Throw("Source array out of bounds.");
+		return;
+	}
+
+	if (TargetIndex < 0 || (TargetIndex + Count) > Arr.ArrayNum)
+	{
+		FAngelscriptManager::Throw("Target array out of bounds.");
+		return;
+	}
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	for (int32 i = 0; i < Count; ++i)
+	{
+		auto SourceAddr = Ops->Get(SourceArray, i + SourceIndex);
+		auto DestinationAddr = Ops->Get(Arr, i + TargetIndex);
+
+		if (Ops->bNeedCopy)
+			Ops->Type.CopyValue(SourceAddr, DestinationAddr);
+		else
+			FMemory::Memcpy(DestinationAddr, SourceAddr, Ops->NumBytesPerElement);
+	}
+}
+
+void FArrayOperations::SetNumZeroed(FScriptArray& Arr, asCObjectType* Meta, int32 NewNum)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	if (NewNum < 0)
+	{
+		FAngelscriptManager::Throw("Invalid negative Num");
+		return;
+	}
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
+	{
+		FAngelscriptManager::Throw("SetNumZeroed is not valid for arrays of non-primitive types.");
+		return;
+	}
+
+	int32 PrevNum = Arr.Num();
+	Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
+	Arr.ArrayNum = NewNum;
+
+	if(NewNum > PrevNum)
+		FMemory::Memzero(Ops->Get(Arr, PrevNum), (NewNum - PrevNum) * Ops->NumBytesPerElement);
+}
+
+int32 FArrayOperations::RemoveSingle(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return 0;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Ops->Type.CanCompare())
+		return 0;
+
+	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+	{
+		if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+		{
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+			Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int32 FArrayOperations::Remove(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return 0;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Ops->Type.CanCompare())
+		return 0;
+
+	int NumRemoved = 0;
+	for (int32 i = Arr.Num() - 1; i >= 0; --i)
+	{
+		if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+		{
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+			Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
+			NumRemoved++;
+		}
+	}
+	return NumRemoved;
+}
+
+int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return 0;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Ops->Type.CanCompare())
+		return 0;
+
+	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+	{
+		if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+		{
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+
+			int32 SwapWith = Arr.Num() - 1;
+			if (SwapWith != i)
+				FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
+			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return 0;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Ops->Type.CanCompare())
+		return 0;
+
+	int32 NumRemoved = 0;
+	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+	{
+		if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
+		{
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+
+			int32 SwapWith = Arr.Num() - 1;
+			if (SwapWith != i)
+				FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
+			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+
+			Num--;
+			i--;
+		}
+	}
+	return NumRemoved;
+}
+
+void FArrayOperations::RemoveAt(FScriptArray& Arr, asCObjectType* Meta, int32 Index)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Arr.IsValidIndex(Index))
+	{
+		FAngelscriptManager::Throw("Array index out of bounds.");
+		return;
+	}
+
+	if (Ops->bNeedDestruct)
+	{
+		Ops->Type.DestructValue(Ops->Get(Arr, Index));
+	}
+
+	Arr.Remove(Index, 1, Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int32 Index)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (!Arr.IsValidIndex(Index))
+	{
+		FAngelscriptManager::Throw("Array index out of bounds.");
+		return;
+	}
+
+	if (Ops->bNeedDestruct)
+	{
+		Ops->Type.DestructValue(Ops->Get(Arr, Index));
+	}
+
+	int32 SwapWith = Arr.Num() - 1;
+	if (SwapWith != Index)
+		FMemory::Memcpy(Ops->Get(Arr, Index), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
+	Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+void FArrayOperations::Sort(FScriptArray& Arr, asCObjectType* Meta, bool bDescendingOrder)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckArrayIteratorDebug(Arr))
+		return;
+#endif
+
+	auto* Ops = GetArrayOperations(Meta);
+	const int32 Size = Ops->NumBytesPerElement;
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (Ops->CompareFunction != nullptr)
+	{
+		FScriptArraySorter<> Sorter(Ops, bDescendingOrder);
+		if (Ops->bIsObjectPointer)
+		{
+			AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_ObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
+		}
+		else
+		{
+			AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_NonObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
+		}
+		return;
+	}
+	
+	if (!Ops->Type.IsOrdered())
+	{
+		const FString ParamType = Ops->bIsObjectPointer ? TEXT("{0}") : TEXT("const {0}&");
+		const FString Parameter = FString::Format(*ParamType, { *Ops->Type.GetFriendlyTypeName() });
+		const FString FunctionDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
+
+		const FString Error = FString::Format(TEXT("Array element type not sortable. To sort TArray<{0}>, {1} needs to be implemented."), { *Ops->Type.GetFriendlyTypeName(), FunctionDecl });
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Error));
+		return;
+	}
+
+	if (Size == 1)
+		FScriptArraySorter<1>::Sort(Ops, Arr, bDescendingOrder);
+	else if (Size == 2)
+		FScriptArraySorter<2>::Sort(Ops, Arr, bDescendingOrder);
+	else if (Size == 4)
+		FScriptArraySorter<4>::Sort(Ops, Arr, bDescendingOrder);
+	else if (Size == 8)
+		FScriptArraySorter<8>::Sort(Ops, Arr, bDescendingOrder);
+	else if (Size == 12)
+		FScriptArraySorter<12>::Sort(Ops, Arr, bDescendingOrder);
+	else if (Size == 16)
+		FScriptArraySorter<16>::Sort(Ops, Arr, bDescendingOrder);
+	else
+		FAngelscriptManager::Throw("Array element is too large to sort.");
+}
+
+void FArrayOperations::Shrink(FScriptArray& Arr, asCObjectType* Meta)
+{
+	auto* Ops = GetArrayOperations(Meta);
+	return Arr.Shrink(Ops->NumBytesPerElement, Ops->Alignment);
+}
+
+struct FAngelscriptArrayIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TArrayIterator");
+	}
+
+	virtual bool CanQueryPropertyType() const override { return false; }
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FArrayIterator");
+		return true;
+	}
+};
+
+struct FAngelscriptArrayConstIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TArrayConstIterator");
+	}
+
+	virtual bool CanQueryPropertyType() const override { return false; }
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FArrayIterator");
+		return true;
+	}
+};
+
 FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
@@ -580,24 +1318,12 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<T>";
 
 	auto TArray_ = FAngelscriptBinds::ValueClass<FScriptArray>("TArray<class T>", Flags);
-	TArray_.Constructor("void f()", [](FScriptArray* Address)
-	{
-		new(Address) FScriptArray();
-	});
+	TArray_.Constructor("void f()", FUNC_TRIVIAL(FArrayOperations::Construct));
 	FAngelscriptType::ArrayTemplateTypeInfo = TArray_.GetTypeInfo();
 
-	TArray_.Destructor("void f()", [](FScriptArray& Arr)
-	{
-		// Sometimes destructors get called directly, outside of a script context
-		auto* Ops = GetOperations();
-
-		if (Ops->bNeedDestruct)
-		{
-			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-		}
-		Arr.~FScriptArray();
-	});
+	TArray_.Destructor("void f()", &FArrayOperations::Destruct);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Destruct", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TArray_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
 	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
@@ -605,837 +1331,138 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		return ValidateArrayOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
-	TArray_.Method("T& opIndex(int Index)", [](FScriptArray& Arr, int32 Index) -> void*
-	{
-		auto* Ops = GetOperations();
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else
-		{
-			return Ops->Get(Arr, Index);
-		}
-	});
+	TArray_.Method("T& opIndex(int Index)", &FArrayOperations::OpIndex);
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("const T& opIndex(int Index) const", [](FScriptArray& Arr, int32 Index) -> void*
-	{
-		auto* Ops = GetOperations();
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else
-		{
-			return Ops->Get(Arr, Index);
-		}
-	});
+	TArray_.Method("const T& opIndex(int Index) const", &FArrayOperations::OpIndex);
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", [](FScriptArray& DestinationArray, FScriptArray& SourceArray) -> FScriptArray&
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(DestinationArray))
-			return DestinationArray;
-#endif
+	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", &FArrayOperations::OpAssign);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::OpAssign", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetOperations();
+	TArray_.Method("bool opEquals(const TArray<T>& Other) const", &FArrayOperations::OpEquals);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::OpEquals", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(DestinationArray, Ops);
-#endif
+	TArray_.Method("void Add(const T&in if_handle_then_const Value)", &FArrayOperations::Add);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Add", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		int32 ElementSize = Ops->NumBytesPerElement;
-		int32 ElementAlignment = Ops->Alignment;
-		int32 SourceNum = SourceArray.Num();
-		int32 DestNum = DestinationArray.Num();
-		if (!Ops->bNeedCopy)
-		{
-			// Totally POD-typed, so just do a direct copy instead of shenanigans
-			if (SourceNum > DestNum)
-				DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
-			else if(DestNum > SourceNum)
-				DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
-			FMemory::Memcpy(DestinationArray.GetData(), SourceArray.GetData(), SourceNum * ElementSize);
-			return DestinationArray;
-		}
+	TArray_.Method("void Append(const TArray<T>& Other)", &FArrayOperations::Append);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Append", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		if (SourceNum > DestNum)
-		{
-			DestinationArray.Add(SourceNum - DestNum, ElementSize, ElementAlignment);
+	TArray_.Method("void Shuffle()", FUNC(FArrayOperations::Shuffle));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-			if (Ops->bNeedConstruct)
-			{
-				for (int32 i = DestNum; i < SourceNum; ++i)
-					Ops->Type.ConstructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
-			}
-		}
-		else if (DestNum > SourceNum)
-		{
-			if (Ops->bNeedDestruct)
-			{
-				for (int32 i = SourceNum; i < DestNum; ++i)
-					Ops->Type.DestructValue((void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
-			}
-
-			DestinationArray.Remove(SourceNum, DestNum - SourceNum, ElementSize, ElementAlignment);
-		}
-
-		for (int32 i = 0; i < SourceNum; ++i)
-		{
-			Ops->Type.CopyValue(
-				(void*)((SIZE_T)SourceArray.GetData() + (i * ElementSize)),
-				(void*)((SIZE_T)DestinationArray.GetData() + (i * ElementSize)));
-		}
-
-		return DestinationArray;
-	});
-
-	TArray_.Method("bool opEquals(const TArray<T>& Other) const", [](FScriptArray& ArrayA, FScriptArray& ArrayB) -> bool
-	{
-		auto* Ops = GetOperations();
-		if (!Ops->Type.CanCompare())
-		{
-			FAngelscriptManager::Throw("Cannot compare element type for equality.");
-			return false;
-		}
-
-		if (ArrayA.Num() != ArrayB.Num())
-			return false;
-
-		for (int32 i = 0, Count = ArrayA.Num(); i < Count; ++i)
-		{
-			if (!Ops->Type.IsValueEqual(Ops->Get(ArrayA, i), Ops->Get(ArrayB, i)))
-				return false;
-		}
-
-		return true;
-	});
-
-	TArray_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptArray& Arr, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
-		void* DestinationAddr = Ops->Get(Arr, AddIndex);
-		if (Ops->bNeedConstruct)
-			Ops->Type.ConstructValue(DestinationAddr);
-
-		if (Ops->bNeedCopy)
-			Ops->Type.CopyValue(Value, DestinationAddr);
-		else
-			FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
-	});
-
-	TArray_.Method("void Append(const TArray<T>& Other)", [](FScriptArray& DestinationArray, FScriptArray& SourceArray)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(DestinationArray))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(DestinationArray, Ops);
-#endif
-
-		int32 ElementSize = Ops->NumBytesPerElement;
-		int32 SourceNum = SourceArray.Num();
-		int32 DestNum = DestinationArray.Num();
-
-		DestinationArray.Add(SourceNum, ElementSize, Ops->Alignment);
-
-		if (!Ops->bNeedCopy)
-		{
-			// Totally POD-typed, so just do a direct copy instead of shenanigans
-			FMemory::Memcpy(Ops->Get(DestinationArray, DestNum), SourceArray.GetData(), SourceNum * ElementSize);
-		}
-		else
-		{
-			for (int32 i = 0; i < SourceNum; ++i)
-			{
-				if (Ops->bNeedConstruct)
-				{
-					Ops->Type.ConstructValue(Ops->Get(DestinationArray, DestNum + i));
-				}
-
-				Ops->Type.CopyValue(
-					Ops->Get(SourceArray, i),
-					Ops->Get(DestinationArray, DestNum + i));
-			}
-		}
-	});
-
-	TArray_.Method("void Shuffle()", [](FScriptArray& Array)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Array))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Array, Ops);
-#endif
-
-		int32 ElementSize = Ops->NumBytesPerElement;
-		int32 ArrayNum = Array.Num();
-
-		int32 LastIndex = ArrayNum - 1;
-		for (int32 i = 0; i <= LastIndex; ++i)
-		{
-			int32 Index = FMath::RandRange(i, LastIndex);
-			if (i != Index)
-			{
-				FMemory::Memswap(
-					Ops->Get(Array, i),
-					Ops->Get(Array, Index),
-					ElementSize
-				);
-			}
-		}
-	});
-
-	TArray_.Method("void Swap(int32 FirstIndexToSwap, int32 SecondIndexToSwap)", [](FScriptArray& Arr, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Arr.IsValidIndex(FirstIndexToSwap) || !Arr.IsValidIndex(SecondIndexToSwap))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return;
-		}
-
-		Arr.SwapMemory(FirstIndexToSwap, SecondIndexToSwap, Ops->NumBytesPerElement);
-	});
+	TArray_.Method("void Swap(int32 FirstIndexToSwap, int32 SecondIndexToSwap)", &FArrayOperations::Swap);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Swap", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Swap the element at index FirstIndexToSwap with the element at index SecondIndexToSwap.\n")
 
-	TArray_.Method("void MoveAssignFrom(TArray<T>& OtherArray)", [](FScriptArray& Arr, FScriptArray& OtherArray)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-		if (!CheckArrayIteratorDebug(OtherArray))
-			return;
-#endif
-
-		if (&OtherArray == &Arr)
-		{
-			FAngelscriptManager::Throw("Cannot move assign an array into itself.");
-			return;
-		}
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-		InvalidateReferencesToArray(OtherArray, Ops);
-#endif
-
-		Arr.MoveAssign(OtherArray, Ops->NumBytesPerElement, Ops->Alignment);
-	});
+	TArray_.Method("void MoveAssignFrom(TArray<T>& OtherArray)", &FArrayOperations::MoveAssignFrom);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::MoveAssignFrom", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Perform a move-assign from the passed in array into this array.\n"
 		"The passed in array will be emptied in the process as its memory is moved over.");
 
-	TArray_.Method("bool IsValidIndex(int32 Index) const", [](FScriptArray& Arr, int32 Index)
-	{
-		return Arr.IsValidIndex(Index);
-	});
+	TArray_.Method("bool IsValidIndex(int32 Index) const", FUNC_TRIVIAL(FArrayOperations::IsValidIndex));
 
-	TArray_.Method("const T& Last(int32 IndexFromEnd = 0) const", [](FScriptArray& Arr, int32 IndexFromEnd) -> void*
-	{
-		if (!Arr.IsValidIndex(Arr.Num() - IndexFromEnd - 1))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else 
-		{
-			auto* Ops = GetOperations();
-			return Ops->Get(Arr, Arr.Num() - IndexFromEnd - 1);
-		}
-	});
+	TArray_.Method("const T& Last(int32 IndexFromEnd = 0) const", &FArrayOperations::Last);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("T& Last(int32 IndexFromEnd = 0)", [](FScriptArray& Arr, int32 IndexFromEnd) -> void*
-	{
-		if (!Arr.IsValidIndex(Arr.Num() - IndexFromEnd - 1))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else 
-		{
-			auto* Ops = GetOperations();
-			return Ops->Get(Arr, Arr.Num() - IndexFromEnd - 1);
-		}
-	});
+	TArray_.Method("T& Last(int32 IndexFromEnd = 0)", &FArrayOperations::Last);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Insert(const T&in if_handle_then_const Value, int32 Index = 0)", [](FScriptArray& Arr, void* Value, int32 Index)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		if (Index > Arr.Num() || Index < 0)
-		{
-			FAngelscriptManager::Throw("Array index out of bounds. Need to insert between 0 and ArraySize");
-			return;
-		}
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		const int32 ElementSize = Ops->NumBytesPerElement;
-		Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
-
-
-		void* DestinationAddr = Ops->Get(Arr, Index);
-		if (Ops->bNeedConstruct)
-			Ops->Type.ConstructValue(DestinationAddr);
-
-		if (Ops->bNeedCopy)
-			Ops->Type.CopyValue(Value, DestinationAddr);
-		else
-			FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);	
-	});
+	TArray_.Method("void Insert(const T&in if_handle_then_const Value, int32 Index = 0)", &FArrayOperations::Insert);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Insert", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("bool AddUnique(const T&in if_handle_then_const Value)", [](FScriptArray& Arr, void* Value) -> bool
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return false;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (Ops->Type.CanCompare())
-		{
-			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-			{
-				if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-					return false;
-			}
-		}
-
-		int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
-		void* DestinationAddr = Ops->Get(Arr, AddIndex);
-		if (Ops->bNeedConstruct)
-			Ops->Type.ConstructValue(DestinationAddr);
-
-		if (Ops->bNeedCopy)
-			Ops->Type.CopyValue(Value, DestinationAddr);
-		else
-			FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
-
-		return true;
-	});
+	TArray_.Method("bool AddUnique(const T&in if_handle_then_const Value)", &FArrayOperations::AddUnique);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::AddUnique", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Will first do a check if the object already is in the array.\n"
 		"Returns 'True' if the object is added.\n");
 
-	TArray_.Method("void Empty(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
+	TArray_.Method("void Empty(int32 ReservedSize = 0)", &FArrayOperations::Empty);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Empty", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetOperations();
+	TArray_.Method("void Reset(int32 ReservedSize = 0)", &FArrayOperations::Reset);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Reset", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
+	TArray_.Method("void Reserve(int32 ReservedSize = 0)", &FArrayOperations::Reserve);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Reserve", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		if (Ops->bNeedDestruct)
-		{
-			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-		}
-		Arr.Empty(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
-	});
+	TArray_.Method("void SetNum(int32 NewNum = 0)", FUNC(FArrayOperations::SetNum));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Reset(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
+	TArray_.Method("void Copy(const TArray<T>& SourceArray, int32 SourceIndex, int32 Count, int TargetIndex = 0)", FUNC(FArrayOperations::Copy));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetOperations();
+	TArray_.Method("void SetNumZeroed(int32 NewNum = 0)", FUNC(FArrayOperations::SetNumZeroed));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (Ops->bNeedDestruct)
-		{
-			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-		}
-		Arr.Empty(FMath::Max(Arr.GetSlack() + Arr.Num(), ReservedSize), Ops->NumBytesPerElement, Ops->Alignment);
-	});
-
-	TArray_.Method("void Reserve(int32 ReservedSize = 0)", [](FScriptArray& Arr, int32 ReservedSize)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		if (Arr.Num() > ReservedSize)
-			ReservedSize = Arr.Num();
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		Arr.ResizeTo(ReservedSize, Ops->NumBytesPerElement, Ops->Alignment);
-	});
-
-	TArray_.Method("void SetNum(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		// Destruct values we no longer have
-		if (Ops->bNeedDestruct && NewNum < Arr.Num())
-		{
-			for (int32 i = NewNum, Num = Arr.Num(); i < Num; ++i)
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-		}
-
-		int32 PrevNum = Arr.Num();
-		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
-		Arr.ArrayNum = NewNum;
-
-		// Default construct values we added
-		if (Ops->bNeedConstruct && NewNum > PrevNum)
-		{
-			for (int32 i = PrevNum; i < NewNum; ++i)
-				Ops->Type.ConstructValue(Ops->Get(Arr, i));
-		}
-	});
-
-	TArray_.Method("void Copy(const TArray<T>& SourceArray, int32 SourceIndex, int32 Count, int TargetIndex = 0)",
-		[](FScriptArray& Arr, FScriptArray& SourceArray, int32 SourceIndex, int32 Count, int TargetIndex) 
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		if (&SourceArray == &Arr)
-		{
-			FAngelscriptManager::Throw("Cannot copy an array into itself.");
-			return;
-		}
-
-		if (Count < 0)
-		{
-			FAngelscriptManager::Throw("Count should not be negative.");
-			return;
-		}
-
-		if (SourceIndex < 0 || (SourceIndex + Count) > SourceArray.ArrayNum)
-		{
-			FAngelscriptManager::Throw("Source array out of bounds.");
-			return;
-		}
-
-		if (TargetIndex < 0 || (TargetIndex + Count) > Arr.ArrayNum)
-		{
-			FAngelscriptManager::Throw("Target array out of bounds.");
-			return;
-		}
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		for (int32 i = 0; i < Count; ++i)
-		{
-			auto SourceAddr = Ops->Get(SourceArray, i + SourceIndex);
-			auto DestinationAddr = Ops->Get(Arr, i + TargetIndex);
-
-			if (Ops->bNeedCopy)
-				Ops->Type.CopyValue(SourceAddr, DestinationAddr);
-			else
-				FMemory::Memcpy(DestinationAddr, SourceAddr, Ops->NumBytesPerElement);
-		}
-	});
-
-	TArray_.Method("void SetNumZeroed(int32 NewNum = 0)", [](FScriptArray& Arr, int32 NewNum)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
-		{
-			FAngelscriptManager::Throw("SetNumZeroed is not valid for arrays of non-primitive types.");
-			return;
-		}
-
-		int32 PrevNum = Arr.Num();
-		Arr.ResizeTo(NewNum, Ops->NumBytesPerElement, Ops->Alignment);
-		Arr.ArrayNum = NewNum;
-
-		if(NewNum > PrevNum)
-			FMemory::Memzero(Ops->Get(Arr, PrevNum), (NewNum - PrevNum) * Ops->NumBytesPerElement);
-	});
-
-	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-		auto* Ops = GetOperations();
-		if (!Ops->Type.CanCompare())
-			return -1;
-
-		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-				return i;
-		}
-		return -1;
-	});
+	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const", &FArrayOperations::FindIndex);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::FindIndex", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Find the first index that contains an element with the given value.\n"
 		"If no element matches the value, it will return -1.");
 
+	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", &FArrayOperations::Contains);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Contains", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-		auto* Ops = GetOperations();
-		if (!Ops->Type.CanCompare())
-			return false;
+	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value) const", &FArrayOperations::RemoveSingle);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::RemoveSingle", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-				return true;
-		}
-		return false;
-	});
+	TArray_.Method("int Remove(const T&in if_handle_then_const Value) const", &FArrayOperations::Remove);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Remove", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return 0;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Ops->Type.CanCompare())
-			return 0;
-
-		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-			{
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-				Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
-				return 1;
-			}
-		}
-		return 0;
-	});
-
-	TArray_.Method("int Remove(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return 0;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Ops->Type.CanCompare())
-			return 0;
-
-		int NumRemoved = 0;
-		for (int32 i = Arr.Num() - 1; i >= 0; --i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-			{
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-				Arr.Remove(i, 1, Ops->NumBytesPerElement, Ops->Alignment);
-				NumRemoved++;
-			}
-		}
-		return NumRemoved;
-	});
-
-	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return 0;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Ops->Type.CanCompare())
-			return 0;
-
-		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-			{
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
-
-				int32 SwapWith = Arr.Num() - 1;
-				if (SwapWith != i)
-					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
-				return 1;
-			}
-		}
-		return 0;
-	});
+	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value) const", &FArrayOperations::RemoveSingleSwap);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::RemoveSingleSwap", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value) const", [](FScriptArray& Arr, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return 0;
-#endif
+	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value) const", &FArrayOperations::RemoveSwap);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::RemoveSwap", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetOperations();
+	TArray_.Method("void RemoveAt(int32 Index)", &FArrayOperations::RemoveAt);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::RemoveAt", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
+	TArray_.Method("void RemoveAtSwap(int32 Index)", &FArrayOperations::RemoveAtSwap);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::RemoveAtSwap", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		if (!Ops->Type.CanCompare())
-			return 0;
+	TArray_.Method("void Sort(bool bDescendingOrder = false)", FUNC(FArrayOperations::Sort));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		int32 NumRemoved = 0;
-		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
-		{
-			if (Ops->Type.IsValueEqual(Ops->Get(Arr, i), Value))
-			{
-				Ops->Type.DestructValue(Ops->Get(Arr, i));
+	TArray_.Method("int Num() const", FUNC_TRIVIAL(FArrayOperations::Num));
+	TArray_.Method("int Max() const", FUNC_TRIVIAL(FArrayOperations::Max));
 
-				int32 SwapWith = Arr.Num() - 1;
-				if (SwapWith != i)
-					FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-				Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+	TArray_.Method("int64 GetAllocatedSize() const", &FArrayOperations::GetAllocatedSize);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::GetAllocatedSize", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-				Num--;
-				i--;
-			}
-		}
-		return NumRemoved;
-	});
+	TArray_.Method("bool IsEmpty() const", FUNC_TRIVIAL(FArrayOperations::IsEmpty));
+	TArray_.Method("int GetSlack() const", FUNC_TRIVIAL(FArrayOperations::GetSlack));
 
-	TArray_.Method("void RemoveAt(int32 Index)", [](FScriptArray& Arr, int32 Index)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return;
-		}
-
-		if (Ops->bNeedDestruct)
-		{
-			Ops->Type.DestructValue(Ops->Get(Arr, Index));
-		}
-
-		Arr.Remove(Index, 1, Ops->NumBytesPerElement, Ops->Alignment);
-	});
-
-	TArray_.Method("void RemoveAtSwap(int32 Index)", [](FScriptArray& Arr, int32 Index)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return;
-		}
-
-		if (Ops->bNeedDestruct)
-		{
-			Ops->Type.DestructValue(Ops->Get(Arr, Index));
-		}
-
-		int32 SwapWith = Arr.Num() - 1;
-		if (SwapWith != Index)
-			FMemory::Memcpy(Ops->Get(Arr, Index), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-		Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
-	});
-
-	TArray_.Method("void Sort(bool bDescendingOrder = false)",
-	[](FScriptArray& Arr, bool bDescendingOrder)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckArrayIteratorDebug(Arr))
-			return;
-#endif
-
-		auto* Ops = GetOperations();
-		const int32 Size = Ops->NumBytesPerElement;
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToArray(Arr, Ops);
-#endif
-
-		if (Ops->CompareFunction != nullptr)
-		{
-			FScriptArraySorter<> Sorter(Ops, bDescendingOrder);
-			if (Ops->bIsObjectPointer)
-			{
-				AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_ObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
-			}
-			else
-			{
-				AngelscriptSort::QuickSort<FScriptArraySorter<>::DynamicCompareFunction_NonObjectPointer>(Arr.GetData(), Arr.Num(), Size, &Sorter);
-			}
-			return;
-		}
-		
-		if (!Ops->Type.IsOrdered())
-		{
-			const FString ParamType = Ops->bIsObjectPointer ? TEXT("{0}") : TEXT("const {0}&");
-			const FString Parameter = FString::Format(*ParamType, { *Ops->Type.GetFriendlyTypeName() });
-			const FString FunctionDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
-
-			const FString Error = FString::Format(TEXT("Array element type not sortable. To sort TArray<{0}>, {1} needs to be implemented."), { *Ops->Type.GetFriendlyTypeName(), FunctionDecl });
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Error));
-			return;
-		}
-
-		if (Size == 1)
-			FScriptArraySorter<1>::Sort(Ops, Arr, bDescendingOrder);
-		else if (Size == 2)
-			FScriptArraySorter<2>::Sort(Ops, Arr, bDescendingOrder);
-		else if (Size == 4)
-			FScriptArraySorter<4>::Sort(Ops, Arr, bDescendingOrder);
-		else if (Size == 8)
-			FScriptArraySorter<8>::Sort(Ops, Arr, bDescendingOrder);
-		else if (Size == 12)
-			FScriptArraySorter<12>::Sort(Ops, Arr, bDescendingOrder);
-		else if (Size == 16)
-			FScriptArraySorter<16>::Sort(Ops, Arr, bDescendingOrder);
-		else
-			FAngelscriptManager::Throw("Array element is too large to sort.");
-	});
-
-	TArray_.Method("int Num() const", [](FScriptArray& Arr) -> int32
-	{
-		return Arr.Num();
-	});
-	SCRIPT_NATIVE_TARRAY_NUM(TArray_);
-
-	TArray_.Method("int Max() const", [](FScriptArray& Arr) -> int32
-	{
-		return Arr.ArrayMax;
-	});
-
-	TArray_.Method("int64 GetAllocatedSize() const", [](FScriptArray& Arr) -> int64
-	{
-		auto* Ops = GetOperations();
-		return Arr.ArrayMax * Ops->NumBytesPerElement;
-	});
-
-	TArray_.Method("bool IsEmpty() const", [](FScriptArray& Arr) -> bool
-	{
-		return Arr.IsEmpty();
-	});
-
-	TArray_.Method("int GetSlack() const", [](FScriptArray& Arr) -> int32
-	{
-		return Arr.ArrayMax - Arr.ArrayNum;
-	});
-
-	TArray_.Method("void Shrink()", [](FScriptArray& Arr)
-	{
-		auto* Ops = GetOperations();
-		return Arr.Shrink(Ops->NumBytesPerElement, Ops->Alignment);
-	});
+	TArray_.Method("void Shrink()", &FArrayOperations::Shrink);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Shrink", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	auto ArrayType = MakeShared<FAngelscriptArrayType>();
 	FAngelscriptType::Register(ArrayType);
@@ -1453,6 +1480,9 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 		Usage.SubTypes.Add(InnerUsage);
 		return true;
 	});
+
+	FAngelscriptType::Register(MakeShared<FAngelscriptArrayIteratorType>());
+	FAngelscriptType::Register(MakeShared<FAngelscriptArrayConstIteratorType>());
 
 	FBindFlags ItFlags;
 	ItFlags.bTemplate = true;
@@ -1483,9 +1513,11 @@ FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrder::Early, []
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayConstIterator_);
 
 	TArray_.Method("TArrayIterator<T> Iterator()", &FArrayIterator::Create);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 
 	TArray_.Method("TArrayConstIterator<T> Iterator() const", &FArrayIterator::Create);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });
 
@@ -1522,9 +1554,9 @@ void FArrayIterator::Destruct(FArrayIterator& Iterator)
 #endif
 }
 
-FArrayIterator FArrayIterator::Create(FScriptArray& Array)
+FArrayIterator FArrayIterator::Create(FScriptArray& Array, asCObjectType* Meta)
 {
-	auto* Ops = GetOperations();
+	auto* Ops = FArrayOperations::GetArrayOperations(Meta);
 
 	FArrayIterator It;
 	It.Array = &Array;
@@ -1585,7 +1617,7 @@ asCScriptFunction* GetCompareFunction(asCTypeInfo* Type, bool bIsObjectPointer)
 
 	const FString ParamType = bIsObjectPointer ? MutableParam : ConstRefParam;
 	const FString Parameter = FString::Format(*ParamType, { ANSI_TO_TCHAR(Type->GetName()) });
-	const FString CmpDecl = FString::Format(TEXT("int opCmp({0}) const"), { Parameter });
+	const FString CmpDecl = FString::Format(TEXT("int opCmp({0} Other) const"), { Parameter });
 	return (asCScriptFunction*)ObjectType->GetMethodByDecl(TCHAR_TO_ANSI(*CmpDecl));
 }
 

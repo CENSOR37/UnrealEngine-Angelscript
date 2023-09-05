@@ -60,7 +60,6 @@ int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, 
 	internal->func      = ptr.ptr.f.func;
 	internal->method = ptr.ptr.m.mthd;
 	internal->caller = caller;
-	internal->auxiliary = 0;
 
 	// Was a compatible calling convention specified?
 	if( internal->func )
@@ -80,24 +79,8 @@ int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, 
 			internal->callConv = ICC_CDECL;
 		else if( base == asCALL_STDCALL )
 			internal->callConv = ICC_STDCALL;
-		else if( base == asCALL_THISCALL_ASGLOBAL )
-		{
-			if(auxiliary == 0)
-				return asINVALID_ARG;
-			internal->auxiliary = auxiliary;
-			internal->callConv  = ICC_THISCALL;
-
-			// This is really a thiscall, so it is necessary to check for virtual method pointers
-			base = asCALL_THISCALL;
-			isMethod = true;
-		}
 		else if (base == asCALL_GENERIC)
-		{
 			internal->callConv = ICC_GENERIC_FUNC;
-
-			// The auxiliary object is optional for generic calling convention
-			internal->auxiliary = auxiliary;
-		}
 		else
 			return asNOT_SUPPORTED;
 	}
@@ -123,7 +106,6 @@ int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, 
 				if(auxiliary == 0)
 					return asINVALID_ARG;
 
-				internal->auxiliary = auxiliary;
 				if( base == asCALL_THISCALL_OBJFIRST )
 					thisCallConv = ICC_THISCALL_OBJFIRST;
 				else //if( base == asCALL_THISCALL_OBJLAST )
@@ -159,10 +141,7 @@ int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, 
 		else if( base == asCALL_CDECL_OBJFIRST )
 			internal->callConv = ICC_CDECL_OBJFIRST;
 		else if (base == asCALL_GENERIC)
-		{
 			internal->callConv = ICC_GENERIC_METHOD;
-			internal->auxiliary = auxiliary;
-		}
 		else
 			return asNOT_SUPPORTED;
 	}

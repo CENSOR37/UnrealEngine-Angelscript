@@ -153,12 +153,6 @@ FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrde
 	FTransform3f_.Method("FQuat4f TransformRotation(const FQuat4f& Q) const", METHOD_TRIVIAL(FTransform3f, TransformRotation));
 	FTransform3f_.Method("FQuat4f InverseTransformRotation(const FQuat4f& Q) const", METHOD_TRIVIAL(FTransform3f, InverseTransformRotation));
 
-	FTransform3f_.Method("FRotator3f InverseTransformRotation(const FRotator3f& R) const", 
-	[](FTransform3f& Transform, const FRotator3f& R) 
-	{
-		return Transform.InverseTransformRotation(R.Quaternion()).Rotator();
-	});
-
 	FTransform3f_.Method("FVector3f SubtractTranslations(const FTransform3f& B) const", FUNC_TRIVIAL(FTransform3f::SubtractTranslations));
 
 	FTransform3f_.Method("void NormalizeRotation()", METHOD_TRIVIAL(FTransform3f, NormalizeRotation));
@@ -195,53 +189,8 @@ FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrde
     );
 
 	FTransform3f_.Method("void SetRotation(const FQuat4f& NewRotation)", METHOD_TRIVIAL(FTransform3f, SetRotation));
-	FTransform3f_.Method("void SetRotation(const FRotator3f& NewRotation)", 
-	[](FTransform3f& Tranform, const FRotator3f& Rotation)
-	{
-		Tranform.SetRotation(Rotation.Quaternion());
-	});
-	
 	FTransform3f_.Method("void SetScale3D(const FVector3f& NewScale3D)", METHOD_TRIVIAL(FTransform3f, SetScale3D));
 	FTransform3f_.Method("void SetTranslationAndScale3D(const FVector3f& NewTranslation, const FVector3f& NewScale3D)", METHOD_TRIVIAL(FTransform3f, SetTranslationAndScale3D));
-
-	{
-		FAngelscriptBinds::FNamespace ns("FTransform3f");
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromXY(const FVector3f& XAxis, const FVector3f& YAxis)", 
-		[](const FVector3f& XAxis, const FVector3f& YAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromXY(XAxis, YAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromXZ(const FVector3f& XAxis, const FVector3f& ZAxis)",
-		[](const FVector3f& XAxis, const FVector3f& ZAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromXZ(XAxis, ZAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromYX(const FVector3f& YAxis, const FVector3f& XAxis)",
-		[](const FVector3f& YAxis, const FVector3f& XAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromYX(YAxis, XAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromYZ(const FVector3f& YAxis, const FVector3f& ZAxis)",
-		[](const FVector3f& YAxis, const FVector3f& ZAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromYZ(YAxis, ZAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromZX(const FVector3f& ZAxis, const FVector3f& XAxis)",
-		[](const FVector3f& ZAxis, const FVector3f& XAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromZX(ZAxis, XAxis));
-		});
-
-		FAngelscriptBinds::BindGlobalFunction("FTransform3f MakeFromZY(const FVector3f& ZAxis, const FVector3f& YAxis)",
-		[](const FVector3f& ZAxis, const FVector3f& YAxis)
-		{
-			return FTransform3f(FRotationMatrix44f::MakeFromZY(ZAxis, YAxis));
-		});
-	}
 
 	FTransform3f_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FTransform3f, InitFromString));
 });

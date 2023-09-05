@@ -189,6 +189,21 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return Result;
 	}
 
+	template<typename Value, typename... Args>
+	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), FBindString FuncName, bool bTrivial, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
+	{
+		int Result = BindExternMethod(Signature, asFUNCTION(fun), BindParams, ASAutoCaller::MakeFunctionCaller(fun), UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
+		return Result;
+	}
+
+	template<typename Value, typename... Args>
+	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
+	{
+		int Result = BindExternMethod(Signature, asFUNCTION(fun), BindParams, ASAutoCaller::MakeFunctionCaller(fun), UserData);
+		return Result;
+	}
+
 	template<typename T>
 	inline int Method(FBindString Signature, T Function, void* UserData = nullptr)
 	{
@@ -236,13 +251,20 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	template<typename Value, typename... Args>
 	inline void Destructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
 	{
-		return BindExternBehaviour(asBEHAVE_DESTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindExternBehaviour(asBEHAVE_DESTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+	}
+
+	template<typename Value, typename... Args>
+	inline void Destructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	{
+		BindExternBehaviour(asBEHAVE_DESTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 	}
 
 	template<typename T>
 	inline void Destructor(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		return Destructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		Destructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
 	}
 
 	template<typename T>
@@ -257,6 +279,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
 	}
 
+	template<typename Value, typename... Args>
+	inline void Constructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	{
+		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
+	}
+
 	template<typename T>
 	inline void Constructor(FBindString Signature, T Function, void* UserData = nullptr)
 	{
@@ -267,6 +296,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
 	{
 		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		MarkAsImplicitConstructor();
+	}
+
+	template<typename Value, typename... Args>
+	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	{
+		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 		MarkAsImplicitConstructor();
 	}
 
@@ -418,6 +455,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void SetPreviousBindIsCallable(bool bIsCallable);
 	static void SetPreviousBindNoDiscard(bool bNoDiscard);
 	static void SetPreviousBindForceConstArgumentExpressions(bool bForceConst);
+	static void PreviousBindPassScriptFunctionAsFirstParam();
+	static void PreviousBindPassScriptObjectTypeAsFirstParam();
 
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);

@@ -12,11 +12,13 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 	{
 		new(Address) FHitResult(InActor, InComponent, HitLoc, HitNorm);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FHitResult_, "FHitResult");
 
 	FHitResult_.Constructor("void f(const FVector& TraceStart, const FVector& TraceEnd)", [](FHitResult* Address, FVector const& TraceStart, FVector const& TraceEnd)
 	{
 		new(Address) FHitResult(TraceStart, TraceEnd);
 	});
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FHitResult_, "FHitResult");
 
 	FHitResult_.Property("int FaceIndex", &FHitResult::FaceIndex);
 
@@ -31,61 +33,4 @@ FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 	FHitResult_.Property("FVector Location", &FHitResult::Location);
 	FHitResult_.Property("FVector Normal", &FHitResult::Normal);
 	FHitResult_.Property("FName BoneName", &FHitResult::BoneName);
-
-	FHitResult_.Method("void SetComponent(UPrimitiveComponent Comp)", [](FHitResult* HitResult, UPrimitiveComponent* Comp)
-	{
-		HitResult->Component = Comp;
-	});
-	
-	FHitResult_.Method("UPrimitiveComponent GetComponent() const", [](FHitResult* HitResult)->UPrimitiveComponent*
-	{
-		return HitResult->GetComponent();
-	});
-
-	FHitResult_.Method("AActor GetActor() const", [](FHitResult* HitResult)->AActor*
-	{
-		return HitResult->GetActor();
-	});
-
-	FHitResult_.Method("UPhysicalMaterial GetPhysMaterial() const", [](FHitResult* HitResult)->UPhysicalMaterial*
-	{
-		return HitResult->PhysMaterial.Get();
-	});
-
-#if ENGINE_MAJOR_VERSION >= 5
-	FHitResult_.Method("void SetActor(AActor InActor)", [](FHitResult* HitResult, AActor* InActor)
-	{
-		HitResult->HitObjectHandle = FActorInstanceHandle(InActor);
-	});
-#else
-	FHitResult_.Method("void SetActor(AActor InActor)", [](FHitResult* HitResult, AActor* InActor)
-	{
-		HitResult->Actor = InActor;
-	});
-#endif
-
-	FHitResult_.Method("void Reset()", [](FHitResult* HitResult)
-	{
-		HitResult->Reset();
-	});
-
-	FHitResult_.Method("bool GetbBlockingHit() const", [](FHitResult* HitResult)->bool
-	{
-		return HitResult->bBlockingHit;
-	});
-
-	FHitResult_.Method("void SetBlockingHit(bool bIsBlocking)", [](FHitResult* HitResult, bool bIsBlocking)
-	{
-		HitResult->bBlockingHit = bIsBlocking;
-	});
-
-	FHitResult_.Method("bool GetbStartPenetrating() const", [](FHitResult* HitResult)->bool
-	{
-		return HitResult->bStartPenetrating;
-	});
-
-	FHitResult_.Method("void SetbStartPenetrating(bool bStartedPenetrating)", [](FHitResult* HitResult, bool bStartedPenetrating)
-	{
-		HitResult->bStartPenetrating = bStartedPenetrating;
-	});
 });

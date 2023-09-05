@@ -1100,6 +1100,8 @@ void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class 
 
 static FORCEINLINE_DEBUGGABLE void ApplyOverrideComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
 {
+	// Child classes should apply override components first, this is the expected order that C++ does it in
+	// The object initializer understands that child overrides are applied before parents
 	for(int32 i = 0, Count = ScriptClass->OverrideComponents.Num(); i < Count; ++i)
 	{
 		auto& Override = ScriptClass->OverrideComponents[i];
@@ -1112,7 +1114,8 @@ static FORCEINLINE_DEBUGGABLE void ApplyOverrideComponents(const FObjectInitiali
 		Initializer.SetDefaultSubobjectClass(Override.OverrideComponentName, ComponentClass);
 	}
 
-	if (UASClass *ParentClass = Cast<UASClass>(ScriptClass->GetSuperClass()))
+	// Parent classes afterward
+	if (UASClass* ParentClass = Cast<UASClass>(ScriptClass->GetSuperClass()))
 	{
 		ApplyOverrideComponents(Initializer, Actor, ParentClass);
 	}

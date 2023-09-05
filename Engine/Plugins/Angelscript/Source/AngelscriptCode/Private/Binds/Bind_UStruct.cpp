@@ -16,6 +16,7 @@
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "AngelscriptBinds/Bind_Helpers.h"
 
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
@@ -766,6 +767,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
 			Struct->InitializeStruct(Ptr);
 		}, Struct);
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 
 		// Bind destructor
 		Binds.Destructor("void f()", [](void* Ptr)
@@ -773,6 +775,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			UScriptStruct* Struct = FAngelscriptManager::GetCurrentFunctionUserData<UScriptStruct>();
 			Struct->DestroyStruct(Ptr);
 		}, Struct);
+		SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(Binds, AnsiTypeName);
 
 		// Bind copy operations
 		FString CopyConstructDecl = FString::Printf(TEXT("void f(const %s& Other)"), *TypeName);
@@ -782,6 +785,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			Struct->InitializeStruct(Destination);
 			Struct->CopyScriptStruct(Destination, Source);
 		}, Struct);
+		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(Binds, AnsiTypeName);
 
 		FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *TypeName, *TypeName);
 		Binds.Method(AssignDecl, [](void* Destination, void* Source) -> void*
@@ -790,6 +794,7 @@ static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeNam
 			Struct->CopyScriptStruct(Destination, Source);
 			return Destination;
 		}, Struct);
+		SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(Binds, AnsiTypeName);
 	}
 }
 
@@ -845,8 +850,12 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 		if (Struct == nullptr)
 			continue;
 
-		FBindFlags BindFlags;
 		DBBind.ResolvedStruct = Struct;
+
+		FBindFlags BindFlags;
+		if (Struct->StructFlags & STRUCT_IsPlainOldData)
+			BindFlags.ExtraFlags |= asOBJ_POD;
+
 		BindStructType(DBBind.TypeName, Struct, BindFlags);
 	}
 
@@ -885,27 +894,18 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 					if (DBProp.bGeneratedHandle)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else if (DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object) -> void*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
 
@@ -915,19 +915,13 @@ FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 
 					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object, void* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object, void* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
 			}
@@ -1089,6 +1083,8 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 
 		// Bind into angelscript engine
 		FBindFlags BindFlags;
+		if (Struct->StructFlags & STRUCT_IsPlainOldData)
+			BindFlags.ExtraFlags |= asOBJ_POD;
 		BindStructType(TypeName, Struct, BindFlags);
 	}
 
@@ -1219,27 +1215,18 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 
 					if (DBProp.bGeneratedHandle)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else if (DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object) -> UObject*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Object))->Get();
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object) -> void*
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							return Prop->ContainerPtrToValuePtr<void>(Object);
-						}, (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 
 #if WITH_EDITOR
@@ -1261,19 +1248,13 @@ FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::La
 					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
 					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, [](UObject* Object, UObject* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), &NewValue);
-						}, Params, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), Params, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, [](UObject* Object, void* NewValue)
-						{
-							auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FProperty>();
-							Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Object), NewValue);
-						}, Params, (void*)Property);
+						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), Params, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 
 #if WITH_EDITOR

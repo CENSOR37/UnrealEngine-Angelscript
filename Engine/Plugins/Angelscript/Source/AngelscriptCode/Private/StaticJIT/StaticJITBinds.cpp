@@ -21,19 +21,30 @@
 
 static TMap<asIScriptFunction*, FScriptFunctionNativeForm*> GScriptNativeForms;
 
-FScriptFunctionNativeForm* FScriptFunctionNativeForm::GetNativeForm(class asIScriptFunction* ScriptFunction)
+FScriptFunctionNativeForm* FScriptFunctionNativeForm::GetNativeForm(class asIScriptFunction* InScriptFunction)
 {
-	auto* ObjectType = ((asCScriptFunction*)ScriptFunction)->objectType;
+	auto* ScriptFunction = (asCScriptFunction*)InScriptFunction;
+	auto* ObjectType = ScriptFunction->objectType;
 	if (ObjectType != nullptr && ObjectType->templateBaseType != nullptr)
 	{
 		// Look up the template base type's function for the native call, since that's the
 		// one we will have registered the native form for.
 		// Note that this has the assumption that the methods are always in the same order!
+		if (ScriptFunction->GetId() == ObjectType->beh.construct)
+			return GetNativeForm(ObjectType->engine->scriptFunctions[ObjectType->templateBaseType->beh.construct]);
+		if (ScriptFunction->GetId() == ObjectType->beh.destruct)
+			return GetNativeForm(ObjectType->engine->scriptFunctions[ObjectType->templateBaseType->beh.destruct]);
+
+		if (ScriptFunction->traits.GetTrait(asTRAIT_CONSTRUCTOR))
+		{
+			int32 ConstructorIndex = ObjectType->beh.constructors.IndexOf(ScriptFunction->GetId());
+			if (ConstructorIndex != -1)
+				return GetNativeForm(ObjectType->engine->scriptFunctions[ObjectType->templateBaseType->beh.constructors[ConstructorIndex]]);
+		}
+
 		int32 MethodIndex = ObjectType->methods.IndexOf(ScriptFunction->GetId());
 		if (MethodIndex != -1)
-		{
 			return GetNativeForm(ObjectType->engine->scriptFunctions[ObjectType->templateBaseType->methods[MethodIndex]]);
-		}
 	}
 
 	auto** Item = GScriptNativeForms.Find(ScriptFunction);
@@ -373,15 +384,65 @@ void FScriptFunctionNativeForm::BindNativeFunction(const ANSICHAR* Name, bool bT
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeFunction(Name, bTrivial));
 }
 
+struct FScriptNativeFunctionHeader : public FScriptFunctionNativeForm
+{
+	const ANSICHAR* Name;
+	const ANSICHAR* Header;
+	bool bTrivial;
+	
+	FScriptNativeFunctionHeader(const ANSICHAR* InName, bool InTrivial, const ANSICHAR* InHeader)
+		: Name(InName), Header(InHeader), bTrivial(InTrivial)
+	{
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return bTrivial;
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		FNativeFunctionCall Call;
+		Call.CallCode = FString::Printf(TEXT("%s("), ANSI_TO_TCHAR(Name));
+		Context.AppendArgumentsTo(Call.CallCode);
+		Call.CallCode += TEXT(")");
+
+		Call.Header = ANSI_TO_TCHAR(Header);
+		if (Call.Header.Len() != 0)
+			Call.Header = FString::Printf(TEXT("#include \"%s\""), *Call.Header);
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindNativeFunctionHeader(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeFunctionHeader(Name, bTrivial, Header));
+}
+
 struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 {
 	UFunction* Function;
 	FString Name;
+	bool bTrivial;
 	
-	FScriptNativeUFunction(UFunction* InFunction, const FString& InName)
+	FScriptNativeUFunction(UFunction* InFunction, const FString& InName, bool InTrivial)
 		: Function(InFunction)
 		, Name(InName)
+		, bTrivial(InTrivial)
 	{
+	}
+
+	bool CanSkipInformSystemFunction() const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return bTrivial;
 	}
 
 	bool CanCallNative(const FNativeFunctionContext& Context) const override
@@ -445,101 +506,11 @@ struct FScriptNativeUFunction : public FScriptFunctionNativeForm
 	}
 };
 
-void FScriptFunctionNativeForm::BindUFunction(class UFunction* Function, const FString& Name)
+void FScriptFunctionNativeForm::BindUFunction(class UFunction* Function, const FString& Name, bool bTrivial)
 {
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUFunction(Function, Name));
-}
-
-struct FScriptNativeTArrayNum : public FScriptFunctionNativeForm
-{
-	FScriptNativeTArrayNum()
-	{
-	}
-
-	bool CanCallCustom(const FNativeFunctionContext& Context) const override
-	{
-		return true;
-	}
-
-	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
-	{
-		return true;
-	}
-
-	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
-	{
-		check(Context.ObjectAddress.Len() != 0);
-		check(Context.ReturnValueAddress.Len() == 0);
-
-		FNativeFunctionCall Call;
-		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
-		Call.CallCode = FString::Printf(
-			TEXT("int32 Num = ((FScriptArray*)%s)->Num();"),
-			*Context.ObjectAddress
-		);
-		Call.ReturnValue = TEXT("Num");
-
-		return Call;
-	}
-};
-
-void FScriptFunctionNativeForm::BindTArrayNum(FAngelscriptBinds& Binds)
-{
-	if (!FAngelscriptManager::bGeneratePrecompiledData)
-		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayNum());
-}
-
-struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
-{
-	FScriptNativeTArrayIndex()
-	{
-	}
-
-	bool CanCallCustom(const FNativeFunctionContext& Context) const override
-	{
-		return true;
-	}
-
-	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
-	{
-		return true;
-	}
-
-	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
-	{
-		check(Context.ObjectAddress.Len() != 0);
-		check(Context.ReturnValueAddress.Len() == 0);
-		check(Context.ArgumentValues.Num() == 1);
-		check(Context.ObjectType.Usage.SubTypes.Num() == 1);
-
-		int32 Stride = Context.ObjectType.Usage.SubTypes[0].GetValueSize();
-		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
-
-		JITContext.Line("FScriptArray* Arr = (FScriptArray*){0};", Context.ObjectAddress);
-		JITContext.Line("uint32 Index = value_as<uint32>({0});", Context.ArgumentValues[0]);
-		JITContext.Line("if (Index >= (uint32)Arr->Num())");
-		JITContext.Line("{");
-		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
-		JITContext.Line(" return false;");
-		JITContext.Line("}");
-		JITContext.Line("void* ElementRef = (void*)((SIZE_T)Arr->GetData() + (SIZE_T)(Index * {0}));", Stride);
-
-		FNativeFunctionCall Call;
-		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
-		Call.ReturnValue = TEXT("ElementRef");
-
-		return Call;
-	}
-};
-
-void FScriptFunctionNativeForm::BindTArrayIndex(FAngelscriptBinds& Binds)
-{
-	if (!FAngelscriptManager::bGeneratePrecompiledData)
-		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIndex());
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUFunction(Function, Name, bTrivial));
 }
 
 struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
@@ -565,21 +536,23 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 		check(Context.ArgumentValues.Num() == 0);
 		check(Context.ObjectType.Usage.SubTypes.Num() == 1);
 
-		int32 Stride = Context.ObjectType.Usage.SubTypes[0].GetValueSize();
-		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
+		FString SubTypeStr;
+
+		FAngelscriptType::FCppForm SubTypeNativeForm;
+		if (Context.ObjectType.Usage.SubTypes[0].GetCppForm(SubTypeNativeForm))
+		{
+			if (!SubTypeNativeForm.CppType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppType;
+			else if (!SubTypeNativeForm.CppGenericType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppGenericType;
+		}
 
 		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ObjectAddress);
-		JITContext.Line("uint32 Num = (uint32)It->Array->Num();");
-		JITContext.Line("if (It->Index >= Num)");
-		JITContext.Line("{");
-		JITContext.Line(" SCRIPT_OUT_OF_BOUNDS_EXCEPTION();");
-		JITContext.Line(" return false;");
-		JITContext.Line("}");
-		JITContext.Line("uint32 RetIndex = It->Index;");
-		JITContext.Line("uint32 NewIndex = RetIndex + 1;");
-		JITContext.Line("It->bCanProceed = NewIndex < Num;");
-		JITContext.Line("It->Index = NewIndex;");
-		JITContext.Line("void* ElementRef = (void*)((SIZE_T)It->Array->GetData() + (SIZE_T)(RetIndex * {0}));", Stride);
+		if (SubTypeStr.IsEmpty())
+			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed(It);");
+		else
+			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed_Template<{0}>(It);", SubTypeStr);
+		JITContext.Line("if (ElementRef == nullptr) { return false; }");
 
 		FNativeFunctionCall Call;
 		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
@@ -594,6 +567,110 @@ void FScriptFunctionNativeForm::BindTArrayIteratorProceed(FAngelscriptBinds& Bin
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorProceed());
+}
+
+struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
+{
+	const ANSICHAR* Name;
+	bool bTrivial;
+	
+	FScriptNativeTemplateInstantiation(const ANSICHAR* InName, bool InTrivial)
+		: Name(InName), bTrivial(InTrivial)
+	{
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return bTrivial;
+	}
+
+	bool CanSkipInformSystemFunction() const override
+	{
+		return true;
+	}
+
+	bool CanSkipScriptFunctionLookup(FNativeFunctionContext& Context) const override
+	{
+		return !GetNativeObjectType(Context).IsEmpty();
+	}
+
+	FString GetNativeObjectType(FNativeFunctionContext& Context) const
+	{
+		FString ObjectTypeStr;
+
+		FAngelscriptType::FCppForm ObjectNativeForm;
+		if (Context.ObjectType.Usage.GetCppForm(ObjectNativeForm))
+		{
+			if (!ObjectNativeForm.CppType.IsEmpty())
+				ObjectTypeStr = ObjectNativeForm.CppType;
+			else if (!ObjectNativeForm.CppGenericType.IsEmpty())
+				ObjectTypeStr = ObjectNativeForm.CppGenericType;
+		}
+
+		bool bSubtypesAllowed = true;
+		for (auto SubType : Context.ObjectType.Usage.SubTypes)
+		{
+			UScriptStruct* SubStruct = Cast<UScriptStruct>(SubType.GetUnrealStruct());
+			if (SubStruct != nullptr)
+			{
+				if ((SubStruct->StructFlags & STRUCT_IdenticalNative) == 0)
+				{
+					bSubtypesAllowed = false;
+				}
+			}
+		}
+
+		if (bSubtypesAllowed)
+		{
+			return ObjectTypeStr;
+		}
+		else
+		{
+			return FString();
+		}
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		FString ObjectTypeStr = GetNativeObjectType(Context);
+
+		FNativeFunctionCall Call;
+		if (ObjectTypeStr.IsEmpty())
+		{
+			Call.CallCode = FString::Printf(TEXT("%s("), ANSI_TO_TCHAR(Name));
+			Context.AppendArgumentsTo(Call.CallCode);
+			Call.CallCode += TEXT(")");
+		}
+		else
+		{
+			int32 IgnoreArguments = 1;
+			if (Context.CallingFunction->sysFuncIntf->passFirstParamMetaData != asEFirstParamMetaData::None)
+				IgnoreArguments += 1;
+
+			Call.CallCode = FString::Printf(TEXT("%s_Template(*(%s*)(%s)"),
+				ANSI_TO_TCHAR(Name),
+				*ObjectTypeStr,
+				*Context.ObjectAddress
+			);
+
+			for (int32 i = IgnoreArguments, Count = Context.ArgumentValues.Num(); i < Count; ++i)
+			{
+				Call.CallCode += TEXT(", ");
+				Call.CallCode += Context.ArgumentValues[i];
+			}
+
+			Call.CallCode += TEXT(")");
+		}
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTemplateInstantiation(Name, bTrivial));
 }
 
 struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
@@ -619,12 +696,39 @@ struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
 		check(Context.ArgumentValues.Num() == 0);
 		check(Context.ObjectType.Usage.SubTypes.Num() == 1);
 
-		int32 Stride = Context.ObjectType.Usage.SubTypes[0].GetValueSize();
-		check(IsAligned(Stride, Context.ObjectType.Usage.SubTypes[0].GetValueAlignment()));
+		FString SubTypeStr;
+
+		FAngelscriptType::FCppForm SubTypeNativeForm;
+		if (Context.ObjectType.Usage.SubTypes[0].GetCppForm(SubTypeNativeForm))
+		{
+			if (!SubTypeNativeForm.CppType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppType;
+			else if (!SubTypeNativeForm.CppGenericType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppGenericType;
+		}
 
 		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ReturnValueAddress);
 		JITContext.Line("It->Array = (FScriptArray*){0};", Context.ObjectAddress);
-		JITContext.Line("It->Stride = {0};", Stride);
+
+		auto* ScriptType = Context.CallingFunction->objectType->templateSubTypes[0].GetTypeInfo();
+
+		if (!SubTypeStr.IsEmpty())
+		{
+			JITContext.Line("It->Stride = sizeof({0});", SubTypeStr);
+		}
+		else if ((ScriptType->GetFlags() & (asOBJ_VALUE | asOBJ_REF)) != 0 && !JITContext.JIT->IsTypePotentiallyDifferent((asCObjectType*)ScriptType))
+		{
+			JITContext.Line("It->Stride = {0};", ScriptType->size);
+		}
+		else if((ScriptType->GetFlags() & asOBJ_ENUM) != 0)
+		{
+			JITContext.Line("It->Stride = {0};", ScriptType->size);
+		}
+		else
+		{
+			JITContext.Line("It->Stride = {0}->size;", JITContext.ReferenceTypeInfo(ScriptType));
+		}
+
 		JITContext.Line("It->Index = 0;");
 		JITContext.Line("It->bCanProceed = ((FScriptArray*){0})->Num() > 0;", Context.ObjectAddress);
 
@@ -643,6 +747,83 @@ void FScriptFunctionNativeForm::BindTArrayIteratorCreate(FAngelscriptBinds& Bind
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorCreate());
 }
 
+struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
+{
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	bool CanSkipInformSystemFunction() const override
+	{
+		return true;
+	}
+
+	bool CanSkipScriptFunctionLookup(FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	FString GetNativeObjectType(FNativeFunctionContext& Context) const
+	{
+		FString ObjectTypeStr;
+
+		FAngelscriptType::FCppForm ObjectNativeForm;
+		if (Context.ObjectType.Usage.GetCppForm(ObjectNativeForm))
+		{
+			if (!ObjectNativeForm.CppType.IsEmpty())
+				ObjectTypeStr = ObjectNativeForm.CppType;
+			else if (!ObjectNativeForm.CppGenericType.IsEmpty())
+				ObjectTypeStr = ObjectNativeForm.CppGenericType;
+		}
+
+		return ObjectTypeStr;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		FString ObjectTypeStr = GetNativeObjectType(Context);
+		auto* ScriptType = Context.CallingFunction->objectType->templateSubTypes[0].GetTypeInfo();
+
+		if (!ObjectTypeStr.IsEmpty())
+		{
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Template(*({0}*)({1}), value_as<int32>({2}));",
+				ObjectTypeStr, Context.ObjectAddress, Context.ArgumentValues[0]);
+		}
+		else if ((ScriptType->GetFlags() & (asOBJ_VALUE | asOBJ_REF)) != 0 && !JITContext.JIT->IsTypePotentiallyDifferent((asCObjectType*)ScriptType))
+		{
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
+				Context.ObjectAddress, ScriptType->size, Context.ArgumentValues[0]);
+		}
+		else if((ScriptType->GetFlags() & asOBJ_ENUM) != 0)
+		{
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
+				Context.ObjectAddress, ScriptType->size, Context.ArgumentValues[0]);
+		}
+		else
+		{
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
+				Context.ObjectAddress, JITContext.ReferenceObjectType(Context.CallingFunction->objectType), Context.ArgumentValues[0]);
+		}
+
+		FNativeFunctionCall Call;
+		Call.ReturnValue = TEXT("ElementRef");
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindTArrayIndex(FAngelscriptBinds& Binds)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIndex());
+}
+
 const ANSICHAR* FScriptFunctionNativeForm::AllocateAnsiTypeName(const FString& TypeName)
 {
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
@@ -652,86 +833,6 @@ const ANSICHAR* FScriptFunctionNativeForm::AllocateAnsiTypeName(const FString& T
 	*Buffer = StringToArray<ANSICHAR, TCHAR>(&TypeName[0], TypeName.Len());
 	Buffer->Add('\0');
 	return Buffer->GetData();
-}
-
-struct FScriptNativeDelegateIsBound : public FScriptFunctionNativeForm
-{
-	FScriptNativeDelegateIsBound()
-	{
-	}
-
-	bool CanCallCustom(const FNativeFunctionContext& Context) const override
-	{
-		return true;
-	}
-
-	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
-	{
-		return true;
-	}
-
-	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
-	{
-		check(Context.ObjectAddress.Len() != 0);
-		check(Context.ReturnValueAddress.Len() == 0);
-		check(Context.ArgumentValues.Num() == 0);
-
-		JITContext.Line("FScriptDelegate* DelegateObj = (FScriptDelegate*){0};", Context.ObjectAddress);
-		JITContext.Line("bool bDelegateIsBound = DelegateObj->IsBound();");
-
-		FNativeFunctionCall Call;
-		Call.Header = TEXT("#include \"UObject/ScriptDelegates.h\"");
-		Call.ReturnValue = TEXT("bDelegateIsBound");
-
-		return Call;
-	}
-};
-
-void FScriptFunctionNativeForm::BindDelegateIsBound()
-{
-	if (!FAngelscriptManager::bGeneratePrecompiledData)
-		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDelegateIsBound());
-}
-
-struct FScriptNativeMulticastIsBound : public FScriptFunctionNativeForm
-{
-	FScriptNativeMulticastIsBound()
-	{
-	}
-
-	bool CanCallCustom(const FNativeFunctionContext& Context) const override
-	{
-		return true;
-	}
-
-	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
-	{
-		return true;
-	}
-
-	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
-	{
-		check(Context.ObjectAddress.Len() != 0);
-		check(Context.ReturnValueAddress.Len() == 0);
-		check(Context.ArgumentValues.Num() == 0);
-
-		JITContext.Line("FMulticastScriptDelegate* DelegateObj = (FMulticastScriptDelegate*){0};", Context.ObjectAddress);
-		JITContext.Line("bool bDelegateIsBound = DelegateObj->IsBound();");
-
-		FNativeFunctionCall Call;
-		Call.Header = TEXT("#include \"UObject/ScriptDelegates.h\"");
-		Call.ReturnValue = TEXT("bDelegateIsBound");
-
-		return Call;
-	}
-};
-
-void FScriptFunctionNativeForm::BindMulticastIsBound()
-{
-	if (!FAngelscriptManager::bGeneratePrecompiledData)
-		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeMulticastIsBound());
 }
 
 struct FScriptNativePushArg : public FScriptFunctionNativeForm

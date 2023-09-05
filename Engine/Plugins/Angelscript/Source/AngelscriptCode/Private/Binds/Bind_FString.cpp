@@ -386,9 +386,9 @@ void FToStringHelper::Register(const FString& TypeName, FToStringHelper::FToStri
 	GetToStringList().Add({TypeName, nullptr, ToString, bImplicitConversion, bIsHandleType});
 }
 
-static FString Type_ToString(void* Obj)
+static FString Type_ToString(void* Obj, asCScriptFunction* ScriptFunction)
 {
-	auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+	auto Func = (FToStringHelper::FToStringFunction)ScriptFunction->userData;
 	FString Str;
 	Func(Obj, Str);
 	return Str;
@@ -1138,35 +1138,38 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 
 		{
 			FString Decl = FString::Printf(TEXT("FString opAdd(const %s Value) const"), *QualifiedType);
-			FString_.Method(Decl, [](FString& Str, void* Value) -> FString
+			FString_.Method(Decl, [](FString& Str, asCScriptFunction* ScriptFunction, void* Value) -> FString
 			{
 				FString OutValue = Str;
 
-				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+				auto Func = (FToStringHelper::FToStringFunction)ScriptFunction->userData;
 				Func(Value, OutValue);
 
 				return OutValue;
 			}, (void*)ToString.ToString);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 
 		{
 			FString Decl = FString::Printf(TEXT("FString& opAddAssign(const %s Value)"), *QualifiedType);
-			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
+			FString_.Method(Decl, [](FString& Str, asCScriptFunction* ScriptFunction, void* Value) -> FString&
 			{
-				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+				auto Func = (FToStringHelper::FToStringFunction)ScriptFunction->userData;
 				Func(Value, Str);
 				return Str;
 			}, (void*)ToString.ToString);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 
 		{
 			FString Decl = FString::Printf(TEXT("FString& Append(const %s Value) accept_temporary_this"), *QualifiedType);
-			FString_.Method(Decl, [](FString& Str, void* Value) -> FString&
+			FString_.Method(Decl, [](FString& Str, asCScriptFunction* ScriptFunction, void* Value) -> FString&
 			{
-				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+				auto Func = (FToStringHelper::FToStringFunction)ScriptFunction->userData;
 				Func(Value, Str);
 				return Str;
 			}, (void*)ToString.ToString);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 
 		auto* Type = FAngelscriptManager::Get().Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*ObjectType));
@@ -1176,17 +1179,19 @@ FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrde
 			FAngelscriptBinds::BindMethodDirect(Type->GetName(), "FString ToString() const",
 				asFUNCTION(Type_ToString), asCALL_CDECL_OBJFIRST,
 				ASAutoCaller::MakeFunctionCaller(Type_ToString), (void*)ToString.ToString);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 
 		if (ToString.bImplicitConversion)
 		{
 			FString Decl = FString::Printf(TEXT("void f(const %s Value)"), *QualifiedType);
-			FString_.Constructor(Decl, [](FString* Str, void* Value)
+			FString_.Constructor(Decl, [](FString* Str, asCScriptFunction* ScriptFunction, void* Value)
 			{
 				new(Str) FString();
-				auto Func = (FToStringHelper::FToStringFunction)FAngelscriptManager::GetCurrentFunctionUserDataPtr();
+				auto Func = (FToStringHelper::FToStringFunction)ScriptFunction->userData;
 				Func(Value, *Str);
 			}, (void*)ToString.ToString);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 	}
 

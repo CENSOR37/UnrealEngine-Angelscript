@@ -141,15 +141,6 @@ public:
 AS_API asIScriptContext *asGetActiveContext()
 {
 	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
-
-	// tld can be 0 if asGetActiveContext is called before any engine has been created.
-
-	// Observe! I've seen a case where an application linked with the library twice
-	// and thus ended up with two separate instances of the code and global variables.
-	// The application somehow mixed the two instances so that a function called from
-	// a script ended up calling asGetActiveContext from the other instance that had
-	// never been initialized.
-
 	return tld->activeContext;
 }
 
@@ -164,22 +155,7 @@ AS_API asIScriptContext *asGetUsableContext()
 AS_API asIScriptFunction *asGetActiveFunction()
 {
 	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
-
-	// tld can be 0 if asGetActiveContext is called before any engine has been created.
-
-	// Observe! I've seen a case where an application linked with the library twice
-	// and thus ended up with two separate instances of the code and global variables.
-	// The application somehow mixed the two instances so that a function called from
-	// a script ended up calling asGetActiveContext from the other instance that had
-	// never been initialized.
-
-	if( tld == 0 )
-		return 0;
-
-	if (tld->activeFunction != nullptr)
-		return tld->activeFunction;
-
-	return nullptr;
+	return tld->activeFunction;
 }
 
 struct FScopeSetActiveContext
@@ -2122,7 +2098,7 @@ void asCContext::ExecuteNext()
 			return;
 		}
 
-		d->PerformCopy(s, objType, objType);
+		d->CopyStruct(s, objType);
 
 		// replace the pointer on the stack with the lvalue
 		*(asPWORD**)l_sp = (asPWORD*)d;
@@ -2146,7 +2122,7 @@ void asCContext::ExecuteNext()
 				SetInternalException(TXT_NULL_POINTER_ACCESS);
 				return;
 			}
-			memcpy(d, s, asBC_WORDARG0(l_bc)*4);
+			memcpy(d, s, asBC_WORDARG0(l_bc));
 
 			// replace the pointer on the stack with the lvalue
 			*(asPWORD**)l_sp = (asPWORD*)d;
@@ -5009,6 +4985,21 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 
 		// Skip object pointer
 		ArgIndex++;
+	}
+
+	// Some system functions want to know the script function that is being called
+	if (sysFunc->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (sysFunc->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+		{
+			FunctionArgs[ArgIndex] = descr;
+			ArgIndex++;
+		}
+		else
+		{
+			FunctionArgs[ArgIndex] = descr->objectType;
+			ArgIndex++;
+		}
 	}
 
 	if( descr->DoesReturnOnStack() )

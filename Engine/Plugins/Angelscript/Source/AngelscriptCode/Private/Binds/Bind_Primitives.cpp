@@ -7,6 +7,7 @@
 #include "Helper_PODType.h"
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_ToString.h"
+#include "AngelscriptBinds/Bind_Helpers.h"
 
 static const FName NAME_Property_ToolTip("ToolTip");
 
@@ -239,11 +240,8 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		if (Params.bCanRead && !BindClass.HasGetter(NativeProperty->GetName()))
 		{
 			FString Decl = FString::Printf(TEXT("bool Get%s() const"), *PropName);
-			BindClass.Method(Decl, [](UObject* Object) -> bool
-			{
-				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
-				return Prop->GetPropertyValue_InContainer(Object);
-			}, (void*)NativeProperty);
+			BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetBoolFromProperty), (void*)NativeProperty);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 #if WITH_EDITOR
 			if (bIsDeprecated)
@@ -260,11 +258,8 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		if ((Params.bCanWrite || Params.bCanEdit) && !BindClass.HasSetter(NativeProperty->GetName()))
 		{
 			FString Decl = FString::Printf(TEXT("void Set%s(bool Value)"), *PropName);
-			BindClass.Method(Decl, [](UObject* Object, bool Value)
-			{
-				auto* Prop = FAngelscriptManager::GetCurrentFunctionUserData<FBoolProperty>();
-				Prop->SetPropertyValue_InContainer(Object, Value);
-			}, Params, (void*)NativeProperty);
+			BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetBoolFromProperty), Params, (void*)NativeProperty);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 #if WITH_EDITOR
 			if (bIsDeprecated)

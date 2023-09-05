@@ -1,3 +1,4 @@
+#include "AngelscriptBinds/Bind_Delegates.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
@@ -201,7 +202,11 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		if (Function == nullptr)
-			return false;
+		{
+			OutCppForm.bNativeCannotBeGeneric = true;
+			OutCppForm.TemplateObjectForm = TEXT("FScriptDelegate");
+			return true;
+		}
 
 		OutCppForm.CppType = CreateCppNameForDelegate(Function);
 		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Function);
@@ -210,6 +215,7 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 			OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
 		}
 		OutCppForm.bNativeCannotBeGeneric = true;
+		OutCppForm.TemplateObjectForm = TEXT("FScriptDelegate");
 		return true;
 	}
 
@@ -429,27 +435,14 @@ void DeclareDelegate(UDelegateFunction* Function)
 
 	FBindFlags BindFlags;
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, BindFlags);
-	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
-	{
-		new(Delegate) FScriptDelegate();
-	});
-
-	Delegate_.Destructor("void f()", [](FScriptDelegate* Delegate)
-	{
-		Delegate->~FScriptDelegate();
-	});
+	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Construct));
+	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Destruct));
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
-	Delegate_.Constructor(CopyDecl, [](FScriptDelegate* Delegate, FScriptDelegate* Other)
-	{
-		new(Delegate) FScriptDelegate(*Other);
-	});
+	Delegate_.Constructor(CopyDecl, FUNC_TRIVIAL(FAngelscriptDelegateOperations::CopyConstruct));
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
-	Delegate_.Method(AssignDecl, [](FScriptDelegate* Delegate, FScriptDelegate* Other)
-	{
-		*Delegate = *Other;
-	});
+	Delegate_.Method(AssignDecl, FUNC_TRIVIAL(FAngelscriptDelegateOperations::Assign));
 }
 
 // Build a debug string for a
@@ -505,7 +498,7 @@ FString GetSignatureStringForFunction(UFunction* Function)
 		*ReturnType, *Name, *Arguments);
 }
 
-void BindDelegateUFunction(FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
+void FAngelscriptDelegateOperations::BindUFunction(FScriptDelegate* Delegate, asCScriptFunction* Function, UObject* InObject, const FName& InFunctionName)
 {
 	if (InObject == nullptr)
 	{
@@ -521,11 +514,83 @@ void BindDelegateUFunction(FScriptDelegate* Delegate, UObject* InObject, const F
 		return;
 	}
 
-	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+	FDelegateOps* Ops = (FDelegateOps*)Function->userData;
 	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
+		return;
+	}
+
+	Delegate->BindUFunction(InObject, InFunctionName);
+}
+
+void FAngelscriptDelegateOperations::BindUFunction_Signature(FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
+{
+	if (InObject == nullptr)
+	{
+		FAngelscriptManager::Throw("Null object passed to BindUFunction.");
+		return;
+	}
+
+	if (Signature == nullptr)
+	{
+		FAngelscriptManager::Throw("Null signature passed to BindUFunction.");
+		return;
+	}
+
+	UFunction* CallFunction = InObject->FindFunction(InFunctionName);
+	if (CallFunction == nullptr)
+	{
+		FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
+		return;
+	}
+
+	if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
+	{
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
+		return;
+	}
+
+	Delegate->BindUFunction(InObject, InFunctionName);
+}
+
+void FAngelscriptDelegateOperations::ConstructFromFunction(FScriptDelegate* Delegate, asCScriptFunction* Function, UObject* Object, const FName& FunctionName)
+{
+	new(Delegate) FScriptDelegate();
+	BindUFunction(Delegate, Function, Object, FunctionName);
+}
+
+void FAngelscriptDelegateOperations::ConstructFromFunction_Signature(FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
+{
+	new(Delegate) FScriptDelegate();
+
+	if (InObject == nullptr)
+	{
+		FAngelscriptManager::Throw("Null object passed to BindUFunction.");
+		return;
+	}
+
+	if (Signature == nullptr)
+	{
+		FAngelscriptManager::Throw("Null signature passed to BindUFunction.");
+		return;
+	}
+
+	UFunction* CallFunction = InObject->FindFunction(InFunctionName);
+	if (CallFunction == nullptr)
+	{
+		FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
+		return;
+	}
+
+	if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
+	{
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 		return;
 	}
@@ -542,35 +607,17 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass(Decl);
 
-	Delegate_.Method("bool IsBound() const", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->IsBound();
-	});
-	SCRIPT_NATIVE_DELEGATE_ISBOUND();
+	Delegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::IsBound));
+	Delegate_.Method("UObject GetUObject() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetUObject));
+	Delegate_.Method("FName GetFunctionName() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetFunctionName)); 
 
-	Delegate_.Method("UObject GetUObject() const", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->GetUObject();
-	});
+	Delegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Clear));
 
-	Delegate_.Method("FName GetFunctionName() const", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->GetFunctionName();
-	});
+	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction), Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
-	Delegate_.Method("void Clear()", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->Clear();
-	});
-
-	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName)",
-	[](FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
-	{
-		new(Delegate) FScriptDelegate();
-		BindDelegateUFunction(Delegate, InObject, InFunctionName);
-	}, Ops);
-
-	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", BindDelegateUFunction, Ops);
+	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::BindUFunction), Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 	BindDelegateEvent(Delegate_, Function, false, false);
 }
@@ -726,7 +773,11 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		if (Function == nullptr)
-			return false;
+		{
+			OutCppForm.bNativeCannotBeGeneric = true;
+			OutCppForm.TemplateObjectForm = TEXT("FMulticastScriptDelegate");
+			return true;
+		}
 
 		OutCppForm.CppType = CreateCppNameForDelegate(Function);
 		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Function);
@@ -735,6 +786,7 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 			OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
 		}
 		OutCppForm.bNativeCannotBeGeneric = true;
+		OutCppForm.TemplateObjectForm = TEXT("FMulticastScriptDelegate");
 		return true;
 	}
 
@@ -776,30 +828,17 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 	FAngelscriptType::Register(MakeShared<FMulticastScriptDelegateType>(Decl, Function));
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>(Decl, FBindFlags());
-	Delegate_.Constructor("void f()", [](FMulticastScriptDelegate* Delegate)
-	{
-		new(Delegate) FMulticastScriptDelegate();
-	});
-
-	Delegate_.Destructor("void f()", [](FMulticastScriptDelegate* Delegate)
-	{
-		Delegate->~FMulticastScriptDelegate();
-	});
+	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Construct));
+	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Destruct));
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
-	Delegate_.Constructor(CopyDecl, [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
-	{
-		new(Delegate) FMulticastScriptDelegate(*Other);
-	});
+	Delegate_.Constructor(CopyDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::CopyConstruct));
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
-	Delegate_.Method(AssignDecl, [](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
-	{
-		*Delegate = *Other;
-	});
+	Delegate_.Method(AssignDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Assign));
 }
 
-void AddMulticastDelegateUFunction(FMulticastScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
+void FAngelscriptMulticastDelegateOperations::AddUFunction(FMulticastScriptDelegate* Delegate, asCScriptFunction* Function, UObject* InObject, const FName& InFunctionName)
 {
 	if (InObject == nullptr)
 	{
@@ -814,11 +853,46 @@ void AddMulticastDelegateUFunction(FMulticastScriptDelegate* Delegate, UObject* 
 		return;
 	}
 
-	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+	FDelegateOps* Ops = (FDelegateOps*)Function->userData;
 	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
 			*GetSignatureStringForFunction(Ops->SignatureFunction), *GetSignatureStringForFunction(CallFunction));
+		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
+		return;
+	}
+
+	FScriptDelegate InnerDelegate;
+	InnerDelegate.BindUFunction(InObject, InFunctionName);
+
+	Delegate->AddUnique(InnerDelegate);
+}
+
+void FAngelscriptMulticastDelegateOperations::AddUFunction_Signature(FMulticastScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
+{
+	if (InObject == nullptr)
+	{
+		FAngelscriptManager::Throw("Null object passed to AddUFunction.");
+		return;
+	}
+
+	if (Signature == nullptr)
+	{
+		FAngelscriptManager::Throw("Null signature passed to AddUFunction.");
+		return;
+	}
+
+	UFunction* CallFunction = InObject->FindFunction(InFunctionName);
+	if (CallFunction == nullptr)
+	{
+		FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
+		return;
+	}
+
+	if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
+	{
+		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
+			*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 		return;
 	}
@@ -840,30 +914,14 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass(Type->GetAngelscriptTypeName());
 
-	Delegate_.Method("bool IsBound() const", [](FMulticastScriptDelegate* Delegate)
-	{
-		return Delegate->IsBound();
-	});
-	SCRIPT_NATIVE_MULTICAST_ISBOUND();
+	Delegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::IsBound));
+	Delegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Clear));
 
-	Delegate_.Method("void Clear()", [](FMulticastScriptDelegate* Delegate)
-	{
-		return Delegate->Clear();
-	});
+	Delegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName)", FUNC(FAngelscriptMulticastDelegateOperations::AddUFunction), Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
-	Delegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName)", AddMulticastDelegateUFunction, Ops);
-
-	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
-	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
-	{
-		Delegate->Remove(Object, InFunctionName);
-	});
-
-	Delegate_.Method("void UnbindObject(UObject Object)",
-	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
-	{
-		Delegate->RemoveAll(Object);
-	});
+	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Unbind));
+	Delegate_.Method("void UnbindObject(UObject Object)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::UnbindObject));
 
 	BindDelegateEvent(Delegate_, Function, true, false);
 }
@@ -982,7 +1040,7 @@ void DeclareSparseDelegate(USparseDelegateFunction* Function)
 	});
 }
 
-void AddSparseDelegateUFunction(FSparseDelegate* Delegate, UObject* InObject, const FName& InFunctionName)
+void AddSparseDelegateUFunction(FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* InObject, const FName& InFunctionName)
 {
 	if (InObject == nullptr)
 	{
@@ -997,7 +1055,7 @@ void AddSparseDelegateUFunction(FSparseDelegate* Delegate, UObject* InObject, co
 		return;
 	}
 
-	FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+	FDelegateOps* Ops = (FDelegateOps*)ScriptFunction->userData;
 	if (!CheckAngelscriptDelegateCompatibility(Ops->SignatureFunction, CallFunction))
 	{
 		FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
@@ -1029,22 +1087,24 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 		return Delegate->IsBound();
 	});
 
-	Delegate_.Method("void Clear()", [](FSparseDelegate* Delegate)
+	Delegate_.Method("void Clear()", [](FSparseDelegate* Delegate, asCScriptFunction* Function)
 	{
-		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+		FDelegateOps* Ops = (FDelegateOps*)Function->userData;
 
 		USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
 		UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
 
 		Delegate->__Internal_Clear(OwningObject, SparseDelegateFunc->DelegateName);
 	}, Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", AddSparseDelegateUFunction, Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
-	[](FSparseDelegate* Delegate, UObject* Object, const FName& InFunctionName)
+	[](FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* Object, const FName& InFunctionName)
 	{
-		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+		FDelegateOps* Ops = (FDelegateOps*)ScriptFunction->userData;
 
 		FScriptDelegate InnerDelegate;
 		InnerDelegate.BindUFunction(Object, InFunctionName);
@@ -1055,17 +1115,19 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 		Delegate->__Internal_Remove(OwningObject, SparseDelegateFunc->DelegateName, InnerDelegate);
 
 	}, Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 	Delegate_.Method("void UnbindObject(UObject Object)",
-	[](FSparseDelegate* Delegate, UObject* Object, const FName& InFunctionName)
+	[](FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* Object, const FName& InFunctionName)
 	{
-		FDelegateOps* Ops = FAngelscriptManager::GetCurrentFunctionUserData<FDelegateOps>();
+		FDelegateOps* Ops = (FDelegateOps*)ScriptFunction->userData;
 
 		USparseDelegateFunction* SparseDelegateFunc = CastChecked<USparseDelegateFunction>(Ops->SignatureFunction);
 		UObject* OwningObject = FSparseDelegateStorage::ResolveSparseOwner(*Delegate, SparseDelegateFunc->OwningClassName, SparseDelegateFunc->DelegateName);
 
 		FSparseDelegateStorage::RemoveAll(OwningObject, SparseDelegateFunc->DelegateName, Object);
 	}, Ops);
+	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
 	BindDelegateEvent(Delegate_, Function, true, true);
 }
@@ -1129,77 +1191,24 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 	FBindFlags BindFlags;
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>("_FScriptDelegate", BindFlags);
-	Delegate_.Constructor("void f()", [](FScriptDelegate* Delegate)
-	{
-		new(Delegate) FScriptDelegate();
-	});
+	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Construct));
+	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Destruct));
 
-	Delegate_.Destructor("void f()", [](FScriptDelegate* Delegate)
-	{
-		Delegate->~FScriptDelegate();
-	});
+	Delegate_.Constructor("void f(const _FScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::CopyConstruct));
+	Delegate_.Method("_FScriptDelegate& opAssign(const _FScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Assign));
 
-	Delegate_.Constructor("void f(const _FScriptDelegate& Other)",
-	[](FScriptDelegate* Delegate, FScriptDelegate* Other)
-	{
-		new(Delegate) FScriptDelegate(*Other);
-	});
-
-	Delegate_.Method("_FScriptDelegate& opAssign(const _FScriptDelegate& Other)",
-	[](FScriptDelegate* Delegate, FScriptDelegate* Other)
-	{
-		*Delegate = *Other;
-	});
-
-	Delegate_.Method("bool IsBound() const",
-	[](FScriptDelegate* Delegate)
-	{
-		return Delegate->IsBound();
-	});
-	SCRIPT_NATIVE_DELEGATE_ISBOUND();
-
-	Delegate_.Method("void Clear()",
-	[](FScriptDelegate* Delegate)
-	{
-		Delegate->Clear();
-	});
+	Delegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::IsBound));
+	Delegate_.Method("void Clear() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Clear));
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>("_FMulticastScriptDelegate", FBindFlags());
-	MulticastDelegate_.Constructor("void f()", [](FMulticastScriptDelegate* Delegate)
-	{
-		new(Delegate) FMulticastScriptDelegate();
-	});
+	MulticastDelegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Construct));
+	MulticastDelegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Destruct));
 
+	MulticastDelegate_.Constructor("void f(const _FMulticastScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::CopyConstruct));
+	MulticastDelegate_.Method("_FMulticastScriptDelegate& opAssign(const _FMulticastScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Assign));
 
-	MulticastDelegate_.Destructor("void f()", [](FMulticastScriptDelegate* Delegate)
-	{
-		Delegate->~FMulticastScriptDelegate();
-	});
-
-	MulticastDelegate_.Constructor("void f(const _FMulticastScriptDelegate& Other)",
-	[](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
-	{
-		new(Delegate) FMulticastScriptDelegate(*Other);
-	});
-
-	MulticastDelegate_.Method("_FMulticastScriptDelegate& opAssign(const _FMulticastScriptDelegate& Other)",
-	[](FMulticastScriptDelegate* Delegate, FMulticastScriptDelegate* Other)
-	{
-		*Delegate = *Other;
-	});
-
-	MulticastDelegate_.Method("bool IsBound() const",
-	[](FMulticastScriptDelegate* Delegate)
-	{
-		return Delegate->IsBound();
-	});
-	SCRIPT_NATIVE_MULTICAST_ISBOUND();
-
-	MulticastDelegate_.Method("void Clear()",
-	[](FMulticastScriptDelegate* Delegate)
-	{
-		Delegate->Clear();
-	});
+	MulticastDelegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::IsBound));
+	MulticastDelegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Clear));
 });
 
 FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
@@ -1220,140 +1229,18 @@ FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 
 	// A way to look up the delegate signature from an arbitrary script delegate type,
 	// this is used by auto-generated code to bind to generic script delegates.
-	FAngelscriptBinds::BindGlobalFunction("UDelegateFunction __DelegateSignature(?&)",
-	[](void* Ptr, int TypeId)
-	{
-		asCObjectType* Type = (asCObjectType*)FAngelscriptManager::Get().Engine->GetTypeInfoById(TypeId);
-		check(Type);
-		check(Type->GetFlags() & asOBJ_VALUE);
-		return Type->GetUserData();
-	});
+	FAngelscriptBinds::BindGlobalFunction("UDelegateFunction __DelegateSignature(?& Delegate)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetDelegateSignature));
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ExistingClass("_FMulticastScriptDelegate");
-	MulticastDelegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName, UDelegateFunction Signature)",
-	[](FMulticastScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
-	{
-		if (InObject == nullptr)
-		{
-			FAngelscriptManager::Throw("Null object passed to AddUFunction.");
-			return;
-		}
 
-		if (Signature == nullptr)
-		{
-			FAngelscriptManager::Throw("Null signature passed to AddUFunction.");
-			return;
-		}
-
-		UFunction* CallFunction = InObject->FindFunction(InFunctionName);
-		if (CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
-			return;
-		}
-
-		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
-		{
-			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
-				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
-			return;
-		}
-
-		FScriptDelegate InnerDelegate;
-		InnerDelegate.BindUFunction(InObject, InFunctionName);
-
-		Delegate->AddUnique(InnerDelegate);
-	});
-
-	MulticastDelegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
-	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
-	{
-		Delegate->Remove(Object, InFunctionName);
-	});
-
-	MulticastDelegate_.Method("void UnbindObject(UObject Object)",
-	[](FMulticastScriptDelegate* Delegate, UObject* Object, const FName& InFunctionName)
-	{
-		Delegate->RemoveAll(Object);
-	});
+	MulticastDelegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptMulticastDelegateOperations::AddUFunction_Signature));
+	MulticastDelegate_.Method("void Unbind(UObject Object, const FName& FunctionName)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Unbind));
+	MulticastDelegate_.Method("void UnbindObject(UObject Object)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::UnbindObject));
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass("_FScriptDelegate");
-	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)",
-	[](FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
-	{
-		if (InObject == nullptr)
-		{
-			FAngelscriptManager::Throw("Null object passed to BindUFunction.");
-			return;
-		}
+	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::BindUFunction_Signature));
 
-		if (Signature == nullptr)
-		{
-			FAngelscriptManager::Throw("Null signature passed to BindUFunction.");
-			return;
-		}
-
-		UFunction* CallFunction = InObject->FindFunction(InFunctionName);
-		if (CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
-			return;
-		}
-
-		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
-		{
-			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
-				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
-			return;
-		}
-
-		Delegate->BindUFunction(InObject, InFunctionName);
-	});
-
-	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName, UDelegateFunction Signature)",
-	[](FScriptDelegate* Delegate, UObject* InObject, const FName& InFunctionName, UDelegateFunction* Signature)
-	{
-		new(Delegate) FScriptDelegate();
-
-		if (InObject == nullptr)
-		{
-			FAngelscriptManager::Throw("Null object passed to BindUFunction.");
-			return;
-		}
-
-		if (Signature == nullptr)
-		{
-			FAngelscriptManager::Throw("Null signature passed to BindUFunction.");
-			return;
-		}
-
-		UFunction* CallFunction = InObject->FindFunction(InFunctionName);
-		if (CallFunction == nullptr)
-		{
-			FAngelscriptManager::Throw("Could not find function in object with this name. Is it declared UFUNCTION()?");
-			return;
-		}
-
-		if (!CheckAngelscriptDelegateCompatibility(Signature, CallFunction))
-		{
-			FString Message = FString::Printf(TEXT("Specified function is not compatible with delegate function.\n\nDelegate: %s\n\nAttempted Bind: %s"),
-				*GetSignatureStringForFunction(Signature), *GetSignatureStringForFunction(CallFunction));
-			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
-			return;
-		}
-
-		Delegate->BindUFunction(InObject, InFunctionName);
-	});
-
-	Delegate_.Method("UObject GetUObject() const", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->GetUObject();
-	});
-
-	Delegate_.Method("FName GetFunctionName() const", [](FScriptDelegate* Delegate)
-	{
-		return Delegate->GetFunctionName();
-	});
+	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction_Signature));
+	Delegate_.Method("UObject GetUObject() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetUObject));
+	Delegate_.Method("FName GetFunctionName() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetFunctionName));
 });

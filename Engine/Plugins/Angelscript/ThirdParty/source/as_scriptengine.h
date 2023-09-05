@@ -400,6 +400,7 @@ public:
 	// This flag is set to true during compilations of scripts (or loading pre-compiled scripts)
 	// to delay the validation of template types until the subtypes have been fully declared
 	bool                   deferValidationOfTemplateTypes;
+	bool                   deferCalculatingTemplateSize = false;
 
 	// Tokenizer is instantiated once to share resources
 	asCTokenizer tok;

@@ -17,6 +17,8 @@
 #include "as_scriptobject.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "AngelscriptBinds/Bind_TArray_Functions.h"
+
 #define AS_JIT_DEBUG_CALLSTACKS (!UE_BUILD_SHIPPING)
 
 #ifdef _MSC_VER
@@ -84,6 +86,7 @@ struct FJitRef_Type
 	void* Pointer;
 	FJitRef_Type(uint64 TypeRef);
 	FORCEINLINE asCTypeInfo* Get() const { return (asCTypeInfo*)Pointer;  }
+	FORCEINLINE asCObjectType* GetObjectType() const { return (asCObjectType*)Pointer;  }
 };
 
 struct FJitRef_GlobalVar
@@ -167,6 +170,14 @@ struct TAutoDereference
 		: Ptr(InPtr)
 	{}
 
+	TAutoDereference(void* InPtr)
+		: Ptr((T*)InPtr)
+	{}
+
+	TAutoDereference(const T& InPtr)
+		: Ptr((T*)&InPtr)
+	{}
+
 	TAutoDereference(T& InPtr)
 		: Ptr(&InPtr)
 	{}
@@ -177,6 +188,11 @@ struct TAutoDereference
 	}
 
 	FORCEINLINE operator T*()
+	{
+		return Ptr;
+	}
+
+	FORCEINLINE operator void*()
 	{
 		return Ptr;
 	}

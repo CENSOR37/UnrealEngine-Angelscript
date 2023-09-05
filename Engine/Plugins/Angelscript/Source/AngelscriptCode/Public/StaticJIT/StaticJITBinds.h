@@ -29,6 +29,8 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	virtual bool ShouldIgnoreObjectArgument() const { return false; }
 	virtual bool IsTrivialFunction(EScriptFunctionCallMethod Method) const { return false; }
 	virtual bool CanSkipObjectNullCheck(EScriptFunctionCallMethod Method) const { return false; }
+	virtual bool CanSkipInformSystemFunction() const { return false; }
+	virtual bool CanSkipScriptFunctionLookup(FNativeFunctionContext& Context) const { return false; }
 	virtual bool CanCallNative(const FNativeFunctionContext& Context) const { return true; }
 
 	virtual bool CanCallCustom(const FNativeFunctionContext& Context) const { return false; }
@@ -43,15 +45,15 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindNativeAssignment(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
 	static void BindNativeMethod(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
 	static void BindNativeFunction(const ANSICHAR* Name, bool bTrivial);
-	static void BindUFunction(class UFunction* Function, const FString& Name);
+	static void BindNativeFunctionHeader(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header);
+	static void BindUFunction(class UFunction* Function, const FString& Name, bool bTrivial);
 
-	static void BindTArrayNum(FAngelscriptBinds& Binds);
-	static void BindTArrayIndex(FAngelscriptBinds& Binds);
-	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
 	static void BindTArrayIteratorCreate(FAngelscriptBinds& Binds);
+	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
+	static void BindTArrayIndex(FAngelscriptBinds& Binds);
 
-	static void BindDelegateIsBound();
-	static void BindMulticastIsBound();
+	static void BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
+
 	static void BindDelegateExecute();
 	static void BindMulticastExecute();
 	static void BindEventFunctionExecute();
@@ -69,18 +71,17 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_TRIVIAL_NATIVE_UOBJECT_CAST(Binds, TargetType, Guaranteed) FScriptFunctionNativeForm::BindNativeUObjectCast(Binds, TargetType, Guaranteed);
 #define SCRIPT_NATIVE_METHOD(Binds, Name, Trivial) FScriptFunctionNativeForm::BindNativeMethod(Binds, Name, Trivial);
 #define SCRIPT_NATIVE_FUNCTION(Name, Trivial) FScriptFunctionNativeForm::BindNativeFunction(Name, Trivial);
-#define SCRIPT_NATIVE_UFUNCTION(UnrealFunction, Name) FScriptFunctionNativeForm::BindUFunction(UnrealFunction, Name)
-#define SCRIPT_NATIVE_TARRAY_NUM(Binds) FScriptFunctionNativeForm::BindTArrayNum(Binds)
+#define SCRIPT_NATIVE_FUNCTION_HEADER(Name, Trivial, Header) FScriptFunctionNativeForm::BindNativeFunctionHeader(Name, Trivial, Header);
+#define SCRIPT_NATIVE_UFUNCTION(UnrealFunction, Name, Trivial) FScriptFunctionNativeForm::BindUFunction(UnrealFunction, Name, Trivial)
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) FScriptFunctionNativeForm::BindTArrayIndex(Binds)
-#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) FScriptFunctionNativeForm::BindTArrayIteratorCreate(Binds)
-#define SCRIPT_NATIVE_DELEGATE_ISBOUND() FScriptFunctionNativeForm::BindDelegateIsBound()
-#define SCRIPT_NATIVE_MULTICAST_ISBOUND() FScriptFunctionNativeForm::BindMulticastIsBound()
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
 #define SCRIPT_NATIVE_DELEGATE_EXECUTE() FScriptFunctionNativeForm::BindDelegateExecute()
 #define SCRIPT_NATIVE_MULTICAST_EXECUTE() FScriptFunctionNativeForm::BindMulticastExecute()
 #define SCRIPT_NATIVE_PUSH_ARG() FScriptFunctionNativeForm::BindPushArg()
 #define SCRIPT_NATIVE_PUSH_ARG_REF() FScriptFunctionNativeForm::BindPushArgRef()
 #define SCRIPT_NATIVE_EVENT_FUNCTION_EXECUTE() FScriptFunctionNativeForm::BindEventFunctionExecute()
+#define SCRIPT_NATIVE_TEMPLATED_CALL(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial)
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -92,14 +93,13 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_TRIVIAL_NATIVE_UOBJECT_CAST(Binds, TargetType, Guaranteed)
 #define SCRIPT_NATIVE_METHOD(Binds, Name, Trivial)
 #define SCRIPT_NATIVE_FUNCTION(Name, Trivial) 
+#define SCRIPT_NATIVE_FUNCTION_HEADER(Name, Trivial, Header) 
 #define SCRIPT_NATIVE_UFUNCTION(UnrealFunction)
-#define SCRIPT_NATIVE_TARRAY_NUM(Binds) 
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) 
-#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) 
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
+#define SCRIPT_NATIVE_TEMPLATED_CALL(Binds, Name, Trivial) 
 
-#define SCRIPT_NATIVE_DELEGATE_ISBOUND() 
-#define SCRIPT_NATIVE_MULTICAST_ISBOUND() 
 #define SCRIPT_NATIVE_DELEGATE_EXECUTE() 
 #define SCRIPT_NATIVE_MULTICAST_EXECUTE() 
 #define SCRIPT_NATIVE_PUSH_ARG() 

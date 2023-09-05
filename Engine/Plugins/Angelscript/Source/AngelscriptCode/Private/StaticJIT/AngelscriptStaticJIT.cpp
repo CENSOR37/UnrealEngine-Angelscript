@@ -1327,6 +1327,49 @@ FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
 	}
 }
 
+FString FStaticJITContext::ReferenceObjectType(asITypeInfo* TypeInfo)
+{
+	check((TypeInfo->GetFlags() & (asOBJ_VALUE | asOBJ_REF)) != 0);
+
+	FString* ExistingName = JIT->ExternalReferenceNames.Find(TypeInfo);
+	if (ExistingName != nullptr)
+	{
+		// Existing reference, see if we've already imported it into our file
+		if (!File->ExternalDeclarations.Contains(TypeInfo))
+		{
+			// Need to forward declare it in our file before we can use it
+			File->ExternalDeclarations.Add(
+				TypeInfo,
+				FString::Printf(
+					TEXT("extern FJitRef_Type %s;"),
+					**ExistingName
+				)
+			);
+		}
+
+		return FString::Printf(TEXT("%s.GetObjectType()"), **ExistingName);
+	}
+	else
+	{
+		// Create a new reference for this function
+		FString SymbolName = FString::Printf(
+			TEXT("TREF_%s"),
+			*GetSymbolNameForObjectType((asCTypeInfo*)TypeInfo)
+		);
+
+		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
+
+		// Add reference to precompiled data
+		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
+
+		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		File->ExternalDeclarations.Add(TypeInfo, Decl);
+		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
+
+		return FString::Printf(TEXT("%s.GetObjectType()"), *SymbolName);
+	}
+}
+
 FString FStaticJITContext::ReferenceTypeId(asDWORD TypeId)
 {
 	if (TypeId <= asTYPEID_LAST_PRIMITIVE)
@@ -1798,8 +1841,12 @@ class asCScriptEngine* FStaticJITContext::GetEngine()
 	return ScriptFunction->engine;
 }
 
-bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asCObjectType* ObjectType)
+bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asITypeInfo* TypeInfo)
 {
+	if ((TypeInfo->GetFlags() & (asOBJ_REF | asOBJ_VALUE)) == 0)
+		return false;
+
+	auto* ObjectType = (asCObjectType*)TypeInfo;
 	int32 Flags = ObjectType->GetFlags();
 	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
 	{

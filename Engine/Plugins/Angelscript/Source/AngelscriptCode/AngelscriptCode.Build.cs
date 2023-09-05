@@ -38,7 +38,8 @@ namespace UnrealBuildTool.Rules
 				"UMG",
 				"TraceLog",
 				"AssetRegistry",
-				"Projects"
+				"Projects",
+				"PhysicsCore",
 			});
 
 			if (Target.bBuildEditor)

@@ -1,0 +1,43 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Components/ActorComponent.h"
+
+struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
+{
+	static UActorComponent* CreateComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
+	static UActorComponent* GetComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
+	static UActorComponent* GetOrCreateComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
+	static void GetAllComponents(AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents);
+
+	static UActorComponent* GetComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
+	static UActorComponent* GetOrCreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
+	static UActorComponent* CreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
+
+	static void GetComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	{
+		*(UActorComponent**)OutComponent = GetComponent(Actor, ComponentClass, WithName);
+	}
+
+	static void GetOrCreateComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	{
+		*(UActorComponent**)OutComponent = GetOrCreateComponent(Actor, ComponentClass, WithName);
+	}
+
+	static void CreateComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	{
+		*(UActorComponent**)OutComponent = CreateComponent(Actor, ComponentClass, WithName);
+	}
+
+	static void GetAllComponentsGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponentsArray, int TypeId, const FName& WithName)
+	{
+		GetAllComponents(Actor, ComponentClass, *(TArray<UActorComponent*>*)OutComponentsArray);
+	}
+
+	static AActor* SpawnActorFromMeta(class asCScriptFunction* Meta, const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level);
+
+	static AActor* SpawnActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level);
+	static AActor* SpawnPersistentActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn);
+	static void FinishSpawningActor(AActor* Actor);
+	static void FinishSpawningActor_Transform(AActor* Actor, const FTransform& Transform);
+};

@@ -41,14 +41,23 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	UWorld_.Method("bool IsGameWorld() const", METHOD_TRIVIAL(UWorld, IsGameWorld));
 	UWorld_.Method("bool IsEditorWorld() const", METHOD_TRIVIAL(UWorld, IsEditorWorld));
 	UWorld_.Method("bool IsPreviewWorld() const", METHOD_TRIVIAL(UWorld, IsPreviewWorld));
+
+#if !WITH_ANGELSCRIPT_HAZE
 	UWorld_.Method("bool ServerTravel(const FString& FURL, bool bAbsolute, bool bShouldSkipGameNotify)", METHOD_TRIVIAL(UWorld, ServerTravel));
+
+	UWorld_.Method("ENetMode GetNetMode() const", METHOD_TRIVIAL(UWorld, GetNetMode));
+
+	UWorld_.Method("AGameStateBase GetGameState() const", [](UWorld* World) -> AGameStateBase*
+	{
+		return World->GetGameState();
+	});
+#endif
 	
 	UWorld_.Method("float64 GetTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetTimeSeconds));
 	UWorld_.Method("float64 GetUnpausedTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetUnpausedTimeSeconds));
 	UWorld_.Method("float64 GetRealTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetRealTimeSeconds));
 	UWorld_.Method("float64 GetAudioTimeSeconds() const", METHOD_TRIVIAL(UWorld, GetAudioTimeSeconds));
 	UWorld_.Method("float32 GetDeltaSeconds() const", METHOD_TRIVIAL(UWorld, GetDeltaSeconds));
-	UWorld_.Method("ENetMode GetNetMode() const", METHOD_TRIVIAL(UWorld, GetNetMode));
 	UWorld_.Method("bool IsStartingUp() const", [](UWorld* World) -> bool
 	{
 		return World->bStartup;
@@ -61,10 +70,6 @@ FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 	UWorld_.Method("UGameInstance GetGameInstance() const", [](UWorld* World) -> UGameInstance*
 	{
 		return World->GetGameInstance();
-	});
-	UWorld_.Method("AGameStateBase GetGameState() const", [](UWorld* World) -> AGameStateBase*
-	{
-		return World->GetGameState();
 	});
 	UWorld_.Method("ALevelScriptActor GetLevelScriptActor() const", [](UWorld* World) -> ALevelScriptActor*
 	{

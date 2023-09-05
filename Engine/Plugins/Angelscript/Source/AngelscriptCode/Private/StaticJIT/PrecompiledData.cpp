@@ -212,6 +212,9 @@ struct FAngelscriptBytecodeReferencer
 			case asBC_OBJTYPE:
 				StoreTypeInfo(asBC_PTRARG(bc));
 			break;
+			case asBC_COPY:
+				StoreTypeId(asBC_INTARG(bc));
+			break;
 			case asBC_STR:
 				check(false);
 			break;
@@ -293,6 +296,10 @@ struct FAngelscriptBytecodeReferencer
 			case asBC_DestructScript:
 			case asBC_OBJTYPE:
 				LoadTypeInfo(asBC_PTRARG(bc));
+			break;
+			case asBC_COPY:
+				LoadTypeId(asBC_INTARG(bc));
+				asBC_SWORDARG0(bc) = Context.GetTypeSize(asBC_INTARG(bc), asBC_SWORDARG0(bc));
 			break;
 			case asBC_STR:
 				check(false);
@@ -1410,6 +1417,8 @@ void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Contex
 	CodeHash = Context.ModuleDesc->CodeHash;
 	for (FString& ImportModule : Context.ModuleDesc->ImportedModules)
 		ImportedModules.Add(ImportModule);
+	for (FString& ImportModule : Context.ModuleDesc->PostInitFunctions)
+		PostInitFunctions.Add(ImportModule);
 
 	TSharedPtr<FAngelscriptClassDesc> StaticsClass;
 	for (auto ClassDescInModule : Context.ModuleDesc->Classes)
@@ -1490,6 +1499,19 @@ void FAngelscriptPrecompiledData::ProcessProperties(asITypeInfo* TypeInfo)
 
 	int32 Flags = ((asCTypeInfo*)TypeInfo)->flags;
 
+	// Some template instances resize based on their subtype
+	if ((Flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+	{
+		auto* ObjectType = (asCObjectType*)TypeInfo;
+		if (auto* SubType = ObjectType->templateSubTypes[0].GetTypeInfo())
+		{
+			if ((SubType->flags & asOBJ_REF) == 0)
+				ProcessProperties(SubType);
+		}
+		ObjectType->CalculateTemplateSize();
+		return;
+	}
+
 	// C++ Objects don't need to process properties
 	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
 		return;
@@ -1511,6 +1533,7 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage1(FAngelscriptPrecompiled
 	asCModule* Module = (asCModule*)InModule;
 
 	Context.Engine->deferValidationOfTemplateTypes = true;
+	Context.Engine->deferCalculatingTemplateSize = true;
 	Context.ScriptRelativeFilename = &ScriptRelativeFilename;
 	Context.ScriptSectionIdx = -1;
 
@@ -2340,6 +2363,14 @@ short FAngelscriptPrecompiledData::GetPropertyOffset(const FAngelscriptPrecompil
 	return (short)Property->byteOffset;
 }
 
+short FAngelscriptPrecompiledData::GetTypeSize(int NewTypeId, short OldSize)
+{
+	auto* TypeInfo = (asCObjectType*)Engine->GetTypeInfoById(NewTypeId);
+	if (TypeInfo == nullptr)
+		return OldSize;
+	return TypeInfo->size;
+}
+
 void FAngelscriptPrecompiledData::AddRefTo(const class asCDataType& DataType)
 {
 	if (auto* TypeInfo = DataType.GetTypeInfo())
@@ -2703,6 +2734,10 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 		// * Look up all imported modules that this relies on
 		for (FStringInArchive& ImportStr : Module.ImportedModules)
 			ModuleDesc->ImportedModules.Add(ImportStr.UnrealString());
+		
+		// * Handle any functions that need to be called post init
+		for (FStringInArchive& FunctionStr : Module.PostInitFunctions)
+			ModuleDesc->PostInitFunctions.Add(FunctionStr.UnrealString());
 
 		// * Add the statics class for this module
 		TSharedPtr<FAngelscriptClassDesc> StaticsClass;

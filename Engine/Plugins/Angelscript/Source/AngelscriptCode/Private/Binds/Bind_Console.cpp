@@ -71,8 +71,8 @@ struct FScriptConsoleCommand
 	FScriptConsoleCommand(const FString& Name, const FString& FunctionName)
 	{
 #if !UE_BUILD_SHIPPING
-		auto* Context = asGetActiveContext();
-		asIScriptFunction* Function = Context->GetFunction();
+		auto* Context = FAngelscriptManager::Get().GetPreviousScriptContext();
+		asIScriptFunction* Function = Context->GetFunction(0);
 		if (!ensure(Function != nullptr))
 			return;
 

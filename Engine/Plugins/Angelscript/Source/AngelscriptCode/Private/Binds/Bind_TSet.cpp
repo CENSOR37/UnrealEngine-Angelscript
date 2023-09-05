@@ -1,3 +1,4 @@
+#include "AngelscriptBinds/Bind_TSet.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
@@ -13,7 +14,7 @@
 #include "EndAngelscriptHeaders.h"
 
 #if AS_ITERATOR_DEBUGGING
-thread_local static TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
+static thread_local TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
 
 static bool CheckSetIteratorDebug(FScriptSet& Set)
 {
@@ -25,240 +26,17 @@ static bool CheckSetIteratorDebug(FScriptSet& Set)
 
 	return true;
 }
-#endif
 
-struct FSetOperations
+void FSetOperations::MarkSetBeingIterated(FScriptSet& Set)
 {
-	bool bValid;
-	FAngelscriptTypeUsage Type;
-	FScriptSetLayout Layout;
-	int32 ValueSize;
+	GSetsBeingIterated.Add(&Set);
+}
 
-	bool bNeedConstruct;
-	bool bNeedDestruct;
-	bool bNeedCopy;
-	
-	asIScriptFunction* HashFunction;
-
-	FSetOperations()
-	{
-		bValid = false;
-		HashFunction = nullptr;
-	}
-
-	FSetOperations(const FAngelscriptTypeUsage& Usage)
-	{
-		Type = Usage;
-		ValueSize = Type.GetValueSize();
-		Layout = FScriptSet::GetScriptLayout(ValueSize, Type.GetValueAlignment());
-
-		bNeedConstruct = Type.NeedConstruct();
-		bNeedDestruct = Type.NeedDestruct();
-		bNeedCopy = Type.NeedCopy();
-		
-		HashFunction = nullptr;
-	}
-
-	FORCEINLINE uint32 GetHash(const void* Ptr) const
-	{
-		if (this->HashFunction != nullptr)
-		{
-			return this->InvokeHashFunction(Ptr);
-		}
-
-		// If we don't have a hashing function, GetHash must be valid if this is being called.
-		return this->Type.GetHash(Ptr);
-	}
-
-	uint32 InvokeHashFunction(const void* Object) const
-	{
-		ensure(HashFunction != nullptr);
-		FAngelscriptContext Context;
-		Context->Prepare(HashFunction);
-		Context->SetObject(const_cast<void*>(Object));
-		Context->Execute();
-		return Context->GetReturnDWord();
-	}
-
-	FORCEINLINE void* GetElement(FScriptSet& Set, int32 Index)
-	{
-		return Set.GetData(Index, Layout);
-	}
-
-	FORCEINLINE_DEBUGGABLE int32 FindIndex(FScriptSet& Set, void* Value)
-	{
-		auto GetKeyHash = [this](const void* Ptr) -> uint32
-		{
-			return GetHash(Ptr);
-		};
-
-		auto Compare = [this](const void* A, const void* B) -> bool
-		{
-			return Type.IsValueEqual((void*)A, (void*)B);
-		};
-
-		return Set.FindIndex(Value, Layout, GetKeyHash, Compare);
-	}
-
-	FORCEINLINE_DEBUGGABLE void Empty(FScriptSet& Set, int32 Slack)
-	{
-		if (bNeedDestruct)
-		{
-			int32 Count = Set.GetMaxIndex();
-			for (int32 i = 0; i < Count; ++i)
-			{
-				if (Set.IsValidIndex(i))
-					Type.DestructValue(GetElement(Set, i));
-			}
-		}
-		Set.Empty(Slack, Layout);
-	}
-
-	FORCEINLINE_DEBUGGABLE void RemoveAt(FScriptSet& Set, int32 Index)
-	{
-		if (bNeedDestruct)
-			Type.DestructValue(GetElement(Set, Index));
-		Set.RemoveAt(Index, Layout);
-	}
-
-	FORCEINLINE_DEBUGGABLE void Add(FScriptSet& Set, void* Value)
-	{
-		auto GetKeyHash = [this](const void* Ptr) -> uint32
-		{
-			return GetHash(Ptr);
-		};
-
-		auto Compare = [this](const void* A, const void* B) -> bool
-		{
-			return Type.IsValueEqual((void*)A, (void*)B);
-		};
-
-		auto Construct = [this, Value](void* Ptr)
-		{
-			if (bNeedConstruct)
-				Type.ConstructValue(Ptr);
-
-			if (bNeedCopy)
-				Type.CopyValue(Value, Ptr);
-			else
-				FMemory::Memcpy(Ptr, Value, ValueSize);
-		};
-
-		auto Destruct = [this](void* Ptr)
-		{
-			if (bNeedDestruct)
-				Type.DestructValue(Ptr);
-		};
-
-		Set.Add(Value, Layout, GetKeyHash, Compare, Construct, Destruct);
-	}
-
-	FORCEINLINE_DEBUGGABLE int32 FindNextIndex(FScriptSet& Set, int32 Index)
-	{
-		int32 MaxIndex = Set.GetMaxIndex();
-		for (int32 NextIndex = Index + 1; NextIndex < MaxIndex; ++NextIndex)
-		{
-			if (Set.IsValidIndex(NextIndex))
-				return NextIndex;
-		}
-		return -1;
-	}
-
-	bool AnyEqual(FScriptSet& Set, int32 Index, int32 Num, void* ElementToCompare)
-	{
-		for (; Num; --Num)
-		{
-			while (!Set.IsValidIndex(Index))
-				++Index;
-
-			if (Type.IsValueEqual(GetElement(Set, Index), ElementToCompare))
-				return true;
-
-			++Index;
-		}
-		return false;
-	}
-
-	bool RangesContainSameAmountsOfVal(FScriptSet& SetA, int32 IndexA, FScriptSet& SetB, int32 IndexB, int32 Num, void* ElementToCompare)
-	{
-		int32 CountA = 0;
-		int32 CountB = 0;
-		for (;;)
-		{
-			if (Num == 0)
-				return CountA == CountB;
-
-			while (!SetA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!SetB.IsValidIndex(IndexB))
-				++IndexB;
-
-			void* ElementA = GetElement(SetA, IndexA);
-			void* ElementB = GetElement(SetB, IndexB);
-			if (Type.IsValueEqual(ElementA, ElementToCompare))
-				++CountA;
-
-			if (Type.IsValueEqual(ElementB, ElementToCompare))
-				++CountB;
-
-			++IndexA;
-			++IndexB;
-			--Num;
-		}
-	}
-
-	bool IsPermutation(FScriptSet& SetA, FScriptSet& SetB)
-	{
-		int32 Num = SetA.Num();
-		if (Num != SetB.Num())
-			return false;
-
-		// Skip over common initial sequence
-		int32 IndexA = 0;
-		int32 IndexB = 0;
-		for (;;)
-		{
-			if (Num == 0)
-				return true;
-
-			while (!SetA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!SetB.IsValidIndex(IndexB))
-				++IndexB;
-
-			void* ElementA = GetElement(SetA, IndexA);
-			void* ElementB = GetElement(SetB, IndexB);
-			if (!Type.IsValueEqual(ElementA, ElementB))
-				break;
-
-			++IndexA;
-			++IndexB;
-			--Num;
-		}
-
-		int32 FirstIndexA = IndexA;
-		int32 FirstIndexB = IndexB;
-		int32 FirstNum    = Num;
-		for (;;)
-		{
-			void* ElementA = GetElement(SetA, IndexA);
-			if (!AnyEqual(SetA, FirstIndexA, FirstNum - Num, ElementA) && !RangesContainSameAmountsOfVal(SetA, IndexA, SetB, IndexB, Num, ElementA))
-				return false;
-
-			--Num;
-			if (Num == 0)
-				return true;
-
-			while (!SetA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!SetB.IsValidIndex(IndexB))
-				++IndexB;
-		}
-	}
-};
+void FSetOperations::UnmarkSetBeingIterated(FScriptSet& Set)
+{
+	GSetsBeingIterated.RemoveSingle(&Set);
+}
+#endif
 
 #if AS_REFERENCE_DEBUGGING
 static void InvalidateReferencesToSet(FScriptSet& Set, FSetOperations* Ops)
@@ -531,20 +309,21 @@ struct FAngelscriptSetType : public FAngelscriptType
 			return false;
 
 		FCppForm CppInner;
-		if (!Usage.SubTypes[0].GetCppForm(CppInner))
-			return false;
-
-		if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
+		if (Usage.SubTypes[0].GetCppForm(CppInner))
 		{
-			OutCppForm.CppType = FString::Printf(TEXT("TSet<%s>"), *CppInner.CppType);
-			OutCppForm.CppHeader = CppInner.CppHeader;
+			if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TSet<%s>"), *CppInner.CppType);
+				OutCppForm.CppHeader = CppInner.CppHeader;
+			}
+
+			if (CppInner.CppGenericType.Len() != 0)
+			{
+				OutCppForm.CppGenericType = FString::Printf(TEXT("TSet<%s>"), *CppInner.CppGenericType);
+			}
 		}
 
-		if (CppInner.CppGenericType.Len() != 0)
-		{
-			OutCppForm.CppGenericType = FString::Printf(TEXT("TSet<%s>"), *CppInner.CppGenericType);
-		}
-
+		OutCppForm.TemplateObjectForm = TEXT("FScriptSet");
 		return true;
 	}
 
@@ -568,13 +347,152 @@ struct FAngelscriptSetType : public FAngelscriptType
 
 bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
-static FORCEINLINE_DEBUGGABLE FSetOperations* GetSetOperations()
+void FAngelscriptSetBinds::Destruct(FScriptSet& Set, asCObjectType* Meta)
 {
-	asCScriptFunction* Function = (asCScriptFunction*)asGetActiveFunction();
-	check(Function != nullptr);
-	check(Function->objectType->plainUserData != 0);
-	return (FSetOperations*)Function->objectType->plainUserData;
+   auto* Ops = FSetOperations::GetSetOperations(Meta);
+   if (Ops->bNeedDestruct)
+   {
+   	int32 Count = Set.GetMaxIndex();
+   	for (int32 i = 0; i < Count; ++i)
+   	{
+   		if (Set.IsValidIndex(i))
+   			Ops->Type.DestructValue(Ops->GetElement(Set, i));
+   	}
+   }
+   Set.~FScriptSet();
 }
+
+void FAngelscriptSetBinds::Add(FScriptSet& Set, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	Ops->Add(Set, Value);
+}
+
+bool FAngelscriptSetBinds::Contains(FScriptSet& Set, asCObjectType* Meta, void* Value)
+{
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+	int32 Index = Ops->FindIndex(Set, Value);
+	return Index != INDEX_NONE;
+}
+
+bool FAngelscriptSetBinds::Remove(FScriptSet& Set, asCObjectType* Meta, void* Value)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return false;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	int32 Index = Ops->FindIndex(Set, Value);
+	if (Index == INDEX_NONE)
+		return false;
+
+	Ops->RemoveAt(Set, Index);
+	return true;
+}
+
+FScriptSet& FAngelscriptSetBinds::Assign(FScriptSet& DestinationSet, asCObjectType* Meta, FScriptSet& SourceSet)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(DestinationSet))
+		return DestinationSet;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(DestinationSet, Ops);
+#endif
+
+	Ops->Empty(DestinationSet, SourceSet.Num());
+
+	for (int32 i = 0, Num = SourceSet.GetMaxIndex(); i < Num; ++i)
+	{
+		if (SourceSet.IsValidIndex(i))
+			Ops->Add(DestinationSet, Ops->GetElement(SourceSet, i));
+	}
+
+	return DestinationSet;
+}
+
+void FAngelscriptSetBinds::Empty(FScriptSet& Set, asCObjectType* Meta, int32 Slack)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	Ops->Empty(Set, Slack);
+}
+
+void FAngelscriptSetBinds::Reset(FScriptSet& Set, asCObjectType* Meta)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	Ops->Empty(Set, Set.Num());
+}
+
+struct FAngelscriptSetIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TSetIterator");
+	}
+
+	virtual bool CanQueryPropertyType() const override { return false; }
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FSetIterator");
+		return true;
+	}
+};
+
+struct FAngelscriptSetConstIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TSetConstIterator");
+	}
+
+	virtual bool CanQueryPropertyType() const override { return false; }
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FSetIterator");
+		return true;
+	}
+};
 
 FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 {
@@ -583,25 +501,11 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<T>";
 
 	auto TSet_ = FAngelscriptBinds::ValueClass<FScriptSet>("TSet<class T>", Flags);
-	TSet_.Constructor("void f()", [](FScriptSet* Address)
-	{
-		new(Address) FScriptSet();
-	});
+	TSet_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptSetBinds::Construct));
 
-	TSet_.Destructor("void f()", [](FScriptSet& Set)
-	{
-		auto* Ops = GetSetOperations();
-		if (Ops->bNeedDestruct)
-		{
-			int32 Count = Set.GetMaxIndex();
-			for (int32 i = 0; i < Count; ++i)
-			{
-				if (Set.IsValidIndex(i))
-					Ops->Type.DestructValue(Ops->GetElement(Set, i));
-			}
-		}
-		Set.~FScriptSet();
-	});
+	TSet_.Destructor("void f()", &FAngelscriptSetBinds::Destruct);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Destruct", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
 	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
@@ -609,116 +513,32 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		return ValidateSetOperations(TemplateType, ErrorMessage);
 	});
 
-	TSet_.Method("void Add(const T&in if_handle_then_const Value)", [](FScriptSet& Set, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckSetIteratorDebug(Set))
-			return;
-#endif
+	TSet_.Method("void Add(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Add);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Add", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetSetOperations();
+	TSet_.Method("bool Contains(const T&in if_handle_then_const Value) const", &FAngelscriptSetBinds::Contains);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Contains", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToSet(Set, Ops);
-#endif
+	TSet_.Method("bool Remove(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Remove);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Remove", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		Ops->Add(Set, Value);
-	});
+	TSet_.Method("TSet<T>& opAssign(const TSet<T>& Other)", &FAngelscriptSetBinds::Assign);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Assign", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TSet_.Method("bool Contains(const T&in if_handle_then_const Value) const", [](FScriptSet& Set, void* Value)
-	{
-		auto* Ops = GetSetOperations();
-		int32 Index = Ops->FindIndex(Set, Value);
-		return Index != INDEX_NONE;
-	});
+	TSet_.Method("void Empty(int32 Slack = 0)", &FAngelscriptSetBinds::Empty);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Empty", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TSet_.Method("bool Remove(const T&in if_handle_then_const Value)", [](FScriptSet& Set, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckSetIteratorDebug(Set))
-			return false;
-#endif
+	TSet_.Method("void Reset()", &FAngelscriptSetBinds::Reset);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Reset", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetSetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToSet(Set, Ops);
-#endif
-
-		int32 Index = Ops->FindIndex(Set, Value);
-		if (Index == INDEX_NONE)
-			return false;
-
-		Ops->RemoveAt(Set, Index);
-		return true;
-	});
-
-	TSet_.Method("TSet<T>& opAssign(const TSet<T>& Other)",
-	[](FScriptSet& DestinationSet, FScriptSet& SourceSet) -> FScriptSet&
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckSetIteratorDebug(DestinationSet))
-			return DestinationSet;
-#endif
-
-		auto* Ops = GetSetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToSet(DestinationSet, Ops);
-#endif
-
-		Ops->Empty(DestinationSet, SourceSet.Num());
-
-		for (int32 i = 0, Num = SourceSet.GetMaxIndex(); i < Num; ++i)
-		{
-			if (SourceSet.IsValidIndex(i))
-				Ops->Add(DestinationSet, Ops->GetElement(SourceSet, i));
-		}
-
-		return DestinationSet;
-	});
-
-	TSet_.Method("void Empty(int32 Slack = 0)", [](FScriptSet& Set, int32 Slack)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckSetIteratorDebug(Set))
-			return;
-#endif
-
-		auto* Ops = GetSetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToSet(Set, Ops);
-#endif
-
-		Ops->Empty(Set, Slack);
-	});
-
-	TSet_.Method("void Reset()", [](FScriptSet& Set)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckSetIteratorDebug(Set))
-			return;
-#endif
-
-		auto* Ops = GetSetOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToSet(Set, Ops);
-#endif
-
-		Ops->Empty(Set, Set.Num());
-	});
-
-	TSet_.Method("int32 Num() const", [](FScriptSet& Set) -> int32
-	{
-		return Set.Num();
-	});
-	
-	TSet_.Method("bool IsEmpty() const", [](FScriptSet& Set) -> bool
-	{
-		return Set.IsEmpty();
-	});
+	TSet_.Method("int32 Num() const", FUNC_TRIVIAL(FAngelscriptSetBinds::Num));
+	TSet_.Method("bool IsEmpty() const", FUNC_TRIVIAL(FAngelscriptSetBinds::IsEmpty));
 
 	auto SetType = MakeShared<FAngelscriptSetType>();
 	FAngelscriptType::Register(SetType);
@@ -738,111 +558,43 @@ FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 		return true;
 	});
 
-	struct FSetIterator
-	{
-		FScriptSet* Set;
-		FSetOperations* Ops;
-
-		int32 Index;
-		int32 NextIndex;
-		bool bCanProceed;
-
-		FSetIterator() {}
-		FSetIterator& operator=(const FSetIterator& Other) = default;
-
-		static FSetIterator Create(FScriptSet& Set)
-		{
-			auto* Ops = GetSetOperations();
-
-			FSetIterator It;
-			It.Set = &Set;
-			It.Ops = Ops;
-			It.Index = -1;
-			It.NextIndex = It.Ops->FindNextIndex(Set, -1);
-			It.bCanProceed = It.NextIndex != -1;
-
-#if AS_ITERATOR_DEBUGGING
-			GSetsBeingIterated.Add(&Set);
-#endif
-
-			return It;
-		}
-
-		static void CopyConstruct(FSetIterator& Iterator, const FSetIterator& Other)
-		{
-#if AS_ITERATOR_DEBUGGING
-			if (Other.Set != nullptr)
-				GSetsBeingIterated.Add(Other.Set);
-#endif
-
-			Iterator = Other;
-		}
-
-#if AS_ITERATOR_DEBUGGING
-		static void Destruct(FSetIterator& Iterator)
-		{
-			if (Iterator.Set != nullptr)
-				GSetsBeingIterated.RemoveSingle(Iterator.Set);
-		}
-#endif
-
-		FSetIterator& Assignment(const FSetIterator& Other)
-		{
-#if AS_ITERATOR_DEBUGGING
-			if (Set != nullptr)
-				GSetsBeingIterated.RemoveSingle(Set);
-			if (Other.Set != nullptr)
-				GSetsBeingIterated.Add(Other.Set);
-#endif
-
-			*this = Other;
-			return *this;
-		}
-
-		void* Proceed()
-		{
-			if (NextIndex == -1)
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return nullptr;
-			}
-
-			Index = NextIndex;
-			NextIndex = Ops->FindNextIndex(*Set, Index);
-			bCanProceed = NextIndex != -1;
-
-			return Ops->GetElement(*Set, Index);
-		}
-	};
+	auto SetIteratorType = MakeShared<FAngelscriptSetIteratorType>();
+	FAngelscriptType::Register(SetIteratorType);
 
 	FBindFlags ItFlags;
 	ItFlags.bTemplate = true;
 	ItFlags.TemplateType = "<T>";
 
 	auto TSetIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetIterator<class T>", ItFlags);
-	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)", &FSetIterator::CopyConstruct);
+	TSetIterator_.Constructor("void f(const TSetIterator<T>& Other)", FUNC_TRIVIAL(FSetIterator::CopyConstruct));
 
 #if AS_ITERATOR_DEBUGGING
 	TSetIterator_.Destructor("void f()", &FSetIterator::Destruct);
 #endif
 
-	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)", &FSetIterator::Assignment);
+	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)", METHOD_TRIVIAL(FSetIterator, Assignment));
 	TSetIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
-	TSetIterator_.Method("const T& Proceed()", &FSetIterator::Proceed);
+	TSetIterator_.Method("const T& Proceed()", METHOD(FSetIterator, Proceed));
+
+	auto SetConstIteratorType = MakeShared<FAngelscriptSetConstIteratorType>();
+	FAngelscriptType::Register(SetConstIteratorType);
 
 	auto TSetConstIterator_ = FAngelscriptBinds::ValueClass<FSetIterator>("TSetConstIterator<class T>", ItFlags);
-	TSetConstIterator_.Constructor("void f(const TSetConstIterator<T>& Other)", &FSetIterator::CopyConstruct);
+	TSetConstIterator_.Constructor("void f(const TSetConstIterator<T>& Other)", FUNC_TRIVIAL(FSetIterator::CopyConstruct));
 
 #if AS_ITERATOR_DEBUGGING
 	TSetConstIterator_.Destructor("void f()", &FSetIterator::Destruct);
 #endif
 
-	TSetConstIterator_.Method("TSetConstIterator<T>& opAssign(const TSetConstIterator<T>& Other)", &FSetIterator::Assignment);
+	TSetConstIterator_.Method("TSetConstIterator<T>& opAssign(const TSetConstIterator<T>& Other)", METHOD_TRIVIAL(FSetIterator, Assignment));
 	TSetConstIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
-	TSetConstIterator_.Method("const T& Proceed()", &FSetIterator::Proceed);
+	TSetConstIterator_.Method("const T& Proceed()", METHOD(FSetIterator, Proceed));
 
-	TSet_.Method("TSetIterator<T> Iterator()", &FSetIterator::Create);
-	TSet_.Method("TSetConstIterator<T> Iterator() const", &FSetIterator::Create);
+	TSet_.Method("TSetIterator<T> Iterator()", FUNC_TRIVIAL(FSetIterator::Create));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TSet_.Method("TSetConstIterator<T> Iterator() const", FUNC_TRIVIAL(FSetIterator::Create));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 });
 
 bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)

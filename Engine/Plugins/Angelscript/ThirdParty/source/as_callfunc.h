@@ -95,6 +95,13 @@ enum internalCallConv
 	ICC_VIRTUAL_THISCALL_OBJFIRST_RETURNINMEM
 };
 
+enum class asEFirstParamMetaData : uint8
+{
+	None = 0,
+	ScriptFunction,
+	ScriptObjectType,
+};
+
 struct asSSystemFunctionInterface
 {
 	asFUNCTION_t         func;
@@ -103,9 +110,7 @@ struct asSSystemFunctionInterface
 	internalCallConv     callConv;
 	int                  scriptReturnSize;
 	int                  paramSize;
-	int                  compositeOffset;
-	bool                 isCompositeIndirect;
-	void                *auxiliary; // can be used for functors, e.g. by asCALL_THISCALL_ASGLOBAL or asCALL_THISCALL_OBJFIRST
+	asEFirstParamMetaData passFirstParamMetaData;
 	asFunctionCaller	 caller;
 
 	struct SClean
@@ -115,7 +120,7 @@ struct asSSystemFunctionInterface
 		short off;         // argument offset on the stack
 	};
 
-	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), paramSize(0), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
+	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), paramSize(0), passFirstParamMetaData(asEFirstParamMetaData::None) {}
 
 	asSSystemFunctionInterface(const asSSystemFunctionInterface &in)
 	{
@@ -130,9 +135,7 @@ struct asSSystemFunctionInterface
 		callConv            = in.callConv;
 		scriptReturnSize    = in.scriptReturnSize;
 		paramSize           = in.paramSize;
-		compositeOffset     = in.compositeOffset;
-		isCompositeIndirect = in.isCompositeIndirect;
-		auxiliary           = in.auxiliary;
+		passFirstParamMetaData = in.passFirstParamMetaData;
 		caller = in.caller;
 		return *this;
 	}

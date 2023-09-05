@@ -205,6 +205,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void AnalyzeStructs(FFile& File, FChunk& Chunk);
 
 	int32 FindScopeCloseBracket(const FString& InString, int32 OpenBracketPos);
+	int32 FindSemicolonDirectlyAfter(const FString& InString, int32 OpenBracketPos);
 
 	void ProcessMacros(FFile& File);
 	void ProcessFunctionMacro(FFile& File, FChunk& Chunk, FMacro& Macro);
@@ -220,8 +221,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	FString ParseFormatExpression(FFile& File, const FString& FormatExpr);
 	FString MakeIdentifier(const FString& Str);
 
+	FORCEINLINE bool IsWhitespace(TCHAR Char)
+	{
+		return Char == '\n' || Char == '\t' || Char == ' ' || Char == '\r';
+	}
+
 	FString ExtractArgumentList(FChunk& Chunk, FMacro& Macro, TArray<FString>& OutArgNames, TArray<FString>& OutArgTypes, bool& OutConst, bool &OutProperty);
-	FString ExtractReturnType(FChunk& Chunk, FMacro& Macro);
+	FString ExtractReturnType(FChunk& Chunk, FMacro& Macro, bool& OutIsConst, FString& OutAccessSpecifier);
 	void GenerateBlueprintEventWrapper(FFile& File, FChunk& Chunk, FMacro& Macro, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc);
 
 	void FileWideError(FFile& File, const FString& Message);

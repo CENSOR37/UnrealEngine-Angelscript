@@ -216,24 +216,6 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	FVector3f_.Method("float32 Size2D() const", METHOD_TRIVIAL(FVector3f, Size2D));
 	FVector3f_.Method("float32 SizeSquared2D() const", METHOD_TRIVIAL(FVector3f, SizeSquared2D));
 
-	FVector3f_.Method("float32 Size2D(const FVector3f& Up) const",
-	[](const FVector3f& Vector, const FVector3f& Up)
-	{
-		return FVector3f::VectorPlaneProject(Vector, Up).Size();
-	});
-
-	FVector3f_.Method("float32 SizeSquared2D(const FVector3f& Up) const",
-	[](const FVector3f& Vector, const FVector3f& Up)
-	{
-		return FVector3f::VectorPlaneProject(Vector, Up).SizeSquared();
-	});
-
-	FVector3f_.Method("FVector3f PointPlaneProject(const FVector3f& PlaneBase, const FVector3f& PlaneNormal) const",
-	[](const FVector3f& Vector, const FVector3f& PlaneBase, const FVector3f& PlaneNormal)
-	{
-		return FVector3f::PointPlaneProject(Vector, PlaneBase, PlaneNormal);
-	});
-
 	FVector3f_.Method("bool IsNearlyZero(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FVector3f, IsNearlyZero));
 	FVector3f_.Method("bool IsZero() const", METHOD_TRIVIAL(FVector3f, IsZero));
 
@@ -300,32 +282,6 @@ FAngelscriptBinds::FBind Bind_FVector3f(FAngelscriptBinds::EOrder::Early, []
 	FVector3f_.Method("float32 DistSquaredXY(const FVector3f& Other) const", FUNC_TRIVIAL(FVector3f::DistSquaredXY));
 	FVector3f_.Method("float32 DistSquared2D(const FVector3f& Other) const", FUNC_TRIVIAL(FVector3f::DistSquared2D));
 
-	FVector3f_.Method("float32 Dist2D(const FVector3f& Other, const FVector3f& Up) const",
-	[](const FVector3f& Vector, const FVector3f& Other, const FVector3f& Up)
-	{		
-		return FMath::Sqrt(FVector3f::DistSquaredXY(FVector3f::VectorPlaneProject(Vector, Up), FVector3f::VectorPlaneProject(Other, Up)));
-	});
-
-	FVector3f_.Method("float32 DistSquared2D(const FVector3f& Other, const FVector3f& Up) const",
-	[](const FVector3f& Vector, const FVector3f& Other, const FVector3f& Up)
-	{
-		return FVector3f::DistSquaredXY(FVector3f::VectorPlaneProject(Vector, Up), FVector3f::VectorPlaneProject(Other, Up));
-	});
-
-	FVector3f_.Method("float32 AngularDistance(const FVector3f& Other) const",
-	[](const FVector3f& A, const FVector3f& B)
-	{
-		return FMath::Acos(FVector3f::DotProduct(A, B) / FMath::Sqrt(A.SizeSquared() * B.SizeSquared()));
-	});
-	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two vectors. Vectors are not assumed to be normalized.")
-
-	FVector3f_.Method("float32 AngularDistanceForNormals(const FVector3f& Other) const",
-	[](const FVector3f& A, const FVector3f& B)
-	{
-		return FMath::Acos(FVector3f::DotProduct(A, B));
-	});
-	SCRIPT_BIND_DOCUMENTATION("Get the angle in radians between two normal vectors. Both vectors are assumed to be unit length, or a wrong value will be returned.")
-
 	{
 		FAngelscriptBinds::FNamespace ns("FVector3f");
 		FAngelscriptBinds::BindGlobalVariable("const FVector3f ZeroVector", &FVector3f::ZeroVector);
@@ -350,27 +306,6 @@ FAngelscriptBinds::FBind Bind_FVector3f_Conversion(FAngelscriptBinds::EOrder::La
 	FVector3f_.Method("FRotator3f ToOrientationRotator() const", METHOD_TRIVIAL(FVector3f, ToOrientationRotator));
 	FVector3f_.Method("FQuat4f ToOrientationQuat() const", METHOD_TRIVIAL(FVector3f, ToOrientationQuat));
 	FVector3f_.Method("FRotator3f Rotation() const", METHOD_TRIVIAL(FVector3f, Rotation));
-
-	FVector3f_.Method("FVector3f ConstrainToPlane(const FVector3f& PlaneUp) const",
-	[](const FVector3f& Vector, const FVector3f& PlaneUp)
-	{
-		return FVector3f::VectorPlaneProject(Vector, PlaneUp);
-	});
-
-	FVector3f_.Method("FVector3f ConstrainToDirection(const FVector3f& Direction) const",
-	[](const FVector3f& Vector, const FVector3f& Direction)
-	{
-		return Direction * FVector3f::DotProduct(Vector, Direction);
-	});
-
-	FVector3f_.Method("FString ToColorString() const",
-	[](const FVector3f& Vector)
-	{
-		FString XString = FString::Printf(TEXT("<Red>X=%3.3f </>"), Vector.X);
-		FString YString = FString::Printf(TEXT("<Green>Y=%3.3f </>"), Vector.Y);
-		FString ZString = FString::Printf(TEXT("<Blue>Z=%3.3f </>"), Vector.Z);
-		return XString + YString + ZString;
-	});
 
 	FVector3f_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector3f, InitFromString));
 

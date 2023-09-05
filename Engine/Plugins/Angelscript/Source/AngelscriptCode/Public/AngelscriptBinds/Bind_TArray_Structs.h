@@ -14,7 +14,7 @@ struct ANGELSCRIPTCODE_API FArrayIterator
 
 	static void CopyConstruct(FArrayIterator& Iterator, const FArrayIterator& Other);
 	static void Destruct(FArrayIterator& Iterator);
-	static FArrayIterator Create(FScriptArray& Array);
+	static FArrayIterator Create(FScriptArray& Array, class asCObjectType* Meta);
 
 	FArrayIterator& Assignment(const FArrayIterator& Other);
 	void* Proceed();

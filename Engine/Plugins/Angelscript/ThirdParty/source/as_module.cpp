@@ -932,6 +932,22 @@ asIScriptFunction *asCModule::GetFunctionByDecl(asSNameSpace* ns, asCScriptFunct
 	return nullptr;
 }
 
+asIScriptFunction* asCModule::GetFunctionByName(asSNameSpace* ns, const char* funcName) const
+{
+	// Search script functions for matching interface
+	while( ns )
+	{
+		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, funcName);
+		if( idxs.GetLength() != 0 )
+			return (asIScriptFunction*)globalFunctions.Get(idxs[0]);
+		
+		// Search for matching functions in the parent namespace
+		ns = engine->GetParentNameSpace(ns);
+	}
+
+	return nullptr;
+}
+
 // interface
 asUINT asCModule::GetGlobalVarCount() const
 {

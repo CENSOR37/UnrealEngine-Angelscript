@@ -10,6 +10,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
+#include "AngelscriptBinds/Bind_Actor.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_scriptengine.h"
@@ -27,173 +28,6 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 	AActor_.Method("bool HasActorBegunPlay() const", METHOD_TRIVIAL(AActor, HasActorBegunPlay));
 	AActor_.Method("bool IsHidden() const", METHOD_TRIVIAL(AActor, IsHidden));
 	AActor_.Method("FString GetActorNameOrLabel() const", METHOD_TRIVIAL(AActor, GetActorNameOrLabel));
-
-	AActor_.Method("void SetActorRelativeLocation(const FVector& NewRelativeLocation)",
-	[](AActor* Actor, const FVector& NewRelativeLocation)
-	{
-		Actor->SetActorRelativeLocation(NewRelativeLocation);
-	});
-
-	AActor_.Method("FVector GetActorRelativeLocation() const",
-	[](AActor* Actor) -> FVector
-	{
-		if (auto* RootComp = Actor->GetRootComponent())
-			return RootComp->GetRelativeLocation();
-		return FVector::ZeroVector;
-	});
-	
-	AActor_.Method("void SetActorRelativeRotation(const FRotator& NewRelativeRotation)",
-	[](AActor* Actor, const FRotator& NewRelativeRotation)
-	{
-		Actor->SetActorRelativeRotation(NewRelativeRotation);
-	});
-
-	AActor_.Method("FRotator GetActorRelativeRotation() const",
-	[](AActor* Actor) -> FRotator
-	{
-		if (auto* RootComp = Actor->GetRootComponent())
-			return RootComp->GetRelativeRotation();
-		return FRotator::ZeroRotator;
-	});
-
-	AActor_.Method("void SetActorRelativeRotation(const FQuat& NewRelativeRotation)",
-	[](AActor* Actor, const FQuat& NewRelativeRotation)
-	{
-		Actor->SetActorRelativeRotation(NewRelativeRotation);
-	});
-	
-	AActor_.Method("void SetActorRelativeTransform(const FTransform& NewTransform)",
-	[](AActor* Actor, const FTransform& NewTransform)
-	{
-		Actor->SetActorRelativeTransform(NewTransform);
-	});
-
-	AActor_.Method("FTransform GetActorRelativeTransform() const",
-	[](AActor* Actor) -> FTransform
-	{
-		if (auto* RootComp = Actor->GetRootComponent())
-			return RootComp->GetRelativeTransform();
-		return FTransform::Identity;
-	});
-
-	AActor_.Method("void SetActorLocation(const FVector& NewLocation)",
-	[](AActor* Actor, const FVector& NewLocation)
-	{
-		Actor->SetActorLocation(NewLocation);
-	});
-
-	AActor_.Method("void SetActorRotation(const FRotator& NewRotation)",
-	[](AActor* Actor, const FRotator& NewRotation)
-	{
-		Actor->SetActorRotation(NewRotation);
-	});
-
-	AActor_.Method("void SetActorRotation(const FQuat& NewRotation)",
-	[](AActor* Actor, const FQuat& NewRotation)
-	{
-		Actor->SetActorRotation(NewRotation);
-	});
-
-	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FRotator& Rotation, bool bTeleport = false)",
-	[](AActor* Actor, const FVector& NewLocation, const FRotator& NewRotation, bool bTeleport)
-	{
-		Actor->SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, TeleportFlagToEnum(bTeleport));
-	});
-
-	AActor_.Method("void SetActorLocationAndRotation(const FVector& NewLocation, const FQuat& Rotation, bool bTeleport = false)",
-	[](AActor* Actor, const FVector& NewLocation, const FQuat& NewRotation, bool bTeleport)
-	{
-		Actor->SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, TeleportFlagToEnum(bTeleport));
-	});
-
-	AActor_.Method("void SetActorTransform(const FTransform& NewTransform)",
-	[](AActor* Actor, const FTransform& NewTransform)
-	{
-		Actor->SetActorTransform(NewTransform);
-	});
-
-	AActor_.Method("FQuat GetActorQuat() const",
-		[](const AActor* Actor)->FQuat
-	{
-		return Actor->GetActorQuat();
-	});
-
-	AActor_.Method("void AddActorLocalOffset(const FVector& DeltaLocation)",
-	[](AActor* Actor, const FVector& DeltaLocation)
-	{
-		Actor->AddActorLocalOffset(DeltaLocation);
-	});
-
-	AActor_.Method("void AddActorLocalRotation(const FRotator& DeltaRotation)",
-	[](AActor* Actor, const FRotator& DeltaRotation)
-	{
-		Actor->AddActorLocalRotation(DeltaRotation);
-	});
-
-	AActor_.Method("void AddActorLocalRotation(const FQuat& DeltaRotation)",
-	[](AActor* Actor, const FQuat& DeltaRotation)
-	{
-		Actor->AddActorLocalRotation(DeltaRotation);
-	});
-
-	AActor_.Method("void AddActorLocalTransform(const FTransform& DeltaTransform)",
-	[](AActor* Actor, const FTransform& Delta)
-	{
-		Actor->AddActorLocalTransform(Delta);
-	});
-
-	AActor_.Method("void AddActorWorldOffset(const FVector& DeltaLocation)",
-	[](AActor* Actor, const FVector& DeltaLocation)
-	{
-		Actor->AddActorWorldOffset(DeltaLocation);
-	});
-
-	AActor_.Method("void AddActorWorldRotation(const FRotator& DeltaRotation)",
-	[](AActor* Actor, const FRotator& DeltaRotation)
-	{
-		Actor->AddActorWorldRotation(DeltaRotation);
-	});
-
-	AActor_.Method("void AddActorWorldRotation(const FQuat& DeltaRotation)",
-	[](AActor* Actor, const FQuat& DeltaRotation)
-	{
-		Actor->AddActorWorldRotation(DeltaRotation);
-	});
-
-	AActor_.Method("void AddActorWorldTransform(const FTransform& DeltaTransform)",
-	[](AActor* Actor, const FTransform& Delta)
-	{
-		Actor->AddActorWorldTransform(Delta);
-	});
-
-	AActor_.Method("void AttachToComponent(USceneComponent Parent, FName SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget)",
-	[](AActor* Actor, USceneComponent* Parent, FName SocketName, EAttachmentRule AttachmentRule)
-	{
-		Actor->K2_AttachToComponent(Parent, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
-	});
-
-	AActor_.Method("void AttachToActor(AActor ParentActor, FName SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget)",
-	[](AActor* Actor, AActor* ParentActor, FName SocketName, EAttachmentRule AttachmentRule)
-	{
-	    Actor->K2_AttachToActor(ParentActor, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
-	});
-
-	AActor_.Method("void SetbRunConstructionScriptOnDrag(bool Value)",
-	[](AActor* Actor, bool Value)
-	{
-#if WITH_EDITOR
-		Actor->bRunConstructionScriptOnDrag = Value;
-#endif
-	});
-
-	AActor_.Method("void RerunConstructionScripts()",
-	[](AActor* Actor)
-	{
-#if WITH_EDITOR
-		Actor->RerunConstructionScripts();
-#endif
-	});
-	
 	AActor_.Method("UGameInstance GetGameInstance() const", METHODPR_TRIVIAL(UGameInstance*, AActor, GetGameInstance, () const));
 
 	AActor_.Method("void GetComponentsByClass(?& OutComponents) const",
@@ -323,6 +157,126 @@ FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late
 #endif
 });
 
+AActor* FAngelscriptActorBinds::SpawnActorFromMeta(class asCScriptFunction* Meta, const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level)
+{
+	UClass* ActorClass = (UClass*)Meta->userData;
+	UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
+	UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
+	if (World == nullptr)
+	{
+		FAngelscriptManager::Throw("Invalid World Context");
+		return nullptr;
+	}
+
+	if (ActorClass == nullptr)
+	{
+		FAngelscriptManager::Throw("Class was nullptr.");
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Name = Name;
+	Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+
+	if (Level != nullptr)
+		Params.OverrideLevel = Level;
+	else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
+		Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
+	else if (auto* Comp = Cast<UActorComponent>(WorldContext))
+		Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
+	else if (auto* Actor = Cast<AActor>(WorldContext))
+		Params.OverrideLevel = Actor->GetLevel();
+
+	return World->SpawnActor(ActorClass, &Location, &Rotation, Params);
+}
+
+AActor* FAngelscriptActorBinds::SpawnActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level)
+{
+	UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
+	UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
+	if (World == nullptr)
+	{
+		FAngelscriptManager::Throw("Invalid World Context");
+		return nullptr;
+	}
+
+	if (Class == nullptr)
+	{
+		FAngelscriptManager::Throw("Class was nullptr.");
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Name = Name;
+	Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+	Params.bDeferConstruction = bDeferredSpawn;
+
+	if (Level != nullptr)
+		Params.OverrideLevel = Level;
+	else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
+		Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
+	else if (auto* Comp = Cast<UActorComponent>(WorldContext))
+		Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
+	else if (auto* Actor = Cast<AActor>(WorldContext))
+		Params.OverrideLevel = Actor->GetLevel();
+
+	return World->SpawnActor(Class, &Location, &Rotation, Params);
+}
+
+AActor* FAngelscriptActorBinds::SpawnPersistentActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn)
+{
+	UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
+	UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
+	if (World == nullptr)
+	{
+		FAngelscriptManager::Throw("Invalid World Context");
+		return nullptr;
+	}
+
+	if (Class == nullptr)
+	{
+		FAngelscriptManager::Throw("Class was nullptr.");
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Name = Name;
+	Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+	Params.bDeferConstruction = bDeferredSpawn;
+
+	return World->SpawnActor(Class, &Location, &Rotation, Params);
+}
+
+void FAngelscriptActorBinds::FinishSpawningActor(AActor* Actor)
+{
+	if (Actor == nullptr)
+	{
+		return;
+	}
+
+	if (Actor->HasActorBegunPlay())
+	{
+		FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
+		return;
+	}
+	Actor->FinishSpawning(Actor->GetActorTransform());
+}
+
+void FAngelscriptActorBinds::FinishSpawningActor_Transform(AActor* Actor, const FTransform& SpawnTransform)
+{
+	if (Actor == nullptr)
+	{
+		return;
+	}
+
+	if (Actor->HasActorBegunPlay())
+	{
+		FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
+		return;
+	}
+	Actor->FinishSpawning(SpawnTransform);
+}
+
 FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
 {
 	for (UClass* Class : TObjectRange<UClass>())
@@ -347,39 +301,8 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 					TEXT("const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, ULevel Level = nullptr)"),
 					*ClassName);
 
-				FAngelscriptBinds::BindGlobalFunction(FuncDecl,
-				[](const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level) -> AActor*
-				{
-					UClass* ActorClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
-					UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
-					UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
-					if (World == nullptr)
-					{
-						FAngelscriptManager::Throw("Invalid World Context");
-						return nullptr;
-					}
-
-					if (ActorClass == nullptr)
-					{
-						FAngelscriptManager::Throw("Class was nullptr.");
-						return nullptr;
-					}
-
-					FActorSpawnParameters Params;
-					Params.Name = Name;
-					Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
-
-					if (Level != nullptr)
-						Params.OverrideLevel = Level;
-					else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
-						Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
-					else if (auto* Comp = Cast<UActorComponent>(WorldContext))
-						Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
-					else if (auto* Actor = Cast<AActor>(WorldContext))
-						Params.OverrideLevel = Actor->GetLevel();
-
-					return World->SpawnActor(ActorClass, &Location, &Rotation, Params);
-				}, Class);
+				FAngelscriptBinds::BindGlobalFunction(FuncDecl, FUNC(FAngelscriptActorBinds::SpawnActorFromMeta), Class);
+				FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 			}
 		}
 	}
@@ -520,98 +443,19 @@ FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 15
 
 	FAngelscriptBinds::BindGlobalFunction(
 	  "AActor SpawnActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
-	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level) -> UObject*
-	{
-		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
-		UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
-		if (World == nullptr)
-		{
-			FAngelscriptManager::Throw("Invalid World Context");
-			return nullptr;
-		}
-
-		if (Class == nullptr)
-		{
-			FAngelscriptManager::Throw("Class was nullptr.");
-			return nullptr;
-		}
-
-		FActorSpawnParameters Params;
-		Params.Name = Name;
-		Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
-		Params.bDeferConstruction = bDeferredSpawn;
-
-		if (Level != nullptr)
-			Params.OverrideLevel = Level;
-		else if (World->IsGameWorld() && FAngelscriptCodeModule::GetDynamicSpawnLevel().IsBound())
-			Params.OverrideLevel = FAngelscriptCodeModule::GetDynamicSpawnLevel().Execute();
-		else if (auto* Comp = Cast<UActorComponent>(WorldContext))
-			Params.OverrideLevel = Comp->GetOwner() ? Comp->GetOwner()->GetLevel() : nullptr;
-		else if (auto* Actor = Cast<AActor>(WorldContext))
-			Params.OverrideLevel = Actor->GetLevel();
-
-		return World->SpawnActor(Class, &Location, &Rotation, Params);
-	});
+		FUNC(FAngelscriptActorBinds::SpawnActor));
 
 	FAngelscriptBinds::BindGlobalFunction(
 	  "void FinishSpawningActor(AActor Actor)",
-	[](AActor* Actor)
-	{
-		if (Actor == nullptr)
-		{
-			return;
-		}
-
-		if (Actor->HasActorBegunPlay())
-		{
-			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
-			return;
-		}
-		Actor->FinishSpawning(Actor->GetActorTransform());
-	});
+		FUNC(FAngelscriptActorBinds::FinishSpawningActor));
 
 	FAngelscriptBinds::BindGlobalFunction(
 		"void FinishSpawningActor(AActor Actor, const FTransform& SpawnTransform)",
-		[](AActor* Actor, const FTransform& SpawnTransform)
-	{
-		if (Actor == nullptr)
-		{
-			return;
-		}
-
-		if (Actor->HasActorBegunPlay())
-		{
-			FAngelscriptManager::Throw("Actor has already finished spawning. Did you pass bDeferredSpawn=true to the spawn call?");
-			return;
-		}
-		Actor->FinishSpawning(SpawnTransform);
-	});
+		FUNC(FAngelscriptActorBinds::FinishSpawningActor_Transform));
 
 	// SpawnPersistentActor is a special case for player-tied things that should always stick around
 	FAngelscriptBinds::BindGlobalFunction(
 	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false)",
-	[](UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn) -> UObject*
-	{
-		UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
-		UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
-		if (World == nullptr)
-		{
-			FAngelscriptManager::Throw("Invalid World Context");
-			return nullptr;
-		}
-
-		if (Class == nullptr)
-		{
-			FAngelscriptManager::Throw("Class was nullptr.");
-			return nullptr;
-		}
-
-		FActorSpawnParameters Params;
-		Params.Name = Name;
-		Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
-		Params.bDeferConstruction = bDeferredSpawn;
-
-		return World->SpawnActor(Class, &Location, &Rotation, Params);
-	});
+		FUNC(FAngelscriptActorBinds::SpawnPersistentActor));
 
 });

@@ -1,3 +1,4 @@
+#include "AngelscriptBinds/Bind_TMap.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptDocs.h"
@@ -15,7 +16,7 @@
 #include "EndAngelscriptHeaders.h"
 
 #if AS_ITERATOR_DEBUGGING
-thread_local static TArray<void*, TInlineAllocator<16>> GMapsBeingIterated;
+static thread_local TArray<void*, TInlineAllocator<16>> GMapsBeingIterated;
 
 static bool CheckMapIteratorDebug(FScriptMap& Map)
 {
@@ -27,351 +28,18 @@ static bool CheckMapIteratorDebug(FScriptMap& Map)
 
 	return true;
 }
+
+void FMapOperations::MarkMapBeingIterated(FScriptMap& Map)
+{
+	GMapsBeingIterated.Add(&Map);
+}
+
+void FMapOperations::UnmarkMapBeingIterated(FScriptMap& Map)
+{
+	GMapsBeingIterated.RemoveSingle(&Map);
+}
 #endif
 
-struct FMapOperations
-{
-	bool bValid;
-
-	FAngelscriptTypeUsage KeyType;
-	FAngelscriptTypeUsage ValueType;
-
-	FScriptMapLayout Layout;
-
-	int32 KeySize;
-	int32 KeyAlignment;
-
-	int32 ValueSize;
-	int32 ValueAlignment;
-
-	bool bKeyNeedConstruct;
-	bool bKeyNeedCopy;
-	bool bKeyNeedDestruct;
-
-	bool bValueNeedConstruct;
-	bool bValueNeedCopy;
-	bool bValueNeedDestruct;
-
-	asIScriptFunction* HashFunction;
-
-	FMapOperations()
-	{
-		bValid = false;
-		HashFunction = nullptr;
-	}
-
-	FMapOperations(const FAngelscriptTypeUsage& InKeyType, const FAngelscriptTypeUsage& InValueType)
-	{
-		KeyType = InKeyType;
-		ValueType = InValueType;
-
-		ValueSize = ValueType.GetValueSize();
-		ValueAlignment = ValueType.GetValueAlignment();
-
-		KeySize = KeyType.GetValueSize();
-		KeyAlignment = KeyType.GetValueAlignment();
-
-		bKeyNeedConstruct = KeyType.NeedConstruct();
-		bKeyNeedCopy = KeyType.NeedCopy();
-		bKeyNeedDestruct = KeyType.NeedDestruct();
-
-		bValueNeedConstruct = ValueType.NeedConstruct();
-		bValueNeedCopy = ValueType.NeedCopy();
-		bValueNeedDestruct = ValueType.NeedDestruct();
-
-		HashFunction = nullptr;
-
-		Layout = FScriptMap::GetScriptLayout(KeySize, KeyAlignment, ValueSize, ValueAlignment);
-	}
-
-	FORCEINLINE void* GetPair(FScriptMap& Map, int32 Index)
-	{
-		return Map.GetData(Index, Layout);
-	}
-
-	FORCEINLINE void* GetValueFromPair(void* Pair)
-	{
-		return (void*)((SIZE_T)Pair + (SIZE_T)Layout.ValueOffset);
-	}
-
-	FORCEINLINE void* GetKey(FScriptMap& Map, int32 Index)
-	{
-		return (void*)((SIZE_T)Map.GetData(Index, Layout));
-	}
-
-	FORCEINLINE void* GetValue(FScriptMap& Map, int32 Index)
-	{
-		return (void*)((SIZE_T)Map.GetData(Index, Layout) + (SIZE_T)Layout.ValueOffset);
-	}
-
-	FORCEINLINE uint32 HashKey(const void* Ptr) const
-	{
-		if (this->HashFunction != nullptr)
-		{
-			return this->InvokeHashFunction(Ptr);
-		}
-
-		// If we don't have a hashing function, GetHash must be valid if this is being called.
-		return this->KeyType.GetHash(Ptr);
-	}
-
-	uint32 InvokeHashFunction(const void* Object) const
-	{
-		ensure(HashFunction != nullptr);
-		FAngelscriptContext Context;
-		Context->Prepare(HashFunction);
-		Context->SetObject(const_cast<void*>(Object));
-		Context->Execute();
-		return Context->GetReturnDWord();
-	}
-
-	FORCEINLINE_DEBUGGABLE int32 FindPairIndex(FScriptMap& Map, void* Key)
-	{
-		auto GetKeyHash = [this](const void* Ptr) -> uint32
-		{
-			return HashKey(Ptr);
-		};
-
-		auto CompareKeys = [this](const void* A, const void* B) -> bool
-		{
-			return KeyType.IsValueEqual((void*)A, (void*)B);
-		};
-
-		return Map.FindPairIndex(Key, Layout, GetKeyHash, CompareKeys);
-	}
-
-	FORCEINLINE_DEBUGGABLE int32 AddDefaulted(FScriptMap& Map, void* Key)
-	{
-		auto GetKeyHash = [this](const void* Ptr) -> uint32
-		{
-			return HashKey(Ptr);
-		};
-
-		int32 Index = Map.AddUninitialized(Layout);
-
-		if (bKeyNeedConstruct)
-			KeyType.ConstructValue(GetKey(Map, Index));
-		if (bValueNeedConstruct)
-			ValueType.ConstructValue(GetValue(Map, Index));
-
-		Map.Rehash(Layout, GetKeyHash);
-
-		return Index;
-	}
-
-	FORCEINLINE_DEBUGGABLE void Add(FScriptMap& Map, void* Key, void* Value)
-	{
-		auto GetKeyHash = [this](const void* Ptr) -> uint32
-		{
-			return HashKey(Ptr);
-		};
-
-		auto KeyEqualityFn = [this](const void* A, const void* B) -> bool
-		{
-			return KeyType.IsValueEqual((void*)A, (void*)B);
-		};
-
-		auto KeyConstructAndAssignFn = [this, Key](void* Ptr)
-		{
-			if (bKeyNeedConstruct)
-				KeyType.ConstructValue(Ptr);
-
-			if (bKeyNeedCopy)
-				KeyType.CopyValue(Key, Ptr);
-			else
-				FMemory::Memcpy(Ptr, Key, KeySize);
-		};
-
-		auto ValueConstructAndAssignFn = [this, Value](void* Ptr)
-		{
-			if (bValueNeedConstruct)
-				ValueType.ConstructValue(Ptr);
-
-			if (bValueNeedCopy)
-				ValueType.CopyValue(Value, Ptr);
-			else
-				FMemory::Memcpy(Ptr, Value, ValueSize);
-		};
-
-		auto ValueAssignFn = [this, Value](void* Ptr)
-		{
-			if (bValueNeedCopy)
-				ValueType.CopyValue(Value, Ptr);
-			else
-				FMemory::Memcpy(Ptr, Value, ValueSize);
-		};
-
-		auto DestructKeyFn = [this](void* Ptr)
-		{
-			if (bKeyNeedDestruct)
-				KeyType.DestructValue(Ptr);
-		};
-
-		auto DestructValueFn = [this](void* Ptr)
-		{
-			if (bValueNeedDestruct)
-				ValueType.DestructValue(Ptr);
-		};
-
-		Map.Add(Key, Value, Layout,
-			GetKeyHash,
-			KeyEqualityFn,
-			KeyConstructAndAssignFn,
-			ValueConstructAndAssignFn,
-			ValueAssignFn,
-			DestructKeyFn,
-			DestructValueFn);
-	}
-
-	FORCEINLINE_DEBUGGABLE void Empty(FScriptMap& Map, int32 Slack)
-	{
-		if (bKeyNeedDestruct)
-		{
-			int32 Count = Map.GetMaxIndex();
-			for (int32 i = 0; i < Count; ++i)
-			{
-				if (Map.IsValidIndex(i))
-					KeyType.DestructValue(GetKey(Map, i));
-			}
-		}
-
-		if (bValueNeedDestruct)
-		{
-			int32 Count = Map.GetMaxIndex();
-			for (int32 i = 0; i < Count; ++i)
-			{
-				if (Map.IsValidIndex(i))
-					ValueType.DestructValue(GetValue(Map, i));
-			}
-		}
-
-		Map.Empty(Slack, Layout);
-	}
-
-	FORCEINLINE_DEBUGGABLE void RemoveAt(FScriptMap& Map, int32 Index)
-	{
-		if (bKeyNeedDestruct)
-			KeyType.DestructValue(GetKey(Map, Index));
-		if (bValueNeedDestruct)
-			ValueType.DestructValue(GetValue(Map, Index));
-		Map.RemoveAt(Index, Layout);
-	}
-
-	FORCEINLINE_DEBUGGABLE int32 FindNextIndex(FScriptMap& Map, int32 Index)
-	{
-		int32 MaxIndex = Map.GetMaxIndex();
-		for (int32 NextIndex = Index + 1; NextIndex < MaxIndex; ++NextIndex)
-		{
-			if (Map.IsValidIndex(NextIndex))
-				return NextIndex;
-		}
-		return -1;
-	}
-
-	bool AnyEqual(FScriptMap& Map, int32 Index, int32 Num, void* PairToCompare)
-	{
-		for (; Num; --Num)
-		{
-			while (!Map.IsValidIndex(Index))
-				++Index;
-
-			if (KeyType.IsValueEqual(GetPair(Map, Index), PairToCompare)
-				&& ValueType.IsValueEqual(GetValue(Map, Index), GetValueFromPair(PairToCompare)))
-				return true;
-
-			++Index;
-		}
-
-		return false;
-	}
-
-	bool RangesContainSameAmountsOfVal(FScriptMap& MapA, int32 IndexA, FScriptMap& MapB, int32 IndexB, int32 Num, void* PairToCompare)
-	{
-		int32 CountA = 0;
-		int32 CountB = 0;
-		for (;;)
-		{
-			if (Num == 0)
-				return CountA == CountB;
-
-			while (!MapA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!MapB.IsValidIndex(IndexB))
-				++IndexB;
-
-			void* PairA = GetPair(MapA, IndexA);
-			void* PairB = GetPair(MapB, IndexB);
-
-			if (PairA == PairToCompare || (KeyType.IsValueEqual(PairA, PairToCompare)
-					&& ValueType.IsValueEqual(GetValueFromPair(PairA), GetValueFromPair(PairToCompare))))
-				++CountA;
-
-			if (PairB == PairToCompare || (KeyType.IsValueEqual(PairB, PairToCompare)
-					&& ValueType.IsValueEqual(GetValueFromPair(PairB), GetValueFromPair(PairToCompare))))
-				++CountB;
-
-			++IndexA;
-			++IndexB;
-			--Num;
-		}
-	}
-
-	bool IsPermutation(FScriptMap& MapA, FScriptMap& MapB)
-	{
-		int32 Num = MapA.Num();
-		if (Num != MapB.Num())
-			return false;
-
-		// Skip over common initial sequence
-		int32 IndexA = 0;
-		int32 IndexB = 0;
-		for (;;)
-		{
-			if (Num == 0)
-				return true;
-
-			while (!MapA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!MapB.IsValidIndex(IndexB))
-				++IndexB;
-
-			void* PairA = GetPair(MapA, IndexA);
-			void* PairB = GetPair(MapB, IndexB);
-
-			if (!KeyType.IsValueEqual(PairA, PairB))
-				break;
-
-			if (!ValueType.IsValueEqual(GetValueFromPair(PairA), GetValueFromPair(PairB)))
-				break;
-
-			++IndexA;
-			++IndexB;
-			--Num;
-		}
-
-		int32 FirstIndexA = IndexA;
-		int32 FirstIndexB = IndexB;
-		int32 FirstNum    = Num;
-		for (;;)
-		{
-			void* PairA = GetPair(MapA, IndexA);
-			if (!AnyEqual(MapA, FirstIndexA, FirstNum - Num, PairA) && !RangesContainSameAmountsOfVal(MapA, IndexA, MapB, IndexB, Num, PairA))
-				return false;
-
-			--Num;
-			if (Num == 0)
-				return true;
-
-			while (!MapA.IsValidIndex(IndexA))
-				++IndexA;
-
-			while (!MapB.IsValidIndex(IndexB))
-				++IndexB;
-		}
-	}
-};
 
 #if AS_REFERENCE_DEBUGGING
 static void InvalidateReferencesToMap(FScriptMap& Map, FMapOperations* Ops)
@@ -798,28 +466,26 @@ struct FAngelscriptMapType : public FAngelscriptType
 			return false;
 
 		FCppForm CppInnerKey;
-		if (!Usage.SubTypes[0].GetCppForm(CppInnerKey))
-			return false;
-
 		FCppForm CppInnerValue;
-		if (!Usage.SubTypes[1].GetCppForm(CppInnerValue))
-			return false;
-
-		if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0
-			&& !CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)
+		if (Usage.SubTypes[0].GetCppForm(CppInnerKey) && Usage.SubTypes[1].GetCppForm(CppInnerValue))
 		{
-			OutCppForm.CppType = FString::Printf(TEXT("TMap<%s,%s>"), *CppInnerKey.CppType, *CppInnerValue.CppType);
-			OutCppForm.CppHeader = CppInnerKey.CppHeader + TEXT("\n") + CppInnerValue.CppHeader;
+			if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0
+				&& !CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TMap<%s,%s>"), *CppInnerKey.CppType, *CppInnerValue.CppType);
+				OutCppForm.CppHeader = CppInnerKey.CppHeader + TEXT("\n") + CppInnerValue.CppHeader;
+			}
+
+			FString KeyGeneric = CppInnerKey.CppGenericType.Len() != 0 ? CppInnerKey.CppGenericType : CppInnerKey.CppType;
+			FString ValueGeneric = CppInnerValue.CppGenericType.Len() != 0 ? CppInnerValue.CppGenericType : CppInnerValue.CppType;
+
+			if (KeyGeneric.Len() != 0 && ValueGeneric.Len() != 0)
+			{
+				OutCppForm.CppGenericType = FString::Printf(TEXT("TMap<%s,%s>"), *KeyGeneric, *ValueGeneric);
+			}
 		}
 
-		FString KeyGeneric = CppInnerKey.CppGenericType.Len() != 0 ? CppInnerKey.CppGenericType : CppInnerKey.CppType;
-		FString ValueGeneric = CppInnerValue.CppGenericType.Len() != 0 ? CppInnerValue.CppGenericType : CppInnerValue.CppType;
-
-		if (KeyGeneric.Len() != 0 && ValueGeneric.Len() != 0)
-		{
-			OutCppForm.CppGenericType = FString::Printf(TEXT("TMap<%s,%s>"), *KeyGeneric, *ValueGeneric);
-		}
-
+		OutCppForm.TemplateObjectForm = TEXT("FScriptMap");
 		return true;
 	}
 
@@ -841,14 +507,230 @@ struct FAngelscriptMapType : public FAngelscriptType
 	}
 };
 
+struct FAngelscriptMapIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TMapIterator");
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FMapIterator");
+		return true;
+	}
+};
+
+struct FAngelscriptMapConstIteratorType : public FAngelscriptType
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TMapConstIterator");
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.TemplateObjectForm = TEXT("FMapIterator");
+		return true;
+	}
+};
+
 bool ValidateMapOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
-static FORCEINLINE_DEBUGGABLE FMapOperations* GetMapOperations()
+void FAngelscriptMapBinds::Add(FScriptMap& Map, asCObjectType* Meta, void* Key, void* Value)
 {
-	asCScriptFunction* Function = (asCScriptFunction*)asGetActiveFunction();
-	check(Function != nullptr);
-	check(Function->objectType->plainUserData != 0);
-	return (FMapOperations*)Function->objectType->plainUserData;
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	Ops->Add(Map, Key, Value);
+}
+
+bool FAngelscriptMapBinds::Contains(FScriptMap& Map, asCObjectType* Meta, void* Key)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	return Index != INDEX_NONE;
+}
+
+bool FAngelscriptMapBinds::RemoveAndCopyValue(FScriptMap& Map, asCObjectType* Meta, void* Key, void* OutValue)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return false;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	if (Index == INDEX_NONE)
+		return false;
+
+	void* FoundValue = Ops->GetValue(Map, Index);
+	if (Ops->bValueNeedCopy)
+		Ops->ValueType.CopyValue(FoundValue, OutValue);
+	else
+		FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
+
+	Ops->RemoveAt(Map, Index);
+	return true;
+}
+
+bool FAngelscriptMapBinds::Remove(FScriptMap& Map, asCObjectType* Meta, void* Key)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return false;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	if (Index == INDEX_NONE)
+		return false;
+
+	Ops->RemoveAt(Map, Index);
+	return true;
+}
+
+void* FAngelscriptMapBinds::FindOrAdd_Defaulted(FScriptMap& Map, asCObjectType* Meta, void* Key)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	if (Index == INDEX_NONE)
+	{
+#if AS_ITERATOR_DEBUGGING
+		CheckMapIteratorDebug(Map);
+#endif
+
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
+
+		TArray<uint8, TInlineAllocator<64>> TempValue;
+		TempValue.SetNumZeroed(Ops->ValueSize + 16);
+
+		void* ValuePtr = Align(TempValue.GetData(), Ops->ValueAlignment);
+		if (Ops->bValueNeedConstruct)
+			Ops->ValueType.ConstructValue(ValuePtr);
+
+		Ops->Add(Map, Key, ValuePtr);
+		Index = Ops->FindPairIndex(Map, Key);
+
+		if (Ops->bValueNeedDestruct)
+			Ops->ValueType.DestructValue(ValuePtr);
+	}
+
+	return Ops->GetValue(Map, Index);
+}
+
+void* FAngelscriptMapBinds::FindOrAdd(FScriptMap& Map, asCObjectType* Meta, void* Key, void* ValuePtr)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	if (Index == INDEX_NONE)
+	{
+#if AS_ITERATOR_DEBUGGING
+		CheckMapIteratorDebug(Map);
+#endif
+#if AS_REFERENCE_DEBUGGING
+		InvalidateReferencesToMap(Map, Ops);
+#endif
+
+		Ops->Add(Map, Key, ValuePtr);
+		Index = Ops->FindPairIndex(Map, Key);
+	}
+
+	return Ops->GetValue(Map, Index);
+}
+
+bool FAngelscriptMapBinds::Find(FScriptMap& Map, asCObjectType* Meta, void* Key, void* OutValue)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+	int32 Index = Ops->FindPairIndex(Map, Key);
+	if (Index == INDEX_NONE)
+		return false;
+
+	void* FoundValue = Ops->GetValue(Map, Index);
+	if (Ops->bValueNeedCopy)
+		Ops->ValueType.CopyValue(FoundValue, OutValue);
+	else
+		FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
+	return true;
+}
+
+FScriptMap& FAngelscriptMapBinds::OpAssign(FScriptMap& Destination, asCObjectType* Meta, FScriptMap& Source)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Destination))
+		return Destination;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Destination, Ops);
+#endif
+
+	Ops->Empty(Destination, Source.Num());
+
+	for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
+	{
+		if (Source.IsValidIndex(i))
+			Ops->Add(Destination, Ops->GetKey(Source, i), Ops->GetValue(Source, i));
+	}
+
+	return Destination;
+}
+
+void FAngelscriptMapBinds::Empty(FScriptMap& Map, asCObjectType* Meta, int32 Slack)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	Ops->Empty(Map, Slack);
+}
+
+void FAngelscriptMapBinds::Reset(FScriptMap& Map, asCObjectType* Meta)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	Ops->Empty(Map, Map.Num());
 }
 
 FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
@@ -858,17 +740,11 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 	Flags.TemplateType = "<K,V>";
 
 	auto TMap_ = FAngelscriptBinds::ValueClass<FScriptMap>("TMap<class K, class V>", Flags);
-	TMap_.Constructor("void f()", [](FScriptMap* Address)
-	{
-		new(Address) FScriptMap();
-	});
+	TMap_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMapBinds::Construct));
 
-	TMap_.Destructor("void f()", [](FScriptMap& Map)
-	{
-		auto* Ops = GetMapOperations();
-		Ops->Empty(Map, 0);
-		Map.~FScriptMap();
-	});
+	TMap_.Destructor("void f()", &FAngelscriptMapBinds::Destruct);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Destruct", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TMap_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
 		[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
@@ -876,243 +752,58 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return ValidateMapOperations(TemplateType, ErrorMessage);
 	});
 	
-	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
-	{
-		auto* Ops = GetMapOperations();
+	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", &FAngelscriptMapBinds::OpIndex);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::OpIndex", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (!Map.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Could not find key in map for index operator.");
-			return nullptr;
-		}
+	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const", &FAngelscriptMapBinds::OpIndex);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::OpIndex", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		return Ops->GetValue(Map, Index);
-	});
+	TMap_.Method("void Add(const K&in if_handle_then_const Key, const V&in if_handle_then_const Value)", &FAngelscriptMapBinds::Add);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Add", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const", [](FScriptMap& Map, void* Key) -> void*
-	{
-		auto* Ops = GetMapOperations();
+	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const", &FAngelscriptMapBinds::Contains);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Contains", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (!Map.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Could not find key in map for index operator.");
-			return nullptr;
-		}
+	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V&out OutValue)", &FAngelscriptMapBinds::RemoveAndCopyValue);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::RemoveAndCopyValue", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		return Ops->GetValue(Map, Index);
-	});
+	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", &FAngelscriptMapBinds::Remove);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Remove", true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("void Add(const K&in if_handle_then_const Key, const V&in if_handle_then_const Value)", [](FScriptMap& Map, void* Key, void* Value)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Map))
-			return;
-#endif
+	TMap_.Method("int32 Num() const", FUNC_TRIVIAL(FAngelscriptMapBinds::Num));
+	TMap_.Method("bool IsEmpty() const", FUNC_TRIVIAL(FAngelscriptMapBinds::IsEmpty));
 
-		auto* Ops = GetMapOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Map, Ops);
-#endif
-
-		Ops->Add(Map, Key, Value);
-	});
-
-	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const", [](FScriptMap& Map, void* Key)
-	{
-		auto* Ops = GetMapOperations();
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		return Index != INDEX_NONE;
-	});
-
-	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V&out OutValue)", [](FScriptMap& Map, void* Key, void* OutValue)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Map))
-			return false;
-#endif
-
-		auto* Ops = GetMapOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Map, Ops);
-#endif
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (Index == INDEX_NONE)
-			return false;
-
-		void* FoundValue = Ops->GetValue(Map, Index);
-		if (Ops->bValueNeedCopy)
-			Ops->ValueType.CopyValue(FoundValue, OutValue);
-		else
-			FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
-
-		Ops->RemoveAt(Map, Index);
-		return true;
-	});
-
-	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Map))
-			return false;
-#endif
-
-		auto* Ops = GetMapOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Map, Ops);
-#endif
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (Index == INDEX_NONE)
-			return false;
-
-		Ops->RemoveAt(Map, Index);
-		return true;
-	});
-
-	TMap_.Method("int32 Num() const", [](FScriptMap& Map) -> int32
-	{
-		return Map.Num();
-	});
-	
-	TMap_.Method("bool IsEmpty() const", [](FScriptMap& Map) -> bool
-	{
-		return Map.IsEmpty();
-	});
-
-	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", [](FScriptMap& Map, void* Key) -> void*
-	{
-		auto* Ops = GetMapOperations();
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (Index == INDEX_NONE)
-		{
-#if AS_ITERATOR_DEBUGGING
-			CheckMapIteratorDebug(Map);
-#endif
-
-#if AS_REFERENCE_DEBUGGING
-			InvalidateReferencesToMap(Map, Ops);
-#endif
-
-			TArray<uint8, TInlineAllocator<64>> TempValue;
-			TempValue.SetNumZeroed(Ops->ValueSize + 16);
-
-			void* ValuePtr = Align(TempValue.GetData(), Ops->ValueAlignment);
-			if (Ops->bValueNeedConstruct)
-				Ops->ValueType.ConstructValue(ValuePtr);
-
-			Ops->Add(Map, Key, ValuePtr);
-			Index = Ops->FindPairIndex(Map, Key);
-
-			if (Ops->bValueNeedDestruct)
-				Ops->ValueType.DestructValue(ValuePtr);
-		}
-
-		return Ops->GetValue(Map, Index);
-	});
+	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key)", FUNC(FAngelscriptMapBinds::FindOrAdd_Defaulted));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return a new value using the default constructor.")
 
-	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key, const V&in if_handle_then_const DefaultValue)", [](FScriptMap& Map, void* Key, void* ValuePtr) -> void*
-	{
-		auto* Ops = GetMapOperations();
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (Index == INDEX_NONE)
-		{
-#if AS_ITERATOR_DEBUGGING
-			CheckMapIteratorDebug(Map);
-#endif
-#if AS_REFERENCE_DEBUGGING
-			InvalidateReferencesToMap(Map, Ops);
-#endif
-
-			Ops->Add(Map, Key, ValuePtr);
-			Index = Ops->FindPairIndex(Map, Key);
-		}
-
-		return Ops->GetValue(Map, Index);
-	});
+	TMap_.Method("V& FindOrAdd(const K&in if_handle_then_const Key, const V&in if_handle_then_const DefaultValue)", &FAngelscriptMapBinds::FindOrAdd);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::FindOrAdd", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return new value set to DefaultValue.")
 
-	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V&out OutValue) const", [](FScriptMap& Map, void* Key, void* OutValue) -> bool
-	{
-		auto* Ops = GetMapOperations();
-
-		int32 Index = Ops->FindPairIndex(Map, Key);
-		if (Index == INDEX_NONE)
-			return false;
-
-		void* FoundValue = Ops->GetValue(Map, Index);
-		if (Ops->bValueNeedCopy)
-			Ops->ValueType.CopyValue(FoundValue, OutValue);
-		else
-			FMemory::Memcpy(OutValue, FoundValue, Ops->ValueSize);
-		return true;
-	});
+	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V&out OutValue) const", &FAngelscriptMapBinds::Find);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Find", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, return false. Copies the found value to OutValue.")
 
-	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)",
-	[](FScriptMap& Destination, FScriptMap& Source) -> FScriptMap&
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Destination))
-			return Destination;
-#endif
+	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)", &FAngelscriptMapBinds::OpAssign);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::OpAssign", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-		auto* Ops = GetMapOperations();
+	TMap_.Method("void Empty(int32 Slack = 0)", &FAngelscriptMapBinds::Empty);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Empty", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Destination, Ops);
-#endif
-
-		Ops->Empty(Destination, Source.Num());
-
-		for (int32 i = 0, Num = Source.GetMaxIndex(); i < Num; ++i)
-		{
-			if (Source.IsValidIndex(i))
-				Ops->Add(Destination, Ops->GetKey(Source, i), Ops->GetValue(Source, i));
-		}
-
-		return Destination;
-	});
-
-	TMap_.Method("void Empty(int32 Slack = 0)", [](FScriptMap& Map, int32 Slack)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Map))
-			return;
-#endif
-
-		auto* Ops = GetMapOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Map, Ops);
-#endif
-
-		Ops->Empty(Map, Slack);
-	});
-
-	TMap_.Method("void Reset()", [](FScriptMap& Map)
-	{
-#if AS_ITERATOR_DEBUGGING
-		if (!CheckMapIteratorDebug(Map))
-			return;
-#endif
-
-		auto* Ops = GetMapOperations();
-
-#if AS_REFERENCE_DEBUGGING
-		InvalidateReferencesToMap(Map, Ops);
-#endif
-
-		Ops->Empty(Map, Map.Num());
-	});
+	TMap_.Method("void Reset()", &FAngelscriptMapBinds::Reset);
+	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Reset", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	auto MapType = MakeShared<FAngelscriptMapType>();
 	FAngelscriptType::Register(MapType);
@@ -1137,166 +828,52 @@ FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 		return true;
 	});
 
-	struct FMapIterator
-	{
-		FScriptMap* Map;
-		FMapOperations* Ops;
-
-		int32 Index;
-		int32 NextIndex;
-		bool bCanProceed;
-
-		FMapIterator() {}
-		FMapIterator& operator=(const FMapIterator& Other) = default;
-
-		static FMapIterator Create(FScriptMap& Map)
-		{
-			auto* Ops = GetMapOperations();
-
-			FMapIterator It;
-			It.Map = &Map;
-			It.Ops = Ops;
-			It.Index = -1;
-			It.NextIndex = It.Ops->FindNextIndex(Map, -1);
-			It.bCanProceed = It.NextIndex != -1;
-
-#if AS_ITERATOR_DEBUGGING
-			GMapsBeingIterated.Add(&Map);
-#endif
-
-			return It;
-		}
-
-		static void CopyConstruct(FMapIterator& Iterator, const FMapIterator& Other)
-		{
-			Iterator = Other;
-
-#if AS_ITERATOR_DEBUGGING
-			GMapsBeingIterated.Add(Iterator.Map);
-#endif
-		}
-
-#if AS_ITERATOR_DEBUGGING
-		static void Destruct(FMapIterator& Iterator)
-		{
-			if (Iterator.Map != nullptr)
-				GMapsBeingIterated.RemoveSingle(Iterator.Map);
-		}
-#endif
-
-		FMapIterator& Assignment(const FMapIterator& Other)
-		{
-#if AS_ITERATOR_DEBUGGING
-			if (Map != nullptr)
-				GMapsBeingIterated.RemoveSingle(Map);
-			if (Other.Map != nullptr)
-				GMapsBeingIterated.Add(Other.Map);
-#endif
-
-			*this = Other;
-			return *this;
-		}
-
-		void RemoveCurrent()
-		{
-			if (!Map->IsValidIndex(Index))
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return;
-			}
-
-			Ops->RemoveAt(*Map, Index);
-		}
-
-		void* GetKey()
-		{
-			if (!Map->IsValidIndex(Index))
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return nullptr;
-			}
-
-			return Ops->GetKey(*Map, Index);
-		}
-
-		void* GetValue()
-		{
-			if (!Map->IsValidIndex(Index))
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return nullptr;
-			}
-
-			return Ops->GetValue(*Map, Index);
-		}
-
-		void SetValue(void* NewValue)
-		{
-			if (!Map->IsValidIndex(Index))
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return;
-			}
-
-			void* ValueInMap = Ops->GetValue(*Map, Index);
-			if (Ops->bValueNeedCopy)
-				Ops->ValueType.CopyValue(NewValue, ValueInMap);
-			else
-				FMemory::Memcpy(ValueInMap, NewValue, Ops->ValueSize);
-		}
-
-		FMapIterator& Proceed()
-		{
-			if (NextIndex == -1)
-			{
-				FAngelscriptManager::Throw("Iterator out of bounds.");
-				return *this;
-			}
-
-			Index = NextIndex;
-			NextIndex = Ops->FindNextIndex(*Map, Index);
-
-			bCanProceed = NextIndex != -1;
-			return *this;
-		}
-	};
+	auto MapIteratorType = MakeShared<FAngelscriptMapIteratorType>();
+	FAngelscriptType::Register(MapIteratorType);
 
 	FBindFlags ItFlags;
 	ItFlags.bTemplate = true;
 	ItFlags.TemplateType = "<K,V>";
 
 	auto TMapIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapIterator<class K, class V>", ItFlags);
-	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)", &FMapIterator::CopyConstruct);
+	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)", FUNC_TRIVIAL(FMapIterator::CopyConstruct));
 
 #if AS_ITERATOR_DEBUGGING
 	TMapIterator_.Destructor("void f()", &FMapIterator::Destruct);
 #endif
 
-	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)", &FMapIterator::Assignment);
+	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)", METHOD_TRIVIAL(FMapIterator, Assignment));
 	TMapIterator_.Property("bool CanProceed", &FMapIterator::bCanProceed);
-	TMapIterator_.Method("void RemoveCurrent() const", &FMapIterator::RemoveCurrent);
+	TMapIterator_.Method("void RemoveCurrent() const", METHOD(FMapIterator, RemoveCurrent));
 
-	TMapIterator_.Method("const K& GetKey() const", &FMapIterator::GetKey);
-	TMapIterator_.Method("V& GetValue() const", &FMapIterator::GetValue);
-	TMapIterator_.Method("void SetValue(const V& NewValue) const", &FMapIterator::SetValue);
+	TMapIterator_.Method("const K& GetKey() const", METHOD(FMapIterator, GetKey));
+	TMapIterator_.Method("V& GetValue() const", METHOD(FMapIterator, GetValue));
+
+	TMapIterator_.Method("void SetValue(const V& NewValue) const", METHOD(FMapIterator, SetValue));
 	
-	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", &FMapIterator::Proceed);
+	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", METHOD(FMapIterator, Proceed));
 
 	auto TMapConstIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapConstIterator<class K, class V>", ItFlags);
-	TMapConstIterator_.Constructor("void f(const TMapConstIterator<K,V>& Other)", &FMapIterator::CopyConstruct);
+	TMapConstIterator_.Constructor("void f(const TMapConstIterator<K,V>& Other)", FUNC_TRIVIAL(FMapIterator::CopyConstruct));
+
+	auto MapConstIteratorType = MakeShared<FAngelscriptMapConstIteratorType>();
+	FAngelscriptType::Register(MapConstIteratorType);
 
 #if AS_ITERATOR_DEBUGGING
 	TMapConstIterator_.Destructor("void f()", &FMapIterator::Destruct);
 #endif
 
-	TMapConstIterator_.Method("TMapConstIterator<K,V>& opAssign(const TMapConstIterator<K,V>& Other)", &FMapIterator::Assignment);
+	TMapConstIterator_.Method("TMapConstIterator<K,V>& opAssign(const TMapConstIterator<K,V>& Other)", METHOD_TRIVIAL(FMapIterator, Assignment));
 	TMapConstIterator_.Property("bool CanProceed", &FMapIterator::bCanProceed);
-	TMapConstIterator_.Method("const K& GetKey() const", &FMapIterator::GetKey);
-	TMapConstIterator_.Method("const V& GetValue() const", &FMapIterator::GetValue);
-	TMapConstIterator_.Method("TMapConstIterator<K,V>& Proceed()", &FMapIterator::Proceed);
+	TMapConstIterator_.Method("const K& GetKey() const", METHOD(FMapIterator, GetKey));
+	TMapConstIterator_.Method("const V& GetValue() const", METHOD(FMapIterator, GetValue));
+	TMapConstIterator_.Method("TMapConstIterator<K,V>& Proceed()", METHOD(FMapIterator, Proceed));
 
-	TMap_.Method("TMapIterator<K,V> Iterator()", &FMapIterator::Create);
-	TMap_.Method("TMapConstIterator<K,V> Iterator() const", &FMapIterator::Create);
+	TMap_.Method("TMapIterator<K,V> Iterator()", FUNC_TRIVIAL(FMapIterator::Create));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TMap_.Method("TMapConstIterator<K,V> Iterator() const", FUNC_TRIVIAL(FMapIterator::Create));
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 });
 
 bool ValidateMapOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)

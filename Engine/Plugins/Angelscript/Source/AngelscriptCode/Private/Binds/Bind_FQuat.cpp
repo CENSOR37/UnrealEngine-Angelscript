@@ -136,56 +136,6 @@ FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscriptBinds::EOrder::Late
 		FAngelscriptBinds::FNamespace ns("FQuat");
 		FAngelscriptBinds::BindGlobalVariable("const FQuat Identity", &FQuat::Identity);
 		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromEuler(const FVector& Euler)", FUNC_TRIVIAL(FQuat::MakeFromEuler));
-		
-		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromX(const FVector& XAxis)", [](const FVector& XAxis)
-		{
-			return FRotationMatrix::MakeFromX(XAxis).ToQuat();
-		});
-		
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromY(const FVector& YAxis)", [](const FVector& YAxis)
-        {
-        	return FRotationMatrix::MakeFromY(YAxis).ToQuat();
-        });
-		      
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromZ(const FVector& ZAxis)", [](const FVector& ZAxis)
-        {
-        	return FRotationMatrix::MakeFromZ(ZAxis).ToQuat();
-        });
-        
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromXY(const FVector& XAxis, const FVector& YAxis)", [](const FVector& XAxis, const FVector& YAxis)
-        {
-        	return FRotationMatrix::MakeFromXY(XAxis, YAxis).ToQuat();
-        });
-		      
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)", [](const FVector& XAxis, const FVector& ZAxis)
-        {
-        	return FRotationMatrix::MakeFromXZ(XAxis, ZAxis).ToQuat();
-        });
-		      
-		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromYX(const FVector& YAxis, const FVector& XAxis)", [](const FVector& YAxis, const FVector& XAxis)
-		{
-			return FRotationMatrix::MakeFromYX(YAxis, XAxis).ToQuat();
-		});
-		
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)", [](const FVector& YAxis, const FVector& ZAxis)
-        {
-        	return FRotationMatrix::MakeFromYZ(YAxis, ZAxis).ToQuat();
-        });
-		
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromZX(const FVector& ZAxis, const FVector& XAxis)", [](const FVector& ZAxis, const FVector& XAxis)
-        {
-        	return FRotationMatrix::MakeFromZX(ZAxis, XAxis).ToQuat();
-        });
-		
-        FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromZY(const FVector& ZAxis, const FVector& YAxis)", [](const FVector& ZAxis, const FVector& YAxis)
-        {
-        	return FRotationMatrix::MakeFromZY(ZAxis, YAxis).ToQuat();
-        });
-
-		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromAxes(const FVector& Forward, const FVector& Right, const FVector& Up)", [](const FVector& Forward, const FVector& Right, const FVector& Up)
-		{
-			return FMatrix(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector::ZeroVector).ToQuat();
-		});
 
 		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetween(const FVector& Vector1, const FVector& Vector2)", FUNC_TRIVIAL(FQuat::FindBetween));
 		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenVectors(const FVector& Vector1, const FVector& Vector2)", FUNC_TRIVIAL(FQuat::FindBetweenVectors));

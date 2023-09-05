@@ -372,7 +372,7 @@ void FAngelscriptManager::Initialize_AnyThread()
 	
 #if !AS_USE_BIND_DB
 	// If we aren't using the database, write it during cook
-	if (IsRunningCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("write-bind-db")))
+	if (IsRunningCookCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("write-bind-db")))
 		FAngelscriptBindDatabase::Get().Save(GetScriptRootDirectory() / TEXT("Binds.Cache"));
 #elif AS_USE_BIND_DB
 	FAngelscriptBindDatabase::Get().Clear();
@@ -1824,6 +1824,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 	auto* ScriptEngine = (asCScriptEngine*)Engine;
 
 	ScriptEngine->deferValidationOfTemplateTypes = true;
+	ScriptEngine->deferCalculatingTemplateSize = true;
 	ScriptEngine->RequestBuild();
 	ScriptEngine->PrepareEngine();
 
@@ -2438,6 +2439,11 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				if (Result != asSUCCESS)
 					Module->bCompileError = true;
 			}
+
+			// Now that class layouting is done, make sure all template types are layouted as well
+			ScriptEngine->deferCalculatingTemplateSize = false;
+			for (asCObjectType* tmpl : ScriptEngine->unvalidatedTemplateInstances)
+				tmpl->CalculateTemplateSize();
 
 			if (ModulesToUpdateReferences.Num() != 0)
 			{
@@ -3425,6 +3431,28 @@ asITypeInfo* FAngelscriptManager::GetCurrentFunctionObjectType()
 	if (Function == nullptr)
 		return nullptr;
 	return Function->GetObjectType();
+}
+
+asCContext* FAngelscriptManager::GetCurrentScriptContext()
+{
+	return (asCContext*)asGetActiveContext();
+}
+
+asCContext* FAngelscriptManager::GetPreviousScriptContext()
+{
+	auto* tld = asCThreadManager::GetLocalData();
+	if (tld->activeContext != nullptr)
+		return tld->activeContext;
+
+	auto* Execution = tld->activeExecution;
+	while (Execution != nullptr)
+	{
+		if (Execution->prevContext != nullptr)
+			return Execution->prevContext;
+		Execution = Execution->prevExecution;
+	}
+
+	return nullptr;
 }
 
 bool FAngelscriptManager::IsOutdated(asIScriptFunction* Function)

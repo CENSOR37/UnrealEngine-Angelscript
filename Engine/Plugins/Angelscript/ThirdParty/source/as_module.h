@@ -286,6 +286,7 @@ public:
 	asCModule* ReloadNewModule = nullptr;
 
 	asIScriptFunction *GetFunctionByDecl(asSNameSpace* ns, asCScriptFunction& func) const;
+	asIScriptFunction *GetFunctionByName(asSNameSpace* ns, const char* name) const;
 	asCGlobalProperty* GetGlobalProperty(asSNameSpace* ns, const char* prop);
 
 	void CollectUpdatedTypeReferences(asCModule* OldModule, asModuleReferenceUpdateMap& OutUpdateMap);

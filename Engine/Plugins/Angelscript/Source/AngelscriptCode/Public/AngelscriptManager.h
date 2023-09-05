@@ -128,6 +128,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 
 	static void* GetCurrentFunctionUserDataPtr();
 	static asITypeInfo* GetCurrentFunctionObjectType();
+	static class asCContext* GetCurrentScriptContext();
+	static class asCContext* GetPreviousScriptContext();
 
 	/* Outdated flag marking for modules and functions. */
 	bool IsOutdated(asIScriptFunction* Function);

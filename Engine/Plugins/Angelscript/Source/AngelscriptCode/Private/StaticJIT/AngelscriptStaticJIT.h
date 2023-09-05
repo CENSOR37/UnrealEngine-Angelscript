@@ -152,6 +152,7 @@ struct FStaticJITContext
 	FString ReferenceFunction(asCScriptFunction* Function);
 	FString ReferenceSystemFunctionPointer(asCScriptFunction* Function);
 	FString ReferenceTypeInfo(asITypeInfo* TypeInfo);
+	FString ReferenceObjectType(asITypeInfo* TypeInfo);
 	FString ReferenceTypeId(asDWORD TypeId);
 	FString ReferenceGlobalVariable(void* GlobalPtr);
 	FString ReferencePropertyOffset(short Offset, int TypeId);
@@ -325,7 +326,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 	FString GetUniqueSymbolName(const FString& SymbolName);
 
 	TMap<asCObjectType*, bool> CachedPotentiallyDifferent;
-	bool IsTypePotentiallyDifferent(asCObjectType* ObjectType);
+	bool IsTypePotentiallyDifferent(asITypeInfo* ObjectType);
 
 	void GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate);
 	void WriteOutputCode();

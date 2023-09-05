@@ -420,6 +420,7 @@ struct FAngelscriptPrecompiledModule
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredEvents;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredDelegates;
 	FStringInArchive ScriptRelativeFilename;
+	TArray<FStringInArchive, TPrecompiledAllocator<>> PostInitFunctions;
 
 	// TRANSIENT:
 	mutable TArray<class asCObjectType*> ClassTypes;
@@ -442,6 +443,7 @@ struct FAngelscriptPrecompiledModule
 		Ar << Data.DeclaredEvents;
 		Ar << Data.DeclaredDelegates;
 		Ar << Data.ScriptRelativeFilename;
+		Ar << Data.PostInitFunctions;
 		return Ar;
 	}
 
@@ -648,4 +650,5 @@ struct FAngelscriptPrecompiledData
 	int64 GetPropertyReferenceId(int Offset, int TypeId);
 	short GetPropertyOffset(const FAngelscriptPrecompiledReference& Reference);
 	short GetPropertyOffset(int OldOffset, int OldTypeId);
+	short GetTypeSize(int NewTypeId, short OldSize);
 };

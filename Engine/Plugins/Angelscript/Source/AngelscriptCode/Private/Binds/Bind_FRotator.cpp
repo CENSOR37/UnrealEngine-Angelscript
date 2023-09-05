@@ -146,15 +146,6 @@ FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EOrder::Early, []
 	{
 		Str += ((FRotator*)Ptr)->ToString();
 	});
-
-	FRotator_.Method("FRotator Compose(const FRotator& B) const",
-		[](const FRotator& A, const FRotator& B)
-	{
-		const FQuat AQuat(A);
-		const FQuat BQuat(B);
-
-		return FRotator(BQuat*AQuat);
-	});
 });
 
 FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscriptBinds::EOrder::Late, []
@@ -175,31 +166,11 @@ FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscriptBinds::EOrder::La
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromYZ, (const FVector& ,const FVector&)));
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZX(const FVector& ZAxis, const FVector& XAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZX, (const FVector& ,const FVector&)));
 		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZY(const FVector& ZAxis, const FVector& YAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZY, (const FVector& ,const FVector&)));
-
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromAxes(const FVector& Forward, const FVector& Right, const FVector& Up)", [](const FVector& Forward, const FVector& Right, const FVector& Up)
-		{
-		    return FMatrix(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector::ZeroVector).Rotator();
-		});
 	}
 
 	FRotator_.Method("FVector Vector() const", METHOD_TRIVIAL(FRotator, Vector));
 	FRotator_.Method("FQuat Quaternion() const", METHOD_TRIVIAL(FRotator, Quaternion));
 	FRotator_.Method("FVector Euler() const", METHOD_TRIVIAL(FRotator, Euler));
-
-	FRotator_.Method("FVector GetForwardVector() const", [](const FRotator& InRot) -> FVector
-	{
-		return InRot.Vector();
-	});
-
-	FRotator_.Method("FVector GetRightVector() const", [](const FRotator& InRot) -> FVector
-	{
-		return FRotationMatrix(InRot).GetScaledAxis(EAxis::Y);
-	});
-
-	FRotator_.Method("FVector GetUpVector() const", [](const FRotator& InRot) -> FVector
-	{
-		return FRotationMatrix(InRot).GetScaledAxis(EAxis::Z);
-	});
 
 	FRotator_.Method("FVector RotateVector(const FVector& V) const", METHOD_TRIVIAL(FRotator, RotateVector));
 	FRotator_.Method("FVector UnrotateVector(const FVector& V) const", METHOD_TRIVIAL(FRotator, UnrotateVector));

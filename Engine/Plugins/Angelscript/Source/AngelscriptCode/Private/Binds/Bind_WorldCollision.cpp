@@ -88,8 +88,6 @@ struct FTraceDatumType : TAngelscriptCppType<FTraceDatum>
 FAngelscriptBinds::FBind Bind_FTraceDatum_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.bPOD = true;
-
 	auto FTraceDatum_ = FAngelscriptBinds::ValueClass<FTraceDatum>("FTraceDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FTraceDatumType>());
 });
@@ -126,8 +124,6 @@ struct FOverlapDatumType : TAngelscriptCppType<FOverlapDatum>
 FAngelscriptBinds::FBind Bind_FOverlapDatum_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
-	Flags.bPOD = true;
-
 	auto FOverlapDatum_ = FAngelscriptBinds::ValueClass<FOverlapDatum>("FOverlapDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FOverlapDatumType>());
 });
@@ -147,6 +143,9 @@ FAngelscriptBinds::FBind Bind_AsyncTraces((int32)FAngelscriptBinds::EOrder::Late
 {
 #if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::FNamespace ns("System");
+#else
+	FAngelscriptBinds::FNamespace ns("AsyncTrace");
+#endif
 
 	FAngelscriptBinds::BindGlobalFunction("FTraceHandle AsyncLineTraceByChannel(EAsyncTraceType InTraceType, const FVector& Start,const FVector& End, ECollisionChannel TraceChannel, const FCollisionQueryParams& Params = FCollisionQueryParams::DefaultQueryParam, const FCollisionResponseParams& ResponseParam = FCollisionResponseParams::DefaultResponseParam, const FScriptTraceDelegate& InDelegate = FScriptTraceDelegate(), uint32 UserData = 0)",
 		[](EAsyncTraceType InTraceType, const FVector& Start, const FVector& End, ECollisionChannel TraceChannel, 
@@ -275,5 +274,4 @@ FAngelscriptBinds::FBind Bind_AsyncTraces((int32)FAngelscriptBinds::EOrder::Late
 		{
 			return WorldCollision::GetWorld()->IsTraceHandleValid(Handle, bOverlapTrace);
 		});
-#endif
 });

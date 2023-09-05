@@ -18,6 +18,7 @@ static const FName NAME_Signature_ScriptGlobalScope("ScriptGlobalScope");
 static const FName NAME_Signature_ToolTip("ToolTip");
 static const FName NAME_Signature_Category("Category");
 static const FName NAME_Signature_ScriptMixin("ScriptMixin");
+static const FName NAME_Signature_ScriptTrivial("ScriptTrivial");
 static const FName NAME_Signature_NotAngelscriptProperty("NotAngelscriptProperty");
 static const FName NAME_AS_Tooltip("ScriptTooltip");
 static const FName NAME_AS_BlueprintProtected("BlueprintProtected");
@@ -43,6 +44,7 @@ struct FAngelscriptFunctionSignature
 
 	bool bGlobalScope = false;
 	bool bNotAngelscriptProperty = false;
+	bool bTrivial = false;
 	bool bBlueprintProtected = false;
 	FString ScriptName;
 
@@ -225,6 +227,7 @@ struct FAngelscriptFunctionSignature
 			return;
 
 		bNotAngelscriptProperty = Function->HasMetaData(NAME_Signature_NotAngelscriptProperty);
+		bTrivial = Function->HasMetaData(NAME_Signature_ScriptTrivial);
 		bBlueprintProtected = Function->GetBoolMetaData(NAME_AS_BlueprintProtected);
 
 		bDeprecated = Function->HasMetaData(NAME_Function_DeprecatedFunction);
@@ -297,6 +300,7 @@ struct FAngelscriptFunctionSignature
 		bStaticInScript = DBBind.bStaticInScript;
 		bGlobalScope = DBBind.bGlobalScope;
 		bNotAngelscriptProperty = DBBind.bNotAngelscriptProperty;
+		bTrivial = DBBind.bTrivial;
 		ClassName = DBBind.ClassName.Len() != 0 ? DBBind.ClassName : InType->GetAngelscriptTypeName();
 		bAllTypesValid = bInitTypes;
 		ScriptName = DBBind.ScriptName.Len() != 0 ? DBBind.ScriptName : InFunction->GetName();
@@ -340,6 +344,7 @@ struct FAngelscriptFunctionSignature
 		DBBind.bStaticInScript = bStaticInScript;
 		DBBind.bGlobalScope = bGlobalScope;
 		DBBind.bNotAngelscriptProperty = bNotAngelscriptProperty;
+		DBBind.bTrivial = bTrivial;
 		if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent))
 			DBBind.ScriptName = ScriptName;
 	}

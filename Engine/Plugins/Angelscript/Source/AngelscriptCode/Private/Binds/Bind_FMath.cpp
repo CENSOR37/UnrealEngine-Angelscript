@@ -97,16 +97,6 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float32 Wrap(float32 X, float32 Min, float32 Max)", FUNC_TRIVIAL(FMath::Wrap<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Wrap(int32 X, int32 Min, int32 Max)", FUNC_TRIVIAL(FMath::Wrap<int32>));
 
-	FAngelscriptBinds::BindGlobalFunction("void SinCos(float32& ScalarSin, float32& ScalarCos, float32 Value)", [](float& OutSin, float& OutCos, float Value)
-	{
-		FMath::SinCos(&OutSin, &OutCos, Value);
-	});
-
-	FAngelscriptBinds::BindGlobalFunction("void SinCos(float64& ScalarSin, float64& ScalarCos, float64 Value)", [](double& OutSin, double& OutCos, double Value)
-	{
-		FMath::SinCos(&OutSin, &OutCos, Value);
-	});
-
 	FAngelscriptBinds::BindGlobalFunction("float64 FastAsin(float64 Value)", FUNCPR_TRIVIAL(double, FMath::FastAsin, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 FastAsin(float32 Value)", FUNCPR_TRIVIAL(float, FMath::FastAsin, (float)));
 
@@ -221,40 +211,6 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	
 	FAngelscriptBinds::BindGlobalFunction("FVector RandomPointInBoundingBox(const FVector& Center, const FVector& HalfSize)", FUNC_TRIVIAL(UKismetMathLibrary::RandomPointInBoundingBox));
 	FAngelscriptBinds::BindGlobalFunction("FRotator RandomRotator(bool bRoll)", FUNC_TRIVIAL(UKismetMathLibrary::RandomRotator));
-	
-	// Helper function for lerping rotators using shortest path
-	FAngelscriptBinds::BindGlobalFunction("FRotator LerpShortestPath(const FRotator& A, const FRotator& B, float64 Alpha)",
-	[](const FRotator& A, const FRotator& B, double Alpha) -> FRotator
-	{
-		FQuat AQuat(A);
-		FQuat BQuat(B);
-		FQuat Result = FQuat::Slerp(AQuat, BQuat, Alpha);
-		Result.Normalize();
-		return Result.Rotator();
-	});
-	SCRIPT_BIND_DOCUMENTATION("Lerp between two rotators along the shortest path between them. Uses a quaternion slerp internally.");
-
-	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpShortestPathTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeed)",
-	[](const FRotator& A, const FRotator& B, float DeltaTime, float InterpSpeed) -> FRotator
-	{
-		FQuat AQuat(A);
-		FQuat BQuat(B);
-		FQuat Result = FMath::QInterpTo(AQuat, BQuat, DeltaTime, InterpSpeed);
-		Result.Normalize();
-		return Result.Rotator();
-	});
-	SCRIPT_BIND_DOCUMENTATION("Interp between two rotators along the shortest path between them. Uses a quaternion interp internally.");
-
-	FAngelscriptBinds::BindGlobalFunction("FRotator RInterpConstantShortestPathTo(const FRotator& Current, const FRotator& Target, float32 DeltaTime, float32 InterpSpeedDegrees)",
-	[](const FRotator& A, const FRotator& B, float DeltaTime, float InterpSpeedDegrees) -> FRotator
-	{
-		FQuat AQuat(A);
-		FQuat BQuat(B);
-		FQuat Result = FMath::QInterpConstantTo(AQuat, BQuat, DeltaTime, FMath::DegreesToRadians(InterpSpeedDegrees));
-		Result.Normalize();
-		return Result.Rotator();
-	});
-	SCRIPT_BIND_DOCUMENTATION("Interp with constant speed between two rotators along the shortest path between them. Uses a quaternion interp internally.");
 
 	FAngelscriptBinds::BindGlobalFunction("FQuat QInterpConstantTo(const FQuat& Current, const FQuat& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::QInterpConstantTo<double>));
 	FAngelscriptBinds::BindGlobalFunction("FQuat QInterpTo(const FQuat& Current, const FQuat& Target, float32 DeltaTime, float32 InterpSpeed)", FUNC_TRIVIAL(FMath::QInterpTo<double>));
@@ -293,12 +249,6 @@ FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector3f& Start, const FVector3f& Dir, float32 Length, const FVector3f& Origin, float32 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<float>));
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector& Start, const FVector& Dir, float64 Length, const FVector& Origin, float64 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<double>));
 
-	FAngelscriptBinds::BindGlobalFunction("bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End)",
-	[](const FBox& Box, const FVector& Start, const FVector& End) -> bool
-	{
-		return FMath::LineBoxIntersection(Box, Start, End, End - Start);
-	});
-	
 	FAngelscriptBinds::BindGlobalFunction("bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End, const FVector& StartToEnd)", FUNCPR_TRIVIAL(bool, FMath::LineBoxIntersection, (const FBox&, const FVector&, const FVector&, const FVector&)));
 
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)", FUNC_TRIVIAL(FMath::ClosestPointOnLine));
@@ -354,18 +304,6 @@ FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("float32 Fractional(float32 Value)", FUNCPR_TRIVIAL(float, FMath::Fractional, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Frac(float32 Value)", FUNCPR_TRIVIAL(float, FMath::Frac, (float)));
-
-	FAngelscriptBinds::BindGlobalFunction("float64 Modf(float64 InValue, float64& OutIntPart)",
-	[](double InValue, double& OutIntPart) -> double
-	{
-		return FMath::Modf(InValue, &OutIntPart);
-	});
-
-	FAngelscriptBinds::BindGlobalFunction("float32 Modf(float32 InValue, float32& OutIntPart)",
-	[](float InValue, float& OutIntPart) -> float
-	{
-		return FMath::Modf(InValue, &OutIntPart);
-	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Exp(float64 Value)", FUNCPR_TRIVIAL(double, FMath::Exp, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 Exp2(float64 Value)", FUNCPR_TRIVIAL(double, FMath::Exp2, (double)));
@@ -751,4 +689,16 @@ FAngelscriptBinds::FBind Bind_FMath([]
 		return Value / DivideBy;
 	});
 	SCRIPT_BIND_DOCUMENTATION("Divide integer Value by DivideBy, truncating any decimals from the result.");
+
+#if WITH_EDITOR
+	// If we've set an alternative math namespace, update the scriptname meta tag on the math library as well
+	if (UAngelscriptSettings::Get().MathNamespace == EAngelscriptMathNamespace::FMath)
+	{
+		UClass* MathLib = FindObject<UClass>(nullptr, TEXT("/Script/AngelscriptCode.AngelscriptMathLibrary"));
+		if (MathLib != nullptr)
+		{
+			MathLib->SetMetaData("ScriptName", TEXT("FMath"));
+		}
+	}
+#endif
 });

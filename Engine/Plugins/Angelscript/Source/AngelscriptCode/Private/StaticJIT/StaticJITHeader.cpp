@@ -166,6 +166,21 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 			ArgIndex++;
 		}
 
+		// Some system functions want to know the script function that is being called
+		if (sysFunc->passFirstParamMetaData != asEFirstParamMetaData::None)
+		{
+			if (sysFunc->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+			{
+				FunctionArgs[ArgIndex] = descr;
+				ArgIndex++;
+			}
+			else
+			{
+				FunctionArgs[ArgIndex] = descr->objectType;
+				ArgIndex++;
+			}
+		}
+
 		if( descr->DoesReturnOnStack() )
 		{
 			// Skip the address where the return value will be stored

@@ -52,6 +52,7 @@ public:
 	asCScriptObject(class asCObjectType *objType, bool doInitialize = true);
 
 	asCScriptObject& PerformCopy(asCScriptObject* OtherObject, asCObjectType* objType, asCObjectType* otherObjType);
+	void CopyStruct(asCScriptObject* SourceObject, asCObjectType* ObjectType);
 };
 
 // TODO: Add const overload for GetAddressOfProperty

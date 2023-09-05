@@ -140,6 +140,7 @@ public:
 	int  GetSizeOnStackDWords()  const;
 	int  GetSizeInMemoryBytes()  const;
 	int  GetSizeInMemoryDWords() const;
+	int  GetSizeOfVariableBytes()  const;
 	int  GetAlignment()          const;
 
 	void SetTokenType(eTokenType tt)         {tokenType = tt;}

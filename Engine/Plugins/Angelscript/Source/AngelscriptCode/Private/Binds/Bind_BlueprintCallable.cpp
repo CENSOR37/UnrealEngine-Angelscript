@@ -100,9 +100,9 @@ void BindBlueprintCallable(
 
 #if AS_CAN_GENERATE_JIT
 #if AS_USE_BIND_DB
-	SCRIPT_NATIVE_UFUNCTION(Function, FPackageName::ObjectPathToObjectName(DBBind.UnrealPath));
+	SCRIPT_NATIVE_UFUNCTION(Function, FPackageName::ObjectPathToObjectName(DBBind.UnrealPath), Signature.bTrivial);
 #else
-	SCRIPT_NATIVE_UFUNCTION(Function, Function->GetName());
+	SCRIPT_NATIVE_UFUNCTION(Function, Function->GetName(), Signature.bTrivial);
 #endif
 #endif
 
