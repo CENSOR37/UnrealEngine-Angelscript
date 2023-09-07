@@ -2,10 +2,10 @@
 
 #include "CoreMinimal.h"
 
-#include "Runtime/Engine/Classes/Kismet/BlueprintFunctionLibrary.h"
-#include "GameplayAbilities/Public/GameplayEffectAggregator.h"
-#include "GameplayAbilities/Public/GameplayEffectExecutionCalculation.h"
-#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "GameplayEffectAggregator.h"
+#include "GameplayEffectExecutionCalculation.h"
+#include "GameplayEffectTypes.h"
 
 #include "AngelscriptGameplayEffectUtils.generated.h"
 

@@ -2819,6 +2819,8 @@ public:
 	TMap<FName, TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>> GenericFuncPtrMap;
 	void* ScriptTypePtr = nullptr;
 	bool bIsScriptClass = false;
+
+	const TMap<FName, TObjectPtr<UFunction>>& GetFunctionMap() { return FuncMap; }
 // END AS FIX
 
 #if WITH_EDITORONLY_DATA
@@ -3127,9 +3129,6 @@ public:
 		if (SuperClass != nullptr)
 			SuperClass->GetLifetimeScriptReplicationList(OutLifetimeProps);
 	}
-
-	const TMap<FName, UFunction*> GetFunctionMap() { return FuncMap; }
-	const TMap<FName, UFunction*> GetSuperFunctionMap() { return SuperFuncMap; }
 	// END HAZE FIX
 
 	/**

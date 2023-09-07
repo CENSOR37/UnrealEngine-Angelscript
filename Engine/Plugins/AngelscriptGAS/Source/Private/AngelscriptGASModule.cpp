@@ -1,13 +1,13 @@
 #include "AngelscriptGASModule.h"
 
-#include "AngelscriptCode/Public/AngelscriptCodeModule.h"
-#include "AngelscriptCode/Public/ClassGenerator/ASClass.h"
+#include "AngelscriptCodeModule.h"
+#include "ClassGenerator/ASClass.h"
 
-#include "GameplayAbilities/Public/GameplayCueNotify_Static.h"
-#include "GameplayAbilities/Public/GameplayCueNotify_Actor.h"
-#include "GameplayAbilities/Public/AbilitySystemGlobals.h"
-#include "GameplayAbilities/Public/GameplayCueManager.h"
-#include "GameplayAbilities/Public/GameplayCueSet.h"
+#include "GameplayCueNotify_Static.h"
+#include "GameplayCueNotify_Actor.h"
+#include "AbilitySystemGlobals.h"
+#include "GameplayCueManager.h"
+#include "GameplayCueSet.h"
 
 IMPLEMENT_MODULE(FAngelscriptGASModule, AngelscriptGAS);
 

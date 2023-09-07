@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayTasks/Classes/GameplayTask.h"
+#include "GameplayTask.h"
 
 #include "GameplayTaskMixinLibrary.generated.h"
 

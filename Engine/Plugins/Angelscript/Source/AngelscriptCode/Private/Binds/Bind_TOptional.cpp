@@ -3,6 +3,7 @@
 #include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 #include "ClassGenerator/ASClass.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -32,17 +33,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	{
 		check(HasReferences(Usage));
 
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Optional);
-		Params.Tokens->EmitStride(Usage.SubTypes[0].GetValueSize());
-
-		const uint32 SkipIndexIndex = Params.Tokens->EmitSkipIndexPlaceholder();
-
-		FGCReferenceParams InnerParams = Params;
-		InnerParams.AtOffset = 0;
-		Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
-
-		const uint32 SkipIndex = Params.Tokens->EmitReturn();
-		Params.Tokens->UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
+		UE::GC::FSchemaBuilder InnerSchema(Usage.SubTypes[0].GetValueSize());
+		{
+			FGCReferenceParams InnerParams = Params;
+			InnerParams.AtOffset = 0;
+			InnerParams.Schema = &InnerSchema;
+			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+		}
+		Params.Schema->Add(DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Optional, InnerSchema.Build()));
 	}
 
 	virtual bool CanCopy(const FAngelscriptTypeUsage& Usage) const override

@@ -3,8 +3,8 @@
 #include "AngelscriptManager.h"
 #include "../Debugging/AngelscriptDebugServer.h"
 
-#include "AngelscriptCode/Private/Binds/Helper_StructType.h"
-#include "AngelscriptCode/Private/Binds/Helper_ToString.h"
+#include "../Private/Binds/Helper_StructType.h"
+#include "../Private/Binds/Helper_ToString.h"
 
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"

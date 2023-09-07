@@ -19,6 +19,7 @@
 #include "Helper_FunctionSignature.h"
 #include "AngelscriptBinds/Bind_Helpers.h"
 #include "AngelscriptBinds/Bind_TSubclassOf.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "AngelscriptDocs.h"
 
@@ -181,7 +182,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 	bool IsObjectPointer() const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Reference));
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -1460,7 +1461,7 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Reference));
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -1715,7 +1716,7 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_Object);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Reference));
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
@@ -2015,7 +2016,7 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_WeakObject);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Reference));
 	}
 
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }

@@ -1,6 +1,6 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
-#include "Engine/Classes/GameFramework/GameMode.h"
+#include "GameFramework/GameMode.h"
 #include "UObject/SoftObjectPath.h"
 #include "Helper_ToString.h"
 

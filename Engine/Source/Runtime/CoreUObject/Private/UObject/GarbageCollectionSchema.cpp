@@ -540,6 +540,10 @@ FString FPropertyStack::GetPropertyPath() const
 
 	for (const FProperty* Property : Props)
 	{
+// AS FIX(LV): It should be valid to have nulls in here due to how we add reference information
+		if (Property == nullptr)
+			continue;
+// END AS FIX
 		if (PreviousProperty)
 		{
 			if (Property->GetOwner<FProperty>() == PreviousProperty && Property->GetFName() == PreviousProperty->GetFName())

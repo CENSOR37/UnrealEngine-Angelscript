@@ -20,8 +20,8 @@ class UUserDefinedEnum;
 class FEnumEditorUtils
 {
 public: // HAHAHA HAZE FIX (LV)
-	static void PrepareForChange(UUserDefinedEnum* Enum);
-	static void BroadcastChanges(const UUserDefinedEnum* Enum, const TArray<TPair<FName, int64>>& OldNames, bool bResolveData = true);
+	static UNREALED_API void PrepareForChange(UUserDefinedEnum* Enum);
+	static UNREALED_API void BroadcastChanges(const UUserDefinedEnum* Enum, const TArray<TPair<FName, int64>>& OldNames, bool bResolveData = true);
 
 	/** copy full enumeratos names from given enum to OutEnumNames, the last '_MAX' enumerator is skipped */
 	static void CopyEnumeratorsWithoutMax(const UEnum* Enum, TArray<TPair<FName, int64>>& OutEnumNames);

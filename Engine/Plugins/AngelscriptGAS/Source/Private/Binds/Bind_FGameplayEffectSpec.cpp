@@ -1,6 +1,6 @@
 #include "AngelscriptBinds.h"
 
-#include "GameplayAbilities/Public/GameplayEffect.h"
+#include "GameplayEffect.h"
 
 FAngelscriptBinds::FBind Bind_FGameplayEffectSpec(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayEffectSpec_ = FAngelscriptBinds::ExistingClass("FGameplayEffectSpec");

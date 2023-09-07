@@ -1,7 +1,7 @@
 #include "AngelscriptGASAbility.h"
 #include "GameplayCueNotify_Actor.h"
 #include "GameplayCueNotify_Static.h"
-#include "AngelscriptCode/Public/ClassGenerator/ASClass.h"
+#include "ClassGenerator/ASClass.h"
 
 UAngelscriptGASAbility::UAngelscriptGASAbility(const FObjectInitializer& ObjectInitializer /*= FObjectInitializer::Get()*/) : Super(ObjectInitializer)
 {

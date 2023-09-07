@@ -234,10 +234,6 @@ private:
 	ECompilationResult::Type DoHotReloadInternal(const TMap<FName, FString>& ChangedModuleNames, const TArray<UPackage*>& Packages, const TArray<FName>& InDependentModules, FOutputDevice& HotReloadAr);
 
 #if WITH_ENGINE
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	void RegisterStructForReinstancing(UScriptStruct* OldStruct, UScriptStruct* NewStruct);
-	void RegisterDelegateForReinstancing(UDelegateFunction* OldStruct, UDelegateFunction* NewStruct);
-// END HAZE FIX
 	void RegisterForReinstancing(UClass* OldClass, UClass* NewClass, EHotReloadedClassFlags Flags);
 	void ReinstanceClasses();
 #endif
@@ -552,10 +548,6 @@ void FHotReloadModule::StartupModule()
 	// Register re-instancing delegate (Core)
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FCoreUObjectDelegates::RegisterClassForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterForReinstancing);
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	FCoreUObjectDelegates::RegisterDelegateForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterDelegateForReinstancing);
-	FCoreUObjectDelegates::RegisterStructForHotReloadReinstancingDelegate.AddRaw(this, &FHotReloadModule::RegisterStructForReinstancing);
-// END HAZE FIX
 	FCoreUObjectDelegates::ReinstanceHotReloadedClassesDelegate.AddRaw(this, &FHotReloadModule::ReinstanceClasses);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif
@@ -1061,18 +1053,6 @@ namespace {
 		static TArray<TPair<UClass*, UClass*> > Data;
 		return Data;
 	}
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	static TArray<TPair<UScriptStruct*, UScriptStruct*> >& GetStructsToReinstance()
-	{
-		static TArray<TPair<UScriptStruct*, UScriptStruct*> > Data;
-		return Data;
-	}
-	static TArray<TPair<UDelegateFunction*, UDelegateFunction*> >& GetDelegatesToReinstance()
-	{
-		static TArray<TPair<UDelegateFunction*, UDelegateFunction*> > Data;
-		return Data;
-	}
-// END HAZE FIX
 }
 
 void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClass, EHotReloadedClassFlags Flags)
@@ -1096,30 +1076,6 @@ void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClas
 		TempReload->NotifyChange(EnumHasAnyFlags(Flags, EHotReloadedClassFlags::Changed) ? NewClass : OldClass, OldClass);
 	}
 }
-
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-void FHotReloadModule::RegisterStructForReinstancing(UScriptStruct* OldStruct, UScriptStruct* NewStruct)
-{
-	TPair<UScriptStruct*, UScriptStruct*> Pair;
-	
-	Pair.Key = OldStruct;
-	Pair.Value = NewStruct;
-
-	TArray<TPair<UScriptStruct*, UScriptStruct*> >& StructsToReinstance = GetStructsToReinstance();
-	StructsToReinstance.Add(MoveTemp(Pair));
-}
-
-void FHotReloadModule::RegisterDelegateForReinstancing(UDelegateFunction* OldDelegate, UDelegateFunction* NewDelegate)
-{
-	TPair<UDelegateFunction*, UDelegateFunction*> Pair;
-	
-	Pair.Key = OldDelegate;
-	Pair.Value = NewDelegate;
-
-	TArray<TPair<UDelegateFunction*, UDelegateFunction*> >& DelegatesToReinstance = GetDelegatesToReinstance();
-	DelegatesToReinstance.Add(MoveTemp(Pair));
-}
-// END HAZE FIX
 
 void FHotReloadModule::ReinstanceClasses()
 {

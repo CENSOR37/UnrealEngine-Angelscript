@@ -11,6 +11,7 @@
 
 #include "Containers/ScriptArray.h"
 #include "UObject/UnrealType.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -62,25 +63,21 @@ void FAngelscriptArrayType::EmitReferenceInfo(const FAngelscriptTypeUsage& Usage
 {
 	check(HasReferences(Usage));
 
+	int32 ElementSize = Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]);
+	UE::GC::FSchemaBuilder InnerSchema(ElementSize);
+
 	if (Usage.SubTypes[0].Type->IsObjectPointer())
 	{
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayObject);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::ReferenceArray, InnerSchema.Build()));
 	}
 	else
 	{
-		FGCStackSizeHelperScope StackScope(*Params.StackSizeHelper, nullptr);
-
-		Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_ArrayStruct);
-
-		Params.Tokens->EmitStride(Usage.SubTypes[0].Type->GetValueSize(Usage.SubTypes[0]));
-		const uint32 SkipIndexIndex = Params.Tokens->EmitSkipIndexPlaceholder();
-
 		FGCReferenceParams InnerParams = Params;
+		InnerParams.Schema = &InnerSchema;
 		InnerParams.AtOffset = 0;
 		Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
 
-		const uint32 SkipIndex = Params.Tokens->EmitReturn();
-		Params.Tokens->UpdateSkipIndexPlaceholder(SkipIndexIndex, SkipIndex);
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::StructArray, InnerSchema.Build()));
 	}
 }
 

@@ -150,6 +150,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 	virtual bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) { return false; }
 	virtual bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) { return false; }
 	virtual bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) { return false; }
+	virtual bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData) const override { return false;}
 
 	virtual void PostScriptConstruct(void *Data) {}
 	virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) {}

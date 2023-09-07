@@ -7,6 +7,7 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/GarbageCollection.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "Misc/ScopedSlowTask.h"
 
@@ -4518,6 +4519,13 @@ void FAngelscriptClassGenerator::ReinitializeScriptObject(class asCScriptObject*
 	}
 }
 
+static UE::GC::ObjectAROFn GetARO(UClass* Class)
+{
+	UE::GC::ObjectAROFn ARO = Class->CppClassStaticFunctions.GetAddReferencedObjects();
+	check(ARO != nullptr);
+	return ARO != &UObject::AddReferencedObjects ? ARO : nullptr;
+}
+
 void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
 {
 	UASClass* Class = (UASClass*)ClassDesc->Class;
@@ -4526,18 +4534,16 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		return;
 
 	// Pop the End-Of-Stream token from the end of the class' existing stream
-	FGCStackSizeHelper StackSizeHelper;
-	UE::GC::FTokenStreamBuilder Tokens(*Class);
-
-	// We want script references to be killable, just like blueprint ones, so set them to be non-native
-	Tokens.SetTokenType(EGCTokenType::NonNative);
+	UE::GC::FSchemaBuilder Schema(0);
+	UE::GC::FPropertyStack PropertyStack;
 
 	FAngelscriptType::FGCReferenceParams RefParams;
 	RefParams.Class = Class;
-	RefParams.StackSizeHelper = &StackSizeHelper;
-	RefParams.Tokens = &Tokens;
+	RefParams.DebugPath = &PropertyStack;
+	RefParams.Schema = &Schema;
 
-	StackSizeHelper.Push(nullptr);
+	Schema.Append(Class->ReferenceSchema.Get());
+	const int32 NumPreviousMembers = Schema.NumMembers();
 
 	for (int32 i = 0, PropertyCount = ScriptType->GetPropertyCount(); i < PropertyCount; ++i)
 	{
@@ -4581,18 +4587,11 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 		}
 	}
 
-	StackSizeHelper.Pop();
-
-	if (Tokens.Num() != 0)
+	const bool bOverrideReferenceSchema = Schema.NumMembers() != NumPreviousMembers || NumPreviousMembers == 0;
+	if (bOverrideReferenceSchema)
 	{
-		UE::GC::FTokenStreamBuilder StrongTokens(*Class);
-		StrongTokens.SetStackSize(Tokens.GetStackSize());
-		StrongTokens.SetTokenType(Tokens.GetTokenType());
-
-		UE::GC::FTokenStreamBuilder::AS_CopyStrongTokensFromBuilder(Tokens, /* out */ StrongTokens);
-
-		UE::GC::FTokenStreamBuilder::AS_InsertTokensIntoClassStream(Tokens, Class->ReferenceTokens.Mixed);
-		UE::GC::FTokenStreamBuilder::AS_InsertTokensIntoClassStream(StrongTokens, Class->ReferenceTokens.Strong);
+		UE::GC::FSchemaView View(Schema.Build(GetARO(Class)), UE::GC::EOrigin::Other);
+		Class->ReferenceSchema.Set(View);
 	}
 }
 

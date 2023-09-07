@@ -1216,9 +1216,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					USceneComponent* ChildAttachParentWas = Child->GetAttachParent();
 					if (ChildAttachParentWas)
 					{
-					USceneComponent* ChildAttachParentWas = Child->GetAttachParent();
-					if (ChildAttachParentWas)
-					{
 // AS FIX (LV): Hot reloads can cause components to have a null attachment here, in which case DetachFromComponent won't remove it from the AttachChildren list
 						// If the child is also being destroyed during GC, don't reattach it to anything
 						if (Child->HasAnyInternalFlags(SkipFlags))

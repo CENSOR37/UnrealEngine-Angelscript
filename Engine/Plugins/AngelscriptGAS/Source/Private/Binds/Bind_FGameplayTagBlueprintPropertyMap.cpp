@@ -1,6 +1,6 @@
 #include "AngelscriptBinds.h"
 
-#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "GameplayEffectTypes.h"
 
 FAngelscriptBinds::FBind Bind_FGameplayTagBlueprintPropertyMap(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayTagBlueprintPropertyMap_ = FAngelscriptBinds::ExistingClass("FGameplayTagBlueprintPropertyMap");

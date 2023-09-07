@@ -131,7 +131,7 @@ UFXSystemComponent* UAnimNotify_PlayNiagaraEffect::SpawnEffect(USkeletalMeshComp
 	return ReturnComp;
 }
 
-UFXSystemComponent* UAnimNotify_PlayNiagaraEffect::GetSpawnedEffect() const
+UFXSystemComponent* UAnimNotify_PlayNiagaraEffect::GetSpawnedEffect()
 {
 	return SpawnedEffect;
 }

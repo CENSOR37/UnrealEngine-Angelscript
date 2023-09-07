@@ -2,10 +2,10 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/AttributeSet.h"
-#include "GameplayAbilities/Public/GameplayEffect.h"
-#include "GameplayAbilities/Public/GameplayEffectExtension.h"
-#include "GameplayAbilities/Public/Abilities/GameplayAbilityTypes.h"
+#include "AttributeSet.h"
+#include "GameplayEffect.h"
+#include "GameplayEffectExtension.h"
+#include "Abilities/GameplayAbilityTypes.h"
 
 #include "AngelscriptAttributeSet.generated.h"
 

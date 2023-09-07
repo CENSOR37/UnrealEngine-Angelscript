@@ -7,6 +7,11 @@ struct FAngelscriptTypeUsage;
 struct FDebugValuePrototype;
 struct FASDebugValue;
 
+namespace UE { namespace GC {
+	class FPropertyStack; class FSchemaBuilder;
+	inline FName ToName(FName PropertyName) { return PropertyName; }
+}}
+
 /**
  * FAngelscriptType holds all information necessary to
  * communicate types between their UClass/FProperty variants
@@ -164,8 +169,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 		TArray<FName, TInlineAllocator<2>> Names;
 		class UASClass* Class = nullptr;
 		SIZE_T AtOffset;
-		class FGCStackSizeHelper* StackSizeHelper;
-		UE::GC::FTokenStreamBuilder* Tokens;
+		UE::GC::FSchemaBuilder* Schema;
+		UE::GC::FPropertyStack* DebugPath;
 	};
 
 	virtual void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const {}

@@ -1556,13 +1556,6 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 	const TSet<FName>& InDevelopmentOnlyPackages, FSandboxPlatformFile& InSandboxFile,
 	bool bGenerateStreamingInstallManifest)
 {
-// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
-	if (bUseAssetManager)
-	{
-		UAssetManager::Get().UpdateManagementDatabase(true);
-	}
-// END AS FIX
-
 	LLM_SCOPE_BYTAG(Cooker_GeneratedAssetRegistry);
 	// bGenerateNoChunks overrides bGenerateStreamingInstallManifest overrides ShouldPlatformGenerateStreamingInstallManifest
 	// bGenerateChunks means we allow chunks other than 0 based on package ChunkIds, AND we generate a manifest for each chunk

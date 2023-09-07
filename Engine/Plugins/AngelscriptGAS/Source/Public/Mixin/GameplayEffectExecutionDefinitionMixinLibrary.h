@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayAbilities/Public/GameplayEffect.h"
+#include "GameplayEffect.h"
 
 #include "GameplayEffectExecutionDefinitionMixinLibrary.generated.h"
 

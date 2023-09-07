@@ -1,6 +1,6 @@
 #include "AngelscriptBinds.h"
 
-#include "GameplayAbilities/Public/GameplayAbilitySpec.h"
+#include "GameplayAbilitySpec.h"
 
 FAngelscriptBinds::FBind Bind_FGameplayAbilitySpec(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayAbilitySpec_ = FAngelscriptBinds::ExistingClass("FGameplayAbilitySpec");

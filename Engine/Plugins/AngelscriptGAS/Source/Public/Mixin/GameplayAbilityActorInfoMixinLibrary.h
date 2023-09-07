@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/Abilities/GameplayAbilityTypes.h"
+#include "Abilities/GameplayAbilityTypes.h"
 #include "GameFramework/MovementComponent.h"
 
 #include "GameplayAbilityActorInfoMixinLibrary.generated.h"

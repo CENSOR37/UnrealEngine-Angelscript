@@ -129,11 +129,6 @@ bool UAngelscriptContentBrowserDataSource::EnumerateItemsForObjects(const TArray
 	return false;
 }
 
-bool UAngelscriptContentBrowserDataSource::IsFolderVisibleIfHidingEmpty(const FName InPath)
-{
-	return true;
-}
-
 bool UAngelscriptContentBrowserDataSource::DoesItemPassFilter(const FContentBrowserItemData& InItem, const FContentBrowserDataCompiledFilter& InFilter)
 {
 	return true;

@@ -75,7 +75,6 @@ UAngelscriptAttributeSet* UAngelscriptAbilitySystemComponent::RegisterAttributeS
 	if (NewAttributeSetSubObject)
 	{
 		AddSpawnedAttribute(NewAttributeSetSubObject);
-		bIsNetDirty = true;
 	}
 	
 	OnAttributeSetRegisteredDelegate.Broadcast(NewAttributeSetSubObject);

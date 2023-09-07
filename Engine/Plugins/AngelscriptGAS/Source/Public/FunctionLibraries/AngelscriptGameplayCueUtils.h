@@ -2,9 +2,9 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/AbilitySystemGlobals.h"
-#include "GameplayAbilities/Public/GameplayCueManager.h"
-#include "GameplayAbilities/Public/GameplayCueSet.h"
+#include "AbilitySystemGlobals.h"
+#include "GameplayCueManager.h"
+#include "GameplayCueSet.h"
 
 #if WITH_EDITOR
 #include "Engine/AssetManager.h"
@@ -47,40 +47,39 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Angelscript|Gameplay Cues")
-	static AGameplayCueNotify_Actor* FindInstancedCueActor(AActor* TargetActor, const FGameplayTag& Tag, AActor* InstigatorActor = nullptr, const UObject* SourceObj = nullptr)
-	{
-		UGameplayCueManager* CueManager = UAbilitySystemGlobals::Get().GetGameplayCueManager();
-		if (!CueManager)
-		{
-			return nullptr;
-		}
+	//UFUNCTION(BlueprintCallable, Category = "Angelscript|Gameplay Cues")
+	//static AGameplayCueNotify_Actor* FindInstancedCueActor(AActor* TargetActor, const FGameplayTag& Tag, AActor* InstigatorActor = nullptr, const UObject* SourceObj = nullptr)
+	//{
+	//	UGameplayCueManager* CueManager = UAbilitySystemGlobals::Get().GetGameplayCueManager();
+	//	if (!CueManager)
+	//	{
+	//		return nullptr;
+	//	}
 
-		UGameplayCueSet* RuntimeSet = CueManager->GetRuntimeCueSet();
-		if (!RuntimeSet)
-		{
-			return nullptr;
-		}
+	//	UGameplayCueSet* RuntimeSet = CueManager->GetRuntimeCueSet();
+	//	if (!RuntimeSet)
+	//	{
+	//		return nullptr;
+	//	}
 
-		int32* CueDataIndex = RuntimeSet->GameplayCueDataMap.Find(Tag);
-		if (!CueDataIndex)
-		{
-			return nullptr;
-		}
+	//	int32* CueDataIndex = RuntimeSet->GameplayCueDataMap.Find(Tag);
+	//	if (!CueDataIndex)
+	//	{
+	//		return nullptr;
+	//	}
 
-		FGameplayCueNotifyData& CueData = RuntimeSet->GameplayCueData[*CueDataIndex];
-		if (CueData.LoadedGameplayCueClass == nullptr)
-		{
-			return nullptr;
-		}
+	//	FGameplayCueNotifyData& CueData = RuntimeSet->GameplayCueData[*CueDataIndex];
+	//	if (CueData.LoadedGameplayCueClass == nullptr)
+	//	{
+	//		return nullptr;
+	//	}
 
-		FGCNotifyActorKey Key(TargetActor, CueData.LoadedGameplayCueClass, InstigatorActor, SourceObj);
-		if (TWeakObjectPtr<AGameplayCueNotify_Actor>* ActorPtr = CueManager->NotifyMapActor.Find(Key))
-		{
-			return ActorPtr->Get();
-		}
-		return nullptr;
-	}
+	//	FGCNotifyActorKey Key(TargetActor, CueData.LoadedGameplayCueClass, InstigatorActor, SourceObj);
+	//	if (TWeakObjectPtr<AGameplayCueNotify_Actor>* ActorPtr = CueManager->NotifyMapActor.Find(Key))
+	//	{
+	//		return ActorPtr->Get();
+	//	}
+	//}
 
 #if WITH_EDITOR
 	UFUNCTION(BlueprintCallable, Category = "Angelscript|Editor|Gameplay Cues")

@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/Abilities/Tasks/AbilityTask.h"
+#include "Abilities/Tasks/AbilityTask.h"
 
 #include "AngelscriptAbilityTask.generated.h"
 

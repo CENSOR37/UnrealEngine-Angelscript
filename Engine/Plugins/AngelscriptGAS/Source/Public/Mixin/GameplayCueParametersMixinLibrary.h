@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "GameplayEffectTypes.h"
 
 #include "GameplayCueParametersMixinLibrary.generated.h"
 

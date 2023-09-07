@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/AbilitySystemComponent.h"
+#include "AbilitySystemComponent.h"
 
 #include "AbilitySystemComponentMixinLibrary.generated.h"
 

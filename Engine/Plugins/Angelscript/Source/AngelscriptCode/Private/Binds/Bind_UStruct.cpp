@@ -10,6 +10,7 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -149,27 +150,14 @@ struct FUStructType : FAngelscriptType
 
 		if (UsedStruct->StructFlags & STRUCT_AddStructReferencedObjects)
 		{
-			UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps();
-			check(CppStructOps); // else should not have STRUCT_AddStructReferencedObjects
-
-			Params.Tokens->EmitObjectReference(Params.AtOffset, Params.Names.Top(), GCRT_AddStructReferencedObjects);
-
-			void *FunctionPtr = (void*)CppStructOps->AddStructReferencedObjects();
-			Params.Tokens->EmitPointer(FunctionPtr);
-
-			return;
+			UE::GC::StructAROFn StructARO = UsedStruct->GetCppStructOps()->AddStructReferencedObjects();	
+			Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::MemberARO, StructARO) );
 		}
 
 		TArray<const FStructProperty*> EncounteredStructProps;
-
-		FProperty* Property = UsedStruct->PropertyLink;
-		while( Property )
+		for (FProperty* Property = UsedStruct->PropertyLink; Property; Property = Property->PropertyLinkNext)
 		{
-			Params.StackSizeHelper->Push(Property);
-			Property->EmitReferenceInfo(*Params.Tokens, Params.AtOffset, EncounteredStructProps, *Params.StackSizeHelper);
-			Params.StackSizeHelper->Pop();
-
-			Property = Property->PropertyLinkNext;
+			Property->EmitReferenceInfo(*Params.Schema, Params.AtOffset, EncounteredStructProps, *Params.DebugPath);
 		}
 	}
 

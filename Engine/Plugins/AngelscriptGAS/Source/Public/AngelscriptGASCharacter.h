@@ -3,8 +3,8 @@
 #include "CoreMinimal.h"
 
 #include "AngelscriptAbilitySystemComponent.h"
-#include "Runtime/Engine/Classes/GameFramework/Character.h"
-#include "GameplayAbilities/Public/AbilitySystemInterface.h"
+#include "GameFramework/Character.h"
+#include "AbilitySystemInterface.h"
 
 #include "AngelscriptGASCharacter.generated.h"
 

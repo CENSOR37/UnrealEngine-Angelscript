@@ -2977,16 +2977,6 @@ struct FCoreUObjectDelegates
 	UE_DEPRECATED(5.0, "RegisterClassForHotReloadReinstancingDelegate has been deprecated, use FReload for class re-instancing.")
 	static COREUOBJECT_API FRegisterClassForHotReloadReinstancingDelegate RegisterClassForHotReloadReinstancingDelegate;
 
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	/** Delegate for registering hot-reloaded structs that changed after hot-reload for reinstancing */
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FRegisterStructForHotReloadReinstancingDelegate, UScriptStruct*, UScriptStruct*);
-	static FRegisterStructForHotReloadReinstancingDelegate RegisterStructForHotReloadReinstancingDelegate;
-
-	/** Delegate for registering hot-reloaded ddelegates that changed after hot-reload for reinstancing */
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FRegisterDelegateForHotReloadReinstancingDelegate, class UDelegateFunction*, class UDelegateFunction*);
-	static FRegisterDelegateForHotReloadReinstancingDelegate RegisterDelegateForHotReloadReinstancingDelegate;
-// END HAZE FIX
-
 	/** Delegate for reinstancing hot-reloaded classes */
 	DECLARE_MULTICAST_DELEGATE(FReinstanceHotReloadedClassesDelegate);
 	UE_DEPRECATED(5.0, "ReinstanceHotReloadedClassesDelegate has been deprecated, use FReload for class re-instancing or ReloadReinstancingCompleteDelegate for notification")

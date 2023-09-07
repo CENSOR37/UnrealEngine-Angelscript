@@ -4,7 +4,7 @@
 
 #include "AngelscriptAttributeSet.h"
 
-#include "GameplayAbilities/Public/GameplayEffectTypes.h"
+#include "GameplayEffectTypes.h"
 #include "AbilitySystemComponent.h"
 
 #include "AngelscriptAbilitySystemComponent.generated.h"

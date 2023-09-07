@@ -243,6 +243,7 @@ public:
 // but a test doesn't necessarily have latent commands!
 struct FTestInMemory
 {
+	FTestInMemory(TSharedPtr<FAngelscriptIntegrationTest> InTest) : Test(InTest) {}
 	FTestInMemory(FTestInMemory& Other) = delete;
 
 	TSharedPtr<FAngelscriptIntegrationTest> Test;

@@ -2,8 +2,8 @@
 
 #include "CoreMinimal.h"
 
-#include "GameplayAbilities/Public/GameplayEffect.h"
-#include "GameplayAbilities/Public/GameplayEffectExecutionCalculation.h"
+#include "GameplayEffect.h"
+#include "GameplayEffectExecutionCalculation.h"
 
 #include "GameplayEffectSpecMixinLibrary.generated.h"
 

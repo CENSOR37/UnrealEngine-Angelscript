@@ -3817,7 +3817,7 @@ public:
 	ENGINE_API void ResetOwnedComponents();
 
 // HAZE FIX(LV): Fix attachments not updating on reloads
-	void ResetInheritedComponentAttachment();
+	ENGINE_API void ResetInheritedComponentAttachment();
 // END HAZE FIX
 
 	/** Called when the replicated state of a component changes to update the Actor's cached ReplicatedComponents array */

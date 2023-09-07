@@ -1511,7 +1511,7 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 					// or the delta CPFUO later will break.
 
 					FKismetCompilerContext& CompilerContext = *(CompilerData.Compiler);
-					UObject** FoundOldCDO = OldCDOs.Find(BP);
+					TObjectPtr<UObject>* FoundOldCDO = OldCDOs.Find(BP);
 					if (FoundOldCDO != nullptr)
 						CompilerContext.OldCDO = *FoundOldCDO;
 
