@@ -55,7 +55,6 @@ namespace EpicGames.UHT.Types
 			KeyProperty.DisallowPropertyFlags = ~(EPropertyFlags.ContainsInstancedReference | EPropertyFlags.InstancedReference | EPropertyFlags.UObjectWrapper) & ~EPropertyFlags.NeverDisallow;
 // END AS FIX
 
-
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef;
 			PropertyCaps &= ~(UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey);
 			UpdateCaps();
