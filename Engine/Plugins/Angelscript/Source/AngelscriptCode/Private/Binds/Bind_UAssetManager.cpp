@@ -106,7 +106,7 @@ FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds::EOrder::Late, []
 
 	{
 		FAngelscriptBinds::FNamespace ns("UAssetManager");
-		FAngelscriptBinds::BindGlobalFunction("bool IsValid()", FUNC_TRIVIAL(UAssetManager::IsValid));
-		FAngelscriptBinds::BindGlobalFunction("UAssetManager Get()", FUNC_TRIVIAL(UAssetManager::GetIfValid));
+		FAngelscriptBinds::BindGlobalFunction("bool IsInitialized()", FUNC_TRIVIAL(UAssetManager::IsInitialized));
+		FAngelscriptBinds::BindGlobalFunction("UAssetManager Get()", FUNC_TRIVIAL(UAssetManager::GetIfInitialized));
 	}
 });
