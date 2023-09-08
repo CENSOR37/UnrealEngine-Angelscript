@@ -2013,12 +2013,6 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 		return Usage.SubTypes.Num() >= 1 && Usage.SubTypes[0].IsValid();
 	}
 
-	bool HasReferences(const FAngelscriptTypeUsage& Usage) const override { return true; }
-	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
-	{
-		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Reference));
-	}
-
 	bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
 	void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
 	{
