@@ -2,6 +2,7 @@
 
 #include "AngelscriptType.h"
 #include "AngelscriptDebugValue.h"
+#include "Helper_Reification.h"
 
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
@@ -9,8 +10,6 @@
 
 #include "Concepts/GetTypeHashable.h"
 
-#include "Helper_AngelscriptArguments.h"
-#include "Helper_Reification.h"
 
 template<typename NativeType>
 struct TAngelscriptPODType : FAngelscriptType

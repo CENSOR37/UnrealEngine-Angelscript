@@ -3,7 +3,7 @@
 
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
-#include "../AngelscriptDocs.h"
+#include "AngelscriptDocs.h"
 
 struct FTransformType : TAngelscriptBaseStructType<FTransform>
 {

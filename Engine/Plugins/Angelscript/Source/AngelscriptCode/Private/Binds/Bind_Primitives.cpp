@@ -4,10 +4,10 @@
 #include "AngelscriptDocs.h"
 #include "AngelscriptType.h"
 
-#include "Helper_PODType.h"
 #include "Helper_AngelscriptArguments.h"
 #include "Helper_ToString.h"
 #include "AngelscriptBinds/Bind_Helpers.h"
+#include "AngelscriptBinds/Helper_PODType.h"
 
 static const FName NAME_Property_ToolTip("ToolTip");
 

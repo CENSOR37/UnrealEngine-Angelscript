@@ -3,11 +3,11 @@
 #include "Engine/NetSerialization.h"
 
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
-#include "../AngelscriptDocs.h"
 
 struct FVector3fType : TAngelscriptVariantStructType<FVector3f>
 {

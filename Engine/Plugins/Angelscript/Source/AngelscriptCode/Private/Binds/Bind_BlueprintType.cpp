@@ -12,7 +12,7 @@
 #include "Modules/ModuleManager.h"
 
 #include "Helper_AngelscriptArguments.h"
-#include "Helper_PODType.h"
+#include "AngelscriptBinds/Helper_PODType.h"
 #include "Helper_CppType.h"
 #include "Helper_ToString.h"
 #include "Helper_PropertyBind.h"
