@@ -8,6 +8,7 @@
 #include "Containers/Set.h"
 #include "Containers/Map.h"
 #include "UObject/UnrealType.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -69,16 +70,35 @@ struct FAngelscriptMapType : public FAngelscriptType
 		return Usage.SubTypes[0].HasReferences() || Usage.SubTypes[1].HasReferences();
 	}
 
-	bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const
-	{
-		return HasReferences(Usage);
-	}
-
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		// This should never be called, RequiresProperty() ensures that
-		// we always GC TMap<>s through FPropertys instead.
-		check(false);
+		check(HasReferences(Usage));
+
+		auto MapLayout = FScriptMap::GetScriptLayout(
+			Usage.SubTypes[0].GetValueSize(),
+			Usage.SubTypes[0].GetValueAlignment(),
+			Usage.SubTypes[1].GetValueSize(),
+			Usage.SubTypes[1].GetValueAlignment()
+		);
+
+		UE::GC::FSchemaBuilder InnerSchema(MapLayout.SetLayout.Size);
+		if (Usage.SubTypes[0].HasReferences())
+		{
+			FGCReferenceParams InnerParams = Params;
+			InnerParams.Schema = &InnerSchema;
+			InnerParams.AtOffset = 0;
+			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+		}
+
+		if (Usage.SubTypes[1].HasReferences())
+		{
+			FGCReferenceParams InnerParams = Params;
+			InnerParams.Schema = &InnerSchema;
+			InnerParams.AtOffset = MapLayout.ValueOffset;
+			Usage.SubTypes[1].EmitReferenceInfo(InnerParams);
+		}
+
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::SparseStructArray, InnerSchema.Build()));
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override

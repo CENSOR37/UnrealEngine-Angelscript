@@ -6,6 +6,7 @@
 
 #include "Containers/Set.h"
 #include "UObject/UnrealType.h"
+#include "UObject/GarbageCollectionSchema.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -66,16 +67,21 @@ struct FAngelscriptSetType : public FAngelscriptType
 		return Usage.SubTypes[0].HasReferences();
 	}
 
-	bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const
-	{
-		return HasReferences(Usage);
-	}
-
 	void EmitReferenceInfo(const FAngelscriptTypeUsage& Usage, FGCReferenceParams& Params) const override
 	{
-		// This should never be called, RequiresProperty() ensures that
-		// we always GC TSet<>s through FPropertys instead.
-		check(false);
+		check(HasReferences(Usage));
+
+		auto SetLayout = FScriptSet::GetScriptLayout(Usage.SubTypes[0].GetValueSize(), Usage.SubTypes[0].GetValueAlignment());
+
+		UE::GC::FSchemaBuilder InnerSchema(SetLayout.Size);
+		{
+			FGCReferenceParams InnerParams = Params;
+			InnerParams.Schema = &InnerSchema;
+			InnerParams.AtOffset = 0;
+			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+		}
+
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::SparseStructArray, InnerSchema.Build()));
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
