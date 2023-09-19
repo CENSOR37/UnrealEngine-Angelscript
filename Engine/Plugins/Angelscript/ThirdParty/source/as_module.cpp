@@ -2046,6 +2046,7 @@ void asCModule::DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUp
 	};
 
 	// Match each old class to a new class
+	const uint32 StructuralChangeTypeFlagsMask = ~asOBJ_POD;
 	for (int ClassIndex = 0, ClassCount = OldModule->classTypes.GetLength(); ClassIndex < ClassCount; ++ClassIndex)
 	{
 		asCObjectType* OldClass = OldModule->classTypes[ClassIndex];
@@ -2060,7 +2061,7 @@ void asCModule::DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUp
 		// If something about the class has changed, mark it as a structural change
 		if (OldClass->shadowType != NewClass->shadowType
 			|| !IsSameTypeInfo(OldClass->derivedFrom, NewClass->derivedFrom)
-			|| OldClass->flags != NewClass->flags
+			|| (OldClass->flags & StructuralChangeTypeFlagsMask) != (NewClass->flags & StructuralChangeTypeFlagsMask)
 		)
 		{
 			OutHadStructuralChanges = true;
