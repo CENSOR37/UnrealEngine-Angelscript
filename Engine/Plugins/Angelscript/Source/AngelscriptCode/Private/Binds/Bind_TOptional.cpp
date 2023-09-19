@@ -4,6 +4,7 @@
 #include "AngelscriptManager.h"
 #include "ClassGenerator/ASClass.h"
 #include "UObject/GarbageCollectionSchema.h"
+#include "UObject/PropertyOptional.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -20,9 +21,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 
 	virtual bool CanQueryPropertyType() const override { return false; }
 	virtual bool CanBeTemplateSubType() const override { return false; }
-	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
 	virtual bool RequiresProperty(const FAngelscriptTypeUsage& Usage) const override { return false; }
-	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override { return false; }
 
 	virtual bool HasReferences(const FAngelscriptTypeUsage& Usage) const override
 	{
@@ -72,6 +71,38 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 				*(bool*)((SIZE_T)DestinationPtr + ElementSize) = false;
 			}
 		}
+	}
+
+	virtual bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
+	{
+		if (Usage.SubTypes.Num() != 1)
+			return false;
+		return Usage.SubTypes[0].CanCreateProperty();
+	}
+
+	virtual FProperty* CreateProperty(const FAngelscriptTypeUsage& Usage, const FPropertyParams& Params) const override
+	{
+		auto* OptionalProp = new FOptionalProperty(Params.Outer, Params.PropertyName, RF_Public);
+
+		FPropertyParams InnerParams = Params;
+		InnerParams.Outer = OptionalProp;
+		InnerParams.PropertyName = *(Params.PropertyName.ToString() + TEXT("_Inner"));
+
+		OptionalProp->SetValueProperty(Usage.SubTypes[0].CreateProperty(InnerParams));
+
+		return OptionalProp;
+	}
+
+	virtual bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
+	{
+		if (Usage.SubTypes.Num() != 1)
+			return false;
+
+		const FOptionalProperty* OptionalProp = CastField<FOptionalProperty>(Property);
+		if (OptionalProp == nullptr)
+			return false;
+
+		return Usage.SubTypes[0].MatchesProperty(OptionalProp->GetValueProperty(), FAngelscriptType::EPropertyMatchType::InContainer);
 	}
 
 	virtual bool CanConstruct(const FAngelscriptTypeUsage& Usage) const override
@@ -430,7 +461,24 @@ void* FAngelscriptOptionalBinds::Get(FAngelscriptOptional& Optional, asCObjectTy
 
 FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 {
-	FAngelscriptType::Register(MakeShared<FAngelscriptOptionalType>());
+	auto OptionalType = MakeShared<FAngelscriptOptionalType>();
+	FAngelscriptType::Register(OptionalType);
+	FAngelscriptType::RegisterTypeFinder([OptionalType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	{
+		FOptionalProperty* OptionalProp = CastField<FOptionalProperty>(Property);
+		if (OptionalProp == nullptr)
+			return false;
+		if ((OptionalProp->GetPropertyFlags() & CPF_NonNullable) != 0)
+			return false;
+
+		FAngelscriptTypeUsage InnerUsage = FAngelscriptTypeUsage::FromProperty(OptionalProp->GetValueProperty());
+		if (!InnerUsage.IsValid())
+			return false;
+
+		Usage.Type = OptionalType;
+		Usage.SubTypes.Add(InnerUsage);
+		return true;
+	});
 
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -502,4 +550,5 @@ FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::Reset", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Destruct the value inside the optional and unset it.\n")
+
 });
