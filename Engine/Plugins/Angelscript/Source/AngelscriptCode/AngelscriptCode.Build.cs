@@ -61,12 +61,6 @@ namespace UnrealBuildTool.Rules
 			/* Link to Angelscript */
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");
 			PublicIncludePaths.Add(PluginPath + "/ThirdParty/source");
-
-			/* Make sure we have a macro for debuggame */
-			if (Target.Configuration == UnrealTargetConfiguration.DebugGame)
-				PublicDefinitions.Add("UE_BUILD_DEBUGGAME=1");
-			else
-				PublicDefinitions.Add("UE_BUILD_DEBUGGAME=0");
 		}
 	}
 }

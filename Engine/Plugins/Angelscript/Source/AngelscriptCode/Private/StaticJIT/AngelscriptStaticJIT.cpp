@@ -76,9 +76,7 @@ void FAngelscriptStaticJIT::ReleaseJITFunction(asJITFunction JITFunction)
 #if AS_CAN_GENERATE_JIT
 const FString STANDARD_HEADER =
 TEXT("#include \"StaticJIT/StaticJITConfig.h\"\n")
-#if UE_BUILD_DEBUGGAME
-TEXT("#if UE_BUILD_DEBUGGAME\n")
-#elif UE_BUILD_DEBUG
+#if UE_BUILD_DEBUG
 TEXT("#if UE_BUILD_DEBUG\n")
 #elif UE_BUILD_DEVELOPMENT
 TEXT("#if UE_BUILD_DEVELOPMENT\n")
