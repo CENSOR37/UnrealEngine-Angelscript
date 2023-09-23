@@ -115,7 +115,8 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 	// Detach from existing linker.
 	if( Existing.Linker && bShouldDetachExisting )
 	{
-		UE_CLOG(HasAnyFlags(RF_NeedLoad|RF_NeedPostLoad), LogUObjectLinker, Error,
+		// AS FIX (LV): Make this a warning since it's recoverable
+		UE_CLOG(HasAnyFlags(RF_NeedLoad|RF_NeedPostLoad), LogUObjectLinker, Warning,
 			TEXT("Detaching from existing linker %s while object %s needs loading. Setting linker to %s."),
 			*Existing.Linker->GetArchiveName(),
 			*GetFullName(),

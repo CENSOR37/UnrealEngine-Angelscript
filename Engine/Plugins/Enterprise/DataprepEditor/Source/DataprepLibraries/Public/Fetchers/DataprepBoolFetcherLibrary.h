@@ -25,8 +25,9 @@ public:
 	virtual FText GetNodeDisplayFetcherName_Implementation() const;
 	//~ End of UDataprepFetcher interface
 
+	// AS FIX (LV): Give this a ScriptName to avoid name conflict
 	// The key for the for the string
-	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "Settings")
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "Settings", Meta = (ScriptName = "KeyClass"))
 	TSubclassOf<UObject> Class;
 
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "Settings")

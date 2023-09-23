@@ -131,8 +131,9 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Color Correction", meta = (UIMin = 0.0, UIMax = 1.0))
 	float Inner;
 
+	// AS FIX (LV): ScriptName to avoid name conflict
 	/** Outer of the region. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Color Correction", meta = (UIMin = 0.0, UIMax = 1.0))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Color Correction", meta = (UIMin = 0.0, UIMax = 1.0, ScriptName = "OuterColor"))
 	float Outer;
 
 	/** Falloff. Softening the region. */
