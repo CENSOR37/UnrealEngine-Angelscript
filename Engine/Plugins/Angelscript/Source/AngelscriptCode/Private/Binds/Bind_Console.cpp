@@ -21,6 +21,13 @@ struct FScriptConsoleVariable
 			Variable = IConsoleManager::Get().RegisterConsoleVariable(*Name, DefaultValue, *Help);
 	}
 
+	bool GetBool() const
+	{
+		if(Variable == nullptr)
+			return false;
+		return Variable->GetBool();
+	}
+	
 	float GetFloat() const
 	{
 		if (Variable == nullptr)
@@ -33,6 +40,27 @@ struct FScriptConsoleVariable
 		if (Variable == nullptr)
 			return 0;
 		return Variable->GetInt();
+	}
+	
+	void SetBool(const bool InValue) const
+	{
+		if(Variable == nullptr)
+			return;
+		Variable->Set(InValue);
+	}
+
+	void SetFloat(const float InValue) const
+	{
+		if(Variable == nullptr)
+			return;
+		Variable->Set(InValue);
+	}
+	
+	void SetInt(const int InValue) const
+	{
+		if(Variable == nullptr)
+			return;
+		Variable->Set(InValue);
 	}
 };
 
@@ -60,8 +88,13 @@ FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder:
 	});
 
 
+	FConsoleVariable_.Method("bool GetBool() const", &FScriptConsoleVariable<bool>::GetBool);
 	FConsoleVariable_.Method("float32 GetFloat() const", &FScriptConsoleVariable<float>::GetFloat);
 	FConsoleVariable_.Method("int GetInt() const", &FScriptConsoleVariable<int>::GetInt);
+	
+	FConsoleVariable_.Method("void SetBool(bool InValue) const", &FScriptConsoleVariable<bool>::SetBool);
+	FConsoleVariable_.Method("void SetFloat(float32 InValue) const", &FScriptConsoleVariable<float>::SetFloat);
+	FConsoleVariable_.Method("void SetInt(int InValue) const", &FScriptConsoleVariable<int32>::SetInt);
 });
 
 struct FScriptConsoleCommand
