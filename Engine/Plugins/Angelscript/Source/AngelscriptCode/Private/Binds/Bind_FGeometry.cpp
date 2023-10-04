@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
 
-FAngelscriptBinds::FBind Bind_FGeometry(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGeometry(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FGeometry_ = FAngelscriptBinds::ExistingClass("FGeometry");
 

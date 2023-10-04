@@ -1,7 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "Widgets/Layout/Anchors.h"
 
-FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EOrder::Normal, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EOrder::Normal, []
 {
 	auto FAnchors_= FAngelscriptBinds::ExistingClass("FAnchors");
 

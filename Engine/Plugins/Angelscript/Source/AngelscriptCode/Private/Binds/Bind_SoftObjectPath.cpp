@@ -4,7 +4,7 @@
 #include "UObject/SoftObjectPath.h"
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [] {
 	auto SoftObjectPath_ = FAngelscriptBinds::ExistingClass("FSoftObjectPath");
 
 	SoftObjectPath_.Constructor("void f(const FString& Path)",
@@ -42,7 +42,7 @@ FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBinds::EOrder::Late, [
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FSoftClassPath(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSoftClassPath(FAngelscriptBinds::EOrder::Late, [] {
 	auto FSoftClassPath_ = FAngelscriptBinds::ExistingClass("FSoftClassPath");
 
 	FSoftClassPath_.Constructor("void f(const FString& Path)",

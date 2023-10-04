@@ -19,7 +19,7 @@ struct FFormatArgumentValueType : TAngelscriptCppType<FFormatArgumentValue>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FFormatArgumentValue(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFormatArgumentValue(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -70,7 +70,7 @@ FAngelscriptBinds::FBind Bind_FFormatArgumentValue(FAngelscriptBinds::EOrder::Ea
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 });
 
-FAngelscriptBinds::FBind Bind_FFormatArgumentValue_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFormatArgumentValue_Late(FAngelscriptBinds::EOrder::Late, []
 {
     auto FFormatArgumentValue_ = FAngelscriptBinds::ExistingClass("FFormatArgumentValue");
 

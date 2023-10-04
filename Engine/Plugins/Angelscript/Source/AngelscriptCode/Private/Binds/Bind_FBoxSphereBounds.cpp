@@ -20,7 +20,7 @@ struct FBoxSphereBoundsType : TAngelscriptBaseStructType<FBoxSphereBounds>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -44,7 +44,7 @@ FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptBinds::EOrder::Early,
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FBoxSphereBounds_ = FAngelscriptBinds::ExistingClass("FBoxSphereBounds");
 

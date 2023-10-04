@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Runtime/Engine/Classes/GameFramework/PlayerController.h"
 
-FAngelscriptBinds::FBind Bind_APlayerController(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_APlayerController(FAngelscriptBinds::EOrder::Late, [] {
 #if !WITH_ANGELSCRIPT_HAZE
 	auto APlayerController_ = FAngelscriptBinds::ExistingClass("APlayerController");
 

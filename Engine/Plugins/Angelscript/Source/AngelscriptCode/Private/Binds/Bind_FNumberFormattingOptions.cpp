@@ -17,7 +17,7 @@ struct FNumberFormattingOptionsType : TAngelscriptCppType<FNumberFormattingOptio
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FNumberFormattingOptions(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FNumberFormattingOptions(FAngelscriptBinds::EOrder::Early, []
 	{
 		FBindFlags Flags;
 		Flags.bPOD = true;
@@ -42,7 +42,7 @@ FAngelscriptBinds::FBind Bind_FNumberFormattingOptions(FAngelscriptBinds::EOrder
 		FNumberFormattingOptions_.Method("bool IsIdentical( const FNumberFormattingOptions& Other ) const", METHOD_TRIVIAL(FNumberFormattingOptions, IsIdentical));
 	});
 
-FAngelscriptBinds::FBind Bind_FNumberFormattingOptions_Operations(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FNumberFormattingOptions_Operations(FAngelscriptBinds::EOrder::Late, []
 	{
 		auto FNumberFormattingOptions_ = FAngelscriptBinds::ExistingClass("FNumberFormattingOptions");
 

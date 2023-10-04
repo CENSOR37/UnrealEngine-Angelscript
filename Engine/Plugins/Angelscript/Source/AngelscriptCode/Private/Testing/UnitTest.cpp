@@ -184,7 +184,7 @@ private:
 	TArray<FString> ErrorMessages;
 };
 
-FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AngelscriptUnitTesting(FAngelscriptBinds::EOrder::Late, [] {
 	FBindFlags BindFlags;
 	BindFlags.bPOD = false;
 

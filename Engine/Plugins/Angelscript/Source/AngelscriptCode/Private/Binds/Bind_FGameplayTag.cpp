@@ -23,7 +23,7 @@ TChunkedArray<FGameplayTag, sizeof(FGameplayTag) * 25> AngelscriptGameplayTags;
 // since it doesn't break bound pointers used in AngelscriptGameplayTags
 TSet<FName> AngelscriptGameplayTagsLookup;
 
-FAngelscriptBinds::FBind Bind_FGameplayTagQuery(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayTagQuery(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayTagQuery_ = FAngelscriptBinds::ExistingClass("FGameplayTagQuery");
 
 	{
@@ -128,7 +128,7 @@ bool Bind_AddNewGameplayTags()
 	return Result;
 }
 
-FAngelscriptBinds::FBind Bind_FGameplayTag(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayTag(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayTag_ = FAngelscriptBinds::ExistingClass("FGameplayTag");
 
 	{

@@ -1,7 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "Layout/Margin.h"
 
-FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOrder::Normal, []
 {
 	auto FMargin_= FAngelscriptBinds::ExistingClass("FMargin");
 

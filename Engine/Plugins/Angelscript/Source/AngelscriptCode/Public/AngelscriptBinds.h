@@ -26,6 +26,12 @@
 #define CDECL
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define AS_FORCE_LINK [[gnu::used, gnu::retain]]
+#else
+#define AS_FORCE_LINK
+#endif
+
 #if AS_CAN_GENERATE_JIT
 #define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), #Cls, #Name, false
 #define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), #Cls, #Name, true

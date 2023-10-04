@@ -662,7 +662,7 @@ extern void BindBlueprintEvent(TSharedRef<FAngelscriptType> InType, UFunction* F
 // From Bind_BlueprintCallable.cpp
 extern void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction* Function, FAngelscriptMethodBind& DBMethod);
 
-FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
 {
 	for (auto& DBBind : FAngelscriptBindDatabase::Get().Classes)
 	{
@@ -677,7 +677,7 @@ FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrd
 	BindUClassLookup();
 });
 
-FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 100, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late + 100, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("blueprinttype bindings"));
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;
@@ -910,7 +910,7 @@ bool ShouldBindEngineType(UClass* Class)
 	return false;
 }
 
-FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
 {
 	// Bind any clasess that are BlueprintType
 	for (UClass* Class : TObjectRange<UClass>())
@@ -1137,7 +1137,7 @@ void BindFunctionWithAdditionalName(TSharedRef<FAngelscriptType> InType, UFuncti
 		BindBlueprintCallable(InType, Function, DBMethod, *TargetName);
 }
 
-FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+100, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+100, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("blueprinttype bindings"));
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;
@@ -1327,7 +1327,7 @@ FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBinds::EOrder::Late+10
 /*
  * Bind TSubclassOf<> template
  */
-FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -1567,7 +1567,7 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 
 asITypeInfo* FSubclassOfType::BaseTypeInfo = nullptr;
 
-FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late-10, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscriptBinds::EOrder::Late-10, []
 {
 	auto TSubclassOf_ = FAngelscriptBinds::ExistingClass("TSubclassOf<T>");
 	FSubclassOfType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TSubclassOf");
@@ -1832,7 +1832,7 @@ asITypeInfo* FObjectPtrType::BaseTypeInfo = nullptr;
 /*
  * Bind TObjectPtr<> template
  */
-FAngelscriptBinds::FBind Bind_TObjectPtr_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TObjectPtr_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -1873,7 +1873,7 @@ FAngelscriptBinds::FBind Bind_TObjectPtr_Declaration((int32)FAngelscriptBinds::E
 	});
 });
 
-FAngelscriptBinds::FBind Bind_TObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
 {
 	auto TObjectPtr_ = FAngelscriptBinds::ExistingClass("TObjectPtr<T>");
 	FObjectPtrType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TObjectPtr");
@@ -2126,7 +2126,7 @@ asITypeInfo* FWeakObjectPtrType::BaseTypeInfo = nullptr;
 /*
  * Bind TWeakObjectPtr<> template
  */
-FAngelscriptBinds::FBind Bind_TWeakObjectPtr_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TWeakObjectPtr_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -2167,7 +2167,7 @@ FAngelscriptBinds::FBind Bind_TWeakObjectPtr_Declaration((int32)FAngelscriptBind
 	});
 });
 
-FAngelscriptBinds::FBind Bind_TWeakObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TWeakObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
 {
 	auto TWeakObjectPtr_ = FAngelscriptBinds::ExistingClass("TWeakObjectPtr<T>");
 	FObjectPtrType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TWeakObjectPtr");

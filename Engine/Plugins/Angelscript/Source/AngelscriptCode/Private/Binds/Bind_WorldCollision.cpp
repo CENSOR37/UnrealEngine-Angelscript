@@ -17,7 +17,7 @@ namespace WorldCollision
 	}
 };
 
-FAngelscriptBinds::FBind Bind_AsyncTraceType((int32)FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AsyncTraceType((int32)FAngelscriptBinds::EOrder::Early, []
 {
 	auto TraceType_ = FAngelscriptBinds::Enum("EAsyncTraceType");
 	TraceType_["Test"]	 = EAsyncTraceType::Test;
@@ -41,7 +41,7 @@ struct FTraceHandleType : TAngelscriptCppType<FTraceHandle>
 	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
-FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -85,14 +85,14 @@ struct FTraceDatumType : TAngelscriptCppType<FTraceDatum>
 	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
-FAngelscriptBinds::FBind Bind_FTraceDatum_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceDatum_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	auto FTraceDatum_ = FAngelscriptBinds::ValueClass<FTraceDatum>("FTraceDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FTraceDatumType>());
 });
 
-FAngelscriptBinds::FBind Bind_FTraceDatum_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceDatum_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTraceDatum_ = FAngelscriptBinds::ExistingClass("FTraceDatum");
 
@@ -121,14 +121,14 @@ struct FOverlapDatumType : TAngelscriptCppType<FOverlapDatum>
 	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override { return true; }
 };
 
-FAngelscriptBinds::FBind Bind_FOverlapDatum_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapDatum_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	auto FOverlapDatum_ = FAngelscriptBinds::ValueClass<FOverlapDatum>("FOverlapDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FOverlapDatumType>());
 });
 
-FAngelscriptBinds::FBind Bind_FOverlapDatum_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapDatum_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FOverlapDatum_ = FAngelscriptBinds::ExistingClass("FOverlapDatum");
 
@@ -139,7 +139,7 @@ FAngelscriptBinds::FBind Bind_FOverlapDatum_Late(FAngelscriptBinds::EOrder::Late
 	FOverlapDatum_.Property("uint32 UserData", &FOverlapDatum::UserData);
 });
 
-FAngelscriptBinds::FBind Bind_AsyncTraces((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AsyncTraces((int32)FAngelscriptBinds::EOrder::Late, []
 {
 #if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::FNamespace ns("System");

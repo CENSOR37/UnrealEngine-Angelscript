@@ -1132,7 +1132,7 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 	BindDelegateEvent(Delegate_, Function, true, true);
 }
 
-FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::Early, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate declarations"));
 
@@ -1211,7 +1211,7 @@ FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelscriptBinds::EOrder::E
 	MulticastDelegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Clear));
 });
 
-FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptScopeTimer Timer(TEXT("delegate bindings"));
 

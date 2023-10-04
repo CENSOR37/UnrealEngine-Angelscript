@@ -6,7 +6,7 @@
 
 #include "CollisionShape.h"
 
-FAngelscriptBinds::FBind Bind_CollisionShape((int32)FAngelscriptBinds::EOrder::Early - 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_CollisionShape((int32)FAngelscriptBinds::EOrder::Early - 1, []
 {
 	auto CollisionShape_ = FAngelscriptBinds::Enum("ECollisionShape");
 	CollisionShape_["Line"]    = ECollisionShape::Line;
@@ -29,7 +29,7 @@ struct FCollisionShapeType : TAngelscriptCppType<FCollisionShape>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelscriptBinds::EOrder::Early, []
 {
 #if !WITH_ANGELSCRIPT_HAZE
 	FBindFlags Flags;
@@ -46,7 +46,7 @@ FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelscriptBinds::EOrder::E
 #endif
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionShape_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionShape_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FCollisionShape_ = FAngelscriptBinds::ExistingClass("FCollisionShape");
 	FCollisionShape_.Property("ECollisionShape ShapeType", &FCollisionShape::ShapeType);

@@ -26,7 +26,7 @@ struct FIntVector4Type : TAngelscriptCoreStructType<FIntVector4, TBaseStructure<
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FIntVector4(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector4(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;

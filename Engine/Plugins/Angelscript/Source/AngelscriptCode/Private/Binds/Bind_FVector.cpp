@@ -111,7 +111,7 @@ struct FVectorType : TAngelscriptBaseStructType<FVector>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -332,7 +332,7 @@ FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector_ = FAngelscriptBinds::ExistingClass("FVector");
 	FVector_.Method("FRotator ToOrientationRotator() const", METHOD_TRIVIAL(FVector, ToOrientationRotator));

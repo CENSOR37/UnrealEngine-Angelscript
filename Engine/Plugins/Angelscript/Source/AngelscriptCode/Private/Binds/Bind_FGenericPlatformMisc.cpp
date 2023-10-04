@@ -2,7 +2,7 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
-FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	{
 		FAngelscriptBinds::FNamespace ns("FGenericPlatformMisc");

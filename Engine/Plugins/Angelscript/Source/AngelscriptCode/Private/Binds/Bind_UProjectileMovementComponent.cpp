@@ -5,7 +5,7 @@
 #include "AngelscriptBinds.h"
 
 
-FAngelscriptBinds::FBind Bind_UProjectileMovementComponent([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UProjectileMovementComponent([]
 {
 	FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass("UProjectileMovementComponent");
 

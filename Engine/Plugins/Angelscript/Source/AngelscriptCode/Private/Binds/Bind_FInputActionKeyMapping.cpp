@@ -3,7 +3,7 @@
 
 #include "GameFramework/PlayerInput.h"
 
-FAngelscriptBinds::FBind Bind_FInputActionKeyMapping(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputActionKeyMapping(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FInputActionKeyMapping_ = FAngelscriptBinds::ExistingClass("FInputActionKeyMapping");
 

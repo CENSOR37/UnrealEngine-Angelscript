@@ -5,7 +5,7 @@
 
 #include "AngelscriptBinds.h"
 
-FAngelscriptBinds::FBind Bind_FInputActionValue(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputActionValue(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FInputActionValue_ = FAngelscriptBinds::ExistingClass("FInputActionValue");
 

@@ -5,7 +5,7 @@
 
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_PrimaryAssetType(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetType(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FPrimaryAssetType_ = FAngelscriptBinds::ExistingClass("FPrimaryAssetType");
 
@@ -26,7 +26,7 @@ FAngelscriptBinds::FBind Bind_PrimaryAssetType(FAngelscriptBinds::EOrder::Late, 
 	});
 });
 
-FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FPrimaryAssetId_ = FAngelscriptBinds::ExistingClass("FPrimaryAssetId");
 
@@ -80,7 +80,7 @@ void AssetManager_LoadPrimaryAssets(UAssetManager* AssetManager, const TArray<FP
 	}
 }
 
-FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UAssetManager_ = FAngelscriptBinds::ExistingClass("UAssetManager");
 

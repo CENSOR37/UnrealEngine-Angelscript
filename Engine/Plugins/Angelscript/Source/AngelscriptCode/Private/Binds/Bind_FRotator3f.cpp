@@ -65,7 +65,7 @@ struct FRotator3fType : TAngelscriptVariantStructType<FRotator3f>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -149,7 +149,7 @@ FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::EOrder::Early, []
 
 });
 
-FAngelscriptBinds::FBind Bind_FRotator3f_Interaction(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f_Interaction(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FRotator3f_ = FAngelscriptBinds::ExistingClass("FRotator3f");
 
@@ -192,7 +192,7 @@ FRotator3f FixupRotation(FRotator3f Original)
 	return Original;
 }
 
-FAngelscriptBinds::FBind Bind_FRotator3f_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FRotator3f_ = FAngelscriptBinds::ExistingClass("FRotator3f");
 

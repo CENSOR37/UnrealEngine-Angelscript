@@ -4,7 +4,7 @@
 #include "AngelscriptSettings.h"
 #include "Kismet/KismetMathLibrary.h"
 
-FAngelscriptBinds::FBind Bind_FMath([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 {
 	FAngelscriptBinds::FNamespace ns(
 		(UAngelscriptSettings::Get().MathNamespace == EAngelscriptMathNamespace::Math)

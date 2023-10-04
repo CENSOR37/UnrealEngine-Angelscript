@@ -564,7 +564,7 @@ static float AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt = THRESH_NORMALS_ARE_ORTHOGONA
 static float AS_NAN_flt = NAN;
 static double AS_NAN_dbl = NAN;
 
-FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBinds::EOrder::Early, []
 {
 	auto IntType = MakeShared<FIntType>();
 	FAngelscriptType::Register(IntType);

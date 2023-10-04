@@ -64,7 +64,7 @@ struct FScriptConsoleVariable
 	}
 };
 
-FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder::Late - 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngelscriptBinds::EOrder::Late - 1, []
 {
 	FBindFlags Flags;
 	auto FConsoleVariable_ = FAngelscriptBinds::ValueClass<FScriptConsoleVariable<int32>>("FConsoleVariable", Flags);
@@ -161,7 +161,7 @@ struct FScriptConsoleCommand
 	}
 };
 
-FAngelscriptBinds::FBind Bind_ConsoleCommands((int32)FAngelscriptBinds::EOrder::Late - 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleCommands((int32)FAngelscriptBinds::EOrder::Late - 1, []
 {
 	FBindFlags Flags;
 	auto FConsoleCommand_ = FAngelscriptBinds::ValueClass<FScriptConsoleCommand>("FConsoleCommand", Flags);

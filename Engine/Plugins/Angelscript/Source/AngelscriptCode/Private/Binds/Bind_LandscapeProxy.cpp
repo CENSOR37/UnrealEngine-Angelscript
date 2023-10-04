@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Runtime/Landscape/Classes/LandscapeProxy.h"
 
-FAngelscriptBinds::FBind Bind_ALandscapeProxy(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ALandscapeProxy(FAngelscriptBinds::EOrder::Late, []
 {
 	auto ALandscapeProxy_ = FAngelscriptBinds::ExistingClass("ALandscapeProxy");
 

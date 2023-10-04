@@ -17,7 +17,7 @@ IAssetRegistry& GetAssetRegistry()
 	return AssetRegistryModule.Get();
 }
 
-FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FAssetData_ = FAngelscriptBinds::ExistingClass("FAssetData");
 
@@ -29,7 +29,7 @@ FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTopLevelAssetPath_ = FAngelscriptBinds::ExistingClass("FTopLevelAssetPath");
 	FTopLevelAssetPath_.Constructor("void f(const UObject AssetObject)", [](FTopLevelAssetPath* Memory, const UObject* AssetObject)

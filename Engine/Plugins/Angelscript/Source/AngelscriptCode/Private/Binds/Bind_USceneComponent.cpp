@@ -15,7 +15,7 @@
 /**
  * Binds default methods that all USceneComponents have
  */
-FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto USceneComponent_ = FAngelscriptBinds::ExistingClass("USceneComponent");
 

@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Internationalization/StringTableRegistry.h"
 
-FAngelscriptBinds::FBind Bind_EStringTableLoadingPolicy(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EStringTableLoadingPolicy(FAngelscriptBinds::EOrder::Early, []
 {
 	auto EStringTableLoadingPolicy_ = FAngelscriptBinds::Enum("EStringTableLoadingPolicy");
 	EStringTableLoadingPolicy_["Find"] = EStringTableLoadingPolicy::Find;
@@ -10,7 +10,7 @@ FAngelscriptBinds::FBind Bind_EStringTableLoadingPolicy(FAngelscriptBinds::EOrde
 	EStringTableLoadingPolicy_["FindOrFullyLoad"] = EStringTableLoadingPolicy::FindOrFullyLoad;
 });
 
-FAngelscriptBinds::FBind Bind_FStringTableRegistry_Operations(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FStringTableRegistry_Operations(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::BindGlobalFunction("void LOCTABLE_NEW(const FName TableId, const FString& Namespace)",
 	[](const FName TableId, const FString& Namespace) -> void

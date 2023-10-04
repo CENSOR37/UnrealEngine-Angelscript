@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
 
-FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FOverlapResult_ = FAngelscriptBinds::ExistingClass("FOverlapResult");
 

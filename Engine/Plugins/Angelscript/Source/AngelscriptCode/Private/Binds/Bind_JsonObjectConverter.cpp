@@ -67,7 +67,7 @@ bool JsonObjectStringToUStruct(const FString& JsonString, void* Data, int TypeId
 
 }	// namespace
 
-FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscriptBinds::EOrder::Late, [] {
 	FAngelscriptBinds::FNamespace ns("FJsonObjectConverter");
 
 	const FString StructToStringSignature =

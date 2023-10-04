@@ -20,7 +20,7 @@
 /**
  * Binds default methods that all AActors have
  */
-FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 
@@ -277,7 +277,7 @@ void FAngelscriptActorBinds::FinishSpawningActor_Transform(AActor* Actor, const 
 	Actor->FinishSpawning(SpawnTransform);
 }
 
-FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBinds::EOrder::Late + 150, []
 {
 	for (UClass* Class : TObjectRange<UClass>())
 	{

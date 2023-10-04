@@ -21,7 +21,7 @@
 #include "EditorSubsystem.h"
 #endif
 
-FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscriptBinds::EOrder::Late + 150, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscriptBinds::EOrder::Late + 150, []
 {
 	// Bind easy ::Get() accessor functions for all subsystem classes
 	for (UClass* Class : TObjectRange<UClass>())

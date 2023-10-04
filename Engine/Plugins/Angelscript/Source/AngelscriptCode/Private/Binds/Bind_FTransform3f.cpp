@@ -25,7 +25,7 @@ struct FTransform3fType : TAngelscriptVariantStructType<FTransform3f>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FTransform3f(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -57,7 +57,7 @@ FAngelscriptBinds::FBind Bind_FTransform3f(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTransform3f_ = FAngelscriptBinds::ExistingClass("FTransform3f");
 

@@ -263,7 +263,7 @@ void BindAliasedPushArgument(FAngelscriptManager& Manager, const FString& Alias,
 	BindPushArgument(Manager, Alias, Type);
 }
 
-FAngelscriptBinds::FBind Bind_BlueprintEvents(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_BlueprintEvents(FAngelscriptBinds::EOrder::Late, []
 {
 	auto& Manager = FAngelscriptManager::Get();
 	auto& Types = FAngelscriptType::GetTypes();

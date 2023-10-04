@@ -6,7 +6,7 @@
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_FColor(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FColor(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FColor_ = FAngelscriptBinds::ExistingClass("FColor");
 

@@ -27,7 +27,7 @@ struct FVector4Type : TAngelscriptBaseStructType<FVector4>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -82,7 +82,7 @@ FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EOrder::Early, []
 	FAngelscriptType::Register(VectorType);
 });
 
-FAngelscriptBinds::FBind Bind_FVector4_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector4_ = FAngelscriptBinds::ExistingClass("FVector4");
 	FVector4_.Constructor("void f(FVector InVector, float64 InW)", [](FVector4* Address, FVector InVector, double InW) 

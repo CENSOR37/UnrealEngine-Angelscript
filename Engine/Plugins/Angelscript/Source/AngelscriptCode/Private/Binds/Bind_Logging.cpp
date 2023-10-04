@@ -3,7 +3,7 @@
 
 #include "Kismet/KismetSystemLibrary.h"
 
-FAngelscriptBinds::FBind Bind_Logging([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 {
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void Log(const FString& Text)", [](const FString& Text)

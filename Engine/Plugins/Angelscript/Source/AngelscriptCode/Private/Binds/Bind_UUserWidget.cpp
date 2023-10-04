@@ -13,7 +13,7 @@
 
 static const FName NAME_Slate_WhiteBrush("WhiteBrush");
 
-FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	auto UUserWidget_ = FAngelscriptBinds::ExistingClass("UUserWidget");
 

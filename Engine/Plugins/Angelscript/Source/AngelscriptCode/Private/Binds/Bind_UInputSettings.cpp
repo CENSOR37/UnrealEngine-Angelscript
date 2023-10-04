@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "GameFramework/InputSettings.h"
 
-FAngelscriptBinds::FBind Bind_UInputSettings(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UInputSettings(FAngelscriptBinds::EOrder::Late, [] {
 	auto UInputSettings_ = FAngelscriptBinds::ExistingClass("UInputSettings");
 
 	UInputSettings_.Method("FName GetUniqueActionName(const FName BaseActionMappingName)", METHODPR_TRIVIAL(FName, UInputSettings, GetUniqueActionName, (const FName)));

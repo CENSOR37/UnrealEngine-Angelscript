@@ -145,7 +145,7 @@ static void Generic_FormatString(asIScriptGeneric* Generic)
 	new (Generic->GetAddressOfReturnLocation()) FString(OutString);
 }
 
-FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOrder::Early, []
 {
 	// Register string type
 	auto FString_ = FAngelscriptBinds::ValueClass<FString>("FString", FBindFlags());
@@ -1123,7 +1123,7 @@ static FString ApplyFormatFloat(T Number, const FString& Specifier)
 	return OutStr;
 }
 
-FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrder::Late+10, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAngelscriptBinds::EOrder::Late+10, []
 {
 	auto FString_ = FAngelscriptBinds::ExistingClass("FString");
 

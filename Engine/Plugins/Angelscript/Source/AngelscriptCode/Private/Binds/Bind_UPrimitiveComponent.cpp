@@ -11,7 +11,7 @@
 #include "AngelscriptBinds.h"
 
 
-FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UPrimitiveComponent([]
 {
 	FAngelscriptBinds UPrimitiveComponent_ = FAngelscriptBinds::ExistingClass("UPrimitiveComponent");
 

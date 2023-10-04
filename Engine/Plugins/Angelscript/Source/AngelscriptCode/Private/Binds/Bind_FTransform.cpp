@@ -25,7 +25,7 @@ struct FTransformType : TAngelscriptBaseStructType<FTransform>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -57,7 +57,7 @@ FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTransform_ = FAngelscriptBinds::ExistingClass("FTransform");
 

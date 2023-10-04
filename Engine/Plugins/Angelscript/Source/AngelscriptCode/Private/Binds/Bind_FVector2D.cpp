@@ -75,7 +75,7 @@ struct FVector2DType : TAngelscriptBaseStructType<FVector2D>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -190,7 +190,7 @@ FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector2D_ = FAngelscriptBinds::ExistingClass("FVector2D");
 	

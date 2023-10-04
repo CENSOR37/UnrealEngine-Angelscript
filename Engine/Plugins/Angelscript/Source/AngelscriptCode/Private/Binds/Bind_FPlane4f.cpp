@@ -3,7 +3,7 @@
 #include "Engine/EngineTypes.h"
 #include "AngelscriptDocs.h"
 
-FAngelscriptBinds::FBind Bind_FPlane4f(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlane4f(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FPlane4f_ = FAngelscriptBinds::ExistingClass("FPlane4f");
 

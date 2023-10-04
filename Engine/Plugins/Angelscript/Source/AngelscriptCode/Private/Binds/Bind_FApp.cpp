@@ -4,7 +4,7 @@
 
 #include "Misc/App.h"
 
-FAngelscriptBinds::FBind Bind_FApp((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FApp((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	{
 		FAngelscriptBinds::FNamespace ns("FApp");

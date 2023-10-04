@@ -65,7 +65,7 @@ static bool ASShouldBreakEnsure(const FString& Position)
 #endif
 }
 
-FAngelscriptBinds::FBind Bind_Debugging([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Debugging([]
 {
 #if WITH_EDITOR
 	FGameDelegates::Get().GetEndPlayMapDelegate().AddLambda([] {

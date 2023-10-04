@@ -5,7 +5,7 @@
 
 #include "GenericPlatform/GenericPlatformMisc.h"
 
-FAngelscriptBinds::FBind Bind_FMessageDialog((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMessageDialog((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::FNamespace ns("FMessageDialog");
 	FAngelscriptBinds::BindGlobalFunction("EAppReturnType Open(EAppMsgType MessageType, const FText& Message, FText OptionalTitle = FText())", 

@@ -237,7 +237,7 @@ struct FSoftClassPtrType : public FBaseSoftReferenceType
 	}
 };
 
-FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -391,7 +391,7 @@ void BindSoftPtrBaseMethods(FAngelscriptBinds& SoftPtr_)
 	});
 }
 
-FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelscriptBinds::EOrder::Late-5, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelscriptBinds::EOrder::Late-5, []
 {
 	auto TSoftObjectPtr_ = FAngelscriptBinds::ExistingClass("TSoftObjectPtr<T>");
 	BindSoftPtrBaseMethods(TSoftObjectPtr_);

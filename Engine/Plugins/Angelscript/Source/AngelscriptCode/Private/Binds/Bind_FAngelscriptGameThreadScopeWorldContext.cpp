@@ -1,7 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
-FAngelscriptBinds::FBind Bind_FAngelscriptGameThreadScopeWorldContext(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FAngelscriptGameThreadScopeWorldContext(FAngelscriptBinds::EOrder::Late, []
 {
 	auto Bind_ = FAngelscriptBinds::ValueClass<FAngelscriptGameThreadScopeWorldContext>("FAngelscriptGameThreadScopeWorldContext", FBindFlags());
 

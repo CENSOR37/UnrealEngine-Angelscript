@@ -13,7 +13,7 @@
 /**
  * Creates a binding for FMemoryReader.
  */
-FAngelscriptBinds::FBind Bind_FMemoryReader([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMemoryReader([]
 {
 	auto bind = FAngelscriptBinds::ValueClass<FMemoryReader>("FMemoryReader", FBindFlags());
 

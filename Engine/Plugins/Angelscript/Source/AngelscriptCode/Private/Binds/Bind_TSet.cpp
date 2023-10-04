@@ -500,7 +500,7 @@ struct FAngelscriptSetConstIteratorType : public FAngelscriptType
 	}
 };
 
-FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;

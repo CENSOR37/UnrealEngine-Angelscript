@@ -3,7 +3,7 @@
 
 #include "Engine/CollisionProfile.h" 
 
-FAngelscriptBinds::FBind Bind_UCollisionProfile(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UCollisionProfile(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::FNamespace ns("UCollisionProfile");
 	{

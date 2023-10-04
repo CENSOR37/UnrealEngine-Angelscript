@@ -3,7 +3,7 @@
 #include "Engine/GameInstance.h"
 #include "GameFramework/OnlineReplStructs.h"
 
-FAngelscriptBinds::FBind Bind_UGameInstance(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UGameInstance(FAngelscriptBinds::EOrder::Late, [] {
 	auto UGameInstance_ = FAngelscriptBinds::ExistingClass("UGameInstance");
 
 #if !WITH_ANGELSCRIPT_HAZE

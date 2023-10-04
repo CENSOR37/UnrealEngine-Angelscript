@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Runtime/Engine/Classes/GameFramework/Volume.h"
 
-FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOrder::Late, []
 {
 	auto AVolume_ = FAngelscriptBinds::ExistingClass("AVolume");
 

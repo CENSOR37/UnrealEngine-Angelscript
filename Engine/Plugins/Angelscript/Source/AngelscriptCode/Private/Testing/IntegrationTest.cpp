@@ -716,7 +716,7 @@ void BindAddExpectedErrorIntegrationTest(FAngelscriptBinds& T)
 		});
 }
 
-FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::EOrder::Late, [] {
 	FBindFlags BindFlags;
 	BindFlags.bPOD = false;
 	auto T = FAngelscriptBinds::ValueClass<FAngelscriptIntegrationTest>("FIntegrationTest", BindFlags);
@@ -728,7 +728,7 @@ FAngelscriptBinds::FBind Bind_AngelscriptIntegrationTesting(FAngelscriptBinds::E
 	BindAddExpectedErrorIntegrationTest(T);
 });
 
-FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ULatentAutomationCommand((int32)FAngelscriptBinds::EOrder::Late + 1, [] {
 	auto L = FAngelscriptBinds::ExistingClass("ULatentAutomationCommand");
 	L.Method("FIntegrationTest& GetCurrentTest()", [](ULatentAutomationCommand* Self) {
 		ensureMsgf(!Self->RunsOnClient(), TEXT("GetCurrentTest() can not be called in latent commands that also run on client."));

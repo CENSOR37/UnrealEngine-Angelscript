@@ -30,7 +30,7 @@ struct FSphereType : TAngelscriptCoreStructType<FSphere, FGetSphere, false>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FSphere(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -50,7 +50,7 @@ FAngelscriptBinds::FBind Bind_FSphere(FAngelscriptBinds::EOrder::Early, []
 	FSphere_.Method("FSphere& opAddAssign(const FSphere& Other) const", METHODPR_TRIVIAL(FSphere&, FSphere, operator+=, (const FSphere&)));
 });
 
-FAngelscriptBinds::FBind Bind_FSphere_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FSphere_ = FAngelscriptBinds::ExistingClass("FSphere");
 

@@ -4,7 +4,7 @@
 
 #include "HAL/PlatformApplicationMisc.h"
 
-FAngelscriptBinds::FBind Bind_FPlatformApplicationMisc((int32)FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlatformApplicationMisc((int32)FAngelscriptBinds::EOrder::Late, [] {
 	{
 		FAngelscriptBinds::FNamespace ns("FPlatformApplicationMisc");
 		FAngelscriptBinds::BindGlobalFunction("void ClipboardCopy(const FString& Str)", [](const FString& Str) { FPlatformApplicationMisc::ClipboardCopy(*Str); });

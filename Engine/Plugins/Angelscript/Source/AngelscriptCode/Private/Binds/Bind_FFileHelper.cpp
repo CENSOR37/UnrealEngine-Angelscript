@@ -6,7 +6,7 @@
 
 #include "Misc/FileHelper.h"
 
-FAngelscriptBinds::FBind Bind_EFileWrite(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EFileWrite(FAngelscriptBinds::EOrder::Early, []
 {
 	auto EFileWrite_ = FAngelscriptBinds::Enum("EFileWrite");
 	EFileWrite_["None"] = FILEWRITE_None;
@@ -18,7 +18,7 @@ FAngelscriptBinds::FBind Bind_EFileWrite(FAngelscriptBinds::EOrder::Early, []
 	EFileWrite_["Silent"] = FILEWRITE_Silent;
 });
 
-FAngelscriptBinds::FBind Bind_EFileRead(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EFileRead(FAngelscriptBinds::EOrder::Early, []
 {
 	auto EFileRead_ = FAngelscriptBinds::Enum("EFileRead");
 	EFileRead_["None"] = FILEREAD_None;
@@ -27,7 +27,7 @@ FAngelscriptBinds::FBind Bind_EFileRead(FAngelscriptBinds::EOrder::Early, []
 	EFileRead_["AllowWrite"] = FILEREAD_AllowWrite;
 });
 
-FAngelscriptBinds::FBind Bind_FFileHelper(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFileHelper(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::FNamespace ns("FFileHelper");
 

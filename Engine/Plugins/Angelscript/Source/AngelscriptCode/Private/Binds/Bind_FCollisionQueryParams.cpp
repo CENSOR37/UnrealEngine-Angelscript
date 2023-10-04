@@ -6,7 +6,7 @@
 
 #include "CollisionQueryParams.h"
 
-FAngelscriptBinds::FBind Bind_QueryMobilityType((int32)FAngelscriptBinds::EOrder::Early - 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_QueryMobilityType((int32)FAngelscriptBinds::EOrder::Early - 1, []
 {
 	auto TraceType_ = FAngelscriptBinds::Enum("EQueryMobilityType");
 	TraceType_["Any"]     = EQueryMobilityType::Any;
@@ -28,7 +28,7 @@ struct FCollisionQueryParamsType : TAngelscriptCppType<FCollisionQueryParams>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 
@@ -47,7 +47,7 @@ FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FAngelscriptBinds::EOr
 	}
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FCollisionQueryParams_ = FAngelscriptBinds::ExistingClass("FCollisionQueryParams");
 
@@ -118,7 +118,7 @@ struct FCollisionResponseParamsType : TAngelscriptCppType<FCollisionResponsePara
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FCollisionResponseParams_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionResponseParams_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -144,7 +144,7 @@ FAngelscriptBinds::FBind Bind_FCollisionResponseParams_Early(FAngelscriptBinds::
 	}
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionResponseParams_Late((int32)FAngelscriptBinds::EOrder::Late + 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionResponseParams_Late((int32)FAngelscriptBinds::EOrder::Late + 1, []
 {
 	auto FCollisionResponseParams_ = FAngelscriptBinds::ExistingClass("FCollisionResponseParams");
 
@@ -170,7 +170,7 @@ struct FCollisionObjectQueryParamsType : TAngelscriptCppType<FCollisionObjectQue
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_InitType((int32)FAngelscriptBinds::EOrder::Early - 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_InitType((int32)FAngelscriptBinds::EOrder::Early - 1, []
 {
 	auto InitType_ = FAngelscriptBinds::Enum("ECollisionObjectQueryInitType");
 	InitType_["AllObjects"] = FCollisionObjectQueryParams::InitType::AllObjects;
@@ -178,7 +178,7 @@ FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_InitType((int32)FAngel
 	InitType_["AllDynamicObjects"] = FCollisionObjectQueryParams::InitType::AllDynamicObjects;
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -204,7 +204,7 @@ FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Early(FAngelscriptBind
 	}
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FCollisionObjectQueryParams_ = FAngelscriptBinds::ExistingClass("FCollisionObjectQueryParams");
 
@@ -248,7 +248,7 @@ FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_Late(FAngelscriptBinds
 	}
 });
 
-FAngelscriptBinds::FBind Bind_FCollisionResponseContainer((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionResponseContainer((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	auto FCollisionResponseContainer_ = FAngelscriptBinds::ExistingClass("FCollisionResponseContainer");
 

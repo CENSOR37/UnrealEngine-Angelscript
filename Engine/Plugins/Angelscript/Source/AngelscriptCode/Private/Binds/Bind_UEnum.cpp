@@ -306,7 +306,7 @@ bool ShouldBindEngineType(UEnum* Enum)
 	return true;
 }
 
-FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, []
 {
 	auto& BindDB = FAngelscriptBindDatabase::Get();
 
@@ -425,7 +425,7 @@ FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds::EOrder::Early-1, [
 	FAngelscriptType::SetScriptEnum(ScriptEnumType);
 });
 
-FAngelscriptBinds::FBind Bind_EGetByNameFlags(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EGetByNameFlags(FAngelscriptBinds::EOrder::Early, []
 {
 	auto EGetByNameFlags_ = FAngelscriptBinds::Enum("EGetByNameFlags");
 	EGetByNameFlags_["None"] = EGetByNameFlags::None;
@@ -434,7 +434,7 @@ FAngelscriptBinds::FBind Bind_EGetByNameFlags(FAngelscriptBinds::EOrder::Early, 
 	EGetByNameFlags_["CheckAuthoredName"] = EGetByNameFlags::CheckAuthoredName;
 });
 
-FAngelscriptBinds::FBind Bind_UEnum((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UEnum((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	auto UEnum_ = FAngelscriptBinds::ExistingClass("UEnum");
 	UEnum_.Method("FName GetNameByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetNameByIndex));

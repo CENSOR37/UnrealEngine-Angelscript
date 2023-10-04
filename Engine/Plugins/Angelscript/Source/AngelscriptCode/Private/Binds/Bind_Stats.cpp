@@ -45,7 +45,7 @@ struct FScriptScopeCycleCounter
 	}
 };
 
-FAngelscriptBinds::FBind Bind_Stats([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Stats([]
 {
 	FBindFlags StatFlags;
 	auto FStatID_ = FAngelscriptBinds::ValueClass<FScriptStatID>("FStatID", StatFlags);

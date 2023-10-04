@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Runtime/Engine/Classes/Engine/LocalPlayer.h"
 
-FAngelscriptBinds::FBind Bind_ULocalPlayer(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ULocalPlayer(FAngelscriptBinds::EOrder::Late, [] {
 #if !WITH_ANGELSCRIPT_HAZE
 	auto ULocalPlayer_ = FAngelscriptBinds::ExistingClass("ULocalPlayer");
 

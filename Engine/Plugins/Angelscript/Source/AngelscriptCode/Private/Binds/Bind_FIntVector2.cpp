@@ -37,7 +37,7 @@ struct FIntVector2Type : TAngelscriptCoreStructType<FIntVector2, FGetIntVector2,
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FIntVector2(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector2(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;

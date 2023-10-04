@@ -570,7 +570,7 @@ bool FJsonValueContainer::TryGetObject(FJsonObjectContainer& Object) const
 	return false;
 }
 
-FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds::EOrder::Late, []
 	{
 		auto EJsonValueType = FAngelscriptBinds::Enum("EJsonType");
 		EJsonValueType["None"] = EJson::None;

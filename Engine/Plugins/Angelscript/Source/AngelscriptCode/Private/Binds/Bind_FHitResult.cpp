@@ -4,7 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "Components/PrimitiveComponent.h"
 
-FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FHitResult_ = FAngelscriptBinds::ExistingClass("FHitResult");
 

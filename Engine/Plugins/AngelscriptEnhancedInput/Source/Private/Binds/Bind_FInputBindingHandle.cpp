@@ -2,27 +2,27 @@
 
 #include "AngelscriptBinds.h"
 
-FAngelscriptBinds::FBind Bind_FInputBindingHandle(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputBindingHandle(FAngelscriptBinds::EOrder::Early, []
 {
 	const FBindFlags Flags;
 	auto FInputBindingHandle_ = FAngelscriptBinds::ValueClass<FInputBindingHandle>("FInputBindingHandle", Flags);
 	FInputBindingHandle_.Method("bool opEquals(const FInputBindingHandle& Other) const", METHODPR_TRIVIAL(bool, FInputBindingHandle, operator==, (const FInputBindingHandle&) const));
 });
 
-FAngelscriptBinds::FBind Bind_FInputBindingHandle_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputBindingHandle_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FInputBindingHandle_ = FAngelscriptBinds::ExistingClass("FInputBindingHandle");
 	FInputBindingHandle_.Method("uint32 GetHandle() const", METHOD_TRIVIAL(FInputBindingHandle, GetHandle));
 });
 
-FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding(FAngelscriptBinds::EOrder::Early, []
 {
 	const FBindFlags Flags;
 	auto FEnhancedInputActionEventBinding_ = FAngelscriptBinds::ValueClass<FEnhancedInputActionEventBinding>("FEnhancedInputActionEventBinding", Flags);
 	FEnhancedInputActionEventBinding_.Method("bool opEquals(const FEnhancedInputActionEventBinding& Other) const", METHODPR_TRIVIAL(bool, FEnhancedInputActionEventBinding, operator==, (const FEnhancedInputActionEventBinding&) const));
 });
 
-FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FEnhancedInputActionEventBinding_ = FAngelscriptBinds::ExistingClass("FEnhancedInputActionEventBinding");
 	FEnhancedInputActionEventBinding_.Method("uint32 GetHandle() const", METHOD_TRIVIAL(FEnhancedInputActionEventBinding, GetHandle));
@@ -33,7 +33,7 @@ FAngelscriptBinds::FBind Bind_FEnhancedInputActionEventBinding_Late(FAngelscript
 	FEnhancedInputActionEventBinding_.Method("bool IsBoundToObject(const UObject Object) const", METHODPR_TRIVIAL(bool, FEnhancedInputActionEventBinding, IsBoundToObject, (const UObject*) const));
 });
 
-FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding(FAngelscriptBinds::EOrder::Early, []
 {
 	const FBindFlags Flags;
 	auto FEnhancedInputActionValueBinding_ = FAngelscriptBinds::ValueClass<FEnhancedInputActionValueBinding>("FEnhancedInputActionValueBinding", Flags);
@@ -45,7 +45,7 @@ FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding(FAngelscriptBinds
 	FEnhancedInputActionValueBinding_.Method("bool opEquals(const FEnhancedInputActionValueBinding& Other) const", METHODPR_TRIVIAL(bool, FEnhancedInputActionValueBinding, operator==, (const FEnhancedInputActionValueBinding&) const));
 });
 
-FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FEnhancedInputActionValueBinding_ = FAngelscriptBinds::ExistingClass("FEnhancedInputActionValueBinding");
 	FEnhancedInputActionValueBinding_.Constructor("void f(const UInputAction InAction)", [](FEnhancedInputActionEventBinding* Address, const UInputAction* InAction)
@@ -58,14 +58,14 @@ FAngelscriptBinds::FBind Bind_FEnhancedInputActionValueBinding_Late(FAngelscript
 	FEnhancedInputActionValueBinding_.Method("FInputActionValue GetValue() const", METHOD_TRIVIAL(FEnhancedInputActionValueBinding, GetValue));
 });
 
-FAngelscriptBinds::FBind Bind_FInputDebugKeyBinding(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputDebugKeyBinding(FAngelscriptBinds::EOrder::Early, []
 {
 	const FBindFlags Flags;
 	auto FInputDebugKeyBinding_ = FAngelscriptBinds::ValueClass<FInputDebugKeyBinding>("FInputDebugKeyBinding", Flags);
 	FInputDebugKeyBinding_.Method("bool opEquals(const FInputDebugKeyBinding& Other) const", METHODPR_TRIVIAL(bool, FInputDebugKeyBinding, operator==, (const FInputDebugKeyBinding&) const));
 });
 
-FAngelscriptBinds::FBind Bind_FInputDebugKeyBinding_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInputDebugKeyBinding_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FInputDebugKeyBinding_ = FAngelscriptBinds::ExistingClass("FInputDebugKeyBinding");
 	FInputDebugKeyBinding_.Method("uint32 GetHandle() const", METHOD_TRIVIAL(FInputDebugKeyBinding, GetHandle));

@@ -265,7 +265,7 @@ UActorComponent* FAngelscriptActorBinds::CreateComponentFromMeta(class asCScript
 	return FAngelscriptActorBinds::CreateComponent(Actor, ComponentClass, WithName);
 }
 
-FAngelscriptBinds::FBind Bind_UActorComponent([]
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UActorComponent([]
 {
 	FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass("UActorComponent");
 	Binds.Method("void MarkRenderStateDirty()", [](UActorComponent* Component)
@@ -310,7 +310,7 @@ FAngelscriptBinds::FBind Bind_UActorComponent([]
 	FComponentReference_.Method("UActorComponent GetComponent(AActor OwningActor) const", &FComponentReference::GetComponent);
 });
 
-FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late + 150, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late + 150, []
 {
 	FAngelscriptBinds AActor_ = FAngelscriptBinds::ExistingClass("AActor");
 	AActor_.Method("UActorComponent CreateComponent(UClass ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::CreateComponent));

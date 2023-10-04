@@ -20,7 +20,7 @@ struct FBoxType : TAngelscriptBaseStructType<FBox>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -46,7 +46,7 @@ FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FBox_ = FAngelscriptBinds::ExistingClass("FBox");
 

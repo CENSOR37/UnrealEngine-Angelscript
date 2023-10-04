@@ -830,7 +830,7 @@ static void BindStructTypeLookups()
 }
 
 #if AS_USE_BIND_DB
-FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrder::Early + 1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrder::Early + 1, []
 {
 	for (auto& DBBind : FAngelscriptBindDatabase::Get().Structs)
 	{
@@ -850,7 +850,7 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 	BindStructTypeLookups();
 });
 
-FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBinds::EOrder::Late, []
 {
 	for (auto& DBBind : FAngelscriptBindDatabase::Get().Structs)
 	{
@@ -1058,7 +1058,7 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 }
 
 void HardCodeCallingMetaForUnrealStructs();
-FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrder::Early+1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrder::Early+1, []
 {
 	HardCodeCallingMetaForUnrealStructs();
 
@@ -1082,7 +1082,7 @@ FAngelscriptBinds::FBind Bind_StructDeclarations((int32)FAngelscriptBinds::EOrde
 static const FName NAME_Property_Struct_ScriptName("ScriptName");
 static const FName NAME_Property_Struct_DeprecatedProperty("DeprecatedProperty");
 static const FName NAME_Property_Struct_DeprecationMessage("DeprecationMessage");
-FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+105, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+105, []
 {
 	for (UScriptStruct* Struct : TObjectRange<UScriptStruct>())
 	{

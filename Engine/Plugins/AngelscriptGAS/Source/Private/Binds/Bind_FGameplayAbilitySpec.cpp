@@ -2,7 +2,7 @@
 
 #include "GameplayAbilitySpec.h"
 
-FAngelscriptBinds::FBind Bind_FGameplayAbilitySpec(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayAbilitySpec(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayAbilitySpec_ = FAngelscriptBinds::ExistingClass("FGameplayAbilitySpec");
 
 	FGameplayAbilitySpec_.Constructor(

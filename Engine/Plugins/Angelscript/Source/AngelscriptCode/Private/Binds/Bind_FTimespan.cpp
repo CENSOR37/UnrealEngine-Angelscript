@@ -4,7 +4,7 @@
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FTimespan_ = FAngelscriptBinds::ExistingClass("FTimespan");
 

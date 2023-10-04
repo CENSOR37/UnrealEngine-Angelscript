@@ -1,6 +1,6 @@
 #include "AngelscriptBinds.h"
 
-FAngelscriptBinds::FBind Bind_EGuidFormats(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EGuidFormats(FAngelscriptBinds::EOrder::Early, []
 {
 	auto EGuidFormats_ = FAngelscriptBinds::Enum("EGuidFormats");
 	EGuidFormats_["Digits"] = EGuidFormats::Digits;
@@ -13,7 +13,7 @@ FAngelscriptBinds::FBind Bind_EGuidFormats(FAngelscriptBinds::EOrder::Early, []
 	EGuidFormats_["Base36Encoded"] = EGuidFormats::Base36Encoded;
 });
 
-FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FGuid_ = FAngelscriptBinds::ExistingClass("FGuid");
 

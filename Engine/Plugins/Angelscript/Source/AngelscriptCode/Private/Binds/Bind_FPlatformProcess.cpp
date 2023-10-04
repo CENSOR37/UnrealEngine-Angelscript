@@ -4,7 +4,7 @@
 
 #include "HAL/PlatformProcess.h"
 
-FAngelscriptBinds::FBind Bind_FPlatformProcess((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlatformProcess((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	{
 		FAngelscriptBinds::FNamespace ns("FPlatformProcess");

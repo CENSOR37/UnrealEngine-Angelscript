@@ -54,7 +54,7 @@ struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 {
 	auto ETextIdenticalModeFlags_ = FAngelscriptBinds::Enum("ETextIdenticalModeFlags");
 	ETextIdenticalModeFlags_["None"]  = ETextIdenticalModeFlags::None;
@@ -199,7 +199,7 @@ static FText Ordered_TextFormat(const FText& Format, const TArray<FFormatArgumen
 	return FText::Format(Format, Arguments);
 }
 
-FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FText_ = FAngelscriptBinds::ExistingClass("FText");
 

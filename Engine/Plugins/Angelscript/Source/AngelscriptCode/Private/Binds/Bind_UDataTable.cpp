@@ -110,7 +110,7 @@ static void ForEachMatchingProperty(const FDataTableCategoryHandle* CategoryHand
 	}
 }
 
-FAngelscriptBinds::FBind Bind_UDataTable(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UDataTable(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UDataTable_ = FAngelscriptBinds::ExistingClass("UDataTable");
 

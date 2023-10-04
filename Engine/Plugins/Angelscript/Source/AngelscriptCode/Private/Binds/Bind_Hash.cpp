@@ -3,7 +3,7 @@
 
 #include "Hash/CityHash.h"
 
-FAngelscriptBinds::FBind Bind_Hash(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Hash(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::FNamespace ns("Hash");
 

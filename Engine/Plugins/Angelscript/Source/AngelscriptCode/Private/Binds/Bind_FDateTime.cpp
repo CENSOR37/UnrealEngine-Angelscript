@@ -3,7 +3,7 @@
 #include "Engine/EngineTypes.h"
 #include "Helper_ToString.h"
 
-FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FDateTime_ = FAngelscriptBinds::ExistingClass("FDateTime");
 

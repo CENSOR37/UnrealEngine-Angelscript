@@ -91,7 +91,7 @@ struct FLinearColorType : TAngelscriptBaseStructType<FLinearColor>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -215,7 +215,7 @@ FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FLinearColor_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FLinearColor_ = FAngelscriptBinds::ExistingClass("FLinearColor");
 	FLinearColor_.Constructor("void f(const FVector& Other, float32 A = 1.f)", [](FLinearColor* Address, const FVector& Other, float A)

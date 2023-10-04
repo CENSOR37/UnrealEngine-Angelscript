@@ -31,7 +31,7 @@
 /**
  * Binds default methods that all UObjects have
  */
-FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto UObject_ = FAngelscriptBinds::ExistingClass("UObject");
 	UObject_.Method("void AddToRoot()", METHOD_TRIVIAL(UObject, AddToRoot));
@@ -185,7 +185,7 @@ FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscriptBinds::EOrder::Lat
 /**
  * Binds default methods that all UClasses have
  */
-FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	auto UClass_ = FAngelscriptBinds::ExistingClass("UClass");
 	UClass_.Method("UObject GetDefaultObject() const", [](UClass* Class)
@@ -310,7 +310,7 @@ static bool IsPlayingPIE()
  * Bind global operations manipulating or finding UObjects.
  */
 static IAssetRegistry* GetBindAssetRegistry();
-FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrder::Late-1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
 	FAngelscriptBinds::BindGlobalFunction("UPackage GetTransientPackage()", FUNC_TRIVIAL(GetTransientPackage));
 	FAngelscriptBinds::BindGlobalFunction("UPackage GetAngelscriptPackage()", []() {

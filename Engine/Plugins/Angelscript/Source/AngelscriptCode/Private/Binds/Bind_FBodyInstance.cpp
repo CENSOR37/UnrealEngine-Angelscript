@@ -2,7 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
 
-FAngelscriptBinds::FBind Bind_FBodyInstance(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBodyInstance(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FBodyInstance_ = FAngelscriptBinds::ExistingClass("FBodyInstance");
 

@@ -753,7 +753,7 @@ void FAngelscriptMapBinds::Reset(FScriptMap& Map, asCObjectType* Meta)
 	Ops->Empty(Map, Map.Num());
 }
 
-FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;

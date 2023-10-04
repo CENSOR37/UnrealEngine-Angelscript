@@ -3,7 +3,7 @@
 
 #include "Misc/Paths.h"
 
-FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::FNamespace ns("FPaths");
 

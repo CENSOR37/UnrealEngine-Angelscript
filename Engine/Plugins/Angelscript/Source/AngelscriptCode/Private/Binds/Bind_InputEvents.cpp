@@ -11,7 +11,7 @@
 
 #include "Components/SlateWrapperTypes.h"
 
-FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FKey_ = FAngelscriptBinds::ExistingClass("FKey");
 	FKey_.Constructor("void f(const FName& KeyName)", [](FKey* Key, const FName& KeyName)

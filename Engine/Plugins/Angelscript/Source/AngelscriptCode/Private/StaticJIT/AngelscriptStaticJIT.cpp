@@ -1031,7 +1031,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	}
 
 	// Make sure we're registering the function to the JIT
-	FunctionFoot += FString::Printf(TEXT("FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
+	FunctionFoot += FString::Printf(TEXT("AS_FORCE_LINK static const FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
 		*FunctionName,
 		FunctionGuid.A,
 		FunctionGuid.B,
@@ -1221,7 +1221,7 @@ FString FStaticJITContext::ReferenceFunction(asCScriptFunction* Function)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_Function %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Function %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(Function, Decl);
 		JIT->ExternalReferenceNames.Add(Function, SymbolName);
 
@@ -1276,7 +1276,7 @@ FString FStaticJITContext::ReferenceSystemFunctionPointer(asCScriptFunction* Fun
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_SystemFunctionPointer %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_SystemFunctionPointer %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(SystemFunctionPtr, Decl);
 		JIT->ExternalReferenceNames.Add(SystemFunctionPtr, SymbolName);
 
@@ -1317,7 +1317,7 @@ FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(TypeInfo, Decl);
 		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
 
@@ -1360,7 +1360,7 @@ FString FStaticJITContext::ReferenceObjectType(asITypeInfo* TypeInfo)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(TypeInfo, Decl);
 		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
 
@@ -1430,7 +1430,7 @@ FString FStaticJITContext::ReferenceGlobalVariable(void* GlobalVar)
 
 		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_GlobalVar %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_GlobalVar %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(GlobalVar, Decl);
 		JIT->ExternalReferenceNames.Add(GlobalVar, SymbolName);
 
@@ -1519,7 +1519,7 @@ FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 
 		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
 
-		FString Decl = FString::Printf(TEXT("FJitRef_PropertyOffset %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_PropertyOffset %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(PropertyId, Decl);
 		JIT->ExternalReferenceNames.Add(PropertyId, SymbolName);
 
@@ -2290,7 +2290,7 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 	FString InfoContent = FString::Printf(
 		TEXT("#include \"StaticJIT/StaticJITHeader.h\"\n")
 		TEXT("\n")
-		TEXT("static FStaticJITCompiledInfo JitInfo(FGuid(%d, %d, %d, %d));\n"),
+		TEXT("AS_FORCE_LINK static const FStaticJITCompiledInfo JitInfo(FGuid(%d, %d, %d, %d));\n"),
 		PrecompiledData->DataGuid.A,
 		PrecompiledData->DataGuid.B,
 		PrecompiledData->DataGuid.C,

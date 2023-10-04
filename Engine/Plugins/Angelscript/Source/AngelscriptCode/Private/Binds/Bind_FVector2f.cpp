@@ -75,7 +75,7 @@ struct FVector2fType : TAngelscriptVariantStructType<FVector2f>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -190,7 +190,7 @@ FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FVector2f_Conversion(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2f_Conversion(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FVector2f_ = FAngelscriptBinds::ExistingClass("FVector2f");
 	FVector2f_.Constructor("void f(const FVector3f& Other)", [](FVector2f* Address, const FVector3f& Other)

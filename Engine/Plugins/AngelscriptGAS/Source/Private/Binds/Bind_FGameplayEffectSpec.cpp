@@ -2,7 +2,7 @@
 
 #include "GameplayEffect.h"
 
-FAngelscriptBinds::FBind Bind_FGameplayEffectSpec(FAngelscriptBinds::EOrder::Late, [] {
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayEffectSpec(FAngelscriptBinds::EOrder::Late, [] {
 	auto FGameplayEffectSpec_ = FAngelscriptBinds::ExistingClass("FGameplayEffectSpec");
 
 	FGameplayEffectSpec_.Constructor(

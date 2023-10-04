@@ -23,7 +23,7 @@ struct FQuatType : TAngelscriptBaseStructType<FQuat>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -101,7 +101,7 @@ FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FQuat_ = FAngelscriptBinds::ExistingClass("FQuat");
 

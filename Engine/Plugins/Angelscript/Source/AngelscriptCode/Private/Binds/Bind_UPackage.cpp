@@ -1,7 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "UObject/Package.h"
 
-FAngelscriptBinds::FBind Bind_UPackage(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UPackage(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UPackage_ = FAngelscriptBinds::ExistingClass("UPackage");
 

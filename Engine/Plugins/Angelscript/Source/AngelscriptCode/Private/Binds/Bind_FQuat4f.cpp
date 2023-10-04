@@ -23,7 +23,7 @@ struct FQuat4fType : TAngelscriptVariantStructType<FQuat4f>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FQuat4f(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat4f(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -101,7 +101,7 @@ FAngelscriptBinds::FBind Bind_FQuat4f(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FQuat4f_Interactions(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat4f_Interactions(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FQuat4f_ = FAngelscriptBinds::ExistingClass("FQuat4f");
 

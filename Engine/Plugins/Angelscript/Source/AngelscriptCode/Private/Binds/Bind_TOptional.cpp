@@ -459,7 +459,7 @@ void* FAngelscriptOptionalBinds::Get(FAngelscriptOptional& Optional, asCObjectTy
 	return Ops->GetValuePtr(Optional);
 }
 
-FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 {
 	auto OptionalType = MakeShared<FAngelscriptOptionalType>();
 	FAngelscriptType::Register(OptionalType);

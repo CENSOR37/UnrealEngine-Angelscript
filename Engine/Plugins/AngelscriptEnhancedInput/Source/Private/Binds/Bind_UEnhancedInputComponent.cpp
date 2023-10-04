@@ -2,7 +2,7 @@
 
 #include "AngelscriptBinds.h"
 
-FAngelscriptBinds::FBind Bind_UEnhancedInputComponent(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UEnhancedInputComponent(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UEnhancedInputComponent_ = FAngelscriptBinds::ExistingClass("UEnhancedInputComponent");
 

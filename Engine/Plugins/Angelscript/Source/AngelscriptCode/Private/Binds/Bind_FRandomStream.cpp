@@ -20,7 +20,7 @@ struct FRandomStreamType : TAngelscriptBaseStructType<FRandomStream>
 	}
 };
 
-FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
@@ -54,7 +54,7 @@ FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBinds::EOrder::Early, []
 	});
 });
 
-FAngelscriptBinds::FBind Bind_FRandomStream_Late(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRandomStream_Late(FAngelscriptBinds::EOrder::Late, []
 {
 	auto FRandomStream_ = FAngelscriptBinds::ExistingClass("FRandomStream");
 

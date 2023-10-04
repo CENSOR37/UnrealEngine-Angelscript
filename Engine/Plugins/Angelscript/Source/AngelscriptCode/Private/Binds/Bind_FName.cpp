@@ -125,7 +125,7 @@ struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 
 static FName SCRIPT_NAME_None(NAME_None);
 
-FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, []
 {
 	FBindFlags Flags;
 	Flags.bPOD = true;
