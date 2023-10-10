@@ -70,15 +70,15 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Cue")
-	static UObject* GetSourceObject(const FGameplayCueParameters& GameplayCueParams)
+	static const UObject* GetSourceObject(const FGameplayCueParameters& GameplayCueParams)
 	{
-		return GameplayCueParams.SourceObject.IsValid() ? const_cast<UObject*>(GameplayCueParams.SourceObject.Get()) : nullptr;
+		return GameplayCueParams.SourceObject.Get();
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Cue")
-	static UPhysicalMaterial* GetPhysicalMaterial(const FGameplayCueParameters& GameplayCueParams)
+	static const UPhysicalMaterial* GetPhysicalMaterial(const FGameplayCueParameters& GameplayCueParams)
 	{
-		return GameplayCueParams.PhysicalMaterial.IsValid() ? const_cast<UPhysicalMaterial*>(GameplayCueParams.PhysicalMaterial.Get()) : nullptr;
+		return GameplayCueParams.PhysicalMaterial.Get();
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Cue")
