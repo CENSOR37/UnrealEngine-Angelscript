@@ -38,12 +38,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::
 	{
 		new(Address) FTransform();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FTransform& Other)", [](FTransform* Address, const FTransform& Other)
 	{
 		new(Address) FTransform(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	{
@@ -65,18 +67,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngel
 	{
 		new(Address) FTransform(InTranslation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FQuat& InRotation)", [](FTransform* Address, const FQuat& InRotation)
 	{
 		new(Address) FTransform(InRotation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FRotator& InRotation)", [](FTransform* Address, const FRotator& InRotation)
 	{
 		new(Address) FTransform(InRotation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FQuat& InRotation, const FVector& InTranslation, const FVector& InScale3D = FVector::OneVector)",
@@ -84,6 +89,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngel
 	{
 		new(Address) FTransform(InRotation, InTranslation, InScale3D);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FRotator& InRotation, const FVector& InTranslation, const FVector& InScale3D = FVector::OneVector)",
@@ -91,6 +97,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngel
 	{
 		new(Address) FTransform(InRotation, InTranslation, InScale3D);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FVector& InX, const FVector& InY, const FVector& InZ, const FVector& InTranslation)",
@@ -98,12 +105,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngel
 	{
 		new(Address) FTransform(InX, InY, InZ, InTranslation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Constructor("void f(const FTransform3f& Transform)", [](FTransform* Address, const FTransform3f& Transform)
 	{
 		new(Address) FTransform(Transform);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform_, "FTransform");
 
 	FTransform_.Method("FTransform& opAssign(const FTransform& Other)", METHODPR_TRIVIAL(FTransform&, FTransform, operator=, (const FTransform&)));
@@ -197,5 +206,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform_Interactions(FAngel
 	
 	FTransform_.Method("void SetScale3D(const FVector& NewScale3D)", METHOD_TRIVIAL(FTransform, SetScale3D));
 	FTransform_.Method("void SetTranslationAndScale3D(const FVector& NewTranslation, const FVector& NewScale3D)", METHOD_TRIVIAL(FTransform, SetTranslationAndScale3D));
-	FTransform_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FTransform, InitFromString));
+	FTransform_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FTransform, InitFromString));
 });

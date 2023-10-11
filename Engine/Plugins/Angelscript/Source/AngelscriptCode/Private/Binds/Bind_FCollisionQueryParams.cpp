@@ -39,6 +39,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FA
 	{
 		new(Address) FCollisionQueryParams();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionQueryParams_, "FCollisionQueryParams");
 
 	{
@@ -55,6 +56,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAn
 	{
 		new(Address) FCollisionQueryParams(InTraceTag, bInTraceComplex, InIgnoreActor);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionQueryParams_, "FCollisionQueryParams");
 
 	FCollisionQueryParams_.Property("FName TraceTag", &FCollisionQueryParams::TraceTag);

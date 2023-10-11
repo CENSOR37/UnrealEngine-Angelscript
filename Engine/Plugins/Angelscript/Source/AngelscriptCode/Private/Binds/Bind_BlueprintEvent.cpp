@@ -715,11 +715,11 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 	else
 	{
 		Delegate_.GenericMethod(
-			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Execute"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),
+			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Execute"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true) + TEXT(" allow_discard"),
 			&CallDelegateEvent<false,true>, Sig);
 
 		Delegate_.GenericMethod(
-			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("ExecuteIfBound"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),
+			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("ExecuteIfBound"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true) + TEXT(" allow_discard"),
 			&CallDelegateEvent<false,false>, Sig);
 	}
 }

@@ -123,24 +123,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOr
 	{
 		new(Address) FVector(X, Y, Z);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
 
 	FVector_.Constructor("void f()", [](FVector* Address)
 	{
 		new(Address) FVector(0.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FVector_, "FVector", "0.f");
 
 	FVector_.Constructor("void f(float64 F)", [](FVector* Address, double F)
 	{
 		new(Address) FVector(F);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
 
 	FVector_.Constructor("void f(const FVector& Other)", [](FVector* Address, const FVector& Other)
 	{
 		new(Address) FVector(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
 
 	FVector_.Property("float64 X", &FVector::X);
@@ -339,11 +343,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector_Conversion(FAngelscrip
 	FVector_.Method("FQuat ToOrientationQuat() const", METHOD_TRIVIAL(FVector, ToOrientationQuat));
 	FVector_.Method("FRotator Rotation() const", METHOD_TRIVIAL(FVector, Rotation));
 
-	FVector_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector, InitFromString));
+	FVector_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FVector, InitFromString));
 
 	FVector_.Constructor("void f(const FVector3f& Other)", [](FVector* Address, const FVector3f& Other)
 	{
 		new(Address) FVector(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector_, "FVector");
 });

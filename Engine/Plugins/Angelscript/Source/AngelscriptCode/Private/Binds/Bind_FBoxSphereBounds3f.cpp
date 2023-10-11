@@ -44,6 +44,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds3f(FAngelscrip
 	{
 		new(Address) FBoxSphereBounds3f(ForceInit);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBoxSphereBounds3f_, "FBoxSphereBounds3f", "ForceInit");
 
 	FBoxSphereBounds3f_.Method("FBoxSphereBounds3f opAdd(const FBoxSphereBounds3f& Other) const", METHODPR_TRIVIAL(FBoxSphereBounds3f, FBoxSphereBounds3f, operator+, (const FBoxSphereBounds3f&) const));
@@ -63,36 +64,42 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds3f_Late(FAngel
 	{
 		new(Address) FBoxSphereBounds3f(InOrigin, InBoxExtent, InSphereRadius);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds3f_, "FBoxSphereBounds3f");
 
 	FBoxSphereBounds3f_.Constructor("void f(const FBoxSphereBounds& Bounds)", [](FBoxSphereBounds3f* Address, const FBoxSphereBounds& Bounds)
 	{
 		new(Address) FBoxSphereBounds3f(Bounds);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds3f_, "FBoxSphereBounds3f");
 
 	FBoxSphereBounds3f_.Constructor("void f(const FBox3f& Box, const FSphere3f& Sphere)", [](FBoxSphereBounds3f* Address, const FBox3f& Box, const FSphere3f& Sphere)
 	{
 		new(Address) FBoxSphereBounds3f(Box, Sphere);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds3f_, "FBoxSphereBounds3f");
 
 	FBoxSphereBounds3f_.Constructor("void f(const FBox3f& Box)", [](FBoxSphereBounds3f* Address, const FBox3f& Box)
 	{
 		new(Address) FBoxSphereBounds3f(Box);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds3f_, "FBoxSphereBounds3f");
 
 	FBoxSphereBounds3f_.Constructor("void f(const FSphere3f& Sphere)", [](FBoxSphereBounds3f* Address, const FSphere3f& Sphere)
 	{
 		new(Address) FBoxSphereBounds3f(Sphere);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBoxSphereBounds3f_, "FBoxSphereBounds3f");
 
 	FBoxSphereBounds3f_.Constructor("void f(const TArray<FVector3f>& Points)", [](FBoxSphereBounds3f* Address, TArray<FVector3f>& Points)
 	{
 		new(Address) FBoxSphereBounds3f(Points.GetData(), Points.Num());
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FBoxSphereBounds3f_.Property("FVector3f Origin", &FBoxSphereBounds3f::Origin);
 	FBoxSphereBounds3f_.Property("FVector3f BoxExtent", &FBoxSphereBounds3f::BoxExtent);
@@ -107,7 +114,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds3f_Late(FAngel
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBoxSphereBounds3f");
-		FAngelscriptBinds::BindGlobalFunction("bool SpheresIntersect(const FBoxSphereBounds3f& A, const FBoxSphereBounds3f& B, float32 Tolerance = KINDA_SMALL_NUMBER)", FUNC_TRIVIAL(FBoxSphereBounds3f::SpheresIntersect));
-		FAngelscriptBinds::BindGlobalFunction("bool BoxesIntersect(const FBoxSphereBounds3f& A, const FBoxSphereBounds3f& B)", FUNC_TRIVIAL(FBoxSphereBounds3f::BoxesIntersect));
+		FAngelscriptBinds::BindGlobalFunction("bool SpheresIntersect(const FBoxSphereBounds3f& A, const FBoxSphereBounds3f& B, float32 Tolerance = KINDA_SMALL_NUMBER) no_discard", FUNC_TRIVIAL(FBoxSphereBounds3f::SpheresIntersect));
+		FAngelscriptBinds::BindGlobalFunction("bool BoxesIntersect(const FBoxSphereBounds3f& A, const FBoxSphereBounds3f& B) no_discard", FUNC_TRIVIAL(FBoxSphereBounds3f::BoxesIntersect));
 	}
 });

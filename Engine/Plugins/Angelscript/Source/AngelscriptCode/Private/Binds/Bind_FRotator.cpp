@@ -78,24 +78,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EO
 	{
 		new(Address) FRotator(Pitch, Yaw, Roll);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator_, "FRotator");
 
 	FRotator_.Constructor("void f()", [](FRotator* Address)
 	{
 		new(Address) FRotator(0.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FRotator_, "FRotator", "0.f");
 
 	FRotator_.Constructor("void f(float64 F)", [](FRotator* Address, double F)
 	{
 		new(Address) FRotator(F);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator_, "FRotator");
 
 	FRotator_.Constructor("void f(const FRotator& Other)", [](FRotator* Address, const FRotator& Other)
 	{
 		new(Address) FRotator(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator_, "FRotator");
 
 	FRotator_.Property("float64 Pitch", &FRotator::Pitch);
@@ -138,8 +142,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EO
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator");
 		FAngelscriptBinds::BindGlobalVariable("const FRotator ZeroRotator", &FRotator::ZeroRotator);
-		FAngelscriptBinds::BindGlobalFunction("float64 NormalizeAxis(float64 Angle)", FUNC_TRIVIAL(FRotator::NormalizeAxis));
-		FAngelscriptBinds::BindGlobalFunction("float64 ClampAxis(float64 Angle)", FUNC_TRIVIAL(FRotator::ClampAxis));
+		FAngelscriptBinds::BindGlobalFunction("float64 NormalizeAxis(float64 Angle) no_discard", FUNC_TRIVIAL(FRotator::NormalizeAxis));
+		FAngelscriptBinds::BindGlobalFunction("float64 ClampAxis(float64 Angle) no_discard", FUNC_TRIVIAL(FRotator::ClampAxis));
 	}
 
 	FToStringHelper::Register(TEXT("FRotator"), [](void* Ptr, FString& Str)
@@ -154,18 +158,18 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator_Interaction(FAngelscr
 
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator");
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromEuler(const FVector& Euler)", FUNCPR_TRIVIAL(FRotator, FRotator::MakeFromEuler, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromEuler(const FVector& Euler) no_discard", FUNCPR_TRIVIAL(FRotator, FRotator::MakeFromEuler, (const FVector&)));
 
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromX(const FVector& XAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromX, (const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromY(const FVector& YAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromY, (const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZ(const FVector& ZAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZ, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromX(const FVector& XAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromX, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromY(const FVector& YAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromY, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZ(const FVector& ZAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZ, (const FVector&)));
 
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXY(const FVector& XAxis, const FVector& YAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromXY, (const FVector& ,const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromXZ, (const FVector& ,const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYX(const FVector& YAxis, const FVector& XAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromYX, (const FVector& ,const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromYZ, (const FVector& ,const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZX(const FVector& ZAxis, const FVector& XAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZX, (const FVector& ,const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZY(const FVector& ZAxis, const FVector& YAxis)", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZY, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXY(const FVector& XAxis, const FVector& YAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromXY, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromXZ(const FVector& XAxis, const FVector& ZAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromXZ, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYX(const FVector& YAxis, const FVector& XAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromYX, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromYZ(const FVector& YAxis, const FVector& ZAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromYZ, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZX(const FVector& ZAxis, const FVector& XAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZX, (const FVector& ,const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator MakeFromZY(const FVector& ZAxis, const FVector& YAxis) no_discard", FUNCPR_TRIVIAL(FRotator, UKismetMathLibrary::MakeRotFromZY, (const FVector& ,const FVector&)));
 	}
 
 	FRotator_.Method("FVector Vector() const", METHOD_TRIVIAL(FRotator, Vector));
@@ -216,5 +220,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator_Conversion(FAngelscri
 		return YawString + PitchString + RollString;
 	});
 
-	FRotator_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FRotator, InitFromString));
+	FRotator_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FRotator, InitFromString));
 });

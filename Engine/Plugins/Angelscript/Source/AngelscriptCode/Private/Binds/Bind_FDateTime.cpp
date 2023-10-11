@@ -12,6 +12,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::E
 	{
 		new(Address) FDateTime(Year, Month, Day, Hour, Minute, Second, Millisecond);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FDateTime_, "FDateTime");
 
 	FDateTime_.Method("bool opEquals(const FDateTime& Other) const", METHODPR_TRIVIAL(bool, FDateTime, operator==, (const FDateTime&) const));
@@ -67,17 +68,17 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FDateTime(FAngelscriptBinds::E
 
 	{
 		FAngelscriptBinds::FNamespace ns("FDateTime");
-		FAngelscriptBinds::BindGlobalFunction("int DaysInMonth(int Year, int Month)", FUNC_TRIVIAL(FDateTime::DaysInMonth));
-		FAngelscriptBinds::BindGlobalFunction("int DaysInYear(int Year)", FUNC_TRIVIAL(FDateTime::DaysInYear));
-		FAngelscriptBinds::BindGlobalFunction("bool IsLeapYear(int Year)", FUNC_TRIVIAL(FDateTime::IsLeapYear));
+		FAngelscriptBinds::BindGlobalFunction("int DaysInMonth(int Year, int Month) no_discard", FUNC_TRIVIAL(FDateTime::DaysInMonth));
+		FAngelscriptBinds::BindGlobalFunction("int DaysInYear(int Year) no_discard", FUNC_TRIVIAL(FDateTime::DaysInYear));
+		FAngelscriptBinds::BindGlobalFunction("bool IsLeapYear(int Year) no_discard", FUNC_TRIVIAL(FDateTime::IsLeapYear));
 
-		FAngelscriptBinds::BindGlobalFunction("FDateTime FromUnixTimestamp(int64 UnixTime)", FUNC_TRIVIAL(FDateTime::FromUnixTimestamp));
-		FAngelscriptBinds::BindGlobalFunction("FDateTime MinValue()", FUNC_TRIVIAL(FDateTime::MinValue));
-		FAngelscriptBinds::BindGlobalFunction("FDateTime MaxValue()", FUNC_TRIVIAL(FDateTime::MaxValue));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime FromUnixTimestamp(int64 UnixTime) no_discard", FUNC_TRIVIAL(FDateTime::FromUnixTimestamp));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime MinValue() no_discard", FUNC_TRIVIAL(FDateTime::MinValue));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime MaxValue() no_discard", FUNC_TRIVIAL(FDateTime::MaxValue));
 
-		FAngelscriptBinds::BindGlobalFunction("FDateTime Now()", FUNC_TRIVIAL(FDateTime::Now));
-		FAngelscriptBinds::BindGlobalFunction("FDateTime UtcNow()", FUNC_TRIVIAL(FDateTime::UtcNow));
-		FAngelscriptBinds::BindGlobalFunction("FDateTime Today()", FUNC_TRIVIAL(FDateTime::Today));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime Now() no_discard", FUNC_TRIVIAL(FDateTime::Now));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime UtcNow() no_discard", FUNC_TRIVIAL(FDateTime::UtcNow));
+		FAngelscriptBinds::BindGlobalFunction("FDateTime Today() no_discard", FUNC_TRIVIAL(FDateTime::Today));
 
 		FAngelscriptBinds::BindGlobalFunction("bool Parse(const FString& DateTimeString, FDateTime& OutDateTime)", FUNC_TRIVIAL(FDateTime::Parse));
 		FAngelscriptBinds::BindGlobalFunction("bool ParseHttpDate(const FString& HttpDate, FDateTime& OutDateTime)", FUNC_TRIVIAL(FDateTime::ParseHttpDate));

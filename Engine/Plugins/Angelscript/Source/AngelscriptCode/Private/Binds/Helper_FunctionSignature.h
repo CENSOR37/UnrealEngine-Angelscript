@@ -24,6 +24,9 @@ static const FName NAME_AS_Tooltip("ScriptTooltip");
 static const FName NAME_AS_BlueprintProtected("BlueprintProtected");
 static const FName NAME_Function_DeprecatedFunction("DeprecatedFunction");
 static const FName NAME_Function_DeprecationMessage("DeprecationMessage");
+static const FName NAME_OptionalWorldContext("OptionalWorldContext");
+static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
+static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
 
 struct FAngelscriptFunctionSignature
 {
@@ -288,6 +291,15 @@ struct FAngelscriptFunctionSignature
 		// Build the declaration for the function
 		Declaration = FAngelscriptType::BuildFunctionDeclaration(ReturnType, ScriptName, ArgumentTypes, ArgumentNames, ArgumentDefaults,
 			(Function->HasAnyFunctionFlags(FUNC_Const) && !bStaticInScript) || bForceConst);
+
+		// Add no-discard modifier if we want to
+		if (ReturnType.IsValid())
+		{
+			if (Function->HasMetaData(NAME_ScriptNoDiscard))
+				Declaration += TEXT(" no_discard");
+			else if (Function->HasMetaData(NAME_ScriptAllowDiscard))
+				Declaration += TEXT(" allow_discard");
+		}
 	}
 #endif
 
@@ -364,7 +376,10 @@ struct FAngelscriptFunctionSignature
 				{
 					ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
 					ScriptFunction->hiddenArgumentDefault = "__WorldContext";
-					ScriptFunction->traits.SetTrait(asTRAIT_USES_WORLDCONTEXT, true);
+#if WITH_EDITOR
+					if (!Function->HasMetaData(NAME_OptionalWorldContext))
+						ScriptFunction->traits.SetTrait(asTRAIT_USES_WORLDCONTEXT, true);
+#endif
 				}
 				
 				if (bNotAngelscriptProperty)

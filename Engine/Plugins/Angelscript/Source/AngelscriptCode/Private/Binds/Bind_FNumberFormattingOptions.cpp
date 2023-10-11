@@ -29,6 +29,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FNumberFormattingOptions(FAnge
 			{
 				new(Address) FNumberFormattingOptions();
 			});
+		FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 		SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FNumberFormattingOptions_, "FNumberFormattingOptions");
 
 		FNumberFormattingOptions_.Method("FNumberFormattingOptions& SetAlwaysSign(bool InValue)", METHOD_TRIVIAL(FNumberFormattingOptions, SetAlwaysSign));
@@ -47,6 +48,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FNumberFormattingOptions_Opera
 		auto FNumberFormattingOptions_ = FAngelscriptBinds::ExistingClass("FNumberFormattingOptions");
 
 		FAngelscriptBinds::FNamespace ns("FNumberFormattingOptions");
-		FAngelscriptBinds::BindGlobalFunction("const FNumberFormattingOptions& DefaultWithGrouping()", FUNC_TRIVIAL(FNumberFormattingOptions::DefaultWithGrouping));
-		FAngelscriptBinds::BindGlobalFunction("const FNumberFormattingOptions& DefaultNoGrouping()", FUNC_TRIVIAL(FNumberFormattingOptions::DefaultNoGrouping));
+		FAngelscriptBinds::BindGlobalFunction("const FNumberFormattingOptions& DefaultWithGrouping() no_discard", FUNC_TRIVIAL(FNumberFormattingOptions::DefaultWithGrouping));
+		FAngelscriptBinds::BindGlobalFunction("const FNumberFormattingOptions& DefaultNoGrouping() no_discard", FUNC_TRIVIAL(FNumberFormattingOptions::DefaultNoGrouping));
 	});

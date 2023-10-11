@@ -78,12 +78,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrde
 	{
 		new(Address) FText();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FText_, "FText");
 
 	FText_.Constructor("void f(const FText& Other)", [](FText* Address, const FText& Other)
 	{
 		new(Address) FText(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FText_, "FText");
 
 	FText_.Destructor("void f()", [](FText& Str)
@@ -205,46 +207,46 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 
 	{
 		FAngelscriptBinds::FNamespace ns("FText");
-		FAngelscriptBinds::BindGlobalFunction("FText FromStringTable(const FName InTableId, const FString& InKey, const EStringTableLoadingPolicy InLoadingPolicy = EStringTableLoadingPolicy::FindOrLoad)", FUNC_TRIVIAL(FText::FromStringTable));
-		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val)", FUNC_TRIVIAL(FText::FromName));
-		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
-		FAngelscriptBinds::BindGlobalFunction("FText AsCultureInvariant(const FString& Val)", FUNCPR_TRIVIAL(FText, FText::AsCultureInvariant, (const FString&)));
-		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FFormatArgumentValue>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FFormatArgumentValue>&)));
-		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FText>& Args)", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FText>&)));
+		FAngelscriptBinds::BindGlobalFunction("FText FromStringTable(const FName InTableId, const FString& InKey, const EStringTableLoadingPolicy InLoadingPolicy = EStringTableLoadingPolicy::FindOrLoad) no_discard", FUNC_TRIVIAL(FText::FromStringTable));
+		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val) no_discard", FUNC_TRIVIAL(FText::FromName));
+		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val) no_discard", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsCultureInvariant(const FString& Val) no_discard", FUNCPR_TRIVIAL(FText, FText::AsCultureInvariant, (const FString&)));
+		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FFormatArgumentValue>& Args) no_discard", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FFormatArgumentValue>&)));
+		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FText>& Args) no_discard", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FText>&)));
 
-		FAngelscriptBinds::BindGlobalFunction("FText AsDate(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default)",
+		FAngelscriptBinds::BindGlobalFunction("FText AsDate(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default) no_discard",
 			[](const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle) -> FText { return FText::AsDate(DateTime, DateStyle); });
-		FAngelscriptBinds::BindGlobalFunction("FText AsDateTime(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default)",
+		FAngelscriptBinds::BindGlobalFunction("FText AsDateTime(const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle = EDateTimeStyle::Default, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default) no_discard",
 			[](const FDateTime& DateTime, const EDateTimeStyle::Type DateStyle, const EDateTimeStyle::Type TimeStyle) -> FText { return FText::AsDateTime(DateTime, DateStyle, TimeStyle); });
-		FAngelscriptBinds::BindGlobalFunction("FText AsTime(const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default)",
+		FAngelscriptBinds::BindGlobalFunction("FText AsTime(const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle = EDateTimeStyle::Default) no_discard",
 			[](const FDateTime& DateTime, const EDateTimeStyle::Type TimeStyle) -> FText { return FText::AsTime(DateTime, TimeStyle); });
-		FAngelscriptBinds::BindGlobalFunction("FText AsTimespan(const FTimespan& Timespan)",
+		FAngelscriptBinds::BindGlobalFunction("FText AsTimespan(const FTimespan& Timespan) no_discard",
 			[](const FTimespan& Timespan) -> FText { return FText::AsTimespan(Timespan); });
 
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<float>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<double>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int8 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int8>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int16 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int16>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int32>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<int64>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint8 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint8>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint16>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint32>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options)", &AsNumber_TextFormat<uint64>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<float>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<double>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int8 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int8>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int16 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int16>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int32>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int64>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint8 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint8>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint16>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint32>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint64>);
 
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0)", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1)", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments)", &Named_TextFormat);
-		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments)", &Ordered_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0) no_discard", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1) no_discard", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2) no_discard", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3) no_discard", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4) no_discard", &Generic_TextFormat);
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments) no_discard", &Named_TextFormat);
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments) no_discard", &Ordered_TextFormat);
 
 		FAngelscriptBinds::BindGlobalFunction("void GetFormatPatternParameters(const FText& Fmt, TArray<FString>&out ParameterNames)",
 			[](const FText& Fmt, TArray<FString>& ParameterNames) -> void { FText::GetFormatPatternParameters(Fmt, ParameterNames); });
 	}
 
-	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text)",
+	FAngelscriptBinds::BindGlobalFunction("FText NSLOCTEXT(const FString& Namespace, const FString& Key, const FString& Text) no_discard",
 	[](const FString& Namespace, const FString& Key, const FString& Text) -> FText
 	{
 		// Call the internal function directly here so we don't gather this line for localization

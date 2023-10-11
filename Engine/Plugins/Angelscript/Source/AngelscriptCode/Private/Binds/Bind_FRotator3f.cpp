@@ -78,24 +78,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::
 	{
 		new(Address) FRotator3f(Pitch, Yaw, Roll);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator3f_, "FRotator3f");
 
 	FRotator3f_.Constructor("void f()", [](FRotator3f* Address)
 	{
 		new(Address) FRotator3f(0.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FRotator3f_, "FRotator3f", "0.f");
 
 	FRotator3f_.Constructor("void f(float32 F)", [](FRotator3f* Address, float F)
 	{
 		new(Address) FRotator3f(F);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator3f_, "FRotator3f");
 
 	FRotator3f_.Constructor("void f(const FRotator3f& Other)", [](FRotator3f* Address, const FRotator3f& Other)
 	{
 		new(Address) FRotator3f(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FRotator3f_, "FRotator3f");
 
 	FRotator3f_.Property("float32 Pitch", &FRotator3f::Pitch);
@@ -120,10 +124,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::
 
 	FRotator3f_.Method("bool opEquals(const FRotator3f& R) const", METHOD_TRIVIAL(FRotator3f, operator==));
 
-	FRotator3f_.Method("bool IsNearlyZero(float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, IsNearlyZero));
+	FRotator3f_.Method("bool IsNearlyZero(float32 Tolerance = __KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, IsNearlyZero));
 	FRotator3f_.Method("bool IsZero() const", METHOD_TRIVIAL(FRotator3f, IsZero));
 
-	FRotator3f_.Method("bool Equals(const FRotator3f& R, float32 Tolerance=_KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, Equals));
+	FRotator3f_.Method("bool Equals(const FRotator3f& R, float32 Tolerance=__KINDA_SMALL_NUMBER_flt) const", METHOD_TRIVIAL(FRotator3f, Equals));
 	FRotator3f_.Method("FRotator3f GetInverse() const", METHOD_TRIVIAL(FRotator3f, GetInverse));
 
 	FRotator3f_.Method("FRotator3f Clamp() const", METHOD_TRIVIAL(FRotator3f, Clamp));
@@ -138,8 +142,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f(FAngelscriptBinds::
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator3f");
 		FAngelscriptBinds::BindGlobalVariable("const FRotator3f ZeroRotator", &FRotator3f::ZeroRotator);
-		FAngelscriptBinds::BindGlobalFunction("float32 NormalizeAxis(float32 Angle)", FUNC_TRIVIAL(FRotator3f::NormalizeAxis));
-		FAngelscriptBinds::BindGlobalFunction("float32 ClampAxis(float32 Angle)", FUNC_TRIVIAL(FRotator3f::ClampAxis));
+		FAngelscriptBinds::BindGlobalFunction("float32 NormalizeAxis(float32 Angle) no_discard", FUNC_TRIVIAL(FRotator3f::NormalizeAxis));
+		FAngelscriptBinds::BindGlobalFunction("float32 ClampAxis(float32 Angle) no_discard", FUNC_TRIVIAL(FRotator3f::ClampAxis));
 	}
 
 	FToStringHelper::Register(TEXT("FRotator3f"), [](void* Ptr, FString& Str)
@@ -155,7 +159,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f_Interaction(FAngels
 
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator3f");
-		FAngelscriptBinds::BindGlobalFunction("FRotator3f MakeFromEuler(const FVector3f& Euler)", FUNCPR_TRIVIAL(FRotator3f, FRotator3f::MakeFromEuler, (const FVector3f&)));
+		FAngelscriptBinds::BindGlobalFunction("FRotator3f MakeFromEuler(const FVector3f& Euler) no_discard", FUNCPR_TRIVIAL(FRotator3f, FRotator3f::MakeFromEuler, (const FVector3f&)));
 	}
 
 	FRotator3f_.Method("FVector3f Vector() const", METHOD_TRIVIAL(FRotator3f, Vector));
@@ -206,5 +210,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator3f_Conversion(FAngelsc
 		return YawString + PitchString + RollString;
 	});
 
-	FRotator3f_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FRotator3f, InitFromString));
+	FRotator3f_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FRotator3f, InitFromString));
 });

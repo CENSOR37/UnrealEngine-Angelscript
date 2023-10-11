@@ -39,18 +39,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EO
 	{
 		new(Address) FVector4(X, Y, Z, W);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 
 	FVector4_.Constructor("void f()", [](FVector4* Address)
 	{
 		new(Address) FVector4(0.f, 0.f, 0.f, 0.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FVector4_, "FVector4", "0, 0, 0, 0");
 
 	FVector4_.Constructor("void f(const FVector4& Other)", [](FVector4* Address, const FVector4& Other)
 	{
 		new(Address) FVector4(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 
 	FVector4_.Property("float64 X", &FVector4::X);
@@ -89,12 +92,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4_Conversion(FAngelscri
 	{
 		new(Address) FVector4(InVector, InW);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 
 	FVector4_.Constructor("void f(const FVector4f& Other)", [](FVector4* Address, const FVector4f& Other)
 	{
 		new(Address) FVector4(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector4_, "FVector4");
 });
 

@@ -12,24 +12,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::E
 	{
 		new(Address) FTimespan(Ticks);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
 
 	FTimespan_.Constructor("void f(int32 Hours, int32 Minutes, int32 Seconds)", [](FTimespan* Address, int32 Hours, int32 Minutes, int32 Seconds)
 	{
 		new(Address) FTimespan(Hours, Minutes, Seconds);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
 
 	FTimespan_.Constructor("void f(int32 Days, int32 Hours, int32 Minutes, int32 Seconds)", [](FTimespan* Address, int32 Days, int32 Hours, int32 Minutes, int32 Seconds)
 	{
 		new(Address) FTimespan(Days, Hours, Minutes, Seconds);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
 
 	FTimespan_.Constructor("void f(int32 Days, int32 Hours, int32 Minutes, int32 Seconds, int32 FractionNano)", [](FTimespan* Address, int32 Days, int32 Hours, int32 Minutes, int32 Seconds, int32 FractionNano)
 	{
 		new(Address) FTimespan(Days, Hours, Minutes, Seconds, FractionNano);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
 
 	FTimespan_.Method("FTimespan opAdd(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator+, (const FTimespan&) const));
@@ -85,19 +89,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::E
 
 	FAngelscriptBinds::FNamespace ns("FTimespan");
 	{
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromDays(float64 Days)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromDays, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromHours(float64 Hours)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromHours, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMicroseconds(float64 Microseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMicroseconds, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMilliseconds(float64 Milliseconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMilliseconds, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMinutes(float64 Minutes)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMinutes, (double)));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan FromSeconds(float64 Seconds)", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromSeconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromDays(float64 Days) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromDays, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromHours(float64 Hours) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromHours, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMicroseconds(float64 Microseconds) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMicroseconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMilliseconds(float64 Milliseconds) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMilliseconds, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromMinutes(float64 Minutes) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromMinutes, (double)));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan FromSeconds(float64 Seconds) no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::FromSeconds, (double)));
 
-		FAngelscriptBinds::BindGlobalFunction("FTimespan MaxValue()", FUNCPR_TRIVIAL(FTimespan, FTimespan::MaxValue, ()));
-		FAngelscriptBinds::BindGlobalFunction("FTimespan MinValue()", FUNCPR_TRIVIAL(FTimespan, FTimespan::MinValue, ()));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan MaxValue() no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::MaxValue, ()));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan MinValue() no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::MinValue, ()));
 
-		FAngelscriptBinds::BindGlobalFunction("FTimespan Zero()", FUNCPR_TRIVIAL(FTimespan, FTimespan::Zero, ()));
+		FAngelscriptBinds::BindGlobalFunction("FTimespan Zero() no_discard", FUNCPR_TRIVIAL(FTimespan, FTimespan::Zero, ()));
 
-		FAngelscriptBinds::BindGlobalFunction("float64 Ratio(FTimespan Dividend, FTimespan Divisor)", FUNCPR_TRIVIAL(double, FTimespan::Ratio, (FTimespan, FTimespan)));
+		FAngelscriptBinds::BindGlobalFunction("float64 Ratio(FTimespan Dividend, FTimespan Divisor) no_discard", FUNCPR_TRIVIAL(double, FTimespan::Ratio, (FTimespan, FTimespan)));
 	}
 
 	FTimespan_.Method("FString ToString() const", METHODPR_TRIVIAL(FString, FTimespan, ToString, () const));

@@ -1460,6 +1460,10 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 			func->traits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, EXTERNAL_IMPLICIT_THIS_TOKEN))
 			func->traits.SetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, NO_DISCARD_TOKEN))
+			func->traits.SetTrait(asTRAIT_NODISCARD, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, ALLOW_DISCARD_TOKEN))
+			func->traits.SetTrait(asTRAIT_ALLOWDISCARD, true);
 		else
 			return asINVALID_DECLARATION;
 
@@ -4572,6 +4576,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 	funcTraits.SetTrait(asTRAIT_FINAL, false);
 	funcTraits.SetTrait(asTRAIT_OVERRIDE, false);
 	funcTraits.SetTrait(asTRAIT_PROPERTY, false);
+	funcTraits.SetTrait(asTRAIT_NODISCARD, false);
+	funcTraits.SetTrait(asTRAIT_ALLOWDISCARD, false);
 
 	if( n->next->next )
 	{
@@ -4596,6 +4602,10 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_ACCEPT_TEMPORARY_OBJECT, true);
 			else if( !objType && decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, EXTERNAL_IMPLICIT_THIS_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, NO_DISCARD_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_NODISCARD, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, ALLOW_DISCARD_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_ALLOWDISCARD, true);
 
 			decorator = decorator->next;
 		}

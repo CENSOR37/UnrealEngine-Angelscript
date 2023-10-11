@@ -88,18 +88,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::E
 	{
 		new(Address) FVector2D(X, Y);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 
 	FVector2D_.Constructor("void f()", [](FVector2D* Address)
 	{
 		new(Address) FVector2D(0.f, 0.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FVector2D_, "FVector2D", "0.f, 0.f");
 
 	FVector2D_.Constructor("void f(const FVector2D& Other)", [](FVector2D* Address, const FVector2D& Other)
 	{
 		new(Address) FVector2D(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 
 	FVector2D_.Property("float64 X", &FVector2D::X);
@@ -121,14 +124,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::E
 
 	FVector2D_.Method("FVector2D opNeg() const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-, () const));
 
-	FVector2D_.Method("FVector2D opMulAssign(float64 Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (double)));
-	FVector2D_.Method("FVector2D opDivAssign(float64 Scale) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (double)));
+	FVector2D_.Method("FVector2D opMulAssign(float64 Scale)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (double)));
+	FVector2D_.Method("FVector2D opDivAssign(float64 Scale)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (double)));
 
-	FVector2D_.Method("FVector2D opMulAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (const FVector2D&)));
-	FVector2D_.Method("FVector2D opDivAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opMulAssign(const FVector2D& Other)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator*=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opDivAssign(const FVector2D& Other)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator/=, (const FVector2D&)));
 
-	FVector2D_.Method("FVector2D opAddAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator+=, (const FVector2D&)));
-	FVector2D_.Method("FVector2D opSubAssign(const FVector2D& Other) const", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opAddAssign(const FVector2D& Other)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator+=, (const FVector2D&)));
+	FVector2D_.Method("FVector2D opSubAssign(const FVector2D& Other)", METHODPR_TRIVIAL(FVector2D, FVector2D, operator-=, (const FVector2D&)));
 
 	FVector2D_.Method("float64& opIndex(int32 Index)", METHODPR_TRIVIAL(double&, FVector2D, operator[], (int32)));
 	FVector2D_.Method("float64 opIndex(int32 Index) const", METHODPR_TRIVIAL(double, FVector2D, operator[], (int32) const));
@@ -198,7 +201,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D_Conversion(FAngelscr
 	{
 		new(Address) FVector2D(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2D_, "FVector2D");
 
-	FVector2D_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FVector2D, InitFromString));
+	FVector2D_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FVector2D, InitFromString));
 });

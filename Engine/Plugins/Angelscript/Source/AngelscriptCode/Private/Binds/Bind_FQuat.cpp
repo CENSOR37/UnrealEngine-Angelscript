@@ -36,24 +36,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrde
 	{
 		new(Address) FQuat(0.f, 0.f, 0.f, 1.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FQuat_, "FQuat", "0.f, 0.f, 0.f, 1.f");
 
 	FQuat_.Constructor("void f(const FQuat& Q)", [](FQuat* Address, const FQuat& Q)
 	{
 		new(Address) FQuat(Q);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
 	FQuat_.Constructor("void f(float64 X, float64 Y, float64 Z, float64 W)", [](FQuat* Address, double X, double Y, double Z, double W)
 	{
 		new(Address) FQuat(X, Y, Z, W);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
 	FQuat_.Method("FQuat& opAssign(const FQuat& Other)", [](FQuat* Object, const FQuat& Other) -> FQuat& {
 		*Object = Other;
 		return *Object;
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_ASSIGNMENT(FQuat_, "FQuat");
 
 	FQuat_.Method("FQuat opAdd(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator+));
@@ -109,18 +113,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscrip
 	{
 		new(Address) FQuat(R);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
 	FQuat_.Constructor("void f(FVector Axis, float64 AngleRad)", [](FQuat* Address, FVector Axis, double AngleRad)
 	{
 		new(Address) FQuat(Axis, AngleRad);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
 	FQuat_.Constructor("void f(const FQuat4f& Quat)", [](FQuat* Address, const FQuat4f& Quat)
 	{
 		new(Address) FQuat(Quat);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FQuat_, "FQuat");
 
 	FQuat_.Method("void ToAxisAndAngle(FVector& Axis, float32& Angle) const", METHODPR_TRIVIAL(void, FQuat, ToAxisAndAngle, (FVector&,float&) const));
@@ -135,22 +142,22 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscrip
 	{
 		FAngelscriptBinds::FNamespace ns("FQuat");
 		FAngelscriptBinds::BindGlobalVariable("const FQuat Identity", &FQuat::Identity);
-		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromEuler(const FVector& Euler)", FUNC_TRIVIAL(FQuat::MakeFromEuler));
+		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromEuler(const FVector& Euler) no_discard", FUNC_TRIVIAL(FQuat::MakeFromEuler));
 
-		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetween(const FVector& Vector1, const FVector& Vector2)", FUNC_TRIVIAL(FQuat::FindBetween));
-		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenVectors(const FVector& Vector1, const FVector& Vector2)", FUNC_TRIVIAL(FQuat::FindBetweenVectors));
-		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenNormals(const FVector& Normal1, const FVector& Normal2)", FUNC_TRIVIAL(FQuat::FindBetweenNormals));
-		FAngelscriptBinds::BindGlobalFunction("FQuat FastLerp(const FQuat& A, const FQuat& B, const float64 Alpha)", FUNC_TRIVIAL(FQuat::FastLerp));
-		FAngelscriptBinds::BindGlobalFunction("FQuat FastBilerp(const FQuat& P00, const FQuat& P10, const FQuat& P01, const FQuat& P11, float64 FracX, float64 FracY)", FUNC_TRIVIAL(FQuat::FastBilerp));
-		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp)", FUNC_TRIVIAL(FQuat::Slerp_NotNormalized));
-		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp)", FUNC_TRIVIAL(FQuat::Slerp));
-		FAngelscriptBinds::BindGlobalFunction("float64 Error(const FQuat& Q1, const FQuat& Q2)", FUNC_TRIVIAL(FQuat::Error));
-		FAngelscriptBinds::BindGlobalFunction("float64 ErrorAutoNormalize(const FQuat& A, const FQuat& B)", FUNC_TRIVIAL(FQuat::ErrorAutoNormalize));
-		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp)", FUNC_TRIVIAL(FQuat::SlerpFullPath_NotNormalized));
-		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp)", FUNC_TRIVIAL(FQuat::SlerpFullPath));
-		FAngelscriptBinds::BindGlobalFunction("FQuat Squad(const FQuat& Quat1, const FQuat& Tang1, const FQuat& Quat2, const FQuat& Tang2, float64 Alpha)", FUNC_TRIVIAL(FQuat::Squad));
-		FAngelscriptBinds::BindGlobalFunction("FQuat SquadFullPath(const FQuat& Quat1, const FQuat& Tang1, const FQuat& Quat2, const FQuat& Tang2, float64 Alpha)", FUNC_TRIVIAL(FQuat::SquadFullPath));
-		FAngelscriptBinds::BindGlobalFunction("void CalcTangents(const FQuat& PrevP, const FQuat& P, const FQuat& NextP, float64 Tension, FQuat& OutTan)", FUNC_TRIVIAL(FQuat::CalcTangents));
+		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetween(const FVector& Vector1, const FVector& Vector2) no_discard", FUNC_TRIVIAL(FQuat::FindBetween));
+		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenVectors(const FVector& Vector1, const FVector& Vector2) no_discard", FUNC_TRIVIAL(FQuat::FindBetweenVectors));
+		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenNormals(const FVector& Normal1, const FVector& Normal2) no_discard", FUNC_TRIVIAL(FQuat::FindBetweenNormals));
+		FAngelscriptBinds::BindGlobalFunction("FQuat FastLerp(const FQuat& A, const FQuat& B, const float64 Alpha) no_discard", FUNC_TRIVIAL(FQuat::FastLerp));
+		FAngelscriptBinds::BindGlobalFunction("FQuat FastBilerp(const FQuat& P00, const FQuat& P10, const FQuat& P01, const FQuat& P11, float64 FracX, float64 FracY) no_discard", FUNC_TRIVIAL(FQuat::FastBilerp));
+		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp) no_discard", FUNC_TRIVIAL(FQuat::Slerp_NotNormalized));
+		FAngelscriptBinds::BindGlobalFunction("FQuat Slerp(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp) no_discard", FUNC_TRIVIAL(FQuat::Slerp));
+		FAngelscriptBinds::BindGlobalFunction("float64 Error(const FQuat& Q1, const FQuat& Q2) no_discard", FUNC_TRIVIAL(FQuat::Error));
+		FAngelscriptBinds::BindGlobalFunction("float64 ErrorAutoNormalize(const FQuat& A, const FQuat& B) no_discard", FUNC_TRIVIAL(FQuat::ErrorAutoNormalize));
+		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath_NotNormalized(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp) no_discard", FUNC_TRIVIAL(FQuat::SlerpFullPath_NotNormalized));
+		FAngelscriptBinds::BindGlobalFunction("FQuat SlerpFullPath(const FQuat& Quat1, const FQuat& Quat2, float64 Slerp) no_discard", FUNC_TRIVIAL(FQuat::SlerpFullPath));
+		FAngelscriptBinds::BindGlobalFunction("FQuat Squad(const FQuat& Quat1, const FQuat& Tang1, const FQuat& Quat2, const FQuat& Tang2, float64 Alpha) no_discard", FUNC_TRIVIAL(FQuat::Squad));
+		FAngelscriptBinds::BindGlobalFunction("FQuat SquadFullPath(const FQuat& Quat1, const FQuat& Tang1, const FQuat& Quat2, const FQuat& Tang2, float64 Alpha) no_discard", FUNC_TRIVIAL(FQuat::SquadFullPath));
+		FAngelscriptBinds::BindGlobalFunction("void CalcTangents(const FQuat& PrevP, const FQuat& P, const FQuat& NextP, float64 Tension, FQuat& OutTan) no_discard", FUNC_TRIVIAL(FQuat::CalcTangents));
 	}
 
 	FQuat_.Method("FVector GetAxisX() const", METHOD_TRIVIAL(FQuat, GetAxisX));
@@ -167,5 +174,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscrip
 	FQuat_.Method("void ToSwingTwist(const FVector& InTwistAxis, FQuat& OutSwing, FQuat& OutTwist) const", METHOD_TRIVIAL(FQuat, ToSwingTwist));
 	FQuat_.Method("float64 GetTwistAngle(const FVector& InTwistAxis) const", METHOD_TRIVIAL(FQuat, GetTwistAngle));
 
-	FQuat_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FQuat, InitFromString));
+	FQuat_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FQuat, InitFromString));
 });

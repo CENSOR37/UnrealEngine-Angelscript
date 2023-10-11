@@ -33,10 +33,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder
 	{
 		new(Address) FBox(ForceInit);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBox_, "FBox", "ForceInit");
 
 	FBox_.Method("FBox opAdd(const FBox& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FBox&) const));
-	FBox_.Method("FBox& opAddAssign(const FBox& Other) const", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
+	FBox_.Method("FBox& opAddAssign(const FBox& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
 	FBox_.Method("bool opEquals(const FBox& Other) const", METHODPR_TRIVIAL(bool, FBox, operator==, (const FBox&) const));
 	FBox_.Method("bool Intersect(const FBox& other) const", METHOD_TRIVIAL(FBox, Intersect));
 
@@ -54,18 +55,20 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 	{
 		new(Address) FBox(InMin, InMax);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
 
 	FBox_.Constructor("void f(const FBox3f& Box)", [](FBox* Address, const FBox3f& Box)
 	{
 		new(Address) FBox(Box);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FBox_, "FBox");
 
 	FBox_.Property("FVector Min", &FBox::Min);
 	FBox_.Property("FVector Max", &FBox::Max);
 	FBox_.Method("FBox opAdd(const FVector& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FVector&) const));
-	FBox_.Method("FBox& opAddAssign(const FVector& Other) const", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FVector&)));
+	FBox_.Method("FBox& opAddAssign(const FVector& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FVector&)));
 	FBox_.Method("FVector& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
 	FBox_.Method("FVector GetCenter() const", METHOD_TRIVIAL(FBox, GetCenter));
 	FBox_.Method("FVector GetExtent() const", METHOD_TRIVIAL(FBox, GetExtent));
@@ -80,7 +83,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBox");
- 		FAngelscriptBinds::BindGlobalFunction("FBox BuildAABB( const FVector& Origin, const FVector& Extent)", FUNC_TRIVIAL(FBox::BuildAABB));
+ 		FAngelscriptBinds::BindGlobalFunction("FBox BuildAABB( const FVector& Origin, const FVector& Extent) no_discard", FUNC_TRIVIAL(FBox::BuildAABB));
 	}
 
 });

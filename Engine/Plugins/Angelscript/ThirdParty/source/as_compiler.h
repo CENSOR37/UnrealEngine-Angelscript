@@ -154,6 +154,12 @@ struct asCExprContext
 	void SetAnonymousInitList(asCScriptNode *initList);
 	bool IsAnonymousInitList() const;
 
+	void ClearNoDiscard()
+	{
+		noDiscardExpression = false;
+		noDiscardFunction.Clear();
+	}
+
 	asCByteCode bc;
 	asCExprValue type;
 	int  property_get;
@@ -173,6 +179,7 @@ struct asCExprContext
 	asCString methodName;
 	asCString enumValue;
 	bool isAnonymousInitList; // Set to true if the expression is an init list for which the type has not yet been determined
+	bool noDiscardExpression;
 	asCString noDiscardFunction;
 };
 

@@ -32,6 +32,7 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 {
 	PreprocessorFlags.Add(TEXT("EDITOR"), FAngelscriptManager::bUseEditorScripts);
 	PreprocessorFlags.Add(TEXT("EDITORONLY_DATA"), WITH_EDITORONLY_DATA && ((!IsRunningGame() && !IsRunningDedicatedServer()) || FAngelscriptManager::bUseEditorScripts));
+	PreprocessorFlags.Add(TEXT("COOK_COMMANDLET"), IsRunningCookCommandlet());
 	PreprocessorFlags.Add(TEXT("RELEASE"), UE_BUILD_SHIPPING || UE_BUILD_TEST);
 	PreprocessorFlags.Add(TEXT("TEST"), !UE_BUILD_SHIPPING);
 	PreprocessorFlags.Add(TEXT("WITH_SERVER_CODE"), WITH_SERVER_CODE);
@@ -671,7 +672,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedBody += TEXT(" return __ReturnValue;");
 			GeneratedBody += TEXT("}");
 
-			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const allow_discard {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return __ReturnValue; }");
@@ -679,7 +680,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const allow_discard {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return __ReturnValue; }");

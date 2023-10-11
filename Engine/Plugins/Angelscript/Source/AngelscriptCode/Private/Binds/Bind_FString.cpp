@@ -157,18 +157,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOr
 	{
 		new(Address) FString();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FString_, "FString");
 
 	FString_.Constructor("void f(const FString& Other)", [](FString* Address, const FString& Other)
 	{
 		new(Address) FString(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FString_, "FString");
 
 	FString_.Destructor("void f()", [](FString& Str)
 	{
 		Str.~FString();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_DESTRUCTOR(FString_, "FString");
 	
 	// Bind operator overloads
@@ -1199,16 +1202,16 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAng
 	{
 		FAngelscriptBinds::FNamespace ns("FString");
 
-		FAngelscriptBinds::BindGlobalFunction("FString Join(const TArray<FString>& StringArray, const FString& Separator)",
+		FAngelscriptBinds::BindGlobalFunction("FString Join(const TArray<FString>& StringArray, const FString& Separator) no_discard",
 		[](const TArray<FString>& StringArray, const FString& Separator) {
 			return FString::Join(StringArray, *Separator);
 		});
 
-		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0)", &Generic_FormatString);
-		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1)", &Generic_FormatString);
-		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2)", &Generic_FormatString);
-		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3)", &Generic_FormatString);
-		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4)", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0) no_discard", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1) no_discard", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2) no_discard", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3) no_discard", &Generic_FormatString);
+		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4) no_discard", &Generic_FormatString);
 
 		// Format specifiers
 		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int32 Value, const FString& Specifier)", &ApplyFormatInteger<int32, false, uint32>);

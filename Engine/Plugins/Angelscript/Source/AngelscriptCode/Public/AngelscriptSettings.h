@@ -142,6 +142,12 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bErrorWhenUsingInvalidWorldContext = true;
 
+	/**
+	 * Show a warning when the result of a const method is not used.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bWarnOnUnusedReturnValueForConstMethods = true;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

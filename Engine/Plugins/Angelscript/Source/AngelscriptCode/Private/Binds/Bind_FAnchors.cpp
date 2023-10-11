@@ -10,6 +10,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EO
 	{
 		new(Address) FAnchors(UnifromAnchors);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FAnchors_, "FAnchors");
 
 	FAnchors_.Constructor("void f(float32 Horizontal, float32 Vertical)",
@@ -17,6 +18,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EO
 	{
 		new(Address) FAnchors(Horizontal, Vertical);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FAnchors_, "FAnchors");
 
 	FAnchors_.Constructor("void f(float32 MinX, float32 MinY, float32 MaxX, float32 MaxY)",
@@ -24,6 +26,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FAnchors(FAngelscriptBinds::EO
 	{
 		new(Address) FAnchors(MinX, MinY, MaxX, MaxY);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FAnchors_, "FAnchors");
 
 	FAnchors_.Method("bool opEquals(const FAnchors& Other) const", METHODPR_TRIVIAL(bool, FAnchors, operator==, (const FAnchors&) const));

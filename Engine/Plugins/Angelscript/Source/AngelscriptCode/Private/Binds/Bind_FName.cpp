@@ -137,18 +137,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds
 	{
 		new(Address) FName();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FName_, "FName");
 
 	FName_.Constructor("void f(const FName& Other)", [](FName* Address, const FName& Other)
 	{
 		new(Address) FName(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FName_, "FName");
 
 	FName_.Constructor("void f(const FString& Other)", [](FName* Address, const FString& Other)
 	{
 		new(Address) FName(*Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FName_.Method("FName& opAssign(const FName& Other)", METHODPR_TRIVIAL(FName&, FName, operator=, (const FName&)));
 	FName_.Method("bool opEquals(const FName& Other) const", FUNC_TRIVIAL(FStaticJITHelperFunctions::FName_Equals));
@@ -198,5 +201,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds
 		return Name == *Str;
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("const FName& __STATIC_NAME(int Id)", FUNC_TRIVIAL(FAngelscriptManager::GetStaticName));
+	FAngelscriptBinds::BindGlobalFunction("const FName& __STATIC_NAME(int Id) no_discard", FUNC_TRIVIAL(FAngelscriptManager::GetStaticName));
 });

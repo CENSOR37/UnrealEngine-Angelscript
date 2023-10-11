@@ -1,5 +1,6 @@
 #pragma once
 #include "AngelscriptType.h"
+#include "AngelscriptManager.h"
 
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"

@@ -333,6 +333,8 @@ const char * const EDITDEFAULTS_TOKEN  = "editdefaults";
 const char * const INHERITED_TOKEN  = "inherited";
 const char * const ACCEPT_TEMPORARY_TOKEN     = "accept_temporary_this";
 const char * const EXTERNAL_IMPLICIT_THIS_TOKEN     = "external_implicit_this";
+const char * const NO_DISCARD_TOKEN     = "no_discard";
+const char * const ALLOW_DISCARD_TOKEN     = "allow_discard";
 
 END_AS_NAMESPACE
 

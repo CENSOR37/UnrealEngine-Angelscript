@@ -133,7 +133,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayTag(FAngelscriptBinds
 
 	{
 		FAngelscriptBinds::FNamespace ns("FGameplayTag");
-		FAngelscriptBinds::BindGlobalFunction("FGameplayTag RequestGameplayTag(const FName& TagName, bool ErrorIfNotFound = true)", FUNC_TRIVIAL(FGameplayTag::RequestGameplayTag));
+		FAngelscriptBinds::BindGlobalFunction("FGameplayTag RequestGameplayTag(const FName& TagName, bool ErrorIfNotFound = true) no_discard", FUNC_TRIVIAL(FGameplayTag::RequestGameplayTag));
 	}
 
 	FGameplayTag_.Method("bool opEquals(const FGameplayTag& Other) const", METHODPR_TRIVIAL(bool, FGameplayTag, operator==, (FGameplayTag const& Other) const));

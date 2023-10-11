@@ -43,6 +43,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere(FAngelscriptBinds::EOr
 	{
 		new(Address) FSphere(ForceInit);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FSphere_, "FSphere", "ForceInit");
 
 	FSphere_.Property("float64 W", &FSphere::W);
@@ -58,24 +59,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere_Late(FAngelscriptBinds
 	{
 		new(Address) FSphere(InV, InW);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FSphere_, "FSphere");
 
 	FSphere_.Constructor("void f(const FSphere& Sphere)", [](FSphere* Address, const FSphere& Sphere)
 	{
 		new(Address) FSphere(Sphere);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FSphere_, "FSphere");
 
 	FSphere_.Constructor("void f(const FSphere3f& Sphere)", [](FSphere* Address, const FSphere3f& Sphere)
 	{
 		new(Address) FSphere(Sphere);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FSphere_, "FSphere");
 
 	FSphere_.Constructor("void f(const TArray<FVector>& Points)", [](FSphere* Address, TArray<FVector>& Points)
 	{
 		new(Address) FSphere(Points.GetData(), Points.Num());
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FSphere_.Property("FVector Center", &FSphere::Center);
 	FSphere_.Method("bool Equals(const FSphere& Sphere, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHODPR_TRIVIAL(bool, FSphere, Equals, (const FSphere&, double) const));

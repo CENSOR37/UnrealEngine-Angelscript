@@ -51,6 +51,7 @@
 #include "as_debug.h"
 #include "as_context.h"  // as_powi()
 #include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 
 BEGIN_AS_NAMESPACE
 
@@ -5274,6 +5275,7 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 			case ttNotEqual:
 			case ttAnd:
 			case ttOr:
+			case ttXor:
 			case ttLessThan:
 			case ttGreaterThan:
 			case ttLessThanOrEqual:
@@ -5303,7 +5305,13 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 		if (expr.exprNode && expr.noDiscardFunction.GetLength() != 0)
 		{
 			asCString str;
-			str.Format("Result of nodiscard function %s() is unused", expr.noDiscardFunction.AddressOf());
+			str.Format("Result of function %s() is unused, and function is nodiscard", expr.noDiscardFunction.AddressOf());
+			Warning(str, expr.exprNode);
+		}
+		else if (expr.exprNode && expr.noDiscardExpression)
+		{
+			asCString str;
+			str.Format("Result of expression is unused");
 			Warning(str, expr.exprNode);
 		}
 
@@ -10633,6 +10641,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 	if (bForceAllCodeIsConst)
 		ctx->type.dataType.MakeConstValueOrConstObject(true);
 
+	ctx->noDiscardExpression = true;
 	return 0;
 }
 
@@ -12470,6 +12479,8 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 			ProcessPropertyGetAccessor(ctx, node);
 
 			// TODO: If the value isn't const, then first try to find the non const method, and if not found try to find the const method
+			if (op == ttInc || op == ttDec)
+				ctx->ClearNoDiscard();
 
 			// Find the correct method
 			bool isConst = ctx->type.dataType.IsObjectConst();
@@ -12503,6 +12514,14 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 			{
 				asCArray<asCExprContext *> args;
 				MakeFunctionCall(ctx, funcs[0], CastToObjectType(ctx->type.dataType.GetTypeInfo()), args, node);
+
+				// If the operand is const, the result of the operator should be nodiscard
+				asCScriptFunction* func = builder->GetFunctionDescription(funcs[0]);
+				if (func->IsReadOnly() && !func->traits.GetTrait(asTRAIT_ALLOWDISCARD))
+					ctx->noDiscardExpression = true;
+				else
+					ctx->noDiscardExpression = false;
+
 				return 0;
 			}
 			else if( funcs.GetLength() == 0 )
@@ -12759,12 +12778,16 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 		}
 
 		if( ctx->type.isVariable && !ctx->type.dataType.IsReference() )
+		{
 			ConvertToReference(ctx);
+		}
 		else if( !ctx->type.dataType.IsReference() )
 		{
 			Error(TXT_NOT_VALID_REFERENCE, node);
 			return -1;
 		}
+
+		ctx->ClearNoDiscard();
 
 		if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttInt64, false)) ||
 			ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttUInt64, false)) )
@@ -13560,6 +13583,9 @@ void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode 
 	if( isExplicitHandle )
 		ctx->type.isExplicitHandle = true;
 
+	if (func->objectType != nullptr && func->IsReadOnly())
+		ctx->noDiscardExpression = true;
+
 	// Clear the property get/set ids
 	ctx->property_get = 0;
 	ctx->property_set = 0;
@@ -13707,12 +13733,16 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 		}
 
 		if( ctx->type.isVariable && !ctx->type.dataType.IsReference() )
+		{
 			ConvertToReference(ctx);
+		}
 		else if( !ctx->type.dataType.IsReference() )
 		{
 			Error(TXT_NOT_VALID_REFERENCE, node);
 			return -1;
 		}
+
+		ctx->ClearNoDiscard();
 
 		// Copy the value to a temp before changing it
 		ConvertToTempVariable(ctx);
@@ -13949,6 +13979,8 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 
 					if (auto* TypeInfo = prop->type.GetTypeInfo())
 						builder->MarkDependency(TypeInfo, node, script);
+
+					ctx->noDiscardExpression = true;
 				}
 				else
 				{
@@ -14782,6 +14814,27 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 			MergeExprBytecode(ctx, lctx);
 			ctx->type = lctx->type;
 			MakeFunctionCall(ctx, ops[0], CastToObjectType(ctx->type.dataType.GetTypeInfo()), args, node);
+
+			// If both operands are const, the result of the operator should be nodiscard
+			asCScriptFunction* func = builder->GetFunctionDescription(ops[0]);
+			ctx->noDiscardExpression = false;
+			ctx->noDiscardFunction.Clear();
+			if (func->IsReadOnly() && func->parameterTypes.GetLength() != 0)
+			{
+				bool bParamIsConst = false;
+				auto ParamType = func->parameterTypes[0];
+				if (ParamType.IsReference())
+					bParamIsConst = ParamType.IsReadOnly();
+				else if (ParamType.IsObject())
+					bParamIsConst = ParamType.IsNonPrimitiveValueType() || ParamType.IsObjectConst();
+				else
+					bParamIsConst = true;
+
+				if (bParamIsConst)
+				{
+					ctx->noDiscardExpression = true;
+				}
+			}
 
 			// Rearrange the bytecode so the left argument is computed first
 			if (leftToRight)
@@ -15735,6 +15788,22 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 			asASSERT(false);
 		}
 	}
+
+	if( op == ttPlus     ||
+		op == ttMinus    ||
+		op == ttStar     ||
+		op == ttSlash    ||
+		op == ttPercent  ||
+		op == ttStarStar )
+	{
+		ctx->noDiscardExpression = true;
+		ctx->noDiscardFunction.Clear();
+	}
+	else
+	{
+		ctx->noDiscardExpression = false;
+		ctx->noDiscardFunction.Clear();
+	}
 }
 
 void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType op)
@@ -16030,6 +16099,22 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 				ctx->type.SetConstantQW(lctx->type.dataType, v);
 			}
 		}
+	}
+
+	if( op == ttAmp                ||
+		op == ttBitOr              ||
+		op == ttBitXor             ||
+		op == ttBitShiftLeft       ||
+		op == ttBitShiftRight      ||
+		op == ttBitShiftRightArith )
+	{
+		ctx->noDiscardFunction.Clear();
+		ctx->noDiscardExpression = true;
+	}
+	else
+	{
+		ctx->noDiscardFunction.Clear();
+		ctx->noDiscardExpression = false;
 	}
 }
 
@@ -16961,12 +17046,37 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		builder->MarkDependency(descr, ctx->exprNode, script);
 	}
 
+	ctx->noDiscardExpression = false;
 	if (descr->traits.GetTrait(asTRAIT_NODISCARD))
 	{
 		if (descr->returnType.GetTokenType() != ttVoid)
 			ctx->noDiscardFunction = descr->GetName();
 		else if (descr->traits.GetTrait(asTRAIT_CONSTRUCTOR) && descr->objectType != nullptr)
 			ctx->noDiscardFunction = descr->objectType->GetName();
+	}
+	else if (!descr->traits.GetTrait(asTRAIT_ALLOWDISCARD))
+	{
+		if (descr->returnType.GetTokenType() != ttVoid
+			&& descr->objectType != nullptr && descr->IsReadOnly()
+			&& FAngelscriptManager::Get().ConfigSettings->bWarnOnUnusedReturnValueForConstMethods)
+		{
+			bool bAllParamsAreConst = true;
+			for (int i = 0, Count = descr->parameterTypes.GetLength(); i < Count; ++i)
+			{
+				const asCDataType& ParamType = descr->parameterTypes[i];
+				if ((ParamType.IsReference() && !ParamType.IsReadOnly())
+					|| (ParamType.IsObject() && ParamType.IsReferenceType() && !ParamType.IsObjectConst()))
+				{
+					bAllParamsAreConst = false;
+					break;
+				}
+			}
+
+			if (bAllParamsAreConst)
+				ctx->noDiscardExpression = true;
+		}
+
+		ctx->noDiscardFunction.Clear();
 	}
 
 	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
@@ -17497,6 +17607,7 @@ void asCExprContext::Clear()
 	isCleanArg = false;
 	isAnonymousInitList = false;
 	noDiscardFunction.Clear();
+	noDiscardExpression = false;
 }
 
 bool asCExprContext::IsClassMethod() const
@@ -17583,6 +17694,7 @@ void asCExprContext::Merge(asCExprContext *after)
 	isCleanArg = after->isCleanArg;
 	isAnonymousInitList = after->isAnonymousInitList;
 	noDiscardFunction = after->noDiscardFunction;
+	noDiscardExpression = after->noDiscardExpression;
 
 	after->property_arg = 0;
 

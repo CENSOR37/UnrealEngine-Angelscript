@@ -13,7 +13,7 @@ public:
 
 	virtual UWorld* GetWorld() const override final
 	{
-		return GEditor->GetEditorWorldContext().World();
+		return (GEditor != nullptr) ? GEditor->GetEditorWorldContext().World() : nullptr;
 	}
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override

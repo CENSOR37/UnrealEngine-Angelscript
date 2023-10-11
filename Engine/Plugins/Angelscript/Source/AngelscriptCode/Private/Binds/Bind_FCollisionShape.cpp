@@ -42,6 +42,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelsc
 	{
 		new(Address) FCollisionShape();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionShape_, "FCollisionShape");
 #endif
 });
@@ -72,15 +73,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionShape_Late(FAngelscr
 
 	{
 		FAngelscriptBinds::FNamespace ns("FCollisionShape");
-		FAngelscriptBinds::BindGlobalFunction("float32 MinBoxExtent()", FUNC_TRIVIAL(FCollisionShape::MinBoxExtent));
-		FAngelscriptBinds::BindGlobalFunction("float32 MinSphereRadius()", FUNC_TRIVIAL(FCollisionShape::MinSphereRadius));
-		FAngelscriptBinds::BindGlobalFunction("float32 MinCapsuleRadius()", FUNC_TRIVIAL(FCollisionShape::MinCapsuleRadius));
-		FAngelscriptBinds::BindGlobalFunction("float32 MinCapsuleAxisHalfHeight()", FUNC_TRIVIAL(FCollisionShape::MinCapsuleAxisHalfHeight));
+		FAngelscriptBinds::BindGlobalFunction("float32 MinBoxExtent() no_discard", FUNC_TRIVIAL(FCollisionShape::MinBoxExtent));
+		FAngelscriptBinds::BindGlobalFunction("float32 MinSphereRadius() no_discard", FUNC_TRIVIAL(FCollisionShape::MinSphereRadius));
+		FAngelscriptBinds::BindGlobalFunction("float32 MinCapsuleRadius() no_discard", FUNC_TRIVIAL(FCollisionShape::MinCapsuleRadius));
+		FAngelscriptBinds::BindGlobalFunction("float32 MinCapsuleAxisHalfHeight() no_discard", FUNC_TRIVIAL(FCollisionShape::MinCapsuleAxisHalfHeight));
 
-		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeBox(const FVector& BoxHalfExtent)", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeBox, (const FVector&)));
-		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeBox(const FVector3f& BoxHalfExtent)", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeBox, (const FVector3f&)));
-		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeSphere(const float32 SphereRadius)", FUNC_TRIVIAL(FCollisionShape::MakeSphere));
-		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeCapsule(const float32 CapsuleRadius, const float32 CapsuleHalfHeight)", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeCapsule, (const float, const float)));
-		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeCapsule(const FVector& Extent)", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeCapsule, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeBox(const FVector& BoxHalfExtent) no_discard", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeBox, (const FVector&)));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeBox(const FVector3f& BoxHalfExtent) no_discard", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeBox, (const FVector3f&)));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeSphere(const float32 SphereRadius) no_discard", FUNC_TRIVIAL(FCollisionShape::MakeSphere));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeCapsule(const float32 CapsuleRadius, const float32 CapsuleHalfHeight) no_discard", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeCapsule, (const float, const float)));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionShape MakeCapsule(const FVector& Extent) no_discard", FUNCPR_TRIVIAL(FCollisionShape, FCollisionShape::MakeCapsule, (const FVector&)));
 	}
 });

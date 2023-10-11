@@ -103,6 +103,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 	{
 		new(Address) FLinearColor(0.f, 0.f, 0.f, 1.f);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FLinearColor_, "FLinearColor", "0.f, 0.f, 0.f, 1.f");
 
 	FLinearColor_.Constructor("void f(float32 R, float32 G, float32 B, float32 A = 1.f)",
@@ -110,12 +111,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 	{
 		new(Address) FLinearColor(R, G, B, A);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FLinearColor_, "FLinearColor");
 
 	FLinearColor_.Constructor("void f(const FLinearColor& Other)", [](FLinearColor* Address, const FLinearColor& Other)
 	{
 		new(Address) FLinearColor(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FLinearColor_, "FLinearColor");
 
 	FLinearColor_.Property("float32 R", &FLinearColor::R);
@@ -181,12 +184,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 
 	{
 		FAngelscriptBinds::FNamespace ns("FLinearColor");
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor()", &FLinearColor::MakeRandomColor);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float32 Temp)", &FLinearColor::MakeFromColorTemperature);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V)", &FLinearColor::MakeFromHSV8);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress)", &FLinearColor::LerpUsingHSV);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor() no_discard", &FLinearColor::MakeRandomColor);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float32 Temp) no_discard", &FLinearColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V) no_discard", &FLinearColor::MakeFromHSV8);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress) no_discard", &FLinearColor::LerpUsingHSV);
 
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHex(uint32 HexColor, bool bSRGB = true)", [](uint32 HexColor, bool bSRGB) -> FLinearColor
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHex(uint32 HexColor, bool bSRGB = true) no_discard", [](uint32 HexColor, bool bSRGB) -> FLinearColor
 		{
 			if (bSRGB)
 				return FLinearColor(FColor(HexColor));
@@ -222,9 +225,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor_Conversion(FAngel
 	{
 		new(Address) FLinearColor(Other.X, Other.Y, Other.Z, A);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FLinearColor_.Constructor("void f(const FColor& Other)", [](FLinearColor* Address, const FColor& Other)
 	{
 		new(Address) FLinearColor(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 });

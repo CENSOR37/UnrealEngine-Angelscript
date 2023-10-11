@@ -11,16 +11,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlane(FAngelscriptBinds::EOrd
 	{
 		new(Address) FPlane(InLocation, InNormal);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FPlane_.Constructor("void f(const FVector& PointA, const FVector& PointB, const FVector& PointC)", [](FPlane* Address, const FVector& PointA, const FVector& PointB, const FVector& PointC)
 	{
 	    new(Address) FPlane(PointA, PointB, PointC);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FPlane_.Constructor("void f(const FPlane4f& Plane)", [](FPlane* Address, const FPlane4f& Plane)
 	{
 	    new(Address) FPlane(Plane);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FPlane_.Method("float64 PlaneDot(const FVector& Location) const", METHODPR_TRIVIAL(double, FPlane, PlaneDot, (const FVector&)));
 	FPlane_.Method("FVector GetOrigin() const", METHOD_TRIVIAL(FPlane, GetOrigin));

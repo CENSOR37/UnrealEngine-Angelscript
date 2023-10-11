@@ -37,24 +37,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::
 	{
 		new(Address) FIntVector(X, Y, Z);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FIntVector_, "FIntVector");
 
 	FIntVector_.Constructor("void f()", [](FIntVector* Address)
 	{
 		new(Address) FIntVector(0);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FIntVector_, "FIntVector", "0");
 
 	FIntVector_.Constructor("void f(int32 F)", [](FIntVector* Address, int32 I)
 	{
 		new(Address) FIntVector(I);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FIntVector_, "FIntVector");
 
 	FIntVector_.Constructor("void f(const FIntVector& Other)", [](FIntVector* Address, const FIntVector& Other)
 	{
 		new(Address) FIntVector(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FIntVector_, "FIntVector");
 
 	FIntVector_.Property("int32 X", &FIntVector::X);

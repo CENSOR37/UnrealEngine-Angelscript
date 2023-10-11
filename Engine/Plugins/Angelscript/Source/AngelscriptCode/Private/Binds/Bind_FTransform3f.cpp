@@ -38,12 +38,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f(FAngelscriptBinds
 	{
 		new(Address) FTransform3f();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FTransform3f& Other)", [](FTransform3f* Address, const FTransform3f& Other)
 	{
 		new(Address) FTransform3f(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	{
@@ -65,18 +67,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	{
 		new(Address) FTransform3f(InTranslation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FQuat4f& InRotation)", [](FTransform3f* Address, const FQuat4f& InRotation)
 	{
 		new(Address) FTransform3f(InRotation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FRotator3f& InRotation)", [](FTransform3f* Address, const FRotator3f& InRotation)
 	{
 		new(Address) FTransform3f(InRotation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FQuat4f& InRotation, const FVector3f& InTranslation, const FVector3f& InScale3D = FVector3f::OneVector)",
@@ -84,6 +89,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	{
 		new(Address) FTransform3f(InRotation, InTranslation, InScale3D);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FRotator3f& InRotation, const FVector3f& InTranslation, const FVector3f& InScale3D = FVector3f::OneVector)",
@@ -91,6 +97,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	{
 		new(Address) FTransform3f(InRotation, InTranslation, InScale3D);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FVector3f& InX, const FVector3f& InY, const FVector3f& InZ, const FVector3f& InTranslation)",
@@ -98,12 +105,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	{
 		new(Address) FTransform3f(InX, InY, InZ, InTranslation);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Constructor("void f(const FTransform& Transform)", [](FTransform3f* Address, const FTransform& Transform)
 	{
 		new(Address) FTransform3f(Transform);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Method("FTransform3f& opAssign(const FTransform3f& Other)", METHODPR_TRIVIAL(FTransform3f&, FTransform3f, operator=, (const FTransform3f&)));
@@ -119,7 +128,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 
 	FTransform3f_.Method("void ScaleTranslation(const FVector3f& InScale3D)", METHODPR_TRIVIAL(void, FTransform3f, ScaleTranslation, (const FVector3f&)));
 	FTransform3f_.Method("void ScaleTranslation(const float32& Scale)", METHODPR_TRIVIAL(void, FTransform3f, ScaleTranslation, (const float&)));
-	FTransform3f_.Method("void RemoveScaling(float32 Tolerance=_SMALL_NUMBER_flt)", METHODPR_TRIVIAL(void, FTransform3f, RemoveScaling, (float)));
+	FTransform3f_.Method("void RemoveScaling(float32 Tolerance=__SMALL_NUMBER_flt)", METHODPR_TRIVIAL(void, FTransform3f, RemoveScaling, (float)));
 
 	FTransform3f_.Method("void SetToRelativeTransform(const FTransform3f& Other)", METHOD_TRIVIAL(FTransform3f, SetToRelativeTransform));
 	
@@ -159,11 +168,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 
 	FTransform3f_.Method("bool IsRotationNormalized() const", METHOD_TRIVIAL(FTransform3f, IsRotationNormalized));
 
-	FTransform3f_.Method("bool TranslationEquals(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, TranslationEquals, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool TranslationEquals(const FTransform3f& Other, float32 Tolerance = __KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, TranslationEquals, (const FTransform3f&, float) const));
 
-	FTransform3f_.Method("bool EqualsNoScale(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool EqualsNoScale(const FTransform3f& Other, float32 Tolerance = __KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, EqualsNoScale, (const FTransform3f&, float) const));
 
-	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = _KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, Equals, (const FTransform3f&, float) const));
+	FTransform3f_.Method("bool Equals(const FTransform3f& Other, float32 Tolerance = __KINDA_SMALL_NUMBER_flt) const", METHODPR_TRIVIAL(bool, FTransform3f, Equals, (const FTransform3f&, float) const));
 
 	FTransform3f_.Method("FVector3f GetLocation() const", METHOD_TRIVIAL(FTransform3f, GetLocation));
 
@@ -192,5 +201,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	FTransform3f_.Method("void SetScale3D(const FVector3f& NewScale3D)", METHOD_TRIVIAL(FTransform3f, SetScale3D));
 	FTransform3f_.Method("void SetTranslationAndScale3D(const FVector3f& NewTranslation, const FVector3f& NewScale3D)", METHOD_TRIVIAL(FTransform3f, SetTranslationAndScale3D));
 
-	FTransform3f_.Method("bool InitFromString(const FString& SourceString) const", METHOD_TRIVIAL(FTransform3f, InitFromString));
+	FTransform3f_.Method("bool InitFromString(const FString& SourceString)", METHOD_TRIVIAL(FTransform3f, InitFromString));
 });

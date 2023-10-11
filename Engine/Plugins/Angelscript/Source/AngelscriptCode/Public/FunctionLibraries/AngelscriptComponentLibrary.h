@@ -41,7 +41,7 @@ public:
 		Component->SetRelativeRotation(NewRotation);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetRelativeRotation"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetRelativeRotation", NotAngelscriptProperty))
 	static void SetRelativeRotationQuat(USceneComponent* Component, const FQuat& NewRotation)
 	{
 		Component->SetRelativeRotation(NewRotation);
@@ -69,6 +69,12 @@ public:
 	static FQuat GetSocketQuaternion(USceneComponent* Component, const FName& SocketName)
 	{
 		return Component->GetSocketQuaternion(SocketName);
+	}
+
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static void SetComponentQuat(USceneComponent* Component, const FQuat& NewRotation)
+	{
+		Component->SetWorldRotation(NewRotation);
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
@@ -131,7 +137,7 @@ public:
 		Component->SetWorldRotation(NewRotation);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetWorldRotation"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetWorldRotation", NotAngelscriptProperty))
 	static void SetWorldRotationQuat(USceneComponent* Component, const FQuat& NewRotation)
 	{
 		Component->SetWorldRotation(NewRotation);

@@ -10,6 +10,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOr
 	{
 		new(Address) FMargin(UniformMargin);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
 	FMargin_.Constructor("void f(float32 Horizontal, float32 Vertical)",
@@ -17,6 +18,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOr
 	{
 		new(Address) FMargin(Horizontal, Vertical);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
 	FMargin_.Constructor("void f(const FVector2D& InVector)",
@@ -24,6 +26,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOr
 	{
 		new(Address) FMargin(InVector);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
 	FMargin_.Constructor("void f(float32 InLeft, float32 InTop, float32 InRight, float32 InBottom)",
@@ -31,6 +34,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOr
 	{
 		new(Address) FMargin(InLeft, InTop, InRight, InBottom);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
 	FMargin_.Constructor("void f(const FVector4& InVector)",
@@ -38,6 +42,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMargin(FAngelscriptBinds::EOr
 	{
 		new(Address) FMargin(InVector);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FMargin_, "FMargin");
 
 	FMargin_.Method("FMargin opMul(float32 Scale) const", METHODPR_TRIVIAL(FMargin, FMargin, operator*, (float) const));

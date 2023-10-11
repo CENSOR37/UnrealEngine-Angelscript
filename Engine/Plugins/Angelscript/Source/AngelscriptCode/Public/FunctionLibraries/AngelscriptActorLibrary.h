@@ -29,7 +29,7 @@ public:
 		Actor->SetActorRelativeRotation(NewRelativeRotation);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetActorRelativeRotation"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetActorRelativeRotation", NotAngelscriptProperty))
 	static void SetActorRelativeRotationQuat(AActor* Actor, const FQuat& NewRelativeRotation)
 	{
 		Actor->SetActorRelativeRotation(NewRelativeRotation);
@@ -69,7 +69,7 @@ public:
 		Actor->SetActorRotation(NewRotation);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetActorRotation"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptName = "SetActorRotation", NotAngelscriptProperty))
 	static void SetActorRotationQuat(AActor* Actor, const FQuat& NewRotation)
 	{
 		Actor->SetActorRotation(NewRotation);
@@ -94,6 +94,12 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static void SetActorQuat(AActor* Actor, const FQuat& NewRotation)
+	{
+		Actor->SetActorRotation(NewRotation);
+	}
+
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static FQuat GetActorQuat(const AActor* Actor)
 	{
 		return Actor->GetActorQuat();
@@ -111,7 +117,7 @@ public:
 		Actor->AddActorLocalRotation(DeltaRotation);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptName = "AddActorLocalRotation"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptName = "AddActorLocalRotation", NotAngelscriptProperty))
 	static void AddActorLocalRotationQuat(AActor* Actor, const FQuat& DeltaRotation)
 	{
 		Actor->AddActorLocalRotation(DeltaRotation);

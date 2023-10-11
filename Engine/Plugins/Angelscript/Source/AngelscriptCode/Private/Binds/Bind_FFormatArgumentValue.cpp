@@ -31,42 +31,49 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFormatArgumentValue(FAngelscr
 	{
 		new(Address) FFormatArgumentValue();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const int32 Value)", [](FFormatArgumentValue* Address, const int32 Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const uint32 Value)", [](FFormatArgumentValue* Address, const uint32 Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const int64 Value)", [](FFormatArgumentValue* Address, const int64 Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const uint64 Value)", [](FFormatArgumentValue* Address, const uint64 Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const float32 Value)", [](FFormatArgumentValue* Address, const float Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(const float64 Value)", [](FFormatArgumentValue* Address, const double Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 });
 
@@ -78,11 +85,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFormatArgumentValue_Late(FAng
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 
 	FFormatArgumentValue_.Constructor("void f(ETextGender Value)", [](FFormatArgumentValue* Address, ETextGender Value)
 	{
 		new(Address) FFormatArgumentValue(Value);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FFormatArgumentValue_, "FFormatArgumentValue");
 });

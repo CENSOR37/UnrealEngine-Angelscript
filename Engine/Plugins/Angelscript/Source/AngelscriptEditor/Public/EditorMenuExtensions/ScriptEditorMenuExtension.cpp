@@ -43,7 +43,7 @@ void UScriptEditorMenuExtension::InitializeExtensions()
 
 UWorld* UScriptEditorMenuExtension::GetWorld() const
 {
-	return GEditor->GetEditorWorldContext().World();
+	return (GEditor != nullptr) ? GEditor->GetEditorWorldContext().World() : nullptr;
 }
 
 TArray<UFunction*> UScriptEditorMenuExtension::GatherExtensionFunctions() const

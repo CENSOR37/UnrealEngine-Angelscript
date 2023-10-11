@@ -23,7 +23,7 @@ public:
 	}
 
 	// Lerp between two rotators along the shortest path between them. Uses a quaternion slerp internally. 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FRotator LerpShortestPath(const FRotator& A, const FRotator& B, double Alpha)
 	{
 		FQuat AQuat(A);
@@ -34,7 +34,7 @@ public:
 	}
 
 	// Interp between two rotators along the shortest path between them. Uses a quaternion interp internally.
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FRotator RInterpShortestPathTo(const FRotator& Current, const FRotator& Target, float DeltaTime, float InterpSpeed)
 	{
 		FQuat AQuat(Current);
@@ -45,7 +45,7 @@ public:
 	}
 
 	// Interp with constant speed between two rotators along the shortest path between them. Uses a quaternion interp internally.
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FRotator RInterpConstantShortestPathTo(const FRotator& Current, const FRotator& Target, float DeltaTime, float InterpSpeedDegrees)
 	{
 		FQuat AQuat(Current);
@@ -61,13 +61,13 @@ public:
 		return FMath::LineBoxIntersection(Box, Start, End, End - Start);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Modf"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Modf", ScriptNoDiscard))
 	static float Modf_32(float InValue, float& OutIntPart)
 	{
 		return FMath::Modf(InValue, &OutIntPart);
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Modf"))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Modf", ScriptNoDiscard))
 	static double Modf_64(double InValue, double& OutIntPart)
 	{
 		return FMath::Modf(InValue, &OutIntPart);
@@ -233,7 +233,7 @@ class UAngelscriptFRotatorLibrary : public UObject
 
 public:
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FRotator MakeFromAxes(const FVector& Forward, const FVector& Right, const FVector& Up)
 	{
 		return FMatrix(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector::ZeroVector).Rotator();
@@ -274,7 +274,7 @@ class UAngelscriptFRotator3fLibrary : public UObject
 
 public:
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FRotator3f MakeFromAxes(const FVector3f& Forward, const FVector3f& Right, const FVector3f& Up)
 	{
 		return FMatrix44f(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector3f::ZeroVector).Rotator();
@@ -315,61 +315,61 @@ class UAngelscriptFQuatLibrary : public UObject
 
 public:
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromX(const FVector& XAxis)
 	{
 		return FRotationMatrix::MakeFromX(XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromY(const FVector& YAxis)
 	{
 		return FRotationMatrix::MakeFromY(YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromZ(const FVector& ZAxis)
 	{
 		return FRotationMatrix::MakeFromZ(ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromXY(const FVector& XAxis, const FVector& YAxis)
 	{
 		return FRotationMatrix::MakeFromXY(XAxis, YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)
 	{
 		return FRotationMatrix::MakeFromXZ(XAxis, ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromYX(const FVector& YAxis, const FVector& XAxis)
 	{
 		return FRotationMatrix::MakeFromYX(YAxis, XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)
 	{
 		return FRotationMatrix::MakeFromYZ(YAxis, ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromZX(const FVector& ZAxis, const FVector& XAxis)
 	{
 		return FRotationMatrix::MakeFromZX(ZAxis, XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromZY(const FVector& ZAxis, const FVector& YAxis)
 	{
 		return FRotationMatrix::MakeFromZY(ZAxis, YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat MakeFromAxes(const FVector& Forward, const FVector& Right, const FVector& Up)
 	{
 		return FMatrix(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector::ZeroVector).ToQuat();
@@ -383,61 +383,61 @@ class UAngelscriptFQuat4fLibrary : public UObject
 
 public:
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromX(const FVector3f& XAxis)
 	{
 		return FRotationMatrix44f::MakeFromX(XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromY(const FVector3f& YAxis)
 	{
 		return FRotationMatrix44f::MakeFromY(YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromZ(const FVector3f& ZAxis)
 	{
 		return FRotationMatrix44f::MakeFromZ(ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromXY(const FVector3f& XAxis, const FVector3f& YAxis)
 	{
 		return FRotationMatrix44f::MakeFromXY(XAxis, YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromXZ(const FVector3f& XAxis, const FVector3f& ZAxis)
 	{
 		return FRotationMatrix44f::MakeFromXZ(XAxis, ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromYX(const FVector3f& YAxis, const FVector3f& XAxis)
 	{
 		return FRotationMatrix44f::MakeFromYX(YAxis, XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromYZ(const FVector3f& YAxis, const FVector3f& ZAxis)
 	{
 		return FRotationMatrix44f::MakeFromYZ(YAxis, ZAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromZX(const FVector3f& ZAxis, const FVector3f& XAxis)
 	{
 		return FRotationMatrix44f::MakeFromZX(ZAxis, XAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromZY(const FVector3f& ZAxis, const FVector3f& YAxis)
 	{
 		return FRotationMatrix44f::MakeFromZY(ZAxis, YAxis).ToQuat();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FQuat4f MakeFromAxes(const FVector3f& Forward, const FVector3f& Right, const FVector3f& Up)
 	{
 		return FMatrix44f(Forward.GetSafeNormal(), Right.GetSafeNormal(), Up.GetSafeNormal(), FVector3f::ZeroVector).ToQuat();
@@ -475,43 +475,43 @@ public:
 		return Transform.InverseTransformRotation(R.Quaternion()).Rotator();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, NotAngelscriptProperty))
 	static void SetRotation(FTransform& Transform, const FRotator& NewRotation)
 	{
 		Transform.SetRotation(NewRotation.Quaternion());
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromXY(const FVector& XAxis, const FVector& YAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromXY(XAxis, YAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromXZ(const FVector& XAxis, const FVector& ZAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromXZ(XAxis, ZAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromYX(const FVector& YAxis, const FVector& XAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromYX(YAxis, XAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromYZ(const FVector& YAxis, const FVector& ZAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromYZ(YAxis, ZAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromZX(const FVector& ZAxis, const FVector& XAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromZX(ZAxis, XAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform MakeFromZY(const FVector& ZAxis, const FVector& YAxis)
 	{
 		return FTransform(FRotationMatrix::MakeFromZY(ZAxis, YAxis));
@@ -543,37 +543,37 @@ public:
 		Transform.SetRotation(NewRotation.Quaternion());
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromXY(const FVector3f& XAxis, const FVector3f& YAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromXY(XAxis, YAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromXZ(const FVector3f& XAxis, const FVector3f& ZAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromXZ(XAxis, ZAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromYX(const FVector3f& YAxis, const FVector3f& XAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromYX(YAxis, XAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromYZ(const FVector3f& YAxis, const FVector3f& ZAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromYZ(YAxis, ZAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromZX(const FVector3f& ZAxis, const FVector3f& XAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromZX(ZAxis, XAxis));
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform3f MakeFromZY(const FVector3f& ZAxis, const FVector3f& YAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromZY(ZAxis, YAxis));
