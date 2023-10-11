@@ -2087,16 +2087,6 @@ void asCCompiler::MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprC
 					bc->InstrWORD(asBC_ChkNullS, (asWORD)offset);
 			}
 		}
-		else if( descr->parameterTypes[n].IsObject() || descr->parameterTypes[n].IsFuncdef() )
-		{
-			// Deallocate the variable slot so it can be reused, but do not attempt to
-			// free the content of the variable since it was moved to the stack for the call
-			if (args[n]->type.isTemporary)
-			{
-				DeallocateVariable(args[n]->type.stackOffset);
-				args[n]->type.isTemporary = false;
-			}
-		}
 
 		offset += descr->parameterTypes[n].GetSizeOnStackDWords();
 	}
@@ -11301,17 +11291,6 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
 			args[n]->deferredParams[m].origExpr = 0;
 		}
 		args[n]->deferredParams.SetLength(0);
-
-		// If we passed in an object by value into the function,
-		// the function call itself will have called the destructor,
-		// so it is no longer initialized. We should mark this.
-		auto& paramType = descr->parameterTypes[n];
-		asCExprContext* argCtx = args[n];
-		if (paramType.IsObject() && !paramType.IsReference() && !paramType.IsObjectHandle()
-			&& argCtx->type.isVariable)
-		{
-			ctx->bc.ObjInfo(argCtx->type.stackOffset, asOBJ_UNINIT);
-		}
 	}
 }
 
