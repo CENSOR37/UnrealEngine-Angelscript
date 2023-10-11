@@ -967,7 +967,7 @@ void FAngelscriptManager::InitialCompile()
 	// until the initial scan is finished.
 	FCoreDelegates::OnPostEngineInit.AddLambda([&]()
 	{
-		UAssetManager* AssetManager = UAssetManager::GetIfValid();
+		UAssetManager* AssetManager = UAssetManager::GetIfInitialized();
 		if (AssetManager != nullptr)
 		{
 			AssetManager->CallOrRegister_OnCompletedInitialScan(
@@ -2288,14 +2288,17 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				{
 					asCTypeInfo* ReplacedInstance = ScriptUpdateMap.Types.FindRef(OldInstance);
 					if (ReplacedInstance != nullptr)
+					{
+						check(ReplacedInstance->module != nullptr && ReplacedInstance->module->ReloadNewModule == nullptr);
 						return ReplacedInstance;
+					}
 
 					asCArray<asCDataType> subTypes = OldInstance->templateSubTypes;
 
 					bool bRequiresReplacement = false;
 					for (int i = 0, Count = subTypes.GetLength(); i < Count; ++i)
 					{
-						if (auto* TypeInfo = subTypes[i].GetTypeInfo())
+						if (auto* TypeInfo = (asCTypeInfo*)subTypes[i].GetTypeInfo())
 						{
 							if (auto* Replacement = ScriptUpdateMap.Types.FindRef(TypeInfo))
 							{
@@ -2316,6 +2319,8 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 								{
 									bRequiresReplacement = true;
 									subTypes[i].SetTypeInfo(NewSubTemplateInstance);
+
+									check(NewSubTemplateInstance->module != nullptr && NewSubTemplateInstance->module->ReloadNewModule == nullptr);
 								}
 							}
 							else
@@ -2391,8 +2396,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				if (ScriptModule->ReloadOldModule == nullptr)
 					continue;
 
-				for (asCObjectType* OldInstance : ScriptModule->ReloadOldModule->templateInstances)
+				for (int n = 0, Count = ScriptModule->ReloadOldModule->templateInstances.Num(); n < Count; ++n)
 				{
+					asCObjectType* OldInstance = ScriptModule->ReloadOldModule->templateInstances[n];
 					FTemplateReplacementHelper::CreateReplacementTemplateType(Engine, ScriptUpdateMap, OldInstance);
 				}
 			}
@@ -4415,14 +4421,6 @@ bool FAngelscriptManager::TryBreakpointAngelscriptDebugging(const TCHAR* Message
 #endif
 }
 
-
-bool FAngelscriptManager::IsValidIdentifierCharacter(TCHAR Character)
-{
-	return (Character >= 'A' && Character <= 'Z')
-			|| (Character >= 'a' && Character <= 'z')
-			|| (Character >= '0' && Character <= '9')
-			|| Character == '_';
-}
 
 UStruct* FAngelscriptManager::GetUnrealStructFromAngelscriptTypeId(int TypeId)
 {

@@ -21,7 +21,6 @@
 #include "as_objecttype.cpp"
 #include "as_outputbuffer.cpp"
 #include "as_parser.cpp"
-#include "as_restore.cpp"
 #include "as_scriptcode.cpp"
 #include "as_scriptengine.cpp"
 #include "as_scriptfunction.cpp"

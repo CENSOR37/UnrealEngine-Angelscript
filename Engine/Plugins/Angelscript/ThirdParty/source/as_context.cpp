@@ -1153,12 +1153,13 @@ int asCContext::PopState()
 
 void asCContext::PushCallState()
 {
-	if( m_callStack.GetLength() == m_callStack.GetCapacity() )
+	asUINT oldLength = m_callStack.GetLength();
+	if( oldLength == m_callStack.GetCapacity() )
 	{
 		// Allocate space for 10 call states at a time to save time
-		m_callStack.AllocateNoConstruct(m_callStack.GetLength() + 10*CALLSTACK_FRAME_SIZE, true);
+		m_callStack.AllocateNoConstruct(oldLength + 10*CALLSTACK_FRAME_SIZE, true);
 	}
-	m_callStack.SetLengthNoConstruct(m_callStack.GetLength() + CALLSTACK_FRAME_SIZE);
+	m_callStack.SetLengthNoAllocate(oldLength + CALLSTACK_FRAME_SIZE);
 
     // Separating the loads and stores limits data cache trash, and with a smart compiler
     // could turn into SIMD style loading/storing if available.
@@ -1175,7 +1176,7 @@ void asCContext::PushCallState()
 	s[4] = m_stackIndex;
 	s[5] = (asPWORD)m_blueprintStackFrameIndex;
 
-	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
+	asPWORD *tmp = m_callStack.AddressOf() + oldLength;
 	tmp[0] = s[0];
 	tmp[1] = s[1];
 	tmp[2] = s[2];
@@ -1187,7 +1188,8 @@ void asCContext::PushCallState()
 void asCContext::PopCallState()
 {
 	// See comments in PushCallState about pointer aliasing and data cache trashing
-	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
+	asUINT newLength = m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
+	asPWORD *tmp = m_callStack.AddressOf() + newLength;
 	asPWORD s[6];
 	s[0] = tmp[0];
 	s[1] = tmp[1];
@@ -1203,7 +1205,7 @@ void asCContext::PopCallState()
 	m_stackIndex             = (int)s[4];
 	m_blueprintStackFrameIndex = (asUINT)s[5];
 
-	m_callStack.SetLength(m_callStack.GetLength() - CALLSTACK_FRAME_SIZE);
+	m_callStack.SetLengthNoAllocate(newLength);
 }
 
 // interface
@@ -1456,14 +1458,16 @@ void asCContext::PrepareScriptFunction()
 
 	// Make sure there is space on the stack to execute the function
 	asDWORD *oldStackPointer = m_regs.stackPointer;
+	asUINT needSize = m_currentFunction->scriptData->stackNeeded;
 
-	if( !ReserveStackSpace(m_currentFunction->scriptData->stackNeeded + 16) )
-		return;
+	// With a quick check we know right away that we don't need to call ReserveStackSpace and do other checks inside it
+	if (m_stackBlocks.GetLength() == 0 || oldStackPointer - (needSize + RESERVE_STACK) < m_stackBlocks[m_stackIndex])
+	{
+		if( !ReserveStackSpace(needSize) )
+			return;
+	}
 
 	m_regs.stackPointer = (asDWORD*)(((asPWORD)m_regs.stackPointer) & ~(16 - 1));
-
-	// If a new stack block was allocated then we'll need to move
-	// over the function arguments to the new block.
 	if( m_regs.stackPointer != oldStackPointer )
 	{
 		int numDwords = m_currentFunction->totalSpaceBeforeFunction;
@@ -2083,32 +2087,6 @@ void asCContext::ExecuteNext()
 		l_bc += 2;
 		break;
 
-	case asBC_CopyScript:
-	{
-		asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
-		asCScriptObject* d = (asCScriptObject*)*(asPWORD*)l_sp; l_sp += AS_PTR_SIZE;
-		asCScriptObject* s = (asCScriptObject*)*(asPWORD*)l_sp;
-		if( s == 0 || d == 0 )
-		{
-			// Need to move the values back to the context
-			m_regs.programPointer    = l_bc;
-			m_regs.stackPointer      = l_sp;
-			m_regs.stackFramePointer = l_fp;
-
-			// Raise exception
-			SetInternalException(TXT_NULL_POINTER_ACCESS);
-			return;
-		}
-
-		d->CopyStruct(s, objType);
-
-		// replace the pointer on the stack with the lvalue
-		*(asPWORD**)l_sp = (asPWORD*)d;
-
-		l_bc += 1+AS_PTR_SIZE;
-	}
-	break;
-
 	case asBC_COPY:
 		{
 			void *d = (void*)*(asPWORD*)l_sp; l_sp += AS_PTR_SIZE;
@@ -2418,42 +2396,6 @@ void asCContext::ExecuteNext()
 		l_bc++;
 		break;
 
-	case asBC_FinConstruct:
-		{
-			asPWORD Object = *(asPWORD*)l_sp;
-			l_sp += AS_PTR_SIZE;
-
-			m_regs.programPointer    = l_bc;
-			m_regs.stackPointer      = l_sp;
-			m_regs.stackFramePointer = l_fp;
-
-			m_engine->FinishConstructObject((asIScriptObject*)Object, (asITypeInfo*)asBC_PTRARG(l_bc));
-
-			l_bc = m_regs.programPointer;
-			l_sp = m_regs.stackPointer;
-			l_fp = m_regs.stackFramePointer;
-
-			// If status isn't active anymore then we must stop
-			if( m_status != asEXECUTION_ACTIVE )
-				return;
-
-			l_bc += 1+AS_PTR_SIZE;
-			break;
-		}
-
-	case asBC_ResolveObjectPtr:
-	{
-		if (userResolveObjectPtr != nullptr)
-		{
-			asPWORD pointerToObjectPtr = *(asPWORD*)l_sp;
-			userResolveObjectPtr(
-				(void**)pointerToObjectPtr
-			);
-		}
-
-		l_bc++;
-	}
-	break;
 
 	case asBC_ALLOC:
 		{
@@ -2586,27 +2528,6 @@ void asCContext::ExecuteNext()
 			}
 		}
 		l_bc += 1+AS_PTR_SIZE;
-		break;
-
-	case asBC_FreeNullV8:
-		{
-			// Get the variable that holds the object handle/reference
-			asPWORD *a = (asPWORD*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
-			*a = 0;
-		}
-		l_bc += 1;
-		break;
-
-	case asBC_DestructScript:
-		/*{
-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
-			asSTypeBehaviour *beh = &objType->beh;
-
-			// Get the variable that holds the object handle/reference
-			asCScriptObject* obj = (asCScriptObject*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
-			obj->CallDestructor(objType);
-		}
-		l_bc += 1+AS_PTR_SIZE;*/
 		break;
 
 	case asBC_LOADOBJ:
@@ -4139,6 +4060,90 @@ void asCContext::ExecuteNext()
 				return;
 			}
 		}
+		break;
+
+	case asBC_FinConstruct:
+		{
+			asPWORD Object = *(asPWORD*)l_sp;
+			l_sp += AS_PTR_SIZE;
+
+			m_regs.programPointer    = l_bc;
+			m_regs.stackPointer      = l_sp;
+			m_regs.stackFramePointer = l_fp;
+
+			m_engine->FinishConstructObject((asIScriptObject*)Object, (asITypeInfo*)asBC_PTRARG(l_bc));
+
+			l_bc = m_regs.programPointer;
+			l_sp = m_regs.stackPointer;
+			l_fp = m_regs.stackFramePointer;
+
+			// If status isn't active anymore then we must stop
+			if( m_status != asEXECUTION_ACTIVE )
+				return;
+
+			l_bc += 1+AS_PTR_SIZE;
+			break;
+		}
+
+	case asBC_DestructScript:
+		/*{
+			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
+			asSTypeBehaviour *beh = &objType->beh;
+
+			// Get the variable that holds the object handle/reference
+			asCScriptObject* obj = (asCScriptObject*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			obj->CallDestructor(objType);
+		}
+		l_bc += 1+AS_PTR_SIZE;*/
+		break;
+
+	case asBC_CopyScript:
+	{
+		asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
+		asCScriptObject* d = (asCScriptObject*)*(asPWORD*)l_sp; l_sp += AS_PTR_SIZE;
+		asCScriptObject* s = (asCScriptObject*)*(asPWORD*)l_sp;
+		if( s == 0 || d == 0 )
+		{
+			// Need to move the values back to the context
+			m_regs.programPointer    = l_bc;
+			m_regs.stackPointer      = l_sp;
+			m_regs.stackFramePointer = l_fp;
+
+			// Raise exception
+			SetInternalException(TXT_NULL_POINTER_ACCESS);
+			return;
+		}
+
+		d->CopyStruct(s, objType);
+
+		// replace the pointer on the stack with the lvalue
+		*(asPWORD**)l_sp = (asPWORD*)d;
+
+		l_bc += 1+AS_PTR_SIZE;
+	}
+	break;
+
+	case asBC_ResolveObjectPtr:
+	{
+		if (userResolveObjectPtr != nullptr)
+		{
+			asPWORD pointerToObjectPtr = *(asPWORD*)l_sp;
+			userResolveObjectPtr(
+				(void**)pointerToObjectPtr
+			);
+		}
+
+		l_bc++;
+	}
+	break;
+
+	case asBC_FreeNullV8:
+		{
+			// Get the variable that holds the object handle/reference
+			asPWORD *a = (asPWORD*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+			*a = 0;
+		}
+		l_bc += 1;
 		break;
 
 	case asBC_TrackRef:

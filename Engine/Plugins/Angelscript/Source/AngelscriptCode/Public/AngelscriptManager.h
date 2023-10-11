@@ -175,7 +175,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool TryBreakpointAngelscriptDebugging(const TCHAR* Message = nullptr);
 
 	/* Checks if the character is a valid alphanumeric character or an underscore. */
-	static bool IsValidIdentifierCharacter(TCHAR Character);
+	FORCEINLINE static bool IsValidIdentifierCharacter(TCHAR Character)
+	{
+		return (Character >= 'A' && Character <= 'Z')
+				|| (Character >= 'a' && Character <= 'z')
+				|| (Character >= '0' && Character <= '9')
+				|| Character == '_';
+	}
 
 	/* The root angelscript UPackage everything should belong to. */
 	UPackage* AngelscriptPackage = nullptr;
