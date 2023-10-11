@@ -1475,7 +1475,7 @@ asCScriptNode *asCParser::ParseCast()
 		return node;
 	}
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t1);
@@ -1568,7 +1568,7 @@ asCScriptNode *asCParser::ParseExprValue()
 		GetToken(&t1);
 		node->UpdateSourcePos(t1.pos, t1.length);
 
-		node->AddChildLast(ParseAssignment());
+		node->AddChildLast(ParseCondition());
 		if( isSyntaxError ) return node;
 
 		GetToken(&t1);
@@ -1861,10 +1861,10 @@ asCScriptNode *asCParser::ParseArgList(bool withParenthesis)
 				//if( engine->ep.alterSyntaxNamedArgs == 1 && t2.type == ttAssignment )
 				//	Warning(TXT_NAMED_ARGS_WITH_OLD_SYNTAX, &t2);
 
-				named->AddChildLast(ParseAssignment());
+				named->AddChildLast(ParseCondition());
 			}
 			else
-				node->AddChildLast(ParseAssignment());
+				node->AddChildLast(ParseCondition());
 
 			if( isSyntaxError ) return node;
 
@@ -1971,7 +1971,7 @@ asCScriptNode *asCParser::ParseCondition()
 	GetToken(&t);
 	if( t.type == ttQuestion )
 	{
-		node->AddChildLast(ParseAssignment());
+		node->AddChildLast(ParseCondition());
 		if( isSyntaxError ) return node;
 
 		GetToken(&t);
@@ -1982,7 +1982,7 @@ asCScriptNode *asCParser::ParseCondition()
 			return node;
 		}
 
-		node->AddChildLast(ParseAssignment());
+		node->AddChildLast(ParseCondition());
 		if( isSyntaxError ) return node;
 	}
 	else
@@ -4398,6 +4398,39 @@ asCScriptNode *asCParser::ParseExpressionStatement()
 	return node;
 }
 
+// BNF:8: EXPRSTAT      ::= [ASSIGN] ';'
+asCScriptNode *asCParser::ParseExpressionStatementCondition()
+{
+	asCScriptNode *node = CreateNode(snExpressionStatement);
+	if( node == 0 ) return 0;
+
+	sToken t;
+	GetToken(&t);
+	if( t.type == ttEndStatement )
+	{
+		node->UpdateSourcePos(t.pos, t.length);
+
+		return node;
+	}
+
+	RewindTo(&t);
+
+	node->AddChildLast(ParseCondition());
+	if( isSyntaxError ) return node;
+
+	GetToken(&t);
+	if( t.type != ttEndStatement )
+	{
+		Error(ExpectedToken(";"), &t);
+		Error(InsteadFound(t), &t);
+		return node;
+	}
+
+	node->UpdateSourcePos(t.pos, t.length);
+
+	return node;
+}
+
 // BNF:8: SWITCH        ::= 'switch' '(' ASSIGN ')' '{' {CASE} '}'
 asCScriptNode *asCParser::ParseSwitch()
 {
@@ -4423,7 +4456,7 @@ asCScriptNode *asCParser::ParseSwitch()
 		return node;
 	}
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);
@@ -4554,7 +4587,7 @@ asCScriptNode *asCParser::ParseIf()
 		return node;
 	}
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);
@@ -4612,7 +4645,7 @@ asCScriptNode *asCParser::ParseFor()
 		node->AddChildLast(ParseExpressionStatement());
 	if( isSyntaxError ) return node;
 
-	node->AddChildLast(ParseExpressionStatement());
+	node->AddChildLast(ParseExpressionStatementCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);
@@ -4674,7 +4707,7 @@ asCScriptNode *asCParser::ParseWhile()
 		return node;
 	}
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);
@@ -4726,7 +4759,7 @@ asCScriptNode *asCParser::ParseDoWhile()
 		return node;
 	}
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);
@@ -4775,7 +4808,7 @@ asCScriptNode *asCParser::ParseReturn()
 
 	RewindTo(&t);
 
-	node->AddChildLast(ParseAssignment());
+	node->AddChildLast(ParseCondition());
 	if( isSyntaxError ) return node;
 
 	GetToken(&t);

@@ -2137,7 +2137,7 @@ int asCCompiler::CompileArgumentList(asCScriptNode *node, asCArray<asCExprContex
 			inPositionalArguments = true;
 
 		asCExprContext expr(builder);
-		int r = CompileAssignment(asgNode, &expr);
+		int r = CompileCondition(asgNode, &expr);
 		if( r < 0 ) anyErrors = true;
 
 		asCExprContext *ctx = asNEW(asCExprContext)(builder);
@@ -4403,7 +4403,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 
 	// Compile the switch expression
 	asCExprContext expr(builder);
-	CompileAssignment(snode->firstChild, &expr);
+	CompileCondition(snode->firstChild, &expr);
 
 	// Verify that the expression is a primitive type
 	if( !expr.type.dataType.IsIntegerType() && !expr.type.dataType.IsUnsignedType() )
@@ -4737,7 +4737,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 
 	// Compile the expression
 	asCExprContext expr(builder);
-	int r = CompileAssignment(inode->firstChild, &expr);
+	int r = CompileCondition(inode->firstChild, &expr);
 	if( r == 0 )
 	{
 		// Allow value types to be converted to bool using 'bool opImplConv()'
@@ -4901,7 +4901,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	asCScriptNode *second = fnode->firstChild->next;
 	if( second->firstChild )
 	{
-		int r = CompileAssignment(second->firstChild, &expr);
+		int r = CompileCondition(second->firstChild, &expr);
 		if( r >= 0 )
 		{
 			// Allow value types to be converted to bool using 'bool opImplConv()'
@@ -5021,7 +5021,7 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 
 	// Compile expression
 	asCExprContext expr(builder);
-	int r = CompileAssignment(wnode->firstChild, &expr);
+	int r = CompileCondition(wnode->firstChild, &expr);
 	if( r == 0 )
 	{
 		// Allow value types to be converted to bool using 'bool opImplConv()'
@@ -5116,7 +5116,7 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 
 	// Compile expression
 	asCExprContext expr(builder);
-	CompileAssignment(wnode->lastChild, &expr);
+	CompileCondition(wnode->lastChild, &expr);
 
 	// Allow value types to be converted to bool using 'bool opImplConv()'
 	if( expr.type.dataType.GetTypeInfo() && (expr.type.dataType.GetTypeInfo()->GetFlags() & asOBJ_VALUE) )
@@ -5208,7 +5208,10 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 	{
 		// Compile the expression
 		asCExprContext expr(builder);
-		CompileAssignment(enode->firstChild, &expr);
+		if (enode->firstChild->nodeType == snAssignment)
+			CompileAssignment(enode->firstChild, &expr);
+		else
+			CompileCondition(enode->firstChild, &expr);
 
 		// Must not have unused ambiguous names
 		if( expr.IsClassMethod() || expr.IsGlobalFunc() )
@@ -5363,7 +5366,7 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 	{
 		// Compile the expression
 		asCExprContext expr(builder);
-		int r = CompileAssignment(rnode->firstChild, &expr);
+		int r = CompileCondition(rnode->firstChild, &expr);
 		if( r < 0 ) return;
 
 		if( v->type.IsReference() )
@@ -9369,7 +9372,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 		//-------------------------------
 		// Compile the left expression
 		asCExprContext le(builder);
-		int lr = CompileAssignment(cexpr->next, &le);
+		int lr = CompileCondition(cexpr->next, &le);
 
 		// Resolve any function names already
 		DetermineSingleFunc(&le, cexpr->next);
@@ -9377,7 +9380,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 		//-------------------------------
 		// Compile the right expression
 		asCExprContext re(builder);
-		int rr = CompileAssignment(cexpr->next->next, &re);
+		int rr = CompileCondition(cexpr->next->next, &re);
 		DetermineSingleFunc(&re, cexpr->next->next);
 
 		if( lr >= 0 && rr >= 0 )
@@ -10786,10 +10789,10 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 	{
 		return CompileConstructCall(vnode, ctx);
 	}
-	else if( vnode->nodeType == snAssignment )
+	else if( vnode->nodeType == snCondition )
 	{
 		asCExprContext e(builder);
-		int r = CompileAssignment(vnode, &e);
+		int r = CompileCondition(vnode, &e);
 		if( r < 0 )
 		{
 			ctx->type.SetDummy();
@@ -11107,7 +11110,7 @@ int asCCompiler::CompileConversion(asCScriptNode *node, asCExprContext *ctx)
 		else
 		{
 			// Compile the expression
-			int r = CompileAssignment(node->lastChild->firstChild, &expr);
+			int r = CompileCondition(node->lastChild->firstChild, &expr);
 			if( r < 0 )
 				anyErrors = true;
 		}
@@ -11122,7 +11125,7 @@ int asCCompiler::CompileConversion(asCScriptNode *node, asCExprContext *ctx)
 		convType = asIC_EXPLICIT_REF_CAST;
 
 		// Compile the expression
-		int r = CompileAssignment(node->lastChild, &expr);
+		int r = CompileCondition(node->lastChild, &expr);
 		if( r < 0 )
 			anyErrors = true;
 
@@ -12032,7 +12035,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				}
 
 				asCExprContext expr(builder);
-				int r = CompileAssignment(valueNode, &expr);
+				int r = CompileCondition(valueNode, &expr);
 				if (r < 0) return r;
 
 				MergeExprBytecodeAndType(ctx, &expr);

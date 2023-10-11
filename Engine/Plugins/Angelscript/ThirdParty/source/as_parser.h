@@ -112,6 +112,7 @@ protected:
 	asCScriptNode *ParseStatementBlock();
 	asCScriptNode *ParseStatement();
 	asCScriptNode *ParseExpressionStatement();
+	asCScriptNode *ParseExpressionStatementCondition();
 	asCScriptNode *ParseSwitch();
 	asCScriptNode *ParseCase();
 	asCScriptNode *ParseIf();
