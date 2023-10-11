@@ -56,7 +56,7 @@ BEGIN_AS_NAMESPACE
 template<>
 void asCSymbolTable<sGlobalVariableDescription>::GetKey(const sGlobalVariableDescription *entry, asSNameSpaceNamePair &key) const
 {
-	asSNameSpace *ns = entry->ns;
+	asSNameSpace *ns = entry->nameSpace;
 	asCString name = entry->name;
 	key = asSNameSpaceNamePair(ns, name);
 }
@@ -105,13 +105,12 @@ asCBuilder::~asCBuilder()
 	}
 
 	// Free all global variables
-	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
-	while( it )
+	globVariables.IterateAll([&](sGlobalVariableDescription* globVar)
 	{
-		asDELETE((*it),sGlobalVariableDescription);
-		it++;
-	}
-	globVariables.Clear();
+		asDELETE(globVar,sGlobalVariableDescription);
+	});
+	globVariables.EraseAll();
+	globVariableList.SetLength(0);
 
 	// Free all the loaded files
 	for( n = 0; n < scripts.GetLength(); n++ )
@@ -559,8 +558,8 @@ int asCBuilder::CompileFunction(const char *sectionName, const char *code, int l
 			return asERROR;
 		}
 
-		module->globalFunctions.Put(func);
-
+		module->globalFunctions.Add(func);
+		module->globalFunctionList.PushLast(func);
 		module->AddScriptFunction(func);
 	}
 	else
@@ -603,9 +602,10 @@ int asCBuilder::CompileFunction(const char *sectionName, const char *code, int l
 		for( asUINT n = 0; n < functions.GetLength(); n++ )
 		{
 			asCScriptFunction *f = engine->scriptFunctions[functions[n]->funcId];
-			if( module->globalFunctions.GetIndex(f) >= 0 )
+			if( module->globalFunctions.Contains(f) )
 			{
-				module->globalFunctions.Erase(module->globalFunctions.GetIndex(f));
+				module->globalFunctions.Remove(f);
+				module->globalFunctionList.RemoveValue(f);
 				module->scriptFunctions.RemoveValue(f);
 				f->ReleaseInternal();
 			}
@@ -1200,8 +1200,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	if( isAppProp ) *isAppProp = false;
 
 	// Check application registered properties
-	asCString name(prop);
-	asCGlobalProperty *globProp = engine->registeredGlobalProps.GetFirst(ns, name);
+	asCGlobalProperty *globProp = engine->registeredGlobalPropTable.FindFirst(prop, ns);
 	if( globProp )
 	{
 		if( isAppProp ) *isAppProp = true;
@@ -1211,7 +1210,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 
 #ifndef AS_NO_COMPILER
 	// Check properties being compiled now
-	sGlobalVariableDescription* desc = globVariables.GetFirst(ns, prop);
+	sGlobalVariableDescription* desc = globVariables.FindFirst(prop, ns);
 	if( desc && !desc->isEnumValue )
 	{
 		if( outProp ) *outProp = desc->property;
@@ -1225,16 +1224,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	{
 		if (engine->ep.automaticImports && ns && ns != module->defaultNamespace)
 		{
-			engine->allScriptGlobalVariables.FindAllUntil(prop, [&](asCGlobalProperty* checkProp)
-			{
-				if (checkProp->nameSpace == ns)
-				{
-					globProp = checkProp;
-					return true;
-				}
-				return false;
-			});
-
+			globProp = engine->allScriptGlobalVariables.FindFirst(prop, ns);
 			if( globProp )
 			{
 				if( outProp ) *outProp = globProp;
@@ -1961,7 +1951,8 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 		gvar->property = 0;
 		gvar->index    = 0;
 
-		globVariables.Put(gvar);
+		globVariables.Add(gvar);
+		globVariableList.PushLast(gvar);
 
 		gvar->declaredAtNode = n;
 		n = n->next;
@@ -2234,13 +2225,12 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 
 		st->size = -1;
 
-		asSMapNode<asCString, asPreClassData> *preNode;
-		module->PreClassData.MoveTo(&preNode, name);
-		if (preNode != nullptr)
+		asPreClassData* classData = module->PreClassData.Find(name);
+		if (classData != nullptr)
 		{
-			st->basePropertyOffset = (int)preNode->value.PropertyOffset;
-			st->shadowType = preNode->value.ShadowType;
-			st->plainUserData = (asPWORD)preNode->value.InitialUserData;
+			st->basePropertyOffset = (int)classData->PropertyOffset;
+			st->shadowType = classData->ShadowType;
+			st->plainUserData = (asPWORD)classData->InitialUserData;
 		}
 		else
 		{
@@ -2440,10 +2430,10 @@ int asCBuilder::RegisterInterface(asCScriptNode *node, asCScriptCode *file, asSN
 
 void asCBuilder::RegisterGlobalVariables()
 {
-	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
-	for( ; it; it++ )
+	sGlobalVariableDescription* prevEnum = nullptr;
+	for (int i = 0, Count = globVariableList.GetLength(); i < Count; ++i)
 	{
-		sGlobalVariableDescription *gvar = *it;
+		auto* gvar = globVariableList[i];
 		if (gvar->isEnumValue)
 		{
 			int r;
@@ -2471,11 +2461,9 @@ void asCBuilder::RegisterGlobalVariables()
 
 				// When there is no assignment the value is the last + 1
 				int enumVal = 0;
-				asCSymbolTable<sGlobalVariableDescription>::iterator prev_it = it;
-				prev_it--;
-				if( prev_it )
+				if( prevEnum )
 				{
-					sGlobalVariableDescription *gvar2 = *prev_it;
+					sGlobalVariableDescription *gvar2 = prevEnum;
 					if(gvar2->datatype == gvar->datatype )
 					{
 						enumVal = int(gvar2->constantValue) + 1;
@@ -2485,7 +2473,7 @@ void asCBuilder::RegisterGlobalVariables()
 							int row, col;
 							gvar->script->ConvertPosToRowCol(gvar->declaredAtNode->tokenPos, &row, &col);
 
-							asCString str = gvar->datatype.Format(gvar->ns);
+							asCString str = gvar->datatype.Format(gvar->nameSpace);
 							str += " " + gvar->name;
 							str.Format(TXT_COMPILING_s, str.AddressOf());
 							WriteInfo(gvar->script->name, str, row, col, true);
@@ -2527,12 +2515,14 @@ void asCBuilder::RegisterGlobalVariables()
 
 				enumType->enumValues.PushLast(e);
 			}
+
+			prevEnum = gvar;
 		}
 		else if (gvar->property == nullptr)
 		{
 			asCGlobalProperty *prop = engine->AllocateGlobalProperty();
 			prop->name = gvar->name;
-			prop->nameSpace = gvar->ns;
+			prop->nameSpace = gvar->nameSpace;
 			prop->module = module;
 			prop->type = gvar->datatype;
 			
@@ -2542,7 +2532,8 @@ void asCBuilder::RegisterGlobalVariables()
 			if (prop->nameSpace != module->defaultNamespace)
 				engine->allScriptGlobalVariables.Add(prop);
 
-			module->scriptGlobals.Put(prop);
+			module->scriptGlobals.Add(prop);
+			module->scriptGlobalsList.PushLast(prop);
 			prop->AddRef();
 		}
 	}
@@ -2550,10 +2541,9 @@ void asCBuilder::RegisterGlobalVariables()
 
 void asCBuilder::BuildAllocateGlobalVariables()
 {
-	asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
-	for( ; it; it++ )
+	for (int i = 0, Count = globVariableList.GetLength(); i < Count; ++i)
 	{
-		sGlobalVariableDescription *gvar = *it;
+		auto* gvar = globVariableList[i];
 		if( gvar->isCompiled )
 			continue;
 		if( gvar->isEnumValue )
@@ -2565,7 +2555,7 @@ void asCBuilder::BuildAllocateGlobalVariables()
 			gvar->property->AllocateMemory();
 			engine->varAddressMap.Add(gvar->property->GetAddressOfValue(), gvar->property);
 		}
-	}
+	};
 }
 
 void asCBuilder::CompileGlobalVariables()
@@ -2590,7 +2580,7 @@ void asCBuilder::CompileGlobalVariables()
 	asCOutputBuffer finalOutput;
 	asCScriptFunction *initFunc = 0;
 
-	asCSymbolTable<asCGlobalProperty> initOrder;
+	asCArray<asCGlobalProperty*> initOrder;
 
 	// We first try to compile all the primitive global variables, and only after that
 	// compile the non-primitive global variables. This permits the constructors
@@ -2610,10 +2600,9 @@ void asCBuilder::CompileGlobalVariables()
 
 		// Restore state of compilation
 		finalOutput.Clear();
-		asCSymbolTable<sGlobalVariableDescription>::iterator it = globVariables.List();
-		for( ; it; it++ )
+		for (int i = 0, Count = globVariableList.GetLength(); i < Count; ++i)
 		{
-			sGlobalVariableDescription *gvar = *it;
+			auto* gvar = globVariableList[i];
 			if( gvar->isCompiled )
 				continue;
 			check(!gvar->isEnumValue);
@@ -2642,11 +2631,11 @@ void asCBuilder::CompileGlobalVariables()
 			if( initFunc == 0 )
 			{
 				// Out of memory
-				return;
+				continue;
 			}
 
 			// Set the namespace that should be used for this function
-			initFunc->nameSpace = gvar->ns;
+			initFunc->nameSpace = gvar->nameSpace;
 
 			asCCompiler comp(this);
 			int r = comp.CompileGlobalVariable(this, gvar->script, gvar->initializationNode, gvar, initFunc);
@@ -2677,7 +2666,7 @@ void asCBuilder::CompileGlobalVariables()
 				// Determine order of variable initializations
 				if( gvar->property )
 				{
-					initOrder.Put(gvar->property);
+					initOrder.PushLast(gvar->property);
 				}
 
 				// Does the function contain more than just a SUSPEND followed by a RET instruction?
@@ -2753,22 +2742,18 @@ void asCBuilder::CompileGlobalVariables()
 	// Set the correct order of initialization
 	if( numErrors == 0 )
 	{
-		// If the length of the arrays are not the same, then this is the compilation
-		// of a single variable, in which case the initialization order of the previous
-		// variables must be preserved.
-		if( module->scriptGlobals.GetSize() == initOrder.GetSize() )
-			module->scriptGlobals.SwapWith(initOrder);
+		if (module->scriptGlobalsList.GetLength() == initOrder.GetLength())
+			module->scriptGlobalsList.SwapWith(initOrder);
 	}
 
 	// Delete the enum expressions
-	asCSymbolTableIterator<sGlobalVariableDescription> it = globVariables.List();
-	while( it )
+	TArray<sGlobalVariableDescription*> RemoveEnums;
+	globVariables.IterateAll([&](sGlobalVariableDescription* gvar)
 	{
-		sGlobalVariableDescription *gvar = *it;
 		if( gvar->isEnumValue )
 		{
 			// Remove from symboltable. This has to be done prior to freeing the memeory
-			globVariables.Erase(it.GetIndex());
+			RemoveEnums.Add(gvar);
 
 			// Destroy the gvar property
 			if( gvar->declaredAtNode )
@@ -2785,11 +2770,13 @@ void asCBuilder::CompileGlobalVariables()
 				asDELETE(gvar->property, asCGlobalProperty);
 				gvar->property = 0;
 			}
-
-			asDELETE(gvar, sGlobalVariableDescription);
 		}
-		else
-			it++;
+	});
+
+	for (auto* gvar : RemoveEnums)
+	{
+		globVariables.Remove(gvar);
+		asDELETE(gvar, sGlobalVariableDescription);
 	}
 }
 
@@ -4361,7 +4348,18 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 			else
 			{
 				// Check for name conflict errors with other values in the enum
-				if( globVariables.GetFirst(ns, name, asCCompGlobVarType(type)) )
+				bool bCollision = false;
+				globVariables.FindAllUntil(name.AddressOf(), ns, [&](sGlobalVariableDescription* Other)
+				{
+					if (Other->datatype == type)
+					{
+						bCollision = true;
+						return true;
+					}
+					return false;
+				});
+
+				if(bCollision)
 				{
 					asCString str;
 					str.Format(TXT_NAME_CONFLICT_s_ALREADY_USED, name.AddressOf());
@@ -4392,7 +4390,7 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 				gvar->initializationNode = asnNode;
 				gvar->name               = name;
 				gvar->datatype           = type;
-				gvar->ns                 = ns;
+				gvar->nameSpace                 = ns;
 				// No need to allocate space on the global memory stack since the values are stored in the asCObjectType
 				// Set the index to a negative to allow compiler to diferentiate from ordinary global var when compiling the initialization
 				gvar->index              = -1;
@@ -4412,7 +4410,8 @@ int asCBuilder::RegisterEnum(asCScriptNode *node, asCScriptCode *file, asSNameSp
 				gvar->property->type      = gvar->datatype;
 				gvar->property->id        = 0;
 
-				globVariables.Put(gvar);
+				globVariables.Add(gvar);
+				globVariableList.PushLast(gvar);
 				engine->allScriptGlobalVariables.Add(gvar->property);
 			}
 		}
@@ -5069,7 +5068,8 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 		module->AddScriptFunction(f);
 
 		// TODO: clean up: This should be done by AddScriptFunction() itself
-		module->globalFunctions.Put(f);
+		module->globalFunctions.Add(f);
+		module->globalFunctionList.PushLast(f);
 	}
 	else
 	{
@@ -5526,14 +5526,13 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 
 	if (engine->ep.automaticImports)
 	{
-		engine->allScriptGlobalFunctions.FindAll(name, [&](asCScriptFunction* checkFunc)
+		engine->allScriptGlobalFunctions.FindAll(name, ns, [&](asCScriptFunction* checkFunc)
 		{
 			if (lookForMixins != checkFunc->IsMixin())
 				return;
 			if (checkFunc->traits.GetTrait(asTRAIT_LOCAL) && checkFunc->module != module)
 				return;
-			if (checkFunc->nameSpace == ns)
-				funcs.PushLast(checkFunc->id);
+			funcs.PushLast(checkFunc->id);
 		});
 	}
 	else
@@ -5554,18 +5553,13 @@ void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs,
 	}
 
 	// Add the registered global functions
-	const asCArray<unsigned int> &idxs2 = engine->registeredGlobalFuncs.GetIndexes(ns, name);
-	for( n = 0; n < idxs2.GetLength(); n++ )
+	engine->registeredGlobalFuncTable.FindAll(name, ns, [&](asCScriptFunction* f)
 	{
-		asCScriptFunction *f = engine->registeredGlobalFuncs.Get(idxs2[n]);
-		if (lookForMixins != f->IsMixin())
-			continue;
-
-		// Verify if the module has access to the function
+		if (lookForMixins == f->IsMixin())
 		{
 			funcs.PushLast(f->id);
 		}
-	}
+	});
 }
 
 // scope is only informed when looking for a base class' method

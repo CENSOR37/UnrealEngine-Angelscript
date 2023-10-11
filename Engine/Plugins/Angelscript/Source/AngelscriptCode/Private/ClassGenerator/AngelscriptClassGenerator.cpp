@@ -4635,22 +4635,16 @@ void FAngelscriptClassGenerator::SetScriptStaticClass(TSharedPtr<FAngelscriptCla
 	// AngelscriptPreprocessor added a global UClass variable in script
 	// that it expects us to fill in with the class we generate,
 	// this way, ::StaticClass() works on script classes.
-	asIScriptModule* ScriptModule = ClassDesc->ScriptType->GetModule();
+	asCModule* ScriptModule = (asCModule*)ClassDesc->ScriptType->GetModule();
 
-	int VarIndex = ScriptModule->GetGlobalVarIndexByName(TCHAR_TO_ANSI(*ClassDesc->StaticClassGlobalVariableName));
-	if (VarIndex == -1)
+	asCGlobalProperty* Property = ScriptModule->scriptGlobals.FindFirst(TCHAR_TO_ANSI(*ClassDesc->StaticClassGlobalVariableName), ScriptModule->defaultNamespace);
+	if (Property == nullptr)
 	{
 		ensure(false);
 		return;
 	}
 
-	void* VarAddr = ScriptModule->GetAddressOfGlobalVar(VarIndex);
-	if (VarAddr == nullptr)
-	{
-		ensure(false);
-		return;
-	}
-
+	void* VarAddr = Property->GetAddressOfValue();
 	*(UClass**)VarAddr = Class;
 }
 
@@ -5260,11 +5254,10 @@ void FAngelscriptClassGenerator::CallPostInitFunctions()
 		for (const FString& InitFunctionName : ModuleData.NewModule->PostInitFunctions)
 		{
 			auto AnsiFunctionName = StringCast<ANSICHAR>(*InitFunctionName);
-			auto Iterator = ModuleData.NewModule->ScriptModule->globalFunctions.List();
 			bool bFound = false;
-			for (; Iterator; Iterator++)
+			for (int i = 0, Count = ModuleData.NewModule->ScriptModule->globalFunctionList.GetLength(); i < Count; ++i)
 			{
-				asCScriptFunction* ScriptFunction = *Iterator;
+				asCScriptFunction* ScriptFunction = ModuleData.NewModule->ScriptModule->globalFunctionList[i];
 				if (ScriptFunction->name != AnsiFunctionName.Get())
 					continue;
 

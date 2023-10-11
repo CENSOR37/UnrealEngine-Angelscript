@@ -59,6 +59,7 @@ public:
 
 	bool   SetLength(asUINT numElements);
 	bool   SetLengthNoConstruct(asUINT numElements);
+	void   SetLengthNoAllocate(asUINT numElements);
 	asUINT GetLength() const;
 
 	void         Copy(const T*, asUINT count);
@@ -370,6 +371,12 @@ bool asCArray<T>::SetLengthNoConstruct(asUINT numElements)
 
 	length = numElements;
 	return true;
+}
+
+template <class T>
+void asCArray<T>::SetLengthNoAllocate(asUINT numElements)
+{
+	length = numElements;
 }
 
 template <class T>

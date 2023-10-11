@@ -42,7 +42,6 @@
 #include "as_context.h"
 #include "as_texts.h"
 #include "as_debug.h"
-#include "as_restore.h"
 
 BEGIN_AS_NAMESPACE
 
@@ -337,7 +336,9 @@ int asCModule::ResetGlobalVars(asIScriptContext *ctx)
 // interface
 asIScriptFunction *asCModule::GetFunctionByIndex(asUINT index) const
 {
-	return const_cast<asCScriptFunction*>(globalFunctions.Get(index));
+	if (index >= globalFunctionList.GetLength())
+		return nullptr;
+	return globalFunctionList[index];
 }
 
 // internal
@@ -347,22 +348,18 @@ int asCModule::CallInit(asIScriptContext *myCtx)
 		return asERROR;
 
 	// Each global variable needs to be cleared individually
-	asCSymbolTableIterator<asCGlobalProperty> it = scriptGlobals.List();
-	while( it )
+	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
-		asCGlobalProperty *desc = *it;
+		asCGlobalProperty *desc = scriptGlobalsList[n];
 		memset(desc->GetAddressOfValue(), 0, sizeof(asDWORD)*desc->type.GetSizeOnStackDWords());
-		it++;
 	}
 
 	// Call the init function for each of the global variables
 	asIScriptContext *ctx = myCtx;
 	int r = asEXECUTION_FINISHED;
-	it = scriptGlobals.List();
-	while( it && r == asEXECUTION_FINISHED )
+	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
-		asCGlobalProperty *desc = *it;
-		it++;
+		asCGlobalProperty *desc = scriptGlobalsList[n];
 		if( desc->GetInitFunc() )
 		{
 			if( ctx == 0 )
@@ -475,11 +472,10 @@ void asCModule::CallExit()
 {
 	if( !isGlobalVarInitialized ) return;
 
-	asCSymbolTableIterator<asCGlobalProperty> it = scriptGlobals.List();
-	while( it )
+	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
-		UninitializeGlobalProp(*it);
-		it++;
+		asCGlobalProperty *desc = scriptGlobalsList[n];
+		UninitializeGlobalProp(desc);
 	}
 
 	isGlobalVarInitialized = false;
@@ -491,10 +487,10 @@ bool asCModule::HasExternalReferences(bool shuttingDown)
 	// Check all entities in the module for any external references.
 	// If there are any external references the module cannot be deleted yet.
 
-	asCSymbolTableIterator<asCGlobalProperty> it = scriptGlobals.List();
-	while (it)
+	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
-		asCGlobalProperty *desc = *it;
+		asCGlobalProperty *desc = scriptGlobalsList[n];
+
 		if (desc->GetInitFunc() && desc->GetInitFunc()->externalRefCount.get())
 		{
 			if( !shuttingDown )
@@ -511,7 +507,6 @@ bool asCModule::HasExternalReferences(bool shuttingDown)
 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, msg.AddressOf());
 			}
 		}
-		it++;
 	}
 
 	for (asUINT n = 0; n < scriptFunctions.GetLength(); n++)
@@ -595,16 +590,15 @@ void asCModule::InternalReset()
 	asUINT n;
 
 	// Remove all global functions
-	globalFunctions.Clear();
+	globalFunctions.EraseAll();
+	globalFunctionList.SetLength(0);
 
 	// Destroy the internals of the global properties here, but do not yet remove them from the
 	// engine, because functions need the engine's varAddressMap to get to the property. If the
 	// property is removed already, it may leak as the refCount doesn't reach 0.
-	asCSymbolTableIterator<asCGlobalProperty> globIt = scriptGlobals.List();
-	while( globIt )
+	for( n = 0; n < scriptGlobalsList.GetLength(); n++ )
 	{
-		(*globIt)->DestroyInternal();
-		globIt++;
+		scriptGlobalsList[n]->DestroyInternal();
 	}
 
 	UnbindAllImportedFunctions();
@@ -622,7 +616,7 @@ void asCModule::InternalReset()
 	bindInformations.SetLength(0);
 
 	// Free declared types, including classes, typedefs, and enums
-	TSet<asCObjectType*> oldTemplateInstances = MoveTemp(templateInstances);
+	TArray<asCObjectType*> oldTemplateInstances = MoveTemp(templateInstances);
 	templateInstances.Empty();
 
 	for(asCObjectType* TemplateInstance : oldTemplateInstances)
@@ -744,15 +738,14 @@ void asCModule::InternalReset()
 	scriptFunctions.SetLength(0);
 
 	// Now remove and release the global properties as there are no more references to them
-	globIt = scriptGlobals.List();
-	while( globIt )
+	for( n = 0; n < scriptGlobalsList.GetLength(); n++ )
 	{
-		if ((*globIt)->refCount.get() == 1)
-			engine->RemoveGlobalProperty((*globIt)->id);
-		(*globIt)->Release();
-		globIt++;
+		if (scriptGlobalsList[n]->refCount.get() == 1)
+			engine->RemoveGlobalProperty(scriptGlobalsList[n]->id);
+		scriptGlobalsList[n]->Release();
 	}
-	scriptGlobals.Clear();
+	scriptGlobals.EraseAll();
+	scriptGlobalsList.SetLength(0);
 
 	asASSERT( IsEmpty() );
 }
@@ -764,26 +757,18 @@ asIScriptFunction *asCModule::GetFunctionByName(const char *in_name) const
 	while( ns )
 	{
 		{
-			const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, in_name);
-			if( idxs.GetLength() != 1 )
-				return 0;
-
-			const asIScriptFunction *func = globalFunctions.Get(idxs[0]);
+			auto* func = globalFunctions.FindFirst(in_name, ns);
 			if( func )
-				return const_cast<asIScriptFunction*>(func);
+				return func;
 		}
 
 		for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
 		{
 			auto* importModule = importedModules[i];
 			{
-				const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, in_name);
-				if( idxs.GetLength() != 1 )
-					return 0;
-
-				const asIScriptFunction *func = importModule->globalFunctions.Get(idxs[0]);
+				auto* func = importModule->globalFunctions.FindFirst(in_name, ns);
 				if( func )
-					return const_cast<asIScriptFunction*>(func);
+					return func;
 			}
 		}
 
@@ -848,7 +833,7 @@ int asCModule::GetImportedFunctionIndexByDecl(const char *decl) const
 // interface
 asUINT asCModule::GetFunctionCount() const
 {
-	return (asUINT)globalFunctions.GetSize();
+	return (asUINT)globalFunctionList.GetLength();
 }
 
 // interface
@@ -890,11 +875,10 @@ asIScriptFunction *asCModule::GetFunctionByDecl(asSNameSpace* ns, asCScriptFunct
 	while( ns )
 	{
 		asIScriptFunction *f = 0;
+		bool bMultiple = false;
 		{
-		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, func.name);
-		for( unsigned int n = 0; n < idxs.GetLength(); n++ )
+		globalFunctions.FindAllUntil(func.name.AddressOf(), ns, [&](asCScriptFunction* funcPtr)
 		{
-			const asCScriptFunction *funcPtr = globalFunctions.Get(idxs[n]);
 			if( funcPtr->objectType == 0 &&
 				func.returnType                 == funcPtr->returnType &&
 				func.parameterTypes.GetLength() == funcPtr->parameterTypes.GetLength()
@@ -913,14 +897,22 @@ asIScriptFunction *asCModule::GetFunctionByDecl(asSNameSpace* ns, asCScriptFunct
 				if( match )
 				{
 					if( f == 0 )
+					{
 						f = const_cast<asCScriptFunction*>(funcPtr);
+					}
 					else
-						// Multiple functions
-						return 0;
+					{
+						bMultiple = true;
+						return true;
+					}
 				}
 			}
-		}
 
+			return false;
+		});
+
+		if (bMultiple)
+			return nullptr;
 		if( f )
 			return f;
 		}
@@ -937,9 +929,9 @@ asIScriptFunction* asCModule::GetFunctionByName(asSNameSpace* ns, const char* fu
 	// Search script functions for matching interface
 	while( ns )
 	{
-		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, funcName);
-		if( idxs.GetLength() != 0 )
-			return (asIScriptFunction*)globalFunctions.Get(idxs[0]);
+		auto* func = globalFunctions.FindFirst(funcName, ns);
+		if(func)
+			return func;
 		
 		// Search for matching functions in the parent namespace
 		ns = engine->GetParentNameSpace(ns);
@@ -951,33 +943,21 @@ asIScriptFunction* asCModule::GetFunctionByName(asSNameSpace* ns, const char* fu
 // interface
 asUINT asCModule::GetGlobalVarCount() const
 {
-	return (asUINT)scriptGlobals.GetSize();
-}
-
-// interface
-int asCModule::GetGlobalVarIndexByName(const char *in_name) const
-{
-	asSNameSpace *ns = defaultNamespace;
-
-	// Find the global var id
-	while( ns )
-	{
-		int id = scriptGlobals.GetFirstIndex(ns, in_name);
-		if( id >= 0 ) return id;
-
-		// Recursively search parent namespaces
-		ns = engine->GetParentNameSpace(ns);
-	}
-
-	return asNO_GLOBAL_VAR;
+	return (asUINT)scriptGlobalsList.GetLength();
 }
 
 // interface
 int asCModule::RemoveGlobalVar(asUINT index)
 {
-	asCGlobalProperty *prop = scriptGlobals.Get(index);
+	if(index >= scriptGlobalsList.GetLength())
+		return asINVALID_ARG;
+	asCGlobalProperty *prop = scriptGlobalsList[index];
 	if( !prop )
 		return asINVALID_ARG;
+
+	// Remove the global variable from the module
+	scriptGlobals.Remove(prop);
+	scriptGlobalsList.RemoveIndex(index);
 
 	// If the global variables have already been initialized 
 	// then uninitialize the variable before it is removed
@@ -992,46 +972,17 @@ int asCModule::RemoveGlobalVar(asUINT index)
 	if( prop->refCount.get() == 2 )
 		engine->RemoveGlobalProperty(prop);
 
-	// Remove the global variable from the module
-	scriptGlobals.Erase(index);
 	prop->Release();
 
 	return 0;
 }
 
 // interface
-int asCModule::GetGlobalVarIndexByDecl(const char *decl) const
-{
-	asCBuilder bld(engine, const_cast<asCModule*>(this));
-
-	// Don't write parser errors to the message callback
-	bld.silent = true;
-
-	asCString declName;
-	asSNameSpace *nameSpace;
-	asCDataType dt;
-	int r = bld.ParseVariableDeclaration(decl, defaultNamespace, declName, nameSpace, dt);
-	if( r < 0 )
-		return r;
-
-	// Search global variables for a match
-	while( nameSpace )
-	{
-		int id = scriptGlobals.GetFirstIndex(nameSpace, declName, asCCompGlobPropType(dt));
-		if( id != -1 )
-			return id;
-
-		// Recursively search parent namespace
-		nameSpace = engine->GetParentNameSpace(nameSpace);
-	}
-
-	return asNO_GLOBAL_VAR;
-}
-
-// interface
 void *asCModule::GetAddressOfGlobalVar(asUINT index)
 {
-	asCGlobalProperty *prop = scriptGlobals.Get(index);
+	if(index >= scriptGlobalsList.GetLength())
+		return nullptr;
+	asCGlobalProperty *prop = scriptGlobalsList[index];
 	if( !prop )
 		return 0;
 
@@ -1046,8 +997,11 @@ void *asCModule::GetAddressOfGlobalVar(asUINT index)
 // interface
 const char *asCModule::GetGlobalVarDeclaration(asUINT index, bool includeNamespace) const
 {
-	const asCGlobalProperty *prop = scriptGlobals.Get(index);
-	if (!prop) return 0;
+	if(index >= scriptGlobalsList.GetLength())
+		return nullptr;
+	const asCGlobalProperty *prop = scriptGlobalsList[index];
+	if( !prop )
+		return 0;
 
 	asCString *tempString = &asCThreadManager::GetLocalData()->string;
 	*tempString = prop->type.Format(defaultNamespace);
@@ -1062,7 +1016,9 @@ const char *asCModule::GetGlobalVarDeclaration(asUINT index, bool includeNamespa
 // interface
 int asCModule::GetGlobalVar(asUINT index, const char **out_name, const char **out_nameSpace, int *out_typeId, bool *out_isConst) const
 {
-	const asCGlobalProperty *prop = scriptGlobals.Get(index);
+	if(index >= scriptGlobalsList.GetLength())
+		return 0;
+	const asCGlobalProperty *prop = scriptGlobalsList[index];
 	if (!prop) return 0;
 
 	if( out_name )
@@ -1261,7 +1217,10 @@ int asCModule::AddScriptFunction(int sectionIdx, int declaredAt, int id, const a
 
 	// Add reference
 	if( isGlobalFunction )
-		globalFunctions.Put(func);
+	{
+		globalFunctions.Add(func);
+		globalFunctionList.PushLast(func);
+	}
 
 	return 0;
 }
@@ -1293,7 +1252,8 @@ int asCModule::AddScriptFunction(asCScriptFunction *func)
 				if( f && f->name[0] == '$' )
 				{
 					AddScriptFunction(f);
-					globalFunctions.Put(f);
+					globalFunctions.Add(f);
+					globalFunctionList.PushLast(f);
 				}
 			}
 			n += asBCTypeSize[asBCInfo[c].type];
@@ -1576,7 +1536,8 @@ asCGlobalProperty *asCModule::AllocateGlobalProperty(const char *propName, const
 	engine->varAddressMap.Add(prop->GetAddressOfValue(), prop);
 
 	// Store the variable in the module scope
-	scriptGlobals.Put(prop);
+	scriptGlobals.Add(prop);
+	scriptGlobalsList.PushLast(prop);
 	prop->AddRef();
 
 	return prop;
@@ -1586,9 +1547,9 @@ asCGlobalProperty *asCModule::AllocateGlobalProperty(const char *propName, const
 bool asCModule::IsEmpty() const
 {
 	if( scriptFunctions.GetLength()  ) return false;
-	if( globalFunctions.GetSize()    ) return false;
+	if( globalFunctionList.GetLength()    ) return false;
 	if( bindInformations.GetLength() ) return false;
-	if( scriptGlobals.GetSize()      ) return false;
+	if( scriptGlobalsList.GetLength()      ) return false;
 	if( classTypes.GetLength()       ) return false;
 	if( enumTypes.GetLength()        ) return false;
 	if( typeDefs.GetLength()         ) return false;
@@ -1600,64 +1561,13 @@ bool asCModule::IsEmpty() const
 // interface
 int asCModule::SaveByteCode(asIBinaryStream *out, bool stripDebugInfo) const
 {
-#ifdef AS_NO_COMPILER
-	UNUSED_VAR(out);
-	UNUSED_VAR(stripDebugInfo);
 	return asNOT_SUPPORTED;
-#else
-	if( out == 0 ) return asINVALID_ARG;
-
-	// Make sure there is actually something to save
-	if( IsEmpty() )
-		return asERROR;
-
-	asCWriter write(const_cast<asCModule*>(this), out, engine, stripDebugInfo);
-	return write.Write();
-#endif
 }
 
 // interface
 int asCModule::LoadByteCode(asIBinaryStream *in, bool *wasDebugInfoStripped)
 {
-	if( in == 0 ) return asINVALID_ARG;
-
-	// Don't allow the module to be rebuilt if there are still
-	// external references that will need the previous code
-	if( HasExternalReferences(false) )
-	{
-		engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, TXT_MODULE_IS_IN_USE);
-		return asMODULE_IS_IN_USE;
-	}
-
-	// Only permit loading bytecode if no other thread is currently compiling
-	// TODO: It should be possible to have multiple threads perform compilations
-	int r = engine->RequestBuild();
-	if( r < 0 )
-		return r;
-
-	asCReader read(this, in, engine);
-	r = read.Read(wasDebugInfoStripped);
-	if (r < 0)
-	{
-		engine->BuildCompleted();
-		return r;
-	}
-
-	JITCompile();
-
-#ifdef AS_DEBUG
-	// Verify that there are no unwanted gaps in the scriptFunctions array.
-	for( asUINT n = 1; n < engine->scriptFunctions.GetLength(); n++ )
-	{
-		int id = n;
-		if( engine->scriptFunctions[n] == 0 && !engine->freeScriptFunctionIds.Exists(id) )
-			asASSERT( false );
-	}
-#endif
-
-	engine->BuildCompleted();
-
-	return r;
+	return asNOT_SUPPORTED;
 }
 
 // interface
@@ -1723,10 +1633,10 @@ int asCModule::RemoveFunction(asIScriptFunction *func)
 {
 	// Find the global function
 	asCScriptFunction *f = static_cast<asCScriptFunction*>(func);
-	int idx = globalFunctions.GetIndex(f);
-	if( idx >= 0 )
+	if(globalFunctions.Contains(f))
 	{
-		globalFunctions.Erase(idx);
+		globalFunctions.Remove(f);
+		globalFunctionList.RemoveValue(f);
 		scriptFunctions.RemoveValue(f);
 		f->ReleaseInternal();
 		return 0;
@@ -1737,7 +1647,7 @@ int asCModule::RemoveFunction(asIScriptFunction *func)
 
 void asCModule::AddPreClassData(const char* preClassName, asPreClassData Data)
 {
-	PreClassData.Insert(asCString(preClassName), Data);
+	PreClassData.Add(asCString(preClassName), Data);
 }
 
 #ifndef AS_NO_COMPILER
@@ -1783,14 +1693,14 @@ asDWORD asCModule::SetAccessMask(asDWORD mask)
 
 asCGlobalProperty* asCModule::GetGlobalProperty(asSNameSpace* ns, const char* prop)
 {
-	auto* globProp = scriptGlobals.GetFirst(ns, prop);
+	auto* globProp = scriptGlobals.FindFirst(prop, ns);
 	if( globProp )
 		return globProp;
 
 	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
 	{
 		auto* importModule = importedModules[i];
-		auto* importProp = importModule->scriptGlobals.GetFirst(ns, prop);
+		auto* importProp = importModule->scriptGlobals.FindFirst(prop, ns);
 		if( importProp )
 			return importProp;
 	}
@@ -1802,30 +1712,25 @@ void asCModule::FindGlobalFunctions(const char* funcName, asSNameSpace* ns, asCA
 {
 	// Get the script declared global functions
 	{
-		const asCArray<unsigned int> &idxs = globalFunctions.GetIndexes(ns, funcName);
-		for (asUINT n = 0, Count = idxs.GetLength(); n < Count; n++)
+		globalFunctions.FindAll(funcName, ns, [&](asCScriptFunction* f)
 		{
-			const asCScriptFunction *f = globalFunctions.Get(idxs[n]);
 			if (lookForMixins != f->IsMixin())
-				continue;
+				return;
 			asASSERT(f->objectType == 0);
 			outFuncs.PushLast(f->id);
-		}
+		});
 	}
 
 	for (int i = 0, Count = importedModules.GetLength(); i < Count; ++i)
 	{
 		auto* importModule = importedModules[i];
-
-		const asCArray<unsigned int> &idxs = importModule->globalFunctions.GetIndexes(ns, funcName);
-		for( asUINT n = 0, IdxCount = idxs.GetLength(); n < IdxCount; n++ )
+		importModule->globalFunctions.FindAll(funcName, ns, [&](asCScriptFunction* f)
 		{
-			const asCScriptFunction *f = importModule->globalFunctions.Get(idxs[n]);
 			if (lookForMixins != f->IsMixin())
-				continue;
+				return;
 			asASSERT( f->objectType == 0 );
 			outFuncs.PushLast(f->id);
-		}
+		});
 	}
 }
 
@@ -1844,24 +1749,20 @@ void asCModule::RemoveTypesAndGlobalsFromEngineAvailability()
 	}
 
 	{
-		asCSymbolTableIterator<asCGlobalProperty> it = scriptGlobals.List();
-		while( it )
+		for (asUINT n = 0, count = scriptGlobalsList.GetLength(); n < count; ++n)
 		{
-			asCGlobalProperty *desc = *it;
+			asCGlobalProperty *desc = scriptGlobalsList[n];
 			if (desc)
 				engine->allScriptGlobalVariables.Remove(desc);
-			it++;
 		}
 	}
 
 	{
-		asCSymbolTableIterator<asCScriptFunction> it = globalFunctions.List();
-		while( it )
+		for (asUINT n = 0, count = globalFunctionList.GetLength(); n < count; ++n)
 		{
-			asCScriptFunction *desc = *it;
+			asCScriptFunction *desc = globalFunctionList[n];
 			if (desc)
 				engine->allScriptGlobalFunctions.Remove(desc);
-			it++;
 		}
 	}
 }
@@ -2323,29 +2224,24 @@ void asCModule::DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUp
 	}
 
 	// Match global functions
-	for (int FunctionIndex = 0, FunctionCount = OldModule->globalFunctions.GetSize(); FunctionIndex < FunctionCount; ++FunctionIndex)
+	for (int FunctionIndex = 0, FunctionCount = OldModule->globalFunctionList.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
 	{
-		asCScriptFunction* OldFunction = OldModule->globalFunctions.Get(FunctionIndex);
+		asCScriptFunction* OldFunction = OldModule->globalFunctionList[FunctionIndex];
 		if (OldFunction == nullptr)
 			continue;
 
 		asCScriptFunction* NewFunction = nullptr; 
-		const asCArray<asUINT>& MatchingIndices = globalFunctions.GetIndexes(
-			OldFunction->nameSpace, OldFunction->name
-		);
-
-		for (int i = 0, Count = MatchingIndices.GetLength(); i < Count; ++i)
+		globalFunctions.FindAllUntil(OldFunction->name.AddressOf(), OldFunction->nameSpace, [&](asCScriptFunction* Function)
 		{
-			asCScriptFunction* Function = globalFunctions.Get(MatchingIndices[i]);
 			if (Function == nullptr)
-				continue;
+				return false;
 
 			if (!IsSameFunctionSignature(OldFunction, Function))
-				continue;
+				return false;
 
 			NewFunction = Function;
-			break;
-		}
+			return true;
+		});
 
 		if (NewFunction != nullptr)
 		{
@@ -2358,28 +2254,23 @@ void asCModule::DiffForReferenceUpdate(asCModule* OldModule, asModuleReferenceUp
 	}
 
 	// Match global properties
-	for (int GlobalIndex = 0, GlobalCount = OldModule->scriptGlobals.GetSize(); GlobalIndex < GlobalCount; ++GlobalIndex)
+	for (int GlobalIndex = 0, GlobalCount = OldModule->scriptGlobalsList.GetLength(); GlobalIndex < GlobalCount; ++GlobalIndex)
 	{
-		asCGlobalProperty* OldGlobal = OldModule->scriptGlobals.Get(GlobalIndex);
+		asCGlobalProperty* OldGlobal = OldModule->scriptGlobalsList[GlobalIndex];
 		if (OldGlobal == nullptr)
 			continue;
 
 		asCGlobalProperty* NewGlobal = nullptr; 
-		const asCArray<asUINT>& MatchingIndices = scriptGlobals.GetIndexes(
-			OldGlobal->nameSpace, OldGlobal->name
-		);
-
-		for (int i = 0, Count = MatchingIndices.GetLength(); i < Count; ++i)
+		scriptGlobals.FindAllUntil(OldGlobal->name.AddressOf(), OldGlobal->nameSpace, [&](asCGlobalProperty* Global)
 		{
-			asCGlobalProperty* Global = scriptGlobals.Get(MatchingIndices[i]);
 			if (Global == nullptr)
-				continue;
+				return false;
 			if (!IsSameDataType(OldGlobal->type, Global->type))
-				continue;
+				return false;
 
 			NewGlobal = Global;
-			break;
-		}
+			return true;
+		});
 
 		if (NewGlobal != nullptr)
 		{
@@ -2585,9 +2476,9 @@ void asCModule::UpdateReferencesInReflectionDataOnly(const asModuleReferenceUpda
 	}
 
 	// Update global functions
-	for (int FunctionIndex = 0, FunctionCount = globalFunctions.GetSize(); FunctionIndex < FunctionCount; ++FunctionIndex)
+	for (int FunctionIndex = 0, FunctionCount = globalFunctionList.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
 	{
-		asCScriptFunction* Function = globalFunctions.Get(FunctionIndex);
+		asCScriptFunction* Function = globalFunctionList[FunctionIndex];
 		if (Function == nullptr)
 			continue;
 
@@ -2595,9 +2486,9 @@ void asCModule::UpdateReferencesInReflectionDataOnly(const asModuleReferenceUpda
 	}
 
 	// Update global properties
-	for (int GlobalIndex = 0, GlobalCount = scriptGlobals.GetSize(); GlobalIndex < GlobalCount; ++GlobalIndex)
+	for (int GlobalIndex = 0, GlobalCount = scriptGlobalsList.GetLength(); GlobalIndex < GlobalCount; ++GlobalIndex)
 	{
-		asCGlobalProperty* Global = scriptGlobals.Get(GlobalIndex);
+		asCGlobalProperty* Global = scriptGlobalsList[GlobalIndex];
 		if (Global == nullptr)
 			continue;
 
@@ -2607,12 +2498,10 @@ void asCModule::UpdateReferencesInReflectionDataOnly(const asModuleReferenceUpda
 	// Global properties that are currently being compiled need to be updated too
 	if (builder != nullptr)
 	{
-		asCSymbolTable<sGlobalVariableDescription>::iterator it = builder->globVariables.List();
-		for( ; it; it++ )
+		builder->globVariables.IterateAll([&](sGlobalVariableDescription* gvar)
 		{
-			sGlobalVariableDescription* gvar = *it;
 			UpdateDataType(gvar->datatype, false);
-		}
+		});
 	}
 
 	// Update module references

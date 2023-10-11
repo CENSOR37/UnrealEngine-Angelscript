@@ -1462,9 +1462,10 @@ void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Contex
 	for (int i = 0, Count = Module->enumTypes.GetLength(); i < Count; ++i)
 		Enums.Emplace_GetRef().InitFrom(Context, Module, Module->enumTypes[i]);
 
-	auto GlobalIt = Module->scriptGlobals.List();
-	for (; GlobalIt; GlobalIt++)
-		GlobalVariables.Emplace_GetRef().InitFrom(Context, Module, *GlobalIt);
+	Module->scriptGlobals.IterateAll([&](asCGlobalProperty* Prop)
+	{
+		GlobalVariables.Emplace_GetRef().InitFrom(Context, Module, Prop);
+	});
 
 	for (int i = 0, Count = Module->bindInformations.GetLength(); i < Count; ++i)
 		FunctionImports.Emplace_GetRef().InitFrom(Context, Module, Module->bindInformations[i]);
@@ -1594,7 +1595,8 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage2(FAngelscriptPrecompiled
 		Module->AddScriptFunction(Function);
 
 		GlobalFunctions[i] = Function;
-		Module->globalFunctions.Put(Function);
+		Module->globalFunctions.Add(Function);
+		Module->globalFunctionList.PushLast(Function);
 	}
 
 	// Create function objects for each class
@@ -2105,20 +2107,17 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 		{
 			// Look up global script function from a module
 			asCModule* Module = Engine->GetModule(*Ref.Module, false);
-
-			const asCArray<unsigned int>& Indices = Module->globalFunctions.GetIndexes(ns, *Ref.Name);
-			for (int32 i = 0, Count = Indices.GetLength(); i < Count; ++i)
+			Module->globalFunctions.FindAllUntil(*Ref.Name, ns, [&](asCScriptFunction* CheckFunc)
 			{
-				asCScriptFunction* CheckFunc = Module->globalFunctions.Get(Indices[i]);
 				if (CheckFunc == nullptr)
-					continue;
+					return false;
 
 				if (!Ref.MatchesSignature(*this, CheckFunc))
-					continue;
+					return false;
 
 				FoundFunction = CheckFunc;
-				break;
-			}
+				return true;
+			});
 
 			checkf(FoundFunction != nullptr,
 				TEXT("Angelscript reference to function '%s' in module '%s' could not be found"),
@@ -2127,19 +2126,14 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 		else
 		{
 			// Look up global system function bound to the engine
-			const asCArray<unsigned int>& Indices = Engine->registeredGlobalFuncs.GetIndexes(ns, *Ref.Name);
-			for (int32 i = 0, Count = Indices.GetLength(); i < Count; ++i)
+			Engine->registeredGlobalFuncTable.FindAllUntil(*Ref.Name, ns, [&](asCScriptFunction* CheckFunc)
 			{
-				asCScriptFunction* CheckFunc = Engine->registeredGlobalFuncs.Get(Indices[i]);
-				if (CheckFunc == nullptr)
-					continue;
-
 				if (!Ref.MatchesSignature(*this, CheckFunc))
-					continue;
+					return false;
 
 				FoundFunction = CheckFunc;
-				break;
-			}
+				return true;
+			});
 
 			checkf(FoundFunction != nullptr,
 				TEXT("Angelscript reference to global system function '%s' could not be found"),
@@ -2267,18 +2261,17 @@ void* FAngelscriptPrecompiledData::GetGlobalVariable(const FAngelscriptPrecompil
 	else
 	{
 		asSNameSpace* ns = GetNamespace(Ref.Namespace);
-		asCString GlobName = *Ref.Name;
 
 		if (Ref.Module.Len() != 0)
 		{
 			// Look up a script global from a module
 			asCModule* Module = Engine->GetModule(*Ref.Module, false);
-			Property = Module->scriptGlobals.GetFirst(ns, GlobName);
+			Property = Module->scriptGlobals.FindFirst(*Ref.Name, ns);
 		}
 		else
 		{
 			// Look up an system global from the engine
-			Property = Engine->registeredGlobalProps.GetFirst(ns, GlobName);
+			Property = Engine->registeredGlobalPropTable.FindFirst(*Ref.Name, ns);
 		}
 
 		check(Property->memory != nullptr);
@@ -2537,8 +2530,10 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 			ClearEnumType(enumType);
 		}
 
-		Module->scriptGlobals.Clear();
-		Module->globalFunctions.Clear();
+		Module->scriptGlobals.EraseAll();
+		Module->scriptGlobalsList.SetLength(0);
+		Module->globalFunctions.EraseAll();
+		Module->globalFunctionList.SetLength(0);
 		Module->allLocalTypes.EraseAll();
 		Module->importedModules.AllocateNoConstruct(0, false);
 		Module->classTypes.AllocateNoConstruct(0, false);
@@ -2553,8 +2548,10 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 	Engine->allRegisteredTypesByName.EraseAll();
 	Engine->allRegisteredTypes.EraseAll();
 	Engine->registeredTemplateTypes.AllocateNoConstruct(0, false);
-	Engine->registeredGlobalFuncs.Clear();
-	Engine->registeredGlobalProps.Clear();
+	Engine->registeredGlobalFuncs.SetLength(0);
+	Engine->registeredGlobalFuncTable.EraseAll();
+	Engine->registeredGlobalProps.SetLength(0);
+	Engine->registeredGlobalPropTable.EraseAll();
 	Engine->registeredEnums.AllocateNoConstruct(0, false);
 	Engine->registeredTypeDefs.AllocateNoConstruct(0, false);
 	Engine->registeredObjTypes.AllocateNoConstruct(0, false);

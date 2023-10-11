@@ -93,6 +93,11 @@ public:
 	const char &operator[](size_t index) const;
 	size_t RecalculateLength();
 
+	friend uint32 GetTypeHash(const asCString& S)
+	{
+		return FCrc::Strihash_DEPRECATED(S.GetLength(), S.AddressOf());
+	}
+
 protected:
 	unsigned int length;
 	union

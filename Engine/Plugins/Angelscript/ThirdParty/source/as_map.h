@@ -40,6 +40,7 @@
 #define AS_MAP_H
 
 #include "CoreTypes.h"
+#include "as_namespace.h"
 
 template <class KEY, class VAL> struct asSMapNode;
 
@@ -96,11 +97,10 @@ template <class OBJ>
 class asCMapByName
 {
 public:
-	using TKey = uint64;
-	using TElementArray = TArray<OBJ, TInlineAllocator<4>>;
+	using TKey = uint32;
 private:
 
-	TMap<TKey, TElementArray> InnerMap;
+	TMultiMap<TKey, OBJ> InnerMap;
 
 	inline char RemoveCase(char Char) const
 	{
@@ -155,28 +155,28 @@ public:
 
 	inline TKey GetKey(OBJ value) const
 	{
-		return GetKey(value->name.AddressOf());
+		return GetKey(value->name.AddressOf(), value->name.GetLength());
 	}
 
 	inline TKey GetKey(const char* name) const
 	{
-		uint64 hash = 14695981039346656037ull;
+		uint32 hash = 0x811c9dc5;
 		for (const char* ptr = name; *ptr != '\0'; ++ptr)
 		{
-			hash ^= (uint64)(RemoveCase(*ptr));
-			hash *= 1099511628211;
+			hash ^= (uint32)(RemoveCase(*ptr));
+			hash *= 16777619;
 		}
 		return hash;
 	}
 
 	inline TKey GetKey(const char* name, size_t len) const
 	{
-		uint64 hash = 14695981039346656037ull;
+		uint32 hash = 0x811c9dc5;
 		size_t i = 0;
 		for (const char* ptr = name; i < len; ++ptr, ++i)
 		{
-			hash ^= (uint64)(RemoveCase(*ptr));
-			hash *= 1099511628211;
+			hash ^= (uint32)(RemoveCase(*ptr));
+			hash *= 16777619;
 		}
 		return hash;
 	}
@@ -189,19 +189,7 @@ public:
 	inline void Add(OBJ value)
 	{
 		TKey Key = GetKey(value);
-
-		TElementArray* Existing = InnerMap.Find(Key);
-		if (Existing != nullptr)
-		{
-			Existing->Add(value);
-		}
-		else
-		{
-			TElementArray NewArray;
-			NewArray.Add(value);
-
-			InnerMap.Add(Key, MoveTemp(NewArray));
-		}
+		InnerMap.AddUnique(Key, value);
 	}
 
 	inline void Reserve(int Size)
@@ -212,13 +200,7 @@ public:
 	inline void Remove(OBJ value)
 	{
 		TKey Key = GetKey(value);
-		TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return;
-		
-		Array->Remove(value);
-		if (Array->Num() == 0)
-			InnerMap.Remove(Key);
+		InnerMap.Remove(Key, value);
 	}
 
 	inline bool Contains(const char* name) const
@@ -238,48 +220,27 @@ public:
 
 	inline OBJ FindFirst(TKey Key, const char* name) const
 	{
-		const TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return nullptr;
-
-		int32 length = strlen(name);
-		for (asUINT i = 0, Num = Array->Num(); i < Num; ++i)
-		{
-			if (Matches((*Array)[i], name, length))
-				return (*Array)[i];
-		}
-
-		return nullptr;
+		return FindFirst(Key, name, strlen(name));
 	}
 
 	inline OBJ FindFirst_CaseInsensitive(TKey Key, const char* name) const
 	{
-		const TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return nullptr;
-
 		int32 length = strlen(name);
-		for (asUINT i = 0, Num = Array->Num(); i < Num; ++i)
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
 		{
-			if (Matches_CaseInsensitive((*Array)[i], name, length))
-				return (*Array)[i];
+			if (Matches_CaseInsensitive(Iterator.Value(), name, length))
+				return Iterator.Value();
 		}
-
 		return nullptr;
 	}
 
 	inline OBJ FindFirst(TKey Key, const char* name, size_t len) const
 	{
-		const TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return nullptr;
-
-		for (asUINT i = 0, Num = Array->Num(); i < Num; ++i)
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
 		{
-			if (Matches((*Array)[i], name, len))
-				return (*Array)[i];
+			if (Matches(Iterator.Value(), name, len))
+				return Iterator.Value();
 		}
-
 		return nullptr;
 	}
 
@@ -292,15 +253,11 @@ public:
 	template<typename Functor>
 	inline void FindAll(TKey Key, const char* name, Functor callback) const
 	{
-		const TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return;
-
 		int32 length = strlen(name);
-		for (asUINT i = 0, Num = Array->Num(); i < Num; ++i)
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
 		{
-			if (Matches((*Array)[i], name, length))
-				callback((*Array)[i]);
+			if (Matches(Iterator.Value(), name, length))
+				callback(Iterator.Value());
 		}
 	}
 
@@ -313,16 +270,250 @@ public:
 	template<typename Functor>
 	inline bool FindAllUntil(TKey Key, const char* name, Functor callback) const
 	{
-		const TElementArray* Array = InnerMap.Find(Key);
-		if (Array == nullptr)
-			return false;
-
 		int32 length = strlen(name);
-		for (asUINT i = 0, Num = Array->Num(); i < Num; ++i)
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
 		{
-			if (Matches((*Array)[i], name, length))
+			if (Matches(Iterator.Value(), name, length))
 			{
-				if (callback((*Array)[i]))
+				if (callback(Iterator.Value()))
+					return true;
+			}
+		}
+		return false;
+	}
+
+	template<typename Functor>
+	inline void IterateAll(Functor callback) const
+	{
+		for (auto& Elem : InnerMap)
+		{
+			callback(Elem.Value);
+		}
+	}
+
+	template<typename Functor>
+	inline bool IterateAllUntil(Functor callback) const
+	{
+		for (auto& Elem : InnerMap)
+		{
+			if (callback(Elem.Value))
+				return true;
+		}
+
+		return false;
+	}
+};
+
+template <class OBJ>
+class asCSymbolMap
+{
+public:
+	using TKey = uint64;
+private:
+
+	TMultiMap<TKey, OBJ> InnerMap;
+
+	inline char RemoveCase(char Char) const
+	{
+		return (char)((unsigned char)(Char) - (((unsigned int)(Char) - 'a' < 26u) << 5));
+	}
+
+	inline bool Matches(OBJ value, const char* name, const asSNameSpace* ns) const
+	{
+		return value->nameSpace == ns && value->name == name;
+	}
+
+	inline bool Matches(OBJ value, const char* name, size_t len, const asSNameSpace* ns) const
+	{
+		return value->nameSpace == ns && value->name.Equals(name, len);
+	}
+
+	inline bool Matches_CaseInsensitive(OBJ value, const char* name, const asSNameSpace* ns) const
+	{
+		if (value->nameSpace != ns)
+			return false;
+		const char* A = value->name.AddressOf();
+		const char* B = name;
+		while (*A != '\0')
+		{
+			if (RemoveCase(*A) != RemoveCase(*B))
+				return false;
+			++A;
+			++B;
+		}
+		if (*B != '\0')
+			return false;
+		return true;
+	}
+
+	inline bool Matches_CaseInsensitive(OBJ value, const char* name, size_t len, const asSNameSpace* ns) const
+	{
+		if (value->nameSpace != ns)
+			return false;
+		const char* A = value->name.AddressOf();
+		const char* B = name;
+
+		for (size_t i = 0; i < len; ++i)
+		{
+			if (RemoveCase(*A) != RemoveCase(*B))
+				return false;
+			++A;
+			++B;
+		}
+
+		if (*A != '\0')
+			return false;
+		return true;
+	}
+
+	inline TKey Hash(const char* name) const
+	{
+		uint32 hash = 0x811c9dc5;
+		for (const char* ptr = name; *ptr != '\0'; ++ptr)
+		{
+			hash ^= (uint32)(RemoveCase(*ptr));
+			hash *= 16777619;
+		}
+		return hash;
+	}
+
+	inline TKey Hash(const char* name, size_t len) const
+	{
+		uint32 hash = 0x811c9dc5;
+		size_t i = 0;
+		for (const char* ptr = name; i < len; ++ptr, ++i)
+		{
+			hash ^= (uint32)(RemoveCase(*ptr));
+			hash *= 16777619;
+		}
+		return hash;
+	}
+
+public:
+
+	inline void SwapWith(asCSymbolMap& Other)
+	{
+		TMultiMap<TKey, OBJ> TempMap = MoveTemp(InnerMap);
+		InnerMap = MoveTemp(Other.InnerMap);
+		Other.InnerMap = MoveTemp(TempMap);
+	}
+
+	inline TKey GetKey(OBJ value) const
+	{
+		return HashCombineFast(Hash(value->name.AddressOf(), value->name.GetLength()), GetTypeHash(value->nameSpace));
+	}
+
+	inline TKey GetKey(const char* name, const asSNameSpace* ns) const
+	{
+		return HashCombineFast(Hash(name), GetTypeHash(ns));
+	}
+
+	inline TKey GetKey(const char* name, size_t len, const asSNameSpace* ns) const
+	{
+		return HashCombineFast(Hash(name, len), GetTypeHash(ns));
+	}
+
+	inline void EraseAll()
+	{
+		InnerMap.Empty();
+	}
+
+	inline void Add(OBJ value)
+	{
+		TKey Key = GetKey(value);
+		InnerMap.AddUnique(Key, value);
+	}
+
+	inline void Reserve(int Size)
+	{
+		InnerMap.Reserve(Size);
+	}
+
+	inline void Remove(OBJ value)
+	{
+		TKey Key = GetKey(value);
+		InnerMap.Remove(Key, value);
+	}
+
+	inline bool Contains(OBJ value) const
+	{
+		TKey Key = GetKey(value);
+		return InnerMap.FindPair(Key, value) != nullptr;
+	}
+
+	inline bool Contains(const char* name, const asSNameSpace* ns) const
+	{
+		return FindFirst(name, ns) != nullptr;
+	}
+
+	inline OBJ FindFirst(const char* name, const asSNameSpace* ns) const
+	{
+		return FindFirst(GetKey(name, ns), name, ns);
+	}
+
+	inline OBJ FindFirst(const char* name, size_t len, const asSNameSpace* ns) const
+	{
+		return FindFirst(GetKey(name, len, ns), name, ns);
+	}
+
+	inline OBJ FindFirst(TKey Key, const char* name, const asSNameSpace* ns) const
+	{
+		return FindFirst(Key, name, strlen(name), ns);
+	}
+
+	inline OBJ FindFirst_CaseInsensitive(TKey Key, const char* name, const asSNameSpace* ns) const
+	{
+		int32 length = strlen(name);
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
+		{
+			if (Matches_CaseInsensitive(Iterator.Value(), name, length, ns))
+				return Iterator.Value();
+		}
+		return nullptr;
+	}
+
+	inline OBJ FindFirst(TKey Key, const char* name, size_t len, const asSNameSpace* ns) const
+	{
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
+		{
+			if (Matches(Iterator.Value(), name, len, ns))
+				return Iterator.Value();
+		}
+		return nullptr;
+	}
+
+	template<typename Functor>
+	inline void FindAll(const char* name, const asSNameSpace* ns, Functor callback) const
+	{
+		FindAll(GetKey(name, ns), name, ns, callback);
+	}
+
+	template<typename Functor>
+	inline void FindAll(TKey Key, const char* name, const asSNameSpace* ns, Functor callback) const
+	{
+		int32 length = strlen(name);
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
+		{
+			if (Matches(Iterator.Value(), name, length, ns))
+				callback(Iterator.Value());
+		}
+	}
+
+	template<typename Functor>
+	inline bool FindAllUntil(const char* name, const asSNameSpace* ns, Functor callback) const
+	{
+		return FindAllUntil(GetKey(name, ns), name, ns, callback);
+	}
+
+	template<typename Functor>
+	inline bool FindAllUntil(TKey Key, const char* name, const asSNameSpace* ns, Functor callback) const
+	{
+		int32 length = strlen(name);
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
+		{
+			if (Matches(Iterator.Value(), name, length, ns))
+			{
+				if (callback(Iterator.Value()))
 					return true;
 			}
 		}
@@ -333,25 +524,19 @@ public:
 	template<typename Functor>
 	inline void IterateAll(Functor callback) const
 	{
-		for (auto Elem : InnerMap)
+		for (auto& Elem : InnerMap)
 		{
-			for (asUINT i = 0, Num = Elem.Value.Num(); i < Num; ++i)
-			{
-				callback(Elem.Value[i]);
-			}
+			callback(Elem.Value);
 		}
 	}
 
 	template<typename Functor>
 	inline bool IterateAllUntil(Functor callback) const
 	{
-		for (auto Elem : InnerMap)
+		for (auto& Elem : InnerMap)
 		{
-			for (asUINT i = 0, Num = Elem.Value.Num(); i < Num; ++i)
-			{
-				if (callback(Elem.Value[i]))
-					return true;
-			}
+			if (callback(Elem.Value))
+				return true;
 		}
 
 		return false;

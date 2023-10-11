@@ -136,8 +136,6 @@ public:
 	// TODO: interface: Should be called InitGlobalVars, and should have a bool to reset in case already initialized
 	virtual int         ResetGlobalVars(asIScriptContext *ctx);
 	virtual asUINT      GetGlobalVarCount() const;
-	virtual int         GetGlobalVarIndexByName(const char *name) const;
-	virtual int         GetGlobalVarIndexByDecl(const char *decl) const;
 	virtual const char *GetGlobalVarDeclaration(asUINT index, bool includeNamespace) const;
 	virtual int         GetGlobalVar(asUINT index, const char **name, const char **nameSpace, int *typeId, bool *isConst) const;
 	virtual void       *GetAddressOfGlobalVar(asUINT index);
@@ -188,7 +186,7 @@ public:
 	~asCModule();
 
 	virtual void AddPreClassData(const char* name, asPreClassData Data) override;
-	asCMap<asCString, asPreClassData> PreClassData;
+	TMap<asCString, asPreClassData> PreClassData;
 
 //protected:
 	friend class asCScriptEngine;
@@ -233,14 +231,16 @@ public:
 	asCArray<asCScriptFunction *>     scriptFunctions; // increases ref count
 	// This array holds global functions declared in the module. These references are not counted,
 	// as the same pointer is always present in the scriptFunctions array too.
-	asCSymbolTable<asCScriptFunction> globalFunctions; // doesn't increase ref count
+	asCSymbolMap<asCScriptFunction*> globalFunctions; // doesn't increase ref count
+	asCArray<asCScriptFunction*> globalFunctionList; // doesn't increase ref count
 	// This array holds imported functions in the module.
 	asCArray<sBindInfo *>             bindInformations; // increases ref count
 	// This array holds template instance types created for the module's object types
-	TSet<asCObjectType*>          templateInstances; // increases ref count
+	TArray<asCObjectType*>          templateInstances; // increases ref count
 
 	// This array holds the global variables declared in the script
-	asCSymbolTable<asCGlobalProperty> scriptGlobals; // increases ref count
+	asCSymbolMap<asCGlobalProperty*> scriptGlobals; // increases ref count
+	asCArray<asCGlobalProperty*> scriptGlobalsList; // increases ref count
 	bool                              isGlobalVarInitialized;
 	bool hasBreakPoints = false;
 	bool discarded = false;

@@ -793,10 +793,12 @@ asCScriptEngine::~asCScriptEngine()
 
 	mapTypeIdToTypeInfo.Reset();
 
-	asCSymbolTable<asCGlobalProperty>::iterator it = registeredGlobalProps.List();
-	for( ; it; it++ )
-		(*it)->Release();
-	registeredGlobalProps.Clear();
+	for( asUINT n = 0; n < registeredGlobalProps.GetLength(); n++ )
+	{
+		registeredGlobalProps[n]->Release();
+	}
+	registeredGlobalProps.SetLength(0);
+	registeredGlobalPropTable.EraseAll();
 
 	for( asUINT n = 0; n < templateSubTypes.GetLength(); n++ )
 	{
@@ -811,10 +813,12 @@ asCScriptEngine::~asCScriptEngine()
 	registeredEnums.SetLength(0);
 	registeredObjTypes.SetLength(0);
 
-	asCSymbolTable<asCScriptFunction>::iterator funcIt = registeredGlobalFuncs.List();
-	for( ; funcIt; funcIt++ )
-		(*funcIt)->ReleaseInternal();
-	registeredGlobalFuncs.Clear();
+	for( asUINT n = 0; n < registeredGlobalFuncs.GetLength(); n++ )
+	{
+		registeredGlobalFuncs[n]->ReleaseInternal();
+	}
+	registeredGlobalFuncs.SetLength(0);
+	registeredGlobalFuncTable.EraseAll();
 
 	scriptTypeBehaviours.ReleaseAllFunctions();
 	functionBehaviours.ReleaseAllFunctions();
@@ -1556,7 +1560,7 @@ int asCScriptEngine::RegisterInterface(const char *name)
 	//scriptFunctions[st->beh.release]->AddRefInternal();
 	st->beh.copy = 0;
 
-	allRegisteredTypes.Insert(asSNameSpaceNamePair(st->nameSpace, st->name), st);
+	allRegisteredTypes.Add(st);
 	allRegisteredTypesByName.Add(st);
 	registeredObjTypes.PushLast(st);
 
@@ -1740,7 +1744,7 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 		type->flags      = flags;
 
 		// Store it in the object types
-		allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
+		allRegisteredTypes.Add(type);
 		allRegisteredTypesByName.Add(type);
 		registeredObjTypes.PushLast(type);
 		registeredTemplateTypes.PushLast(type);
@@ -1819,7 +1823,7 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 #endif
 			type->flags      = flags;
 
-			allRegisteredTypes.Insert(asSNameSpaceNamePair(type->nameSpace, type->name), type);
+			allRegisteredTypes.Add(type);
 			allRegisteredTypesByName.Add(type);
 			registeredObjTypes.PushLast(type);
 		}
@@ -2430,10 +2434,11 @@ int asCScriptEngine::RegisterGlobalProperty(const char *declaration, void *point
 	prop->SetRegisteredAddress(pointer);
 	varAddressMap.Add(prop->GetAddressOfValue(), prop);
 
-	registeredGlobalProps.Put(prop);
+	registeredGlobalProps.PushLast(prop);
+	registeredGlobalPropTable.Add(prop);
 	prop->AddRef();
 
-	return asSUCCESS;
+	return prop->id;
 }
 
 // internal
@@ -2482,14 +2487,16 @@ void asCScriptEngine::RemoveGlobalProperty(int index)
 // interface
 asUINT asCScriptEngine::GetGlobalPropertyCount() const
 {
-	return asUINT(registeredGlobalProps.GetSize());
+	return asUINT(registeredGlobalProps.GetLength());
 }
 
 // interface
 // TODO: If the typeId ever encodes the const flag, then the isConst parameter should be removed
 int asCScriptEngine::GetGlobalPropertyByIndex(asUINT index, const char **name, const char **nameSpace, int *typeId, bool *isConst, const char **configGroup, void **pointer, asDWORD *accessMask) const
 {
-	const asCGlobalProperty *prop = registeredGlobalProps.Get(index);
+	if (index >= registeredGlobalProps.GetLength())
+		return asINVALID_ARG;
+	const asCGlobalProperty *prop = registeredGlobalProps[index];
 	if( !prop )
 		return asINVALID_ARG;
 
@@ -2509,54 +2516,6 @@ int asCScriptEngine::GetGlobalPropertyByIndex(asUINT index, const char **name, c
 	}
 
 	return asSUCCESS;
-}
-
-// interface
-int asCScriptEngine::GetGlobalPropertyIndexByName(const char *name) const
-{
-	asSNameSpace *ns = defaultNamespace;
-
-	// Find the global var id
-	while( ns )
-	{
-		int id = registeredGlobalProps.GetFirstIndex(ns, name);
-		if( id >= 0 )
-			return id;
-
-		// Recursively search parent namespace
-		ns = GetParentNameSpace(ns);
-	}
-
-	return asNO_GLOBAL_VAR;
-}
-
-// interface
-int asCScriptEngine::GetGlobalPropertyIndexByDecl(const char *decl) const
-{
-	// This const cast is OK. The builder won't modify the engine
-	asCBuilder bld(const_cast<asCScriptEngine*>(this), 0);
-
-	// Don't write parser errors to the message callback
-	bld.silent = true;
-
-	asCString name;
-	asSNameSpace *ns;
-	asCDataType dt;
-	int r = bld.ParseVariableDeclaration(decl, defaultNamespace, name, ns, dt);
-	if( r < 0 )
-		return r;
-
-	// Search for a match
-	while( ns )
-	{
-		int id = registeredGlobalProps.GetFirstIndex(ns, name, asCCompGlobPropType(dt));
-		if( id >= 0 )
-			return id;
-
-		ns = GetParentNameSpace(ns);
-	}
-
-	return asNO_GLOBAL_VAR;
 }
 
 // interface
@@ -2776,24 +2735,26 @@ int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFu
 	}
 
 	// Make sure the function is not identical to a previously registered function
-	asUINT n;
-	const asCArray<unsigned int> &idxs = registeredGlobalFuncs.GetIndexes(func->nameSpace, func->name);
-	for( n = 0; n < idxs.GetLength(); n++ )
+	bool bError = false;
+	registeredGlobalFuncTable.FindAll(func->name.AddressOf(), func->nameSpace, [&](asCScriptFunction* f)
 	{
-		asCScriptFunction *f = registeredGlobalFuncs.Get(idxs[n]);
 		if( f->IsSignatureExceptNameAndReturnTypeEqual(func) )
-		{
-			func->funcType = asFUNC_DUMMY;
-			asDELETE(func,asCScriptFunction);
-			return ConfigError(asALREADY_REGISTERED, "RegisterGlobalFunction", declaration, 0);
-		}
+			bError = true;
+	});
+
+	if(bError)
+	{
+		func->funcType = asFUNC_DUMMY;
+		asDELETE(func,asCScriptFunction);
+		return ConfigError(asALREADY_REGISTERED, "RegisterGlobalFunction", declaration, 0);
 	}
 
 	func->id = GetNextScriptFunctionId();
 	func->CalculateParameterOffsets();
 	AddScriptFunction(func);
 
-	registeredGlobalFuncs.Put(func);
+	registeredGlobalFuncs.PushLast(func);
+	registeredGlobalFuncTable.Add(func);
 
 	// Return the function id as success
 	return func->id;
@@ -2803,7 +2764,7 @@ int asCScriptEngine::RegisterGlobalFunction(const char *declaration, const asSFu
 asUINT asCScriptEngine::GetGlobalFunctionCount() const
 {
 	// Don't count the builtin delegate factory
-	return asUINT(registeredGlobalFuncs.GetSize()-1);
+	return asUINT(registeredGlobalFuncs.GetLength()-1);
 }
 
 // interface
@@ -2812,10 +2773,10 @@ asIScriptFunction *asCScriptEngine::GetGlobalFunctionByIndex(asUINT index) const
 	// Don't count the builtin delegate factory
 	index++;
 
-	if( index >= registeredGlobalFuncs.GetSize() )
+	if( index >= registeredGlobalFuncs.GetLength() )
 		return 0;
 
-	return static_cast<asIScriptFunction*>(const_cast<asCScriptFunction*>(registeredGlobalFuncs.Get(index)));
+	return static_cast<asIScriptFunction*>(registeredGlobalFuncs[index]);
 }
 
 // interface
@@ -2836,10 +2797,9 @@ asIScriptFunction *asCScriptEngine::GetGlobalFunctionByDecl(const char *decl) co
 	while( ns )
 	{
 		asIScriptFunction *f = 0;
-		const asCArray<unsigned int> &idxs = registeredGlobalFuncs.GetIndexes(ns, func.name);
-		for( unsigned int n = 0; n < idxs.GetLength(); n++ )
+		bool bMultiple = false;
+		registeredGlobalFuncTable.FindAllUntil(func.name.AddressOf(), ns, [&](asCScriptFunction* funcPtr)
 		{
-			const asCScriptFunction *funcPtr = registeredGlobalFuncs.Get(idxs[n]);
 			if( funcPtr->objectType == 0 &&
 				func.returnType                 == funcPtr->returnType &&
 				func.parameterTypes.GetLength() == funcPtr->parameterTypes.GetLength()
@@ -2858,13 +2818,23 @@ asIScriptFunction *asCScriptEngine::GetGlobalFunctionByDecl(const char *decl) co
 				if( match )
 				{
 					if( f == 0 )
+					{
 						f = const_cast<asCScriptFunction*>(funcPtr);
+					}
 					else
+					{
 						// Multiple functions
-						return 0;
+						bMultiple = true;
+						return true;
+					}
 				}
 			}
-		}
+
+			return false;
+		});
+
+		if (bMultiple)
+			return 0;
 
 		if( f )
 			return f;
@@ -2878,25 +2848,19 @@ asIScriptFunction *asCScriptEngine::GetGlobalFunctionByDecl(const char *decl) co
 
 void asCScriptEngine::DeprecateGlobalFunctionsByName(const char *name, const char* deprecationMessage)
 {
-	auto& Indices = registeredGlobalFuncs.GetIndexes(defaultNamespace, name);
-	for (uint32 i = 0; i < Indices.GetLength(); ++i)
+	registeredGlobalFuncTable.FindAll(name, defaultNamespace, [&](asCScriptFunction* ScriptFunction)
 	{
-		auto* ScriptFunction = registeredGlobalFuncs.Get(Indices[i]);
 		ScriptFunction->traits.SetTrait(asTRAIT_DEPRECATED, true);
 #if WITH_EDITOR
 		ScriptFunction->deprecationMessage = deprecationMessage;
 #endif
-	}
+	});
 }
 
 
 asCTypeInfo *asCScriptEngine::GetRegisteredType(const asCString &type, asSNameSpace *ns) const
 {
-	asSMapNode<asSNameSpaceNamePair, asCTypeInfo *> *cursor;
-	if( allRegisteredTypes.MoveTo(&cursor, asSNameSpaceNamePair(ns, type)) )
-		return cursor->value;
-
-	return 0;
+	return allRegisteredTypes.FindFirst(type.AddressOf(), type.GetLength(), ns);
 }
 
 
@@ -3172,7 +3136,7 @@ void asCScriptEngine::DiscardTemplateInstance(asCObjectType* TemplateType)
 			asCModule* SubTypeModule = SubTypeInfo->module;
 			if( SubTypeModule != nullptr && SubTypeModule->templateInstances.Contains(TemplateType) )
 			{
-				SubTypeModule->templateInstances.Remove(TemplateType);
+				SubTypeModule->templateInstances.RemoveSingleSwap(TemplateType);
 				TemplateType->ReleaseInternal();
 			}
 		}
@@ -3300,7 +3264,7 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 						asCModule* subTypeModule = subTypes[n].GetTypeInfo()->module;
 						if( subTypeModule != nullptr )
 						{
-							subTypeModule->templateInstances.Remove(ot);
+							subTypeModule->templateInstances.RemoveSingleSwap(ot);
 							ot->ReleaseInternal();
 						}
 					}
@@ -5424,7 +5388,7 @@ int asCScriptEngine::RegisterFuncdef(const char *decl)
 	asCFuncdefType *fdt = asNEW(asCFuncdefType)(this, func);
 	funcDefs.PushLast(fdt); // doesn't increase refcount
 	registeredFuncDefs.PushLast(fdt); // doesn't increase refcount
-	allRegisteredTypes.Insert(asSNameSpaceNamePair(fdt->nameSpace, fdt->name), fdt); // constructor already set the ref count to 1
+	allRegisteredTypes.Add(fdt); // constructor already set the ref count to 1
 	allRegisteredTypesByName.Add(fdt);
 
 	if (parentClass)
@@ -5602,7 +5566,7 @@ int asCScriptEngine::RegisterTypedef(const char *type, const char *decl)
 	td->nameSpace       = defaultNamespace;
 	td->aliasForType    = dataType;
 
-	allRegisteredTypes.Insert(asSNameSpaceNamePair(td->nameSpace, td->name), td);
+	allRegisteredTypes.Add(td);
 	allRegisteredTypesByName.Add(td);
 	registeredTypeDefs.PushLast(td);
 
@@ -5674,7 +5638,7 @@ int asCScriptEngine::RegisterEnum(const char *name)
 	st->name = name;
 	st->nameSpace = defaultNamespace;
 
-	allRegisteredTypes.Insert(asSNameSpaceNamePair(st->nameSpace, st->name), st);
+	allRegisteredTypes.Add(st);
 	allRegisteredTypesByName.Add(st);
 	registeredEnums.PushLast(st);
 

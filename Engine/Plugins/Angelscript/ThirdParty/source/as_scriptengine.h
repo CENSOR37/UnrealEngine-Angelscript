@@ -96,8 +96,6 @@ public:
 	virtual int    RegisterGlobalProperty(const char *declaration, void *pointer);
 	virtual asUINT GetGlobalPropertyCount() const;
 	virtual int    GetGlobalPropertyByIndex(asUINT index, const char **name, const char **nameSpace = 0, int *typeId = 0, bool *isConst = 0, const char **configGroup = 0, void **pointer = 0, asDWORD *accessMask = 0) const;
-	virtual int    GetGlobalPropertyIndexByName(const char *name) const;
-	virtual int    GetGlobalPropertyIndexByDecl(const char *decl) const;
 
 	// Type registration
 	virtual int            RegisterObjectType(const char *obj, int byteSize, asDWORD flags);
@@ -339,8 +337,10 @@ public:
 	asCArray<asCTypedefType *>        registeredTypeDefs;      // doesn't increase ref count
 	asCArray<asCEnumType *>           registeredEnums;         // doesn't increase ref count
 	// TODO: memory savings: Since there can be only one property with the same name a simpler symbol table should be used for global props
-	asCSymbolTable<asCGlobalProperty> registeredGlobalProps;   // increases ref count
-	asCSymbolTable<asCScriptFunction> registeredGlobalFuncs;
+	asCArray<asCGlobalProperty*> registeredGlobalProps;   // increases ref count
+	asCSymbolMap<asCGlobalProperty*> registeredGlobalPropTable;   // increases ref count
+	asCArray<asCScriptFunction*> registeredGlobalFuncs;
+	asCSymbolMap<asCScriptFunction*> registeredGlobalFuncTable;
 	asCArray<asCFuncdefType *>        registeredFuncDefs;      // doesn't increase ref count
 	asCArray<asCObjectType *>         registeredTemplateTypes; // doesn't increase ref count
 	asIStringFactory                 *stringFactory;
@@ -348,7 +348,7 @@ public:
 	bool configFailed;
 
 	// Stores all registered types
-	asCMap<asSNameSpaceNamePair, asCTypeInfo*> allRegisteredTypes; // increases ref count
+	asCSymbolMap<asCTypeInfo*> allRegisteredTypes; // increases ref count
 	asCMapByName<asCTypeInfo*> allRegisteredTypesByName;
 
 	// Dummy types used to name the subtypes in the template objects
@@ -376,9 +376,9 @@ public:
 	asCArray<asCScriptFunction *> scriptFunctions;       // doesn't increase ref count
 	asCArray<int>                 freeScriptFunctionIds;
 
-	asCMapByName<asCScriptFunction*> allScriptGlobalFunctions;
+	asCSymbolMap<asCScriptFunction*> allScriptGlobalFunctions;
 	asCMapByName<asCTypeInfo*> allScriptDeclaredTypes;
-	asCMapByName<asCGlobalProperty*> allScriptGlobalVariables;
+	asCSymbolMap<asCGlobalProperty*> allScriptGlobalVariables;
 
 	// An array with all module imported functions
 	asCArray<sBindInfo *>  importedFunctions; // doesn't increase ref count

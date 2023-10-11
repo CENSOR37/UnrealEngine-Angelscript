@@ -83,7 +83,7 @@ struct sGlobalVariableDescription
 	asCString          name;
 	asCGlobalProperty *property;
 	asCDataType        datatype;
-	asSNameSpace      *ns;
+	asSNameSpace      *nameSpace;
 	int                index;
 	bool               isCompiled;
 	bool               isPureConstant;
@@ -292,7 +292,10 @@ public:
 	asCArray<asCScriptCode *>                  scripts;
 	asCArray<sFunctionDescription *>           functions;
 	asCArray<sFactoryDescription>           factories;
-	asCSymbolTable<sGlobalVariableDescription> globVariables;
+
+	asCSymbolMap<sGlobalVariableDescription*> globVariables;
+	asCArray<sGlobalVariableDescription*> globVariableList;
+
 	asCArray<sClassDeclaration *>              classDeclarations;
 	asCArray<sClassDeclaration *>              interfaceDeclarations;
 	asCArray<sClassDeclaration *>              namedTypeDeclarations;

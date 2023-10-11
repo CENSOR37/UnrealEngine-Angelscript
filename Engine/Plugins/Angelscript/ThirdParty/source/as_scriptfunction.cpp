@@ -160,10 +160,10 @@ void RegisterScriptFunction(asCScriptEngine *engine)
 #endif
 
 	// Rename the function so that it cannot be called manually by the script
-	int idx = engine->registeredGlobalFuncs.GetIndex(engine->scriptFunctions[r]);
-	engine->registeredGlobalFuncs.Erase(idx);
+	int idx = engine->registeredGlobalFuncs.IndexOf(engine->scriptFunctions[r]);
+	engine->registeredGlobalFuncs.RemoveIndex(idx);
 	engine->scriptFunctions[r]->name = DELEGATE_FACTORY;
-	engine->registeredGlobalFuncs.Put(engine->scriptFunctions[r]);
+	engine->registeredGlobalFuncs.PushLast(engine->scriptFunctions[r]);
 
 	// Change the return type so the VM will know the function really returns a handle
 	engine->scriptFunctions[r]->returnType = asCDataType::CreateType(&engine->functionBehaviours, false);
