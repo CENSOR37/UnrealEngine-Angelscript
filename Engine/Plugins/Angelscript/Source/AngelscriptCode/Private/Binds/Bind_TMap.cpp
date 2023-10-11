@@ -758,6 +758,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<K,V>";
+	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
 	auto TMap_ = FAngelscriptBinds::ValueClass<FScriptMap>("TMap<class K, class V>", Flags);
 	TMap_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMapBinds::Construct));

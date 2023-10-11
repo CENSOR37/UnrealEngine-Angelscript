@@ -484,7 +484,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::E
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
 	Flags.ExtraFlags |= asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE;
-	Flags.ExtraFlags |= asOBJ_TEMPLATE_SUBTYPE_CASTABLE;
+	Flags.ExtraFlags |= asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 	auto TOptional_ = FAngelscriptBinds::ValueClass("TOptional<class T>", sizeof(bool), Flags);
 
 	TOptional_.Constructor("void f()", &FAngelscriptOptionalBinds::Construct);

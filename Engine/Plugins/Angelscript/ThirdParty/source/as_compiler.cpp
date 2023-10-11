@@ -3254,6 +3254,47 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 			if (expr->property_get || expr->property_set)
 				ProcessPropertyGetAccessor(expr, node);
 
+			// Deal with template covariance first, we might want to allow references to a different type
+			// if we are covariant and the reference is const
+			if (
+				type.GetTypeInfo() != expr->type.dataType.GetTypeInfo()
+				&& type.GetTypeInfo() && type.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
+				&& expr->type.dataType.GetTypeInfo() && expr->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
+				&& type.IsReadOnly())
+			{
+				auto* toInstance = (asCObjectType*)type.GetTypeInfo();
+				auto* fromInstance = (asCObjectType*)expr->type.dataType.GetTypeInfo();
+				if (toInstance != fromInstance && toInstance->templateBaseType == fromInstance->templateBaseType)
+				{
+					bool bAllSubtypesAllowed = true;
+					for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
+					{
+						if (toInstance->templateSubTypes[i].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[i]))
+						{
+							auto* fromClass = fromInstance->templateSubTypes[i].GetTypeInfo();
+							auto* toClass = toInstance->templateSubTypes[i].GetTypeInfo();
+							if(fromClass == toClass)
+							{
+								continue;
+							}
+							else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+							{
+								if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+								{
+									continue;
+								}
+							}
+						}
+
+						bAllSubtypesAllowed = false;
+						break;
+					}
+
+					if (bAllSubtypesAllowed)
+						expr->type.dataType.SetTypeInfo(toInstance);
+				}
+			}
+
 			bool bValidRef = true;
 			if (!type.IsEqualExceptRefAndConst(expr->type.dataType))
 			{
@@ -7842,26 +7883,40 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 
 	// Template types marked as object wrappers that have compatible object types can implicitly convert
 	// In that case we don't even need to do any conversion, we just assume it aliases to the new type correctly
-	if (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_CASTABLE
-		&& ctx->type.dataType.GetTypeInfo() && ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_CASTABLE
+	if (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
+		&& ctx->type.dataType.GetTypeInfo() && ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
 		&& (!to.IsReference() || to.IsReadOnly()))
 	{
 		auto* toInstance = (asCObjectType*)to.GetTypeInfo();
 		auto* fromInstance = (asCObjectType*)ctx->type.dataType.GetTypeInfo();
-		if (toInstance != fromInstance
-			&& toInstance->templateBaseType == fromInstance->templateBaseType
-			&& toInstance->templateSubTypes[0].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[0]))
+		if (toInstance != fromInstance && toInstance->templateBaseType == fromInstance->templateBaseType)
 		{
-			auto* fromClass = fromInstance->templateSubTypes[0].GetTypeInfo();
-			auto* toClass = toInstance->templateSubTypes[0].GetTypeInfo();
-
-			if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+			bool bAllSubtypesAllowed = true;
+			for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
 			{
-				if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+				if (toInstance->templateSubTypes[i].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[0]))
 				{
-					ctx->type.dataType.SetTypeInfo(toInstance);
+					auto* fromClass = fromInstance->templateSubTypes[i].GetTypeInfo();
+					auto* toClass = toInstance->templateSubTypes[i].GetTypeInfo();
+					if( fromClass == toClass)
+					{
+						continue;
+					}
+					else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+					{
+						if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+						{
+							continue;
+						}
+					}
 				}
+
+				bAllSubtypesAllowed = false;
+				break;
 			}
+
+			if (bAllSubtypesAllowed)
+				ctx->type.dataType.SetTypeInfo(toInstance);
 		}
 	}
 

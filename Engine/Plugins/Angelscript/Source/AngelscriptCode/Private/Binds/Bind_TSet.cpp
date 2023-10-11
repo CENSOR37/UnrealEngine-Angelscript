@@ -505,6 +505,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
+	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
 	auto TSet_ = FAngelscriptBinds::ValueClass<FScriptSet>("TSet<class T>", Flags);
 	TSet_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptSetBinds::Construct));

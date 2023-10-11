@@ -1313,6 +1313,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
+	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
 	auto TArray_ = FAngelscriptBinds::ValueClass<FScriptArray>("TArray<class T>", Flags);
 	TArray_.Constructor("void f()", FUNC_TRIVIAL(FArrayOperations::Construct));

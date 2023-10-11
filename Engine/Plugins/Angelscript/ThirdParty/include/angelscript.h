@@ -201,7 +201,7 @@ enum asEObjTypeFlags
 	asOBJ_APP_PRIMITIVE              = (1<<13),
 	asOBJ_APP_FLOAT                  = (1<<14),
 	asOBJ_APP_ARRAY                  = (1<<15),
-	asOBJ_TEMPLATE_SUBTYPE_CASTABLE  = (1<<16),
+	asOBJ_TEMPLATE_SUBTYPE_COVARIANT  = (1<<16),
 	asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE = (1<<17),
 	asOBJ_NOCOUNT                    = (1<<18),
 	asOBJ_APP_CLASS_ALIGN8           = (1<<19),

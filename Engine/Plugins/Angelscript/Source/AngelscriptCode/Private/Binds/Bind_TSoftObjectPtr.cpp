@@ -242,7 +242,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((in
 	FBindFlags Flags;
 	Flags.bTemplate = true;
 	Flags.TemplateType = "<T>";
-	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_CASTABLE;
+	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
 	TSharedRef<FSoftObjectPtrType> SoftObjectPtrType = MakeShared<FSoftObjectPtrType>();
 	FAngelscriptType::Register(SoftObjectPtrType);
