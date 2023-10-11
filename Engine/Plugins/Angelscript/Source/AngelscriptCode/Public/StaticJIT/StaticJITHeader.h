@@ -19,6 +19,14 @@
 
 #include "AngelscriptBinds/Bind_TArray_Functions.h"
 
+#ifndef AS_FORCE_LINK
+#if defined(__GNUC__) || defined(__clang__)
+#define AS_FORCE_LINK [[gnu::used, gnu::retain]]
+#else
+#define AS_FORCE_LINK
+#endif
+#endif
+
 #define AS_JIT_DEBUG_CALLSTACKS (!UE_BUILD_SHIPPING)
 
 #ifdef _MSC_VER

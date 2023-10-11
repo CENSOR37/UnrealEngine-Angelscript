@@ -26,10 +26,12 @@
 #define CDECL
 #endif
 
+#ifndef AS_FORCE_LINK
 #if defined(__GNUC__) || defined(__clang__)
 #define AS_FORCE_LINK [[gnu::used, gnu::retain]]
 #else
 #define AS_FORCE_LINK
+#endif
 #endif
 
 #if AS_CAN_GENERATE_JIT
