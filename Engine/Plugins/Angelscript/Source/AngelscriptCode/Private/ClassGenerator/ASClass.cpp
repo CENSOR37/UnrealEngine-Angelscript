@@ -29,6 +29,16 @@
 
 UObject* UASClass::OverrideConstructingObject = nullptr;
 
+#if WITH_EDITOR
+thread_local bool GIsInAngelscriptThreadSafeFunction = false;
+thread_local bool GIsAngelscriptWorldContextAvailable = false;
+
+ANGELSCRIPTCODE_API void SetAngelscriptWorldContextAvailable(bool bAvailable)
+{
+	GIsAngelscriptWorldContextAvailable = bAvailable;
+}
+#endif
+
 UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -1800,11 +1810,19 @@ UASFunction* UASFunction::AllocateFunctionFor(UClass* InClass, FName ObjectName,
 
 void UASFunction::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
+#if WITH_EDITOR
+	TGuardValue ScopeThreadSafe(GIsInAngelscriptThreadSafeFunction, true);
+#endif
+
 	AngelscriptCallFromBPVM<true, false>(this, Object, Stack, RESULT_PARAM);
 }
 
 void UASFunction::RuntimeCallEvent(UObject* Object, void* Parms)
 {
+#if WITH_EDITOR
+	TGuardValue ScopeThreadSafe(GIsInAngelscriptThreadSafeFunction, true);
+#endif
+
 	AngelscriptCallFromParms<true, false>(this, Object, Parms);
 }
 

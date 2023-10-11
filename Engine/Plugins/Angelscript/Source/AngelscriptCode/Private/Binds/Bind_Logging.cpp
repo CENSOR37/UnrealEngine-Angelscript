@@ -130,6 +130,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, /*bPrintToLog=*/ (Duration > 0.f), Color, Duration);
 	}));
+	FAngelscriptBinds::SetPreviousBindRequiresWorldContext(true);
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void PrintFromObject(const UObject WorldContextObject, const FString& Text, float32 Duration = 0.f, FLinearColor Color = FLinearColor::LucBlue)",
@@ -144,6 +145,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 	{
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, Text, true, false, Color, Duration);
 	}));
+	FAngelscriptBinds::SetPreviousBindRequiresWorldContext(true);
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void PrintWarning(const FString& Text, float32 Duration = 8.f, FLinearColor Color = FLinearColor::Yellow)",
@@ -152,6 +154,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 		const FString& WarningText = FString::Printf(TEXT("[Warning] ")) + Text;
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, WarningText, true, true, Color, Duration);
 	}));
+	FAngelscriptBinds::SetPreviousBindRequiresWorldContext(true);
 
 	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
 	"void PrintError(const FString& Text, float32 Duration = 8.f, FLinearColor Color = FLinearColor::Red)",
@@ -160,4 +163,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 		const FString& ErrorText = FString::Printf(TEXT("[Error] ")) + Text;
 		UKismetSystemLibrary::PrintString(FAngelscriptManager::CurrentWorldContext, ErrorText, true, true, Color, Duration);
 	}));
+	FAngelscriptBinds::SetPreviousBindRequiresWorldContext(true);
 });

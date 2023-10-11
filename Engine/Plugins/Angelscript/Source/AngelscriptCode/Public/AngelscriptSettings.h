@@ -135,6 +135,13 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bWarnIntegerDivision = true;
 
+	/**
+	 * Throw an exception when calling a function that requires a World Context to be set, but the current object is not in a world.
+	 * Note: this error is only checked in editor for performance reasons.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bErrorWhenUsingInvalidWorldContext = true;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

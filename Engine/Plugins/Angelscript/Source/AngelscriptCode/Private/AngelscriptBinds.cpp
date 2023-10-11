@@ -166,6 +166,14 @@ void FAngelscriptBinds::SetPreviousBindIsGeneratedAccessor(bool bIsAccessor)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindRequiresWorldContext(bool bRequiresWorldContext)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_USES_WORLDCONTEXT, bRequiresWorldContext);
+	}
+}
+
 void FAngelscriptBinds::SetPreviousBindIsCallable(bool bIsCallable)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())

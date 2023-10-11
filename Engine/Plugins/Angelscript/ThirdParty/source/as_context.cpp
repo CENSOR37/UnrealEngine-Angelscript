@@ -48,6 +48,8 @@
 #include "as_bytecode.h"
 #include "as_scriptobject.h"
 
+#include "AngelscriptSettings.h"
+
 #ifdef _MSC_VER
 #pragma warning(disable:4702) // unreachable code
 #endif
@@ -4969,6 +4971,25 @@ int asCContext::CallFunctionCaller(asCScriptFunction* descr)
 	void* FunctionArgs[32];
 	void* ReturnAddress;
 	unsigned int ArgIndex = 0;
+
+#if WITH_EDITOR
+	if (descr->traits.GetTrait(asTRAIT_USES_WORLDCONTEXT))
+	{
+		extern thread_local bool GIsInAngelscriptThreadSafeFunction;
+		if (GIsInAngelscriptThreadSafeFunction)
+		{
+			SetInternalException("Calling a function that requires WorldContext from a BlueprintThreadSafe function is not allowed and can crash!");
+			return 0;
+		}
+
+		extern thread_local bool GIsAngelscriptWorldContextAvailable;
+		if (!GIsAngelscriptWorldContextAvailable && FAngelscriptManager::Get().ConfigSettings->bErrorWhenUsingInvalidWorldContext)
+		{
+			SetInternalException("Calling a function that requires WorldContext, but the current object is not in a world.");
+			return 0;
+		}
+	}
+#endif
 
 	// Verify the object pointer if it is a class method
 	void *currentObject = 0;

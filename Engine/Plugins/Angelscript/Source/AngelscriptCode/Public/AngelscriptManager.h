@@ -410,6 +410,14 @@ public:
 	{
 		*(UObject* volatile*)&CurrentWorldContext = NewWorldContext;
 		check(FAngelscriptManager::CanUseGameThreadData());
+
+#if WITH_EDITOR
+		extern ANGELSCRIPTCODE_API void SetAngelscriptWorldContextAvailable(bool bAvailable);
+		SetAngelscriptWorldContextAvailable(
+			(NewWorldContext != nullptr)
+			&& !NewWorldContext->HasAnyFlags(RF_ArchetypeObject | RF_ClassDefaultObject)
+			&& (NewWorldContext->GetWorld() != nullptr));
+#endif
 	}
 
 	static void FindScriptFiles(
