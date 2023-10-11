@@ -3,6 +3,7 @@
 #include "AngelscriptManager.h"
 
 #include "ClassGenerator/ASClass.h"
+#include "ClassGenerator/ASStruct.h"
 #include "Binds/Helper_AngelscriptArguments.h"
 
 #include "UObject/UnrealType.h"
@@ -297,6 +298,23 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromClass(UClass* Class)
 		{
 			Usage.Type = FAngelscriptType::GetScriptObject();
 			Usage.ScriptClass = (asITypeInfo*)ASClass->ScriptTypePtr;
+		}
+	}
+
+	return Usage;
+}
+
+FAngelscriptTypeUsage FAngelscriptTypeUsage::FromStruct(UScriptStruct* Struct)
+{
+	FAngelscriptTypeUsage Usage;
+	Usage.Type = FAngelscriptType::GetByData(Struct);
+	if (!Usage.Type.IsValid())
+	{
+		UASStruct* ASStruct = Cast<UASStruct>(Struct);
+		if (ASStruct != nullptr && ASStruct->ScriptType != nullptr)
+		{
+			Usage.Type = FAngelscriptType::GetScriptStruct();
+			Usage.ScriptClass = (asITypeInfo*)ASStruct->ScriptType;
 		}
 	}
 
