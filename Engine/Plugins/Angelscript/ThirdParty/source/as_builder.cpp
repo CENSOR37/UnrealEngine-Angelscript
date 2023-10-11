@@ -1274,6 +1274,16 @@ asCGlobalProperty *asCBuilder::GetGlobalProperty(const char *prop, asSNameSpace 
 			if( isPureConstant ) *isPureConstant = globDesc->isPureConstant;
 			if( constantValue  ) *constantValue  = globDesc->constantValue;
 		}
+		else if (globProp->isPureConstant
+			// In editor, pure constants declared in script are not hardcoded into sets,
+			// because we may hotreload the file with the global variable in it and we want
+			// to always use the updated value. In cooked we _do_ consider them pure constant,
+			// that way we get more optimized code.
+			&& (!GIsEditor || globProp->module == nullptr))
+		{
+			if( isPureConstant ) *isPureConstant = true;
+			if( constantValue  ) *constantValue  = globProp->storage;
+		}
 #endif
 
 		return globProp;
@@ -1921,7 +1931,8 @@ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSN
 		gvar->isCompiled  = false;
 		gvar->datatype    = type;
 		gvar->isEnumValue = false;
-		gvar->ns          = ns;
+		gvar->nameSpace          = ns;
+		gvar->isPureConstant = false;
 
 		// We loosen these restrictions for global variables that start with _, as they are used internally and are
 		// assumed to know exactly what they're doing.
@@ -2487,6 +2498,8 @@ void asCBuilder::RegisterGlobalVariables()
 				}
 
 				gvar->constantValue = enumVal;
+				gvar->property->isPureConstant = true;
+				gvar->property->storage = enumVal;
 			}
 
 			if( r >= 0 )

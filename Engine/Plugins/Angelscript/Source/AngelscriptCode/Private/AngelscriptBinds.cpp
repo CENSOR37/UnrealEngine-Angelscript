@@ -119,6 +119,7 @@ void FAngelscriptBinds::BindBehaviour(asEBehaviours Beh, FBindString Signature, 
 }
 
 int FAngelscriptBinds::PreviouslyBoundFunction = -1;
+int FAngelscriptBinds::PreviouslyBoundGlobalProperty = -1;
 asIScriptFunction* FAngelscriptBinds::GetPreviousBind()
 {
 	if (PreviouslyBoundFunction == -1)
@@ -421,7 +422,15 @@ int FAngelscriptBinds::BindGlobalGenericFunction(FBindString Signature, void(CDE
 void FAngelscriptBinds::BindGlobalVariable(FBindString Signature, const void* Address)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	Manager.Engine->RegisterGlobalProperty(Signature.ToCString(), (void*)Address);
+	PreviouslyBoundGlobalProperty = Manager.Engine->RegisterGlobalProperty(Signature.ToCString(), (void*)Address);
+}
+
+void FAngelscriptBinds::SetPreviousBoundPropertyPureConstant(asQWORD ConstantValue)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	asCGlobalProperty* Property = Manager.Engine->globalProperties[PreviouslyBoundGlobalProperty];
+	Property->isPureConstant = true;
+	Property->storage = ConstantValue;
 }
 
 FAngelscriptBinds::FEnumBind::FEnumBind(FBindString Name)

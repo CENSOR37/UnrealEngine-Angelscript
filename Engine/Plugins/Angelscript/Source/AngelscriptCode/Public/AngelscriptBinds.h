@@ -455,6 +455,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 
 	static asIScriptFunction* GetPreviousBind();
 	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }
+	static int32 GetPreviousGlobalVariableId() { return PreviouslyBoundGlobalProperty; }
 	static void DeprecatePreviousBind(const ANSICHAR* DeprecationMessage);
 	static void SetPreviousBindIsGeneratedAccessor(bool bIsAccessor);
 	static void SetPreviousBindIsPropertyAccessor(bool bIsProperty);
@@ -464,9 +465,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void PreviousBindPassScriptFunctionAsFirstParam();
 	static void PreviousBindPassScriptObjectTypeAsFirstParam();
 
+	template<typename T>
+	static void SetPreviousBoundGlobalVariablePureConstant(T ConstantValue)
+	{
+		asQWORD RawValue = 0;
+		memcpy(&RawValue, &ConstantValue, sizeof(T));
+		SetPreviousBoundPropertyPureConstant(RawValue);
+	}
+
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);
-
 
 	explicit FAngelscriptBinds(FBindString Name, int32 Flags, int32 Size);
 	explicit FAngelscriptBinds(FBindString Name);
@@ -487,6 +495,9 @@ private:
 
 	static void OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams);
 	static int PreviouslyBoundFunction;
+	static int PreviouslyBoundGlobalProperty;
+
+	static void SetPreviousBoundPropertyPureConstant(asQWORD ConstantValue);
 
 	friend struct FAngelscriptManager;
 	static void CallBinds();

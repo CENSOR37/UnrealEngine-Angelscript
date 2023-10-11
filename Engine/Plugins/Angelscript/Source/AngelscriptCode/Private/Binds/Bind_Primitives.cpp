@@ -613,52 +613,179 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimitiveTypes(FAngelscriptBin
 		FAngelscriptType::RegisterAlias(TEXT("float32"), FloatType);
 
 	FAngelscriptBinds::BindGlobalVariable("const uint8 MIN_uint8", &AS_MIN_uint8);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_uint8);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number a uint8 can hold (0)");
+
 	FAngelscriptBinds::BindGlobalVariable("const uint16 MIN_uint16", &AS_MIN_uint16);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_uint16);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number a uint16 can hold (0)");
+
 	FAngelscriptBinds::BindGlobalVariable("const uint32 MIN_uint32", &AS_MIN_uint32);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_uint32);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number a uint32 can hold (0)");
+	
 	FAngelscriptBinds::BindGlobalVariable("const uint64 MIN_uint64", &AS_MIN_uint64);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_uint64);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number a uint64 can hold (0)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int8 MIN_int8", &AS_MIN_int8);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_int8);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number an int8 can hold (-128)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int16 MIN_int16", &AS_MIN_int16);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_int16);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number an int16 can hold (-32768)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int32 MIN_int32", &AS_MIN_int32);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_int32);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number an int32 can hold (-2147483648)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int64 MIN_int64", &AS_MIN_int64);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_int64);
+	SCRIPT_GLOBAL_DOCUMENTATION("Lowest number an int64 can hold (-9223372036854775808)");
 
 	FAngelscriptBinds::BindGlobalVariable("const uint8 MAX_uint8", &AS_MAX_uint8);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_uint8);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number a uint8 can hold (255)");
+
 	FAngelscriptBinds::BindGlobalVariable("const uint16 MAX_uint16", &AS_MAX_uint16);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_uint16);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number a uint16 can hold (65535)");
+
 	FAngelscriptBinds::BindGlobalVariable("const uint32 MAX_uint32", &AS_MAX_uint32);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_uint32);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number a uint32 can hold (4294967295)");
+
 	FAngelscriptBinds::BindGlobalVariable("const uint64 MAX_uint64", &AS_MAX_uint64);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_uint64);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number a uint64 can hold (18446744073709551615)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int8 MAX_int8", &AS_MAX_int8);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_int8);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number an int8 can hold (127)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int16 MAX_int16", &AS_MAX_int16);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_int16);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number an int8 can hold (32767)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int32 MAX_int32", &AS_MAX_int32);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_int32);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number an int32 can hold (2147483647)");
+
 	FAngelscriptBinds::BindGlobalVariable("const int64 MAX_int64", &AS_MAX_int64);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_int64);
+	SCRIPT_GLOBAL_DOCUMENTATION("Highest number an int64 can hold (9223372036854775807)");
 
-	FAngelscriptBinds::BindGlobalVariable("const float32 MIN_flt", &AS_MIN_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 MAX_flt", &AS_MAX_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float64 MIN_dbl", &AS_MIN_dbl);
-	FAngelscriptBinds::BindGlobalVariable("const float64 MAX_dbl", &AS_MAX_dbl);
+	if (!ConfigSettings->bDeprecateDoubleType)
+	{
+		FAngelscriptBinds::BindGlobalVariable("const float64 MIN_dbl", &AS_MIN_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Smallest positive number a double can hold (~0.0000...001)");
 
-	FAngelscriptBinds::BindGlobalVariable("const float32 NAN_flt", &AS_NAN_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float64 NAN_dbl", &AS_NAN_dbl);
+		FAngelscriptBinds::BindGlobalVariable("const float64 MAX_dbl", &AS_MAX_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Largest positive number a double can hold (~10^308)");
+
+		FAngelscriptBinds::BindGlobalVariable("const float64 NAN_dbl", &AS_NAN_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_NAN_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Special Not-a-Number value for double floating point");
+	}
+
+	if (ConfigSettings->bScriptFloatIsFloat64)
+	{
+		FAngelscriptBinds::BindGlobalVariable("const float64 MIN_flt", &AS_MIN_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Smallest positive number a float can hold (~0.0000...001)");
+
+		FAngelscriptBinds::BindGlobalVariable("const float64 MAX_flt", &AS_MAX_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Largest positive number a float can hold (~10^308)");
+
+		FAngelscriptBinds::BindGlobalVariable("const float64 NAN_flt", &AS_NAN_dbl);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_NAN_dbl);
+		SCRIPT_GLOBAL_DOCUMENTATION("Special Not-a-Number value for floating point");
+	}
+	else
+	{
+		FAngelscriptBinds::BindGlobalVariable("const float32 MIN_flt", &AS_MIN_flt);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MIN_flt);
+		SCRIPT_GLOBAL_DOCUMENTATION("Smallest positive number a float can hold (~0.0000...001)");
+
+		FAngelscriptBinds::BindGlobalVariable("const float32 MAX_flt", &AS_MAX_flt);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_MAX_flt);
+		SCRIPT_GLOBAL_DOCUMENTATION("Largest positive number a float can hold (~10^38)");
+
+		FAngelscriptBinds::BindGlobalVariable("const float32 NAN_flt", &AS_NAN_flt);
+		FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_NAN_flt);
+		SCRIPT_GLOBAL_DOCUMENTATION("Special Not-a-Number value for floating point");
+	}
 
 	FAngelscriptBinds::BindGlobalVariable("const float64 EULERS_NUMBER", &AS_EULERS_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float64 PI", &AS_PI);
-	FAngelscriptBinds::BindGlobalVariable("const float64 HALF_PI", &AS_HALF_PI);
-	FAngelscriptBinds::BindGlobalVariable("const float64 TWO_PI", &AS_TWO_PI);
-	FAngelscriptBinds::BindGlobalVariable("const float64 SMALL_NUMBER", &AS_SMALL_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float64 KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float64 BIG_NUMBER", &AS_BIG_NUMBER);
-	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
-	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
-	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_EULERS_NUMBER);
+	SCRIPT_GLOBAL_DOCUMENTATION("Euler's number, also known as `e` (2.71828...)");
 
-	FAngelscriptBinds::BindGlobalVariable("const float32 _EULERS_NUMBER_flt", &AS_EULERS_NUMBER_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _PI_flt", &AS_PI_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _HALF_PI_flt", &AS_HALF_PI_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _TWO_PI_flt", &AS_TWO_PI_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _SMALL_NUMBER_flt", &AS_SMALL_NUMBER_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _KINDA_SMALL_NUMBER_flt", &AS_KINDA_SMALL_NUMBER_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _BIG_NUMBER_flt", &AS_BIG_NUMBER_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_VECTOR_NORMALIZED_flt", &AS_THRESH_VECTOR_NORMALIZED_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_NORMALS_ARE_PARALLEL_flt", &AS_THRESH_NORMALS_ARE_PARALLEL_flt);
-	FAngelscriptBinds::BindGlobalVariable("const float32 _THRESH_NORMALS_ARE_ORTHOGONAL_flt", &AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt);
+	FAngelscriptBinds::BindGlobalVariable("const float64 PI", &AS_PI);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_PI);
+	SCRIPT_GLOBAL_DOCUMENTATION("Pi, also known as `π` (3.14159...)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 HALF_PI", &AS_HALF_PI);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_HALF_PI);
+	SCRIPT_GLOBAL_DOCUMENTATION("Half the value of Pi (1.57079...)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 TWO_PI", &AS_TWO_PI);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_TWO_PI);
+	SCRIPT_GLOBAL_DOCUMENTATION("Double the value of Pi (6.28318...)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 SMALL_NUMBER", &AS_SMALL_NUMBER);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_SMALL_NUMBER);
+	SCRIPT_GLOBAL_DOCUMENTATION("A very small number (0.00000001, or 1e-8)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 KINDA_SMALL_NUMBER", &AS_KINDA_SMALL_NUMBER);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_KINDA_SMALL_NUMBER);
+	SCRIPT_GLOBAL_DOCUMENTATION("A somewhat small number (0.0001, or 1e-4)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 BIG_NUMBER", &AS_BIG_NUMBER);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_BIG_NUMBER);
+	SCRIPT_GLOBAL_DOCUMENTATION("A very large number (~10^38)");
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_VECTOR_NORMALIZED", &AS_THRESH_VECTOR_NORMALIZED);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_VECTOR_NORMALIZED);
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_PARALLEL", &AS_THRESH_NORMALS_ARE_PARALLEL);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_NORMALS_ARE_PARALLEL);
+
+	FAngelscriptBinds::BindGlobalVariable("const float64 THRESH_NORMALS_ARE_ORTHOGONAL", &AS_THRESH_NORMALS_ARE_ORTHOGONAL);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_NORMALS_ARE_ORTHOGONAL);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __EULERS_NUMBER_flt", &AS_EULERS_NUMBER_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_EULERS_NUMBER_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __PI_flt", &AS_PI_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_PI_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __HALF_PI_flt", &AS_HALF_PI_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_HALF_PI_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __TWO_PI_flt", &AS_TWO_PI_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_TWO_PI_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __SMALL_NUMBER_flt", &AS_SMALL_NUMBER_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_SMALL_NUMBER_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __KINDA_SMALL_NUMBER_flt", &AS_KINDA_SMALL_NUMBER_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_KINDA_SMALL_NUMBER_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __BIG_NUMBER_flt", &AS_BIG_NUMBER_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_BIG_NUMBER_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __THRESH_VECTOR_NORMALIZED_flt", &AS_THRESH_VECTOR_NORMALIZED_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_VECTOR_NORMALIZED_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __THRESH_NORMALS_ARE_PARALLEL_flt", &AS_THRESH_NORMALS_ARE_PARALLEL_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_NORMALS_ARE_PARALLEL_flt);
+
+	FAngelscriptBinds::BindGlobalVariable("const float32 __THRESH_NORMALS_ARE_ORTHOGONAL_flt", &AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt);
+	FAngelscriptBinds::SetPreviousBoundGlobalVariablePureConstant(AS_THRESH_NORMALS_ARE_ORTHOGONAL_flt);
 
 	FToStringHelper::Register(TEXT("int8"), [](void* Ptr, FString& Str)
 	{

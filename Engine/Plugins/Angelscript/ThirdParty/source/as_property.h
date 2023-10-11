@@ -149,18 +149,16 @@ public:
 //protected:
 	// This is only stored for registered properties, and keeps the pointer given by the application
 	void       *realAddress;
-
-	bool        memoryAllocated;
 	void       *memory;
 	asQWORD     storage;
 
 	asCScriptFunction *initFunc;
 
-	asDWORD accessMask;
-
 	// The global property structure is reference counted, so that the
 	// engine can keep track of how many references to the property there are.
 	asCAtomic refCount;
+	bool        memoryAllocated;
+	bool        isPureConstant = false;
 };
 
 class asCCompGlobPropType : public asIFilter

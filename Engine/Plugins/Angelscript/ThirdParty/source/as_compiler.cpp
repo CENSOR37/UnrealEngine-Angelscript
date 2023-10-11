@@ -1599,6 +1599,9 @@ int asCCompiler::CompileGlobalVariable(asCBuilder *in_builder, asCScriptCode *in
 		{
 			in_gvar->isPureConstant = true;
 			in_gvar->constantValue = constantValue;
+
+			in_gvar->property->storage = constantValue;
+			in_gvar->property->isPureConstant = true;
 		}
 	}
 
@@ -6778,7 +6781,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 	// Start by implicitly converting constant values
 	if( ctx->type.isConstant )
 	{
-		ImplicitConversionConstant(ctx, to, node, convType);
+		ImplicitConversionConstant(ctx, to, node, convType, generateCode);
 		ctx->type.dataType.MakeReadOnly(to.IsReadOnly());
 		return cost;
 	}
@@ -8459,7 +8462,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
 	return cost;
 }
 
-void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCDataType &to, asCScriptNode *node, EImplicitConv convType)
+void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCDataType &to, asCScriptNode *node, EImplicitConv convType, bool showWarnings)
 {
 	asASSERT(from->type.isConstant);
 
@@ -8496,7 +8499,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 				if( float(ic) != fc )
 				{
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 				}
 
 				from->type.SetConstantDW(targetDt, ic);
@@ -8509,7 +8512,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 				if( double(ic) != fc )
 				{
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 				}
 
 				from->type.SetConstantDW(targetDt, ic);
@@ -8520,7 +8523,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 				if( from->type.dataType.GetSizeInMemoryBytes() == 4 &&
 					int(from->type.GetConstantDW()) < 0 &&
 					convType != asIC_EXPLICIT_VAL_CAST &&
-					node != 0 )
+					node != 0 && showWarnings )
 					Warning(TXT_CHANGE_SIGN, node);
 
 				// Convert to 32bit
@@ -8534,7 +8537,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			else if( from->type.dataType.IsUnsignedType() && from->type.dataType.GetSizeInMemoryDWords() == 2 )
 			{
 				if (asQWORD(from->type.GetConstantQW()) >> 31)
-					if (convType != asIC_EXPLICIT_VAL_CAST && node) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if (convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				// Convert to 32bit
 				from->type.SetConstantDW(targetDt, int(from->type.GetConstantQW()));
@@ -8542,7 +8545,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			else if (from->type.dataType.IsIntegerType() && from->type.dataType.GetSizeInMemoryDWords() == 2)
 			{
 				if (int(from->type.GetConstantQW()) != asINT64(from->type.GetConstantQW()))
-					if (convType != asIC_EXPLICIT_VAL_CAST && node) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if (convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				// Convert to 32bit
 				from->type.SetConstantDW(targetDt, int(from->type.GetConstantQW()));
@@ -8577,14 +8580,14 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			if( to.GetSizeInMemoryBytes() == 1 )
 			{
 				if( asINT8(from->type.GetConstantDW()) != int(from->type.GetConstantDW()) )
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				from->type.SetConstantB(asCDataType::CreatePrimitive(to.GetTokenType(), true), asINT8(from->type.GetConstantDW()));
 			}
 			else if( to.GetSizeInMemoryBytes() == 2 )
 			{
 				if( asINT16(from->type.GetConstantDW()) != int(from->type.GetConstantDW()) )
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				from->type.SetConstantW(asCDataType::CreatePrimitive(to.GetTokenType(), true), asINT16(from->type.GetConstantDW()));
 			}
@@ -8600,7 +8603,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( float(ic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantQW(asCDataType::CreatePrimitive(ttInt64, true), ic);
@@ -8613,7 +8616,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( double(ic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantQW(asCDataType::CreatePrimitive(ttInt64, true), ic);
@@ -8631,7 +8634,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			{
 				if( asINT64(from->type.GetConstantQW()) < 0 )
 				{
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_CHANGE_SIGN, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_CHANGE_SIGN, node);
 				}
 				from->type.dataType = asCDataType::CreatePrimitive(ttInt64, true);
 			}
@@ -8658,7 +8661,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( float(uic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantDW(asCDataType::CreatePrimitive(ttUInt, true), uic);
@@ -8675,7 +8678,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( double(uic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantDW(asCDataType::CreatePrimitive(ttUInt, true), uic);
@@ -8691,13 +8694,13 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 				(from->type.dataType.GetSizeInMemoryBytes() == 2 && asINT16(from->type.GetConstantW()) < 0) ||
 				(from->type.dataType.GetSizeInMemoryBytes() == 1 && asINT8(from->type.GetConstantB()) < 0))
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_CHANGE_SIGN, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_CHANGE_SIGN, node);
 			}
 
 			// Check if any data is lost
 			if( from->type.dataType.GetSizeInMemoryBytes() > 4 && (from->type.GetConstantQW() >> 32) != 0 && (from->type.GetConstantQW() >> 32) != 0xFFFFFFFF )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 			}
 
 			// Convert to 32bit
@@ -8732,21 +8735,21 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			if( to.GetSizeInMemoryBytes() == 1 )
 			{
 				if( asBYTE(from->type.GetConstantDW()) != from->type.GetConstantDW() )
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				from->type.SetConstantB(asCDataType::CreatePrimitive(to.GetTokenType(), true), asBYTE(from->type.GetConstantDW()));
 			}
 			else if( to.GetSizeInMemoryBytes() == 2 )
 			{
 				if( asWORD(from->type.GetConstantDW()) != from->type.GetConstantDW())
-					if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				from->type.SetConstantW(asCDataType::CreatePrimitive(to.GetTokenType(), true), asWORD(from->type.GetConstantDW()));
 			}
 			else if (to.GetSizeInMemoryBytes() == 4)
 			{
 				if( asDWORD(from->type.GetConstantQW()) != from->type.GetConstantQW())
-					if (convType != asIC_EXPLICIT_VAL_CAST && node) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
+					if (convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings) Warning(TXT_VALUE_TOO_LARGE_FOR_TYPE, node);
 
 				from->type.SetConstantDW(asCDataType::CreatePrimitive(to.GetTokenType(), true), asDWORD(from->type.GetConstantQW()));
 			}
@@ -8764,7 +8767,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			// MSVC6 doesn't support this conversion
 			if( float(uic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 #endif
 
@@ -8780,7 +8783,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			// MSVC6 doesn't support this conversion
 			if( double(uic) != fc )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 #endif
 
@@ -8799,7 +8802,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			// Verify that it is possible to convert to unsigned without loosing negative
 			if( asINT64(from->type.GetConstantQW()) < 0 )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_CHANGE_SIGN, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_CHANGE_SIGN, node);
 			}
 
 			from->type.dataType = asCDataType::CreatePrimitive(ttUInt64, true);
@@ -8809,7 +8812,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			// Verify that it is possible to convert to unsigned without loosing negative
 			if( asINT64(from->type.GetConstantQW()) < 0 )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_CHANGE_SIGN, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_CHANGE_SIGN, node);
 			}
 
 			from->type.dataType = asCDataType::CreatePrimitive(ttUInt64, true);
@@ -8850,7 +8853,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( int(fc) != ic )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8860,7 +8863,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 			float fc = float(asINT64(from->type.GetConstantQW()));
 			if( asINT64(fc) != asINT64(from->type.GetConstantQW()) )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8879,7 +8882,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( (unsigned int)(fc) != uic )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8890,7 +8893,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( asQWORD(fc) != from->type.GetConstantQW())
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantF(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8913,7 +8916,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
 
-			if (engine->ep.warnOnFloatConstantsForDoubles && node != nullptr)
+			if (engine->ep.warnOnFloatConstantsForDoubles && node != nullptr && showWarnings)
 				Warning("Value of double-precision float initialized with a single-precision constant. Remove 'f' suffix", node);
 		}
 		else if( from->type.dataType.IsIntegerType() && from->type.dataType.GetSizeInMemoryDWords() == 1 )
@@ -8930,7 +8933,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( int(fc) != ic )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8941,7 +8944,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( asINT64(fc) != asINT64(from->type.GetConstantQW()) )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8960,7 +8963,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( (unsigned int)(fc) != uic )
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
@@ -8971,7 +8974,7 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 
 			if( asQWORD(fc) != from->type.GetConstantQW())
 			{
-				if( convType != asIC_EXPLICIT_VAL_CAST && node ) Warning(TXT_NOT_EXACT, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node && showWarnings ) Warning(TXT_NOT_EXACT, node);
 			}
 
 			from->type.SetConstantD(asCDataType::CreatePrimitive(to.GetTokenType(), true), fc);
