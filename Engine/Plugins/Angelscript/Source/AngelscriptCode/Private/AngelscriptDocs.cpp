@@ -23,9 +23,10 @@ struct FPassedDoc
 
 static TMap<int, FPassedDoc> UnrealDocumentation;
 static TMap<int, FString> UnrealTypeDocumentation;
+static TMap<int, FString> GlobalVariableDocumentation;
 static TMap<TPair<int, int>, FString> UnrealPropertyDocumentation;
 
-void FAngelscriptDocs::AddUnrealDocumentation(int FunctionId, const FString& Documentation, const FString& Category, UFunction* Function)
+void FAngelscriptDocs::AddUnrealDocumentation(int FunctionId, FStringView Documentation, FStringView Category, UFunction* Function)
 {
 	FPassedDoc Doc;
 	Doc.Tooltip = Documentation;
@@ -35,14 +36,19 @@ void FAngelscriptDocs::AddUnrealDocumentation(int FunctionId, const FString& Doc
 	UnrealDocumentation.Add(FunctionId, Doc);
 }
 
-void FAngelscriptDocs::AddUnrealDocumentationForType(int TypeId, const FString& Documentation)
+void FAngelscriptDocs::AddUnrealDocumentationForType(int TypeId, FStringView Documentation)
 {
-	UnrealTypeDocumentation.Add(TypeId, Documentation);
+	UnrealTypeDocumentation.Add(TypeId, FString(Documentation));
 }
 
-void FAngelscriptDocs::AddUnrealDocumentationForProperty(int TypeId, int PropertyOffset, const FString& Documentation)
+void FAngelscriptDocs::AddUnrealDocumentationForProperty(int TypeId, int PropertyOffset, FStringView Documentation)
 {
-	UnrealPropertyDocumentation.Add(TPair<int,int>(TypeId, PropertyOffset), Documentation);
+	UnrealPropertyDocumentation.Add(TPair<int,int>(TypeId, PropertyOffset), FString(Documentation));
+}
+
+void FAngelscriptDocs::AddDocumentationForGlobalVariable(int GlobalVariableId, FStringView Documentation)
+{
+	GlobalVariableDocumentation.Add(GlobalVariableId, FString(Documentation));
 }
 
 const FString& FAngelscriptDocs::GetUnrealDocumentationForType(int TypeId)
@@ -62,6 +68,20 @@ const FString& FAngelscriptDocs::GetUnrealDocumentationForType(int TypeId)
 const FString& FAngelscriptDocs::GetUnrealDocumentationForProperty(int TypeId, int PropertyOffset)
 {
 	FString* Found = UnrealPropertyDocumentation.Find(TPair<int,int>(TypeId, PropertyOffset));
+	if (Found == nullptr)
+	{
+		static const FString EmptyString;
+		return EmptyString;
+	}
+	else
+	{
+		return *Found;
+	}
+}
+
+const FString& FAngelscriptDocs::GetDocumentationForGlobalVariable(int GlobalVariableId)
+{
+	FString* Found = GlobalVariableDocumentation.Find(GlobalVariableId);
 	if (Found == nullptr)
 	{
 		static const FString EmptyString;

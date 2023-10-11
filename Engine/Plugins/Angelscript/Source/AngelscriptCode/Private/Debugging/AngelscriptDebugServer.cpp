@@ -1129,6 +1129,9 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		int32 ClassTypeId = ScriptType->GetTypeId();
 		UnsentCount += 1;
 
+		if (TypeName.IsEmpty() || TypeName[0] == '_')
+			continue;
+
 		auto TypeDesc = MakeShared<FJsonObject>();
 		auto Properties = MakeShared<FJsonObject>();
 		TArray<TSharedPtr<FJsonValue>> Methods;
@@ -1324,11 +1327,12 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	struct FNS
 	{
 		TArray<asCScriptFunction*> Functions;
-		TArray<int32> Variables;
+		TArray<asCGlobalProperty*> Variables;
 		TArray<TPair<FString,FString>> Enums;
 		FString Keywords;
 		FString Doc;
 	};
+
 	TMap<FString, FNS> NSFunctions;
 
 	int32 GlobalFuncCount = ScriptEngine->GetGlobalFunctionCount();
@@ -1340,19 +1344,17 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		NSFunctions.FindOrAdd(ANSI_TO_TCHAR(Func->GetNamespace())).Functions.Add(Func);
 	}
 
-	int32 GlobalVarCount = ScriptEngine->GetGlobalPropertyCount();
+	int32 GlobalVarCount = ScriptEngine->registeredGlobalProps.GetLength();
 	for (int32 GlobalVarIndex = 0; GlobalVarIndex < GlobalVarCount; ++GlobalVarIndex)
 	{
-		const char* NS;
-		ScriptEngine->GetGlobalPropertyByIndex(GlobalVarIndex, nullptr, &NS);
-
-		NSFunctions.FindOrAdd(ANSI_TO_TCHAR(NS)).Variables.Add(GlobalVarIndex);
+		asCGlobalProperty* Prop = ScriptEngine->registeredGlobalProps[GlobalVarIndex];
+		NSFunctions.FindOrAdd(ANSI_TO_TCHAR(Prop->nameSpace->GetName())).Variables.Add(Prop);
 	}
 
 	int32 EnumCount = ScriptEngine->GetEnumCount();
 	for (int32 EnumIndex = 0; EnumIndex < EnumCount; ++EnumIndex)
 	{
-		auto* EnumType = ScriptEngine->GetEnumByIndex(EnumIndex);
+		auto* EnumType = (asCTypeInfo*)ScriptEngine->GetEnumByIndex(EnumIndex);
 		auto& NS = NSFunctions.FindOrAdd(ANSI_TO_TCHAR(EnumType->GetName()));
 		UEnum* UnrealEnum = (UEnum*)EnumType->GetUserData();
 
@@ -1381,10 +1383,6 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 	for (auto& NS : NSFunctions)
 	{
-		FString NSName = TEXT("__");
-		if (NS.Key.Len() != 0)
-			NSName += NS.Key;
-
 		auto NSDesc = MakeShared<FJsonObject>();
 
 		auto Properties = MakeShared<FJsonObject>();
@@ -1409,22 +1407,25 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			}
 		}
 
-		for (int32 GlobalVarIndex : NS.Value.Variables)
+		for (asCGlobalProperty* GlobalProperty : NS.Value.Variables)
 		{
-			const char* Name;
-			int TypeId;
-			bool isConst;
-			ScriptEngine->GetGlobalPropertyByIndex(GlobalVarIndex, &Name, nullptr, &TypeId, &isConst);
+			if (GlobalProperty->name[0] == '_')
+				continue;
 
-			FString Decl = GetDecl(TypeId);
-			if (isConst)
+			FString Decl = GetDecl(ScriptEngine->GetTypeIdFromDataType(GlobalProperty->type));
+			if (GlobalProperty->type.IsReadOnly())
 				Decl = TEXT("const ") + Decl;
 
 			TArray<TSharedPtr<FJsonValue>> PropDesc;
-			PropDesc.Add(MakeShared<FJsonValueString>(*Decl));
+			PropDesc.Add(MakeShared<FJsonValueString>(Decl));
+
+			const FString& Documentation = FAngelscriptDocs::GetDocumentationForGlobalVariable(GlobalProperty->id);
+			if (!Documentation.IsEmpty())
+				PropDesc.Add(MakeShared<FJsonValueString>(Documentation));
+
 			UnsentCount += 1;
 
-			Properties->SetArrayField(ANSI_TO_TCHAR(Name), PropDesc);
+			Properties->SetArrayField(ANSI_TO_TCHAR(GlobalProperty->name.AddressOf()), PropDesc);
 		}
 
 		for (TPair<FString,FString>& EnumValue : NS.Value.Enums)
@@ -1447,7 +1448,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		NSDesc->SetObjectField(TEXT("properties"), Properties);
 		NSDesc->SetArrayField(TEXT("methods"), Methods);
-		Root->SetObjectField(NSName, NSDesc);
+		Root->SetObjectField(TEXT("__") + NS.Key, NSDesc);
 
 		const bool bShouldSend = UnsentCount > 10;
 		if (bShouldSend)
@@ -1972,23 +1973,12 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 			auto AnsiVariableName = StringCast<ANSICHAR>(*VariableName);
 
 			// Is it a registered global variable?
-			asCGlobalProperty* GlobalProperty = Engine->registeredGlobalProps.GetFirst(ns, AnsiVariableName.Get());
+			asCGlobalProperty* GlobalProperty = Engine->registeredGlobalPropTable.FindFirst(AnsiVariableName.Get(), ns);
 
 			// Is it a script global variable?
 			if (GlobalProperty == nullptr)
 			{
-				Engine->allScriptGlobalVariables.FindAllUntil(AnsiVariableName.Get(), [&](asCGlobalProperty* Property)
-				{
-					if (Property->nameSpace == ns)
-					{
-						GlobalProperty = Property;
-						return true;
-					}
-					else
-					{
-						return false;
-					}
-				});
+				GlobalProperty = Engine->allScriptGlobalVariables.FindFirst(AnsiVariableName.Get(), ns);
 			}
 
 			if (GlobalProperty != nullptr)
@@ -2013,23 +2003,12 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 			if (!bValidValue)
 			{
 				auto AnsiGetterName = StringCast<ANSICHAR>(*(TEXT("Get") + VariableName));
-				asCScriptFunction* GlobalFunction = Engine->registeredGlobalFuncs.GetFirst(ns, AnsiGetterName.Get());
+				asCScriptFunction* GlobalFunction = Engine->registeredGlobalFuncTable.FindFirst(AnsiGetterName.Get(), ns);
 
 				// Is it a script global property accessor?
 				if (GlobalFunction == nullptr)
 				{
-					Engine->allScriptGlobalFunctions.FindAllUntil(AnsiGetterName.Get(), [&](asCScriptFunction* Function)
-					{
-						if (Function->nameSpace == ns)
-						{
-							GlobalFunction = Function;
-							return true;
-						}
-						else
-						{
-							return false;
-						}
-					});
+					GlobalFunction = Engine->allScriptGlobalFunctions.FindFirst(AnsiGetterName.Get(), ns);
 				}
 
 				if (GlobalFunction != nullptr)
