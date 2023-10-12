@@ -6881,6 +6881,9 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					int offset = AllocateVariable(to, true);
 					ctx->bc.InstrW_W(asBC_i64TOi, offset, ctx->type.stackOffset);
 					ctx->type.SetVariable(to, offset, true);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion from 64-bit integer truncates and can be incorrect", node);
 				}
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
@@ -6890,8 +6893,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->type.dataType.SetTokenType(to.GetTokenType());
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
@@ -6901,8 +6904,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->bc.InstrW_W(asBC_dTOi, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 
 			// Convert to smaller integer if necessary
@@ -6911,9 +6914,19 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			{
 				ConvertToTempVariable(ctx);
 				if( s == 1 )
+				{
 					ctx->bc.InstrSHORT(asBC_iTOb, ctx->type.stackOffset);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
+				}
 				else if( s == 2 )
+				{
 					ctx->bc.InstrSHORT(asBC_iTOw, ctx->type.stackOffset);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
+				}
 			}
 		}
 		else if( to.IsIntegerType() && to.GetSizeInMemoryDWords() == 2 )
@@ -6946,8 +6959,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->bc.InstrW_W(asBC_fTOi64, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
@@ -6956,8 +6969,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->type.dataType.SetTokenType(to.GetTokenType());
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 		}
 		else if( to.IsUnsignedType() && to.GetSizeInMemoryDWords() == 1  )
@@ -6977,6 +6990,9 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 					int offset = AllocateVariable(to, true);
 					ctx->bc.InstrW_W(asBC_i64TOi, offset, ctx->type.stackOffset);
 					ctx->type.SetVariable(to, offset, true);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion from 64-bit integer truncates and can be incorrect", node);
 				}
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
@@ -6986,8 +7002,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->type.dataType.SetTokenType(to.GetTokenType());
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
@@ -6997,8 +7013,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->bc.InstrW_W(asBC_dTOu, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 
 			// Convert to smaller integer if necessary
@@ -7007,9 +7023,19 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			{
 				ConvertToTempVariable(ctx);
 				if( s == 1 )
+				{
 					ctx->bc.InstrSHORT(asBC_iTOb, ctx->type.stackOffset);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
+				}
 				else if( s == 2 )
+				{
 					ctx->bc.InstrSHORT(asBC_iTOw, ctx->type.stackOffset);
+
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
+				}
 			}
 		}
 		else if( to.IsUnsignedType() && to.GetSizeInMemoryDWords() == 2 )
@@ -7042,8 +7068,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->bc.InstrW_W(asBC_fTOu64, offset, ctx->type.stackOffset);
 				ctx->type.SetVariable(to, offset, true);
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
@@ -7052,8 +7078,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				ctx->type.dataType.SetTokenType(to.GetTokenType());
 				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 
-				//if( convType != asIC_EXPLICIT_VAL_CAST )
-				//	Warning(TXT_FLOAT_CONV_TO_INT_CAUSE_TRUNC, node);
+				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 		}
 		else if( to.IsFloat32Type() )
