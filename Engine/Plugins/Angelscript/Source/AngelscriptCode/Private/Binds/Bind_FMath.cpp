@@ -6,6 +6,8 @@
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 {
+	const bool bDeprecateDouble = UAngelscriptSettings::Get().bDeprecateDoubleType;
+
 	FAngelscriptBinds::FNamespace ns(
 		(UAngelscriptSettings::Get().MathNamespace == EAngelscriptMathNamespace::Math)
 		? "Math": "FMath"
@@ -264,26 +266,37 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float64 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::TruncToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 TruncToInt(float32 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::TruncToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 TruncToFloat(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::RoundToFloat, (double)));
-	FAngelscriptBinds::BindGlobalFunction("float64 TruncToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::TruncToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 TruncToFloat(float32 F) no_discard", FUNCPR_TRIVIAL(float, FMath::TruncToFloat, (float)));
+
+	FAngelscriptBinds::BindGlobalFunction("float64 TruncToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::TruncToDouble, (double)));
+	if (bDeprecateDouble)
+		FAngelscriptBinds::DeprecatePreviousBind("Double is deprecated, use float or float64.");
 
 	FAngelscriptBinds::BindGlobalFunction("int32 RoundToInt(float64 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::RoundToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 RoundToInt(float32 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::RoundToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 RoundToFloat(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::RoundToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 RoundToFloat(float32 F) no_discard", FUNCPR_TRIVIAL(float, FMath::RoundToFloat, (float)));
+
 	FAngelscriptBinds::BindGlobalFunction("float64 RoundToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::RoundToDouble, (double)));
+	if (bDeprecateDouble)
+		FAngelscriptBinds::DeprecatePreviousBind("Double is deprecated, use float or float64.");
 
 	FAngelscriptBinds::BindGlobalFunction("int32 FloorToInt(float64 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::FloorToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 FloorToInt(float32 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::FloorToInt, (float)));
 	FAngelscriptBinds::BindGlobalFunction("float64 FloorToFloat(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::FloorToFloat, (double)));
-	FAngelscriptBinds::BindGlobalFunction("float64 FloorToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::FloorToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 FloorToFloat(float32 F) no_discard", FUNCPR_TRIVIAL(float, FMath::FloorToFloat, (float)));
+
+	FAngelscriptBinds::BindGlobalFunction("float64 FloorToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::FloorToDouble, (double)));
+	if (bDeprecateDouble)
+		FAngelscriptBinds::DeprecatePreviousBind("Double is deprecated, use float or float64.");
 
 	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float64 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::CeilToInt32, (double)));
 	FAngelscriptBinds::BindGlobalFunction("int32 CeilToInt(float32 F) no_discard", FUNCPR_TRIVIAL(int32, FMath::CeilToInt, (float)));
-	FAngelscriptBinds::BindGlobalFunction("float64 CeilToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::CeilToDouble, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 CeilToFloat(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::CeilToFloat, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 CeilToFloat(float32 F) no_discard", FUNCPR_TRIVIAL(float, FMath::CeilToFloat, (float)));
+
+	FAngelscriptBinds::BindGlobalFunction("float64 CeilToDouble(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::CeilToDouble, (double)));
+		FAngelscriptBinds::DeprecatePreviousBind("Double is deprecated, use float or float64.");
 
 	FAngelscriptBinds::BindGlobalFunction("float64 RoundFromZero(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::RoundFromZero, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 RoundFromZero(float32 F) no_discard", FUNCPR_TRIVIAL(float, FMath::RoundFromZero, (float)));
