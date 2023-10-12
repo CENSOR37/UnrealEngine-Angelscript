@@ -6791,12 +6791,11 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			cost = asCC_ENUM_SAME_SIZE_CONV;
 
 		if (to.IsIntegerType())
-			cost += asCC_SIGNED_CONV;
+			cost += 1;
 		else if (to.IsFloat32Type())
-			cost += asCC_INT_TO_FLOAT_CONV;
+			cost += 2;
 		else if (to.IsFloat64Type())
-			cost += asCC_INT_TO_DOUBLE_CONV;
-
+			cost += 3;
 	}
 	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && ctx->type.dataType.IsFloat32Type() )
 		cost = asCC_FLOAT_TO_INT_CONV;
