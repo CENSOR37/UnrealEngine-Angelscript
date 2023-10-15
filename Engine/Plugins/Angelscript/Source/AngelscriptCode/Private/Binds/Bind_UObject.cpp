@@ -51,8 +51,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 	UObject_.Method("bool IsSupportedForNetworking() const", METHOD_TRIVIAL(UObject, IsSupportedForNetworking));
 #endif
 
-	UObject_.Property("UClass Class", &UObject::ClassPrivate);
-	UObject_.Property("UObject Outer", &UObject::OuterPrivate);
+	UObject_.Method("UClass GetClass() const", METHOD_TRIVIAL(UObject, GetClass));
+	UObject_.Method("UObject GetOuter() const", METHOD_TRIVIAL(UObject, GetOuter));
 	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
 	UObject_.Method("UPackage GetPackage() const", METHOD_TRIVIAL(UObject, GetPackage));
 	UObject_.Method("bool MarkPackageDirty() const allow_discard", METHOD_TRIVIAL(UObject, MarkPackageDirty));
