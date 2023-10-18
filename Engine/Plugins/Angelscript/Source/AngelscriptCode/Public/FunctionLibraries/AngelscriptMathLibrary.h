@@ -102,13 +102,13 @@ public:
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static double Dist2D(const FVector& Vector, const FVector& Other, const FVector& UpDirection)
 	{
-		return FMath::Sqrt(FVector::DistSquaredXY(FVector::VectorPlaneProject(Vector, UpDirection), FVector::VectorPlaneProject(Other, UpDirection)));
+		return FMath::Sqrt(FVector::DistSquared(FVector::VectorPlaneProject(Vector, UpDirection), FVector::VectorPlaneProject(Other, UpDirection)));
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static double DistSquared2D(const FVector& Vector, const FVector& Other, const FVector& UpDirection)
 	{
-		return FVector::DistSquaredXY(FVector::VectorPlaneProject(Vector, UpDirection), FVector::VectorPlaneProject(Other, UpDirection));
+		return FVector::DistSquared(FVector::VectorPlaneProject(Vector, UpDirection), FVector::VectorPlaneProject(Other, UpDirection));
 	}
 
 	// Get the angle in radians between two vectors. Vectors are not assumed to be normalized.
