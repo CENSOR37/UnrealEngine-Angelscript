@@ -277,7 +277,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	template<typename T>
 	static void MoveAssignFrom_Template(TArray<T>& Arr, FScriptArray& OtherArray)
 	{
-		if (&OtherArray == &Arr)
+		if ((void*)&OtherArray == (void*)&Arr)
 		{
 			FAngelscriptManager::Throw("Cannot move assign an array into itself.");
 			return;
