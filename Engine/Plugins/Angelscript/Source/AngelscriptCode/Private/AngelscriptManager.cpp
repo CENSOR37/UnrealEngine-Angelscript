@@ -372,8 +372,14 @@ void FAngelscriptManager::Initialize_AnyThread()
 	
 #if !AS_USE_BIND_DB
 	// If we aren't using the database, write it during cook
-	if (IsRunningCookCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("write-bind-db")))
+	const bool bSkipWriteBindDB = FParse::Param(FCommandLine::Get(), TEXT("as-skip-write-bind-db"));
+	const bool bForceWriteBindDB = FParse::Param(FCommandLine::Get(), TEXT("as-write-bind-db"));
+	if ((IsRunningCommandlet() && !bSkipWriteBindDB) || bForceWriteBindDB)
+	{
+		UE_LOG(Angelscript, Log, TEXT("Writing angelscript bind database to Binds.Cache file"));
 		FAngelscriptBindDatabase::Get().Save(GetScriptRootDirectory() / TEXT("Binds.Cache"));
+	}
+
 #elif AS_USE_BIND_DB
 	FAngelscriptBindDatabase::Get().Clear();
 #endif
