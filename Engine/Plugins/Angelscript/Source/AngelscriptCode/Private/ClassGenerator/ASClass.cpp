@@ -2690,7 +2690,7 @@ void UASFunction_DoubleReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
 	{
 		checkSlow(ReturnArgument.PosInParmStruct == 0);
-		checkSlow(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
+		checkSlow(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value8Byte);
 
 		*(double*)Parms = MakeRawJITCall_ReturnValue<double>(Object, JitFunc);
 	}
@@ -2703,7 +2703,7 @@ void UASFunction_DoubleReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 		Context->Execute();
 
 		checkSlow(ReturnArgument.PosInParmStruct == 0);
-		checkSlow(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value4Byte);
+		checkSlow(ReturnArgument.ParmBehavior == EArgumentParmBehavior::Value8Byte);
 
 		if (Context->m_status == asEContextState::asEXECUTION_EXCEPTION)
 			*(double*)Parms = 0.0;
