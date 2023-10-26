@@ -24,3 +24,15 @@ Angelscript classes can override any BlueprintImplementableEvent you expose from
 and can be used seamlessly as base classes for child blueprints.
 
 Use whatever combination of tools fits your workflow best.
+
+
+## Resources
+### Documentation
+* [Unreal Engine Angelscript](http://angelscript.hazelight.se/) - Main documentation website for the UE-AS project
+* [Script API Documentation](http://angelscript.hazelight.se/api/#CClass:System) - API documentation for properties and functions available to script
+### Development
+* [Unreal Angelscript Clang-Format](https://marketplace.visualstudio.com/items?itemName=Hazelight.unreal-angelscript-clang-format) - Extension for vscode to use clang-format to format UE-AS scripts
+* [GameplayMessageRouter with Angelscript](https://github.com/IncantaUnreal/GameplayMessageRouter) - GameplayMessageRouter plugin from the Lyra sample project with added angelscript bindings
+
+### Examples
+* [UnrealEngine-Angelscript-FpsStarter](https://github.com/zuru33/UnrealEngine-Angelscript-FpsStarter) - Example scripts for the Unreal Engine 5 FPS Starter C++ project ported to AngelScript
