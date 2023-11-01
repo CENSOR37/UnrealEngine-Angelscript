@@ -111,6 +111,51 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Logging([]
 		FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Warning, TEXT("%s"), *Text);
 	}));
 
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void LogIf(bool Condition, const FName& CategoryName, const FString& Text)", [](bool Condition, const FName& CategoryName, const FString& Text)
+	{
+		if (Condition)
+		{
+			FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Log, TEXT("%s"), *Text);
+		}
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void LogInfoIf(bool Condition, const FName& CategoryName, const FString& Text)", [](bool Condition, const FName& CategoryName, const FString& Text)
+	{
+		if (Condition)
+		{
+			FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Log, TEXT("[Information] %s"), *Text);
+		}
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void LogDisplayIf(bool Condition, const FName& CategoryName, const FString& Text)", [](bool Condition, const FName& CategoryName, const FString& Text)
+	{
+		if (Condition)
+		{
+			FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Display, TEXT("[Display] %s"), *Text);
+		}
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void ErrorIf(bool Condition, const FName& CategoryName, const FString& Text)", [](bool Condition, const FName& CategoryName, const FString& Text)
+	{
+		if (Condition)
+		{
+			FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Error, TEXT("%s"), *Text);
+		}
+	}));
+
+	FAngelscriptBinds::CompileOutIfNoLog(FAngelscriptBinds::BindGlobalFunction(
+	"void WarningIf(bool Condition, const FName& CategoryName, const FString& Text)", [](bool Condition, const FName& CategoryName, const FString& Text)
+	{
+		if (Condition)
+		{
+			FMsg::Logf(nullptr, 0, CategoryName, ELogVerbosity::Warning, TEXT("%s"), *Text);
+		}
+	}));
+
 	FAngelscriptBinds::BindGlobalFunction("void Throw(const FString& Text)", [](const FString& Text)
 	{
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Text));
