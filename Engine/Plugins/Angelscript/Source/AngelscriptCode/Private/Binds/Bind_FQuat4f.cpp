@@ -62,8 +62,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat4f(FAngelscriptBinds::EOr
 
 	FQuat4f_.Method("FQuat4f opAdd(const FQuat4f& Other) const", METHOD_TRIVIAL(FQuat4f, operator+));
 	FQuat4f_.Method("FQuat4f opSub(const FQuat4f& Other) const", METHODPR_TRIVIAL(FQuat4f, FQuat4f, operator-, (const FQuat4f&) const));
-	FQuat4f_.Method("FQuat4f opAddAssign(const FQuat4f& Other) const", METHOD_TRIVIAL(FQuat4f, operator+=));
-	FQuat4f_.Method("FQuat4f opSubAssign(const FQuat4f& Other) const", METHOD_TRIVIAL(FQuat4f, operator-=));
+	FQuat4f_.Method("FQuat4f opAddAssign(const FQuat4f& Other)", METHOD_TRIVIAL(FQuat4f, operator+=));
+	FQuat4f_.Method("FQuat4f opSubAssign(const FQuat4f& Other)", METHOD_TRIVIAL(FQuat4f, operator-=));
 
 	FQuat4f_.Method("bool opEquals(const FQuat4f& Other) const", METHOD_TRIVIAL(FQuat4f, operator==));
 	FQuat4f_.Method("bool Equals(const FQuat4f& Other, float32 Tolerance=KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FQuat4f, Equals));

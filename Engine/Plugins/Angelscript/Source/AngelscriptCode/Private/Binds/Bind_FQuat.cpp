@@ -62,8 +62,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrde
 
 	FQuat_.Method("FQuat opAdd(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator+));
 	FQuat_.Method("FQuat opSub(const FQuat& Other) const", METHODPR_TRIVIAL(FQuat, FQuat, operator-, (const FQuat&) const));
-	FQuat_.Method("FQuat opAddAssign(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator+=));
-	FQuat_.Method("FQuat opSubAssign(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator-=));
+	FQuat_.Method("FQuat opAddAssign(const FQuat& Other)", METHOD_TRIVIAL(FQuat, operator+=));
+	FQuat_.Method("FQuat opSubAssign(const FQuat& Other)", METHOD_TRIVIAL(FQuat, operator-=));
 
 	FQuat_.Method("bool opEquals(const FQuat& Other) const", METHOD_TRIVIAL(FQuat, operator==));
 	FQuat_.Method("bool Equals(const FQuat& Other, float64 Tolerance=KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FQuat, Equals));
