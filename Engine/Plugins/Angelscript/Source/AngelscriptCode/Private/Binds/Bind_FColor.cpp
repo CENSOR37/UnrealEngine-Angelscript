@@ -31,7 +31,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FColor(FAngelscriptBinds::EOrd
 	FColor_.Method("bool opEquals(const FColor& ColorB) const",
 		METHODPR_TRIVIAL(bool, FColor, operator==, (const FColor&) const));
 
-	FColor_.Method("void opAddAssign(const FColor& ColorB) const",
+	FColor_.Method("void opAddAssign(const FColor& ColorB)",
 		METHODPR_TRIVIAL(void, FColor, operator+=, (const FColor&)));
 
 	FToStringHelper::Register(TEXT("FColor"), [](void* Ptr, FString& Str)

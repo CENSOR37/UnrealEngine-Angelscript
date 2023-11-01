@@ -69,8 +69,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EO
 	FVector4_.Method("FVector4 opMul(float64 Scale) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*, (double) const));
 	FVector4_.Method("FVector4 opDiv(float64 Divisor) const", METHODPR_TRIVIAL(FVector4, FVector4, operator/, (double) const));
 
-	FVector4_.Method("FVector4 opMulAssign(float64 S) const", METHODPR_TRIVIAL(FVector4, FVector4, operator*=, (double)));
-//	FVector4_.Method("FVector4& opDivAssign(float64 Scale) const", METHODPR_TRIVIAL(FVector4&, FVector4, operator/=, (double)));
+	FVector4_.Method("FVector4 opMulAssign(float64 S)", METHODPR_TRIVIAL(FVector4, FVector4, operator*=, (double)));
+//	FVector4_.Method("FVector4& opDivAssign(float64 Scale)", METHODPR_TRIVIAL(FVector4&, FVector4, operator/=, (double)));
 
 	FVector4_.Method("const float64& opIndex(int32 Index)", METHODPR_TRIVIAL(double&, FVector4, operator[], (int32)));
 

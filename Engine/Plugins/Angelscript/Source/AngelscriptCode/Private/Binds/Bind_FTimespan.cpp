@@ -37,7 +37,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTimespan(FAngelscriptBinds::E
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTimespan_, "FTimespan");
 
 	FTimespan_.Method("FTimespan opAdd(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator+, (const FTimespan&) const));
-	FTimespan_.Method("FTimespan& opAddAssign(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator+=, (const FTimespan&)));
+	FTimespan_.Method("FTimespan& opAddAssign(const FTimespan& Other)", METHODPR_TRIVIAL(FTimespan&, FTimespan, operator+=, (const FTimespan&)));
 
 	FTimespan_.Method("FTimespan opSub() const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator-, () const));
 	FTimespan_.Method("FTimespan opSub(const FTimespan& Other) const", METHODPR_TRIVIAL(FTimespan, FTimespan, operator-, (const FTimespan&) const));

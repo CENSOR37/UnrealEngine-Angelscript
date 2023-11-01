@@ -76,8 +76,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector4(FAngelscriptBinds:
 	FIntVector4_.Method("FIntVector4 opMul(int32 Scale) const", METHODPR_TRIVIAL(FIntVector4, FIntVector4, operator*, (int32) const));
 	FIntVector4_.Method("FIntVector4 opDiv(int32 Divisor) const", METHODPR_TRIVIAL(FIntVector4, FIntVector4, operator/, (int32) const));
 
-	FIntVector4_.Method("FIntVector4& opMulAssign(int32 Scale) const", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator*=, (int32)));
-	FIntVector4_.Method("FIntVector4& opDivAssign(int32 Scale) const", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator/=, (int32)));
+	FIntVector4_.Method("FIntVector4& opMulAssign(int32 Scale)", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator*=, (int32)));
+	FIntVector4_.Method("FIntVector4& opDivAssign(int32 Scale)", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator/=, (int32)));
 
 	FIntVector4_.Method("FIntVector4 opAddAssign(const FIntVector4& Other)", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator+=, (const FIntVector4&)));
 	FIntVector4_.Method("FIntVector4 opSubAssign(const FIntVector4& Other)", METHODPR_TRIVIAL(FIntVector4&, FIntVector4, operator-=, (const FIntVector4&)));

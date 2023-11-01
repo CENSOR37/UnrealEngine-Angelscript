@@ -48,7 +48,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere3f(FAngelscriptBinds::E
 
 	FSphere3f_.Property("float32 W", &FSphere3f::W);
 	FSphere3f_.Method("FSphere3f opAdd(const FSphere3f& Other) const", METHODPR_TRIVIAL(FSphere3f, FSphere3f, operator+, (const FSphere3f&) const));
-	FSphere3f_.Method("FSphere3f& opAddAssign(const FSphere3f& Other) const", METHODPR_TRIVIAL(FSphere3f&, FSphere3f, operator+=, (const FSphere3f&)));
+	FSphere3f_.Method("FSphere3f& opAddAssign(const FSphere3f& Other)", METHODPR_TRIVIAL(FSphere3f&, FSphere3f, operator+=, (const FSphere3f&)));
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSphere3f_Late(FAngelscriptBinds::EOrder::Late, []
