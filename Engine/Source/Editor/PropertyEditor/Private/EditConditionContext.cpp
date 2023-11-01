@@ -607,7 +607,9 @@ TOptional<FString> FEditConditionContext::GetTypeName(const FString& PropertyNam
 
 TOptional<int64> FEditConditionContext::GetIntegerValueOfEnum(const FString& EnumTypeName, const FString& MemberName) const
 {
-	const UEnum* EnumType = UClass::TryFindTypeSlow<UEnum>(EnumTypeName, EFindFirstObjectOptions::ExactClass);
+// AS FIX (Josh Wood <josh@envarstudio.com>): EFindFirstObjectOptions::Exact blocks UUserDefinedEnum, use EFindFirstObjectOptions::None
+	const UEnum* EnumType = UClass::TryFindTypeSlow<UEnum>(EnumTypeName, EFindFirstObjectOptions::None);
+// END AS FIX
 	if (EnumType == nullptr)
 	{
 		return TOptional<int64>();
