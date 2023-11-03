@@ -3866,6 +3866,19 @@ void asCScriptEngine::CallObjectMethod(void *obj, asSSystemFunctionInterface *i,
 		void (asCSimpleDummy::*f)() = p.mthd;
 		(((asCSimpleDummy*)obj)->*f)();
 	}
+	else if (i->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (i->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+		{
+			void (*f)(void *, void *) = (void (*)(void *, void*))(i->func);
+			f(obj, s);
+		}
+		else
+		{
+			void (*f)(void *, void *) = (void (*)(void *, void*))(i->func);
+			f(obj, s->objectType);
+		}
+	}
 	else /*if( i->callConv == ICC_CDECL_OBJLAST || i->callConv == ICC_CDECL_OBJFIRST )*/
 	{
 		void (*f)(void *) = (void (*)(void *))(i->func);
@@ -3947,6 +3960,19 @@ bool asCScriptEngine::CallObjectMethodRetBool(void *obj, int func) const
 		p.f.baseOffset = asPWORD(i->baseOffset);
 		bool (asCSimpleDummy::*f)() = (bool (asCSimpleDummy::*)())(p.mthd);
 		return (((asCSimpleDummy*)obj)->*f)();
+	}
+	else if (i->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (i->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+		{
+			bool (*f)(void *, void *) = (bool (*)(void *, void *))(i->func);
+			return f(obj, s);
+		}
+		else
+		{
+			bool (*f)(void *, void *) = (bool (*)(void *, void *))(i->func);
+			return f(obj, s->objectType);
+		}
 	}
 	else /*if( i->callConv == ICC_CDECL_OBJLAST || i->callConv == ICC_CDECL_OBJFIRST )*/
 	{
@@ -4031,6 +4057,19 @@ int asCScriptEngine::CallObjectMethodRetInt(void *obj, int func) const
 		int (asCSimpleDummy::*f)() = (int (asCSimpleDummy::*)())(p.mthd);
 		return (((asCSimpleDummy*)obj)->*f)();
 	}
+	else if (i->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (i->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+		{
+			int (*f)(void *, void *) = (int (*)(void *, void *))(i->func);
+			return f(obj, s);
+		}
+		else
+		{
+			int (*f)(void *, void *) = (int (*)(void *, void *))(i->func);
+			return f(obj, s->objectType);
+		}
+	}
 	else /*if( i->callConv == ICC_CDECL_OBJLAST || i->callConv == ICC_CDECL_OBJFIRST )*/
 	{
 		int (*f)(void *) = (int (*)(void *))(i->func);
@@ -4113,6 +4152,19 @@ void *asCScriptEngine::CallObjectMethodRetPtr(void *obj, int func) const
 
 		void *(asCSimpleDummy::*f)() = (void *(asCSimpleDummy::*)())(p.mthd);
 		return (((asCSimpleDummy*)obj)->*f)();
+	}
+	else if (i->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (i->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
+		{
+			void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
+			return f(obj, s);
+		}
+		else
+		{
+			void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
+			return f(obj, s->objectType);
+		}
 	}
 	else /*if( i->callConv == ICC_CDECL_OBJLAST || i->callConv == ICC_CDECL_OBJFIRST )*/
 	{
