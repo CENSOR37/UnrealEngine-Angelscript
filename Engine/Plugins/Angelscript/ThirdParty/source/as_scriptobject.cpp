@@ -35,9 +35,6 @@
 #include "as_scriptobject.h"
 #include "as_texts.h"
 
-size_t asIScriptObject::OffsetToClass = 0xdeadbeef;
-size_t asIScriptObject::OffsetToScriptType = 0xdeadbeef;
-
 BEGIN_AS_NAMESPACE
 
 // This helper function will call the default factory, that is a script function

@@ -244,7 +244,7 @@ public:
 	static void PrefetchClass(UObject* Object) { FPlatformMisc::Prefetch(Object, offsetof(UObjectBase, ClassPrivate)); }
 	static void PrefetchOuter(UObject* Object) { FPlatformMisc::Prefetch(Object, offsetof(UObjectBase, OuterPrivate)); }
 
-public: // HAZE FIX(LV): YES!
+private:
 	FORCEINLINE int32 GetFlagsInternal() const
 	{
 		static_assert(sizeof(int32) == sizeof(ObjectFlags), "Flags must be 32-bit for atomics.");
@@ -267,13 +267,13 @@ public: // HAZE FIX(LV): YES!
 	/** Object this object resides in. */
 	UObject*						OuterPrivate;
 
-// HAZE FIX(LV): Angelscript
+// HAZE FIX(LV): Angelscript per-object debug values
 #if WITH_PEROBJECT_DEBUGVALUES
+public:
 	FDebugValue* Debug;
 #endif
+private:
 // END HAZE FIX
-
-private: // HAZE FIX(LV): YES!
 
 	friend class FBlueprintCompileReinstancer;
 	friend class FVerseObjectClassReplacer;

@@ -184,8 +184,6 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	 * Tell angelscript to use the appropriate allocators.
 	 */
 	asSetAllocScriptObjectFunction(&UASClass::AllocScriptObject, &UASClass::FinishConstructObject);
-	asIScriptObject::OffsetToClass = offsetof(UObject, ClassPrivate);
-	asIScriptObject::OffsetToScriptType = offsetof(UClass, ScriptTypePtr);
 
 	ConfigSettings = GetMutableDefault<UAngelscriptSettings>();
 	FAngelscriptManager::bUseAutomaticImportMethod = ConfigSettings->bAutomaticImports;

@@ -39,6 +39,7 @@
 #ifndef ANGELSCRIPT_H
 #define ANGELSCRIPT_H
 
+#include "CoreMinimal.h"
 #include <stddef.h>
 #ifndef _MSC_VER
 #include <stdint.h>
@@ -1043,15 +1044,9 @@ public:
 	// Type info
 	int            GetTypeId() const;
 
-	static size_t OffsetToClass;
-	static size_t OffsetToScriptType;
-
-	inline asITypeInfo   *GetObjectType() const
+	asITypeInfo   *GetObjectType() const
 	{
-		// HACK FOR UNREAL
-		void* Class = *(void**)((size_t)this + OffsetToClass);
-		void* Type = *(void**)((size_t)Class + OffsetToScriptType);
-		return (asITypeInfo*)Type;
+		return (asITypeInfo*)((UObject*)this)->GetClass()->ScriptTypePtr;
 	}
 
 	// Class properties
