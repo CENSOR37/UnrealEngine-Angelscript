@@ -5,6 +5,9 @@
 #include "CoreMinimal.h"
 #include "Serialization/ArchiveUObject.h"
 #include "UObject/Object.h"
+// AS FIX: CastField<> Declaration
+#include "UObject/UnrealType.h"
+// END AS FIX
 #include "UObject/SoftObjectPath.h"
 
 /** Base class for object replacement archives */ 
