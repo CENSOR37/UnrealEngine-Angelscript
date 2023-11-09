@@ -151,6 +151,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalBinds
 		if (!Optional.IsSet())
 		{
 			FAngelscriptManager::Throw("GetValue() called on Optional when not set! Check the optional with IsSet() first.");
+			return nullptr;
 		}
 		
 		return &Optional.GetValue();
