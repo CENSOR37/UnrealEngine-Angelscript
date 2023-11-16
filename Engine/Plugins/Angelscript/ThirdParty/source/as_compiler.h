@@ -337,6 +337,7 @@ protected:
 	void DestroyVariables(asCByteCode *bc);
 	asSNameSpace *DetermineNameSpace(const asCString &scope);
 	int  SetupParametersAndReturnVariable(asCArray<asCString> &parameterNames, asCScriptNode *func);
+	bool AreAllTemplateSubtypesCovariant(const asCDataType &to, const asCDataType &from) const;
 
 	void DetermineSingleFunc(asCExprContext *ctx, asCScriptNode *node);
 

@@ -580,6 +580,54 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 	return stackPos;
 }
 
+bool asCCompiler::AreAllTemplateSubtypesCovariant(const asCDataType& to, const asCDataType& from) const
+{
+	const bool bBothTypesFlaggedCovariant = (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT)
+		&& (from.GetTypeInfo() && from.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT);
+	if (!bBothTypesFlaggedCovariant)
+	{
+		return false;
+	}
+
+	auto* toInstance = (asCObjectType*)to.GetTypeInfo();
+	auto* fromInstance = (asCObjectType*)from.GetTypeInfo();
+	if (toInstance == fromInstance || toInstance->templateBaseType != fromInstance->templateBaseType)
+	{
+		return false;
+	}
+
+	for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
+	{
+		const asCDataType& fromSubType = fromInstance->templateSubTypes[i];
+		const asCDataType& toSubType = toInstance->templateSubTypes[i];
+
+		if (toSubType.IsEqualExceptTypeInfo(fromSubType))
+		{
+			asCTypeInfo* fromClass = fromSubType.GetTypeInfo();
+			asCTypeInfo* toClass = toSubType.GetTypeInfo();
+			if (fromClass == toClass)
+			{
+				continue;
+			}
+			else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+			{
+				if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+				{
+					continue;
+				}
+			}
+			else if (AreAllTemplateSubtypesCovariant(toSubType, fromSubType)) // handle nested templates
+			{
+				continue;
+			}
+		}
+
+		return false;
+	}
+
+	return true;
+}
+
 void asCCompiler::CompileDefaultStatements(asCByteCode* bc)
 {
 	asASSERT( m_classDecl );
@@ -3257,42 +3305,11 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 			// Deal with template covariance first, we might want to allow references to a different type
 			// if we are covariant and the reference is const
-			if (
-				type.GetTypeInfo() != expr->type.dataType.GetTypeInfo()
-				&& type.GetTypeInfo() && type.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
-				&& expr->type.dataType.GetTypeInfo() && expr->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
-				&& type.IsReadOnly())
+			if (type.IsReadOnly())
 			{
-				auto* toInstance = (asCObjectType*)type.GetTypeInfo();
-				auto* fromInstance = (asCObjectType*)expr->type.dataType.GetTypeInfo();
-				if (toInstance != fromInstance && toInstance->templateBaseType == fromInstance->templateBaseType)
+				if (AreAllTemplateSubtypesCovariant(type, expr->type.dataType))
 				{
-					bool bAllSubtypesAllowed = true;
-					for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
-					{
-						if (toInstance->templateSubTypes[i].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[i]))
-						{
-							auto* fromClass = fromInstance->templateSubTypes[i].GetTypeInfo();
-							auto* toClass = toInstance->templateSubTypes[i].GetTypeInfo();
-							if(fromClass == toClass)
-							{
-								continue;
-							}
-							else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
-							{
-								if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
-								{
-									continue;
-								}
-							}
-						}
-
-						bAllSubtypesAllowed = false;
-						break;
-					}
-
-					if (bAllSubtypesAllowed)
-						expr->type.dataType.SetTypeInfo(toInstance);
+					expr->type.dataType.SetTypeInfo(type.GetTypeInfo());
 				}
 			}
 
@@ -7916,40 +7933,11 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 
 	// Template types marked as object wrappers that have compatible object types can implicitly convert
 	// In that case we don't even need to do any conversion, we just assume it aliases to the new type correctly
-	if (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
-		&& ctx->type.dataType.GetTypeInfo() && ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT
-		&& (!to.IsReference() || to.IsReadOnly()))
+	if (!to.IsReference() || to.IsReadOnly())
 	{
-		auto* toInstance = (asCObjectType*)to.GetTypeInfo();
-		auto* fromInstance = (asCObjectType*)ctx->type.dataType.GetTypeInfo();
-		if (toInstance != fromInstance && toInstance->templateBaseType == fromInstance->templateBaseType)
+		if (AreAllTemplateSubtypesCovariant(to, ctx->type.dataType))
 		{
-			bool bAllSubtypesAllowed = true;
-			for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
-			{
-				if (toInstance->templateSubTypes[i].IsEqualExceptTypeInfo(fromInstance->templateSubTypes[0]))
-				{
-					auto* fromClass = fromInstance->templateSubTypes[i].GetTypeInfo();
-					auto* toClass = toInstance->templateSubTypes[i].GetTypeInfo();
-					if( fromClass == toClass)
-					{
-						continue;
-					}
-					else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
-					{
-						if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
-						{
-							continue;
-						}
-					}
-				}
-
-				bAllSubtypesAllowed = false;
-				break;
-			}
-
-			if (bAllSubtypesAllowed)
-				ctx->type.dataType.SetTypeInfo(toInstance);
+			ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 		}
 	}
 
