@@ -72,6 +72,230 @@ public:
 	{
 		return FMath::Modf(InValue, &OutIntPart);
 	}
+
+	/**
+	 * Wraps X to be between Min and Max, inclusive.
+	 * When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. 
+	 **/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Wrap", ScriptNoDiscard))
+	static double WrapDouble(double X, double Min, double Max)
+	{
+		// This is not implemented with FMath::Wrap, because that uses while loops for some reason,
+		// and can be slow on large numbers.
+		double Range = FMath::Abs(Max - Min);
+		if (X < Min)
+		{
+			if (Range < UE_DOUBLE_SMALL_NUMBER)
+				return Min;
+
+			double Remainder = FMath::Fmod(Min - X, Range);
+
+			// Need to special case remainder 0, because unreal Wrap returns Min in that case, not Max,
+			// and we want to be compatible
+			if (Remainder == 0.0)
+				return Min;
+			else
+				return Max - Remainder;
+		}
+		else if (X > Max)
+		{
+			if (Range < UE_DOUBLE_SMALL_NUMBER)
+				return Max;
+
+			double Remainder = FMath::Fmod(X - Max, Range);
+
+			// Need to special case remainder 0, because unreal Wrap returns Max in that case, not Min
+			// and we want to be compatible
+			if (Remainder == 0.0)
+				return Max;
+			else
+				return Min + Remainder;
+		}
+		else
+		{
+			return X;
+		}
+	}
+
+	/**
+	 * Wraps X to be between Min and Max, inclusive.
+	 * When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. 
+	 **/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Wrap", ScriptNoDiscard))
+	static float WrapFloat(float X, float Min, float Max)
+	{
+		// This is not implemented with FMath::Wrap, because that uses while loops for some reason,
+		// and can be slow on large numbers.
+		float Range = FMath::Abs(Max - Min);
+		if (X < Min)
+		{
+			if (Range < UE_DOUBLE_SMALL_NUMBER)
+				return Min;
+
+			float Remainder = FMath::Fmod(Min - X, Range);
+
+			// Need to special case remainder 0, because unreal Wrap returns Min in that case, not Max,
+			// and we want to be compatible
+			if (Remainder == 0.f)
+				return Min;
+			else
+				return Max - Remainder;
+		}
+		else if (X > Max)
+		{
+			if (Range < UE_DOUBLE_SMALL_NUMBER)
+				return Max;
+
+			float Remainder = FMath::Fmod(X - Max, Range);
+
+			// Need to special case remainder 0, because unreal Wrap returns Max in that case, not Min
+			// and we want to be compatible
+			if (Remainder == 0.f)
+				return Max;
+			else
+				return Min + Remainder;
+		}
+		else
+		{
+			return X;
+		}
+	}
+
+	/**
+	 * Wraps X to be between Min and Max, inclusive.
+	 * When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. 
+	 **/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Wrap", ScriptNoDiscard, DeprecatedFunction, DeprecationMessage = "Wrapping integers is inclusive, and returns unintuitive values. Use Math::WrapIndex for the natural behavior."))
+	static int32 WrapInt(int32 X, int32 Min, int32 Max)
+	{
+		// This is not implemented with FMath::Wrap, because that uses while loops for some reason,
+		// and can be slow on large numbers.
+		int32 Range = FMath::Abs(Max - Min);
+		if (X < Min)
+		{
+			if (Range == 0)
+				return Min;
+
+			int32 Remainder = (Min - X) % Range;
+
+			// Need to special case remainder 0, because unreal Wrap returns Min in that case, not Max,
+			// and we want to be compatible
+			if (Remainder == 0)
+				return Min;
+			else
+				return Max - Remainder;
+		}
+		else if (X > Max)
+		{
+			if (Range == 0)
+				return Max;
+
+			int32 Remainder = (X - Max) % Range;
+
+			// Need to special case remainder 0, because unreal Wrap returns Max in that case, not Min
+			// and we want to be compatible
+			if (Remainder == 0)
+				return Max;
+			else
+				return Min + Remainder;
+		}
+		else
+		{
+			return X;
+		}
+	}
+
+	/**
+	 * Wraps X to be between Min and Max, inclusive.
+	 * When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. 
+	 **/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptName = "Wrap", ScriptNoDiscard, DeprecatedFunction, DeprecationMessage = "Wrapping integers is inclusive, and returns unintuitive values. Use Math::WrapIndex for the natural behavior."))
+	static uint32 WrapUInt(uint32 X, uint32 Min, uint32 Max)
+	{
+		// This is not implemented with FMath::Wrap, because that uses while loops for some reason,
+		// and can be slow on large numbers.
+		uint32 Range = (Max - Min);
+		if (X < Min)
+		{
+			if (Range == 0)
+				return Min;
+
+			uint32 Remainder = (Min - X) % Range;
+
+			// Need to special case remainder 0, because unreal Wrap returns Min in that case, not Max,
+			// and we want to be compatible
+			if (Remainder == 0)
+				return Min;
+			else
+				return Max - Remainder;
+		}
+		else if (X > Max)
+		{
+			if (Range == 0)
+				return Max;
+
+			uint32 Remainder = (X - Max) % Range;
+
+			// Need to special case remainder 0, because unreal Wrap returns Max in that case, not Min
+			// and we want to be compatible
+			if (Remainder == 0)
+				return Max;
+			else
+				return Min + Remainder;
+		}
+		else
+		{
+			return X;
+		}
+	}
+
+	/**
+	 * Wrap the index so it is always [>= Min, < Max)
+	 * Values lower than Min are wrapped below Max.
+	 * Values Max or higher are wrapped to Min.
+	 *
+	 * This differs from Math::Wrap() in that the Max boundary is exclusive,
+	 * rather than inclusive.
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static int32 WrapIndex(int32 Value, int32 Min, int32 Max)
+	{
+		if (Min == Max)
+			return Min;
+		else if (Min > Max)
+			Swap(Min, Max);
+
+		int32 Range = Max - Min;
+		int32 ModValue = (Value - Min) % Range;
+		if (ModValue >= 0)
+			return Min + ModValue;
+		else
+			return Max + ModValue;
+	}
+
+	/**
+	 * Wrap the index so it is always [>= Min, < Max)
+	 * Values lower than Min are wrapped below Max.
+	 * Values Max or higher are wrapped to Min.
+	 *
+	 * This differs from Math::Wrap() in that the Max boundary is exclusive,
+	 * rather than inclusive.
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard, ScriptName = "WrapIndex"))
+	static uint32 WrapIndexUInt(uint32 Value, uint32 Min, uint32 Max)
+	{
+		if (Min == Max)
+			return Min;
+		else if (Min > Max)
+			Swap(Min, Max);
+
+		uint32 Range = Max - Min;
+		uint32 ModValue = (Value - Min) % Range;
+		if (ModValue >= 0)
+			return Min + ModValue;
+		else
+			return Max + ModValue;
+	}
 };
 
 UCLASS(Meta = (ScriptMixin = "FVector"))

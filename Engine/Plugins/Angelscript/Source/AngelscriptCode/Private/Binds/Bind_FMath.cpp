@@ -95,10 +95,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
 	FAngelscriptBinds::BindGlobalFunction("int32 Clamp(int32 X, int32 Min, int32 Max) no_discard", FUNC_TRIVIAL(FMath::Clamp<int32>));
 	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
-
-	FAngelscriptBinds::BindGlobalFunction("float64 Wrap(float64 X, float64 Min, float64 Max) no_discard", FUNC_TRIVIAL(FMath::Wrap<double>));
-	FAngelscriptBinds::BindGlobalFunction("float32 Wrap(float32 X, float32 Min, float32 Max) no_discard", FUNC_TRIVIAL(FMath::Wrap<float>));
-	FAngelscriptBinds::BindGlobalFunction("int32 Wrap(int32 X, int32 Min, int32 Max) no_discard", FUNC_TRIVIAL(FMath::Wrap<int32>));
 	FAngelscriptBinds::BindGlobalFunction("uint32 Clamp(uint32 X, uint32 Min, uint32 Max) no_discard", FUNC_TRIVIAL(FMath::Clamp<uint32>));
 	SCRIPT_BIND_DOCUMENTATION("Clamps X to be between Min and Max, inclusive");
 
