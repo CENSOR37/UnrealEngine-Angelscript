@@ -778,7 +778,12 @@ void asCBuilder::RegisterTypesFromScript(asCScriptNode *node, asCScriptCode *scr
 			while (nameNode && nameNode->nodeType == snIdentifier)
 			{
 				if (nsName.GetLength() != 0)
+				{
+					// Ensure that the parent namespace has also been created
+					engine->AddNameSpace(nsName.AddressOf());
 					nsName += "::";
+				}
+
 				nsName.Concatenate(&script->code[nameNode->tokenPos], nameNode->tokenLength);
 				nameNode = nameNode->next;
 			}
