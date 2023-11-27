@@ -26,7 +26,11 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 
 	FORCEINLINE void* Get(FScriptArray& Arr, int32 Index)
 	{
-		return (void*)((SIZE_T)Arr.GetData() + (SIZE_T)(Index * NumBytesPerElement));
+		void* ElementRef = (void*)((SIZE_T)Arr.GetData() + (((SIZE_T)Index) * ((SIZE_T)NumBytesPerElement)));
+#ifdef SCRIPT_ASSUME
+		SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+		return ElementRef;
 	}
 
 	FORCEINLINE static FArrayOperations* GetArrayOperations(asCObjectType* Meta)
@@ -93,75 +97,80 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 
 	FORCEINLINE static bool IsValidIndex(FScriptArray& Arr, int32 Index)
 	{
-		return Arr.IsValidIndex(Index);
+		return ((uint32)Index) < ((uint32)Arr.Num());
 	}
 
 	FORCEINLINE static void* OpIndex(FScriptArray& Arr, asCObjectType* Meta, int32 Index)
 	{
 		auto* Ops = GetArrayOperations(Meta);
-		if (!Arr.IsValidIndex(Index))
+		if (!IsValidIndex(Arr, Index)) [[unlikely]]
 		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
+			ThrowOutOfBounds();
 			return nullptr;
 		}
 		else
 		{
-			return Ops->Get(Arr, Index);
+			void* ElementRef = Ops->Get(Arr, Index);
+#ifdef SCRIPT_ASSUME
+			SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+			return ElementRef;
 		}
 	}
 
-	FORCEINLINE static void* OpIndex_Stride(FScriptArray& Arr, int32 Stride, int32 Index)
+	FORCEINLINE static void* OpIndex_Unchecked(FScriptArray& Arr, asCObjectType* Meta, int32 Index)
 	{
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else
-		{
-			return (void*)((SIZE_T)Arr.GetData() + (SIZE_T)(Index * Stride));
-		}
+		auto* Ops = GetArrayOperations(Meta);
+		void* ElementRef = Ops->Get(Arr, Index);
+		return ElementRef;
+	}
+
+	FORCEINLINE static void* OpIndex_Stride_Unchecked(FScriptArray& Arr, int32 Stride, int32 Index)
+	{
+		void* ElementRef = (void*)((SIZE_T)Arr.GetData() + (((SIZE_T)Index) * ((SIZE_T)Stride)));
+		return ElementRef;
 	}
 
 	template<typename T>
-	FORCEINLINE static void* OpIndex_Template(TArray<T>& Arr, int32 Index)
+	FORCEINLINE static void* OpIndex_Template_Unchecked(TArray<T>& Arr, int32 Index)
 	{
-		if (!Arr.IsValidIndex(Index))
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-		else
-		{
-			return &Arr.GetData()[Index];
-		}
+		void* ElementRef = &Arr.GetData()[(uint32)Index];
+		return ElementRef;
 	}
 
 	static void* Last(FScriptArray& Arr, asCObjectType* Meta, int32 IndexFromEnd = 0)
 	{
-		if (!Arr.IsValidIndex(Arr.Num() - IndexFromEnd - 1))
+		if (!IsValidIndex(Arr, Arr.Num() - IndexFromEnd - 1)) [[unlikely]]
 		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
+			ThrowOutOfBounds();
 			return nullptr;
 		}
 		else 
 		{
 			auto* Ops = GetArrayOperations(Meta);
-			return Ops->Get(Arr, Arr.Num() - IndexFromEnd - 1);
+			void* ElementRef = Ops->Get(Arr, Arr.Num() - IndexFromEnd - 1);
+#ifdef SCRIPT_ASSUME
+			SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+			return ElementRef;
 		}
 	}
 
 	template<typename T>
 	static void* Last_Template(TArray<T>& Arr, int32 IndexFromEnd = 0)
 	{
-		if (!Arr.IsValidIndex(Arr.Num() - IndexFromEnd - 1))
+		if (!IsValidIndex((FScriptArray&)Arr, Arr.Num() - IndexFromEnd - 1)) [[unlikely]]
 		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
+			ThrowOutOfBounds();
 			return nullptr;
 		}
 		else 
 		{
-			return &Arr.GetData()[Arr.Num() - IndexFromEnd - 1];
+			void* ElementRef = &Arr.GetData()[(uint32)(Arr.Num() - IndexFromEnd - 1)];
+#ifdef SCRIPT_ASSUME
+			SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+			return ElementRef;
 		}
 	}
 
@@ -265,7 +274,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	template<typename T>
 	static void Swap_Template(TArray<T>& Arr, int32 FirstIndexToSwap, int32 SecondIndexToSwap)
 	{
-		if (!Arr.IsValidIndex(FirstIndexToSwap) || !Arr.IsValidIndex(SecondIndexToSwap))
+		if (!IsValidIndex((FScriptArray&)Arr, FirstIndexToSwap) || !IsValidIndex((FScriptArray&)Arr, SecondIndexToSwap))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
 			return;
@@ -343,7 +352,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	template<typename T>
 	static void RemoveAt_Template(TArray<T>& Arr, int32 Index)
 	{
-		if (!Arr.IsValidIndex(Index))
+		if (!IsValidIndex((FScriptArray&)Arr, Index))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
 			return;
@@ -355,7 +364,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	template<typename T>
 	static void RemoveAtSwap_Template(TArray<T>& Arr, int32 Index)
 	{
-		if (!Arr.IsValidIndex(Index))
+		if (!IsValidIndex((FScriptArray&)Arr, Index))
 		{
 			FAngelscriptManager::Throw("Array index out of bounds.");
 			return;
@@ -370,12 +379,14 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 		Arr.Shrink();
 	}
 
-	static void* Iterator_Proceed(FArrayIterator* It)
+	FORCENOINLINE static void ThrowOutOfBounds();
+
+	FORCEINLINE static void* Iterator_Proceed(FArrayIterator* It)
 	{
 		uint32 Num = (uint32)It->Array->Num();
-		if (It->Index >= Num)
+		if (It->Index >= Num) [[unlikely]]
 		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
+			ThrowOutOfBounds();
 			return nullptr;
 		}
 
@@ -384,24 +395,48 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 
 		It->bCanProceed = NewIndex < Num;
 		It->Index = NewIndex;
-		return (void*)((SIZE_T)It->Array->GetData() + (RetIndex * It->Stride));
+
+		void* ElementRef = (void*)((SIZE_T)It->Array->GetData() + (((SIZE_T)RetIndex) * ((SIZE_T)It->Stride)));
+
+#ifdef SCRIPT_ASSUME
+		SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+
+		return ElementRef;
+	}
+
+	FORCEINLINE static void* Iterator_Proceed_Unchecked(FArrayIterator* It, uint32 Num)
+	{
+		uint32 RetIndex = It->Index;
+		uint32 NewIndex = RetIndex + 1;
+
+		It->bCanProceed = NewIndex < Num;
+		It->Index = NewIndex;
+
+		void* ElementRef = (void*)((SIZE_T)It->Array->GetData() + (((SIZE_T)RetIndex) * ((SIZE_T)It->Stride)));
+
+#ifdef SCRIPT_ASSUME
+		SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+
+		return ElementRef;
 	}
 
 	template<typename T>
-	FORCEINLINE static void* Iterator_Proceed_Template(FArrayIterator* It)
+	FORCEINLINE static void* Iterator_Proceed_Template_Unchecked(FArrayIterator* It, uint32 Num)
 	{
-		uint32 Num = (uint32)It->Array->Num();
-		if (It->Index >= Num)
-		{
-			FAngelscriptManager::Throw("Array index out of bounds.");
-			return nullptr;
-		}
-
 		uint32 RetIndex = It->Index;
 		uint32 NewIndex = RetIndex + 1;
 
 		It->bCanProceed = NewIndex < Num;
 		It->Index = NewIndex;
-		return (void*)((SIZE_T)It->Array->GetData() + (RetIndex * sizeof(T)));
+
+		void* ElementRef = (void*)((SIZE_T)It->Array->GetData() + (((SIZE_T)RetIndex) * sizeof(T)));
+
+#ifdef SCRIPT_ASSUME
+		SCRIPT_ASSUME(ElementRef != nullptr);
+#endif
+
+		return ElementRef;
 	}
 };

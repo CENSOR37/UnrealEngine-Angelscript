@@ -539,10 +539,24 @@ bool asCByteCode::RemoveUnusedValue(asCByteInstruction *curr, asCByteInstruction
 		}
 	}
 
+	if( curr->op == asBC_SetV8 && curr->next )
+	{
+		// The constant value is immediately moved to another variable and then not used again
+		if( curr->next->op == asBC_CpyVtoV8 &&
+			curr->wArg[0] == curr->next->wArg[1] &&
+			IsTemporary(curr->wArg[0]) &&
+			!IsTempVarRead(curr->next, curr->wArg[0]) )
+		{
+			curr->wArg[0] = curr->next->wArg[0];
+			*next = GoForward(DeleteInstruction(curr->next));
+			return true;
+		}
+	}
+
 	// The value is immediately moved to another variable and then not used again
 	if( (asBCInfo[curr->op].type == asBCTYPE_wW_rW_rW_ARG ||
 		 asBCInfo[curr->op].type == asBCTYPE_wW_rW_DW_ARG) &&
-		curr->next && curr->next->op == asBC_CpyVtoV4 &&
+		curr->next && (curr->next->op == asBC_CpyVtoV4 || curr->next->op == asBC_CpyVtoV8) &&
 		curr->wArg[0] == curr->next->wArg[1] &&
 		IsTemporary(curr->wArg[0]) &&
 		!IsTempVarRead(curr->next, curr->wArg[0]) )
@@ -553,7 +567,7 @@ bool asCByteCode::RemoveUnusedValue(asCByteInstruction *curr, asCByteInstruction
 	}
 
 	// The register is copied to a temp variable and then back to the register again without being used afterwards
-	if( curr->op == asBC_CpyRtoV4 && curr->next && curr->next->op == asBC_CpyVtoR4 &&
+	if( (curr->op == asBC_CpyRtoV4 || curr->op == asBC_CpyRtoV8) && curr->next && (curr->next->op == asBC_CpyVtoR4 || curr->next->op == asBC_CpyVtoR8 || curr->next->op == asBC_CpyVtoR1) &&
 		curr->wArg[0] == curr->next->wArg[0] &&
 		IsTemporary(curr->wArg[0]) &&
 		!IsTempVarRead(curr->next, curr->wArg[0]) )
@@ -589,6 +603,7 @@ bool asCByteCode::RemoveUnusedValue(asCByteInstruction *curr, asCByteInstruction
 		*next = GoForward(DeleteInstruction(curr->next));
 		return true;
 	}
+
 
 	return false;
 }
@@ -782,15 +797,6 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 			{
 				instr = GoForward(DeleteInstruction(instr));
 			}
-			// PshNull, RefCpyV, PopPtr -> FreeNullV8
-			else if( instr && instr->op == asBC_RefCpyV &&
-					 instr->prev && instr->prev->op == asBC_PshNull )
-			{
-				DeleteInstruction(curr);
-				DeleteInstruction(instr->prev);
-				instr->op = asBC_FreeNullV8;
-				instr = GoForward(instr);
-			}
 			// PshVPtr y, PopPtr -> nothing
 			// PSF y    , PopPtr -> nothing
 			// VAR y    , PopPtr -> nothing
@@ -954,13 +960,51 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 		}
 		else if( currOp == asBC_REFCPY )
 		{
-			// PSF x, REFCPY -> RefCpyV x
-			if( instr && instr->op == asBC_PSF )
+			// PshNull, PSF x, REFCPY, PopPtr -> FreeNullV8
+			if( instr && instr->op == asBC_RefCpyV &&
+					 instr->prev && instr->prev->op == asBC_PshNull )
 			{
-				curr->op = asBC_RefCpyV;
-				curr->wArg[0] = instr->wArg[0];
-				curr->stackInc = asBCInfo[asBC_LoadVObjR].stackInc;
-				DeleteInstruction(instr);
+				DeleteInstruction(curr);
+				DeleteInstruction(instr->prev);
+				instr->op = asBC_FreeNullV8;
+				instr->stackInc = asBCInfo[asBC_FreeNullV8].stackInc;
+				instr = GoForward(instr);
+			}
+			else if( instr && instr->op == asBC_PSF && curr->next && curr->next->op == asBC_PopPtr )
+			{
+				if (instr->prev && instr->prev->op == asBC_PshNull)
+				{
+					// PshNull, PSF x, REFCPY, PopPtr -> FreeNullV8 x
+					curr->op = asBC_FreeNullV8;
+					curr->wArg[0] = instr->wArg[0];
+					curr->stackInc = asBCInfo[asBC_FreeNullV8].stackInc;
+					DeleteInstruction(curr->next);
+					DeleteInstruction(instr->prev);
+					DeleteInstruction(instr);
+					instr = GoForward(curr);
+				}
+				else
+				{
+					// PSF x, REFCPY, PopPtr -> RefCpyV x
+					curr->op = asBC_RefCpyV;
+					curr->wArg[0] = instr->wArg[0];
+					curr->stackInc = asBCInfo[asBC_RefCpyV].stackInc;
+					DeleteInstruction(curr->next);
+					DeleteInstruction(instr);
+					instr = GoForward(curr);
+				}
+			}
+		}
+		else if( currOp == asBC_STOREOBJ )
+		{
+			// STOREOBJ x, PshVPtr x, RefCpyV y -> STOREOBJ y
+			if (curr->next && curr->next->op == asBC_PshVPtr
+				&& curr->next->next && curr->next->next->op == asBC_RefCpyV
+				&& curr->next->wArg[0] == curr->wArg[0])
+			{
+				curr->wArg[0] = curr->next->next->wArg[0];
+				DeleteInstruction(curr->next->next);
+				DeleteInstruction(curr->next);
 				instr = GoForward(curr);
 			}
 		}
@@ -1072,9 +1116,8 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 		//                         that matter, is being called?
 		if( instr && instr->op == asBC_Block )
 		{
-			// We expect a sequence PshVPtr, RefCpyV, PopPtr just before the clean up block
+			// We expect a sequence PshVPtr, RefCpyV just before the clean up block
 			instr = instr->prev;
-			if( instr && instr->op == asBC_PopPtr ) instr = instr->prev;
 			if( instr && instr->op == asBC_RefCpyV && instr->wArg[0] == tempVar ) instr = instr->prev;
 			if( instr && instr->op == asBC_PshVPtr && freedVars.Exists(instr->wArg[0]) )
 			{
@@ -1084,7 +1127,6 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 
 				// Remove the copy of the local variable into the temp
 				DeleteInstruction(instr->next); // deletes RefCpyV
-				DeleteInstruction(instr->next); // deletes PopPtr
 				DeleteInstruction(instr);       // deletes PshVPtr
 
 				// Find and remove the FREE instruction for the local variable too

@@ -2423,10 +2423,10 @@ void FAngelscriptPrecompiledData::PrepareToFinalizePrecompiledModules()
 		);
 	}
 
-	for (void** OffsetPtr : Database.PropertyOffsetLookups)
+	for (TPair<uint64,uint32*> OffsetPtr : Database.PropertyOffsetLookups)
 	{
-		*OffsetPtr = (void*)(SIZE_T)GetPropertyOffset(
-			FAngelscriptPrecompiledReference{ (int64)*OffsetPtr }
+		*OffsetPtr.Value = (uint32)(SIZE_T)GetPropertyOffset(
+			FAngelscriptPrecompiledReference{ (int64)OffsetPtr.Key }
 		);
 	}
 

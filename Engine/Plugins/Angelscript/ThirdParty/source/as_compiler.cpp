@@ -385,6 +385,31 @@ void asCCompiler::FinalizeFunction()
 				outFunc->scriptData->objVariablePos.PushLast(GetVariableOffset(n));
 			}
 		}
+		else
+		{
+			if (variableIsTemporary[n])
+			{
+				asCScriptFunction::ScriptFunctionData::ScriptTempVariable TempVar;
+				TempVar.Offset = GetVariableOffset(n);
+
+				if (variableAllocations[n].IsEnumType())
+				{
+					switch(variableAllocations[n].GetSizeInMemoryBytes())
+					{
+					case 1: TempVar.Token = ttUInt8; break;
+					case 2: TempVar.Token = ttUInt16; break;
+					case 4: TempVar.Token = ttUInt; break;
+					case 8: TempVar.Token = ttUInt64; break;
+					}
+				}
+				else
+				{
+					TempVar.Token = variableAllocations[n].GetTokenType();
+				}
+
+				outFunc->scriptData->temporaryVariables.PushLast(TempVar);
+			}
+		}
 	}
 
 	outFunc->scriptData->objVariablesOnHeap = asUINT(outFunc->scriptData->objVariablePos.GetLength());
@@ -960,7 +985,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		{
 			// Call variables destructors
 			if( v->name != "return" && v->name != "return address" )
-				CallDestructor(v->type, v->stackOffset, v->onHeap, &byteCode);
+				CallDestructor(v->type, v->stackOffset, v->onHeap, &byteCode, false);
 
 			DeallocateVariable(v->stackOffset);
 		}
@@ -4948,9 +4973,8 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, FStopCondition& stopC
 				ConvertToVariable(&expr);
 
 				// Add a test
-				expr.bc.InstrSHORT(asBC_CpyVtoR4, expr.type.stackOffset);
-				expr.bc.Instr(asBC_ClrHi);
-				expr.bc.InstrDWORD(asBC_JZ, afterLabel);
+				expr.bc.InstrSHORT(asBC_CpyVtoR1, expr.type.stackOffset);
+				expr.bc.InstrDWORD(asBC_JLowZ, afterLabel);
 				ReleaseTemporaryVariable(expr.type, &expr.bc);
 
 				expr.bc.OptimizeLocally(tempVariableOffsets);
@@ -5146,9 +5170,8 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 				// If expression is false exit the loop
 				ConvertToVariable(&expr);
-				expr.bc.InstrSHORT(asBC_CpyVtoR4, expr.type.stackOffset);
-				expr.bc.Instr(asBC_ClrHi);
-				expr.bc.InstrDWORD(asBC_JNZ, insideLabel);
+				expr.bc.InstrSHORT(asBC_CpyVtoR1, expr.type.stackOffset);
+				expr.bc.InstrDWORD(asBC_JLowNZ, insideLabel);
 				ReleaseTemporaryVariable(expr.type, &expr.bc);
 
 				expr.bc.OptimizeLocally(tempVariableOffsets);
@@ -5275,9 +5298,8 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 			ConvertToVariable(&expr);
 
 			// Jump to end of statement if expression is false
-			expr.bc.InstrSHORT(asBC_CpyVtoR4, expr.type.stackOffset);
-			expr.bc.Instr(asBC_ClrHi);
-			expr.bc.InstrDWORD(asBC_JZ, afterLabel);
+			expr.bc.InstrSHORT(asBC_CpyVtoR1, expr.type.stackOffset);
+			expr.bc.InstrDWORD(asBC_JLowZ, afterLabel);
 			ReleaseTemporaryVariable(expr.type, &expr.bc);
 
 			expr.bc.OptimizeLocally(tempVariableOffsets);
@@ -5373,9 +5395,8 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 		ConvertToVariable(&expr);
 
 		// Jump to next iteration if expression is true
-		expr.bc.InstrSHORT(asBC_CpyVtoR4, expr.type.stackOffset);
-		expr.bc.Instr(asBC_ClrHi);
-		expr.bc.InstrDWORD(asBC_JNZ, beforeLabel);
+		expr.bc.InstrSHORT(asBC_CpyVtoR1, expr.type.stackOffset);
+		expr.bc.InstrDWORD(asBC_JLowNZ, beforeLabel);
 		ReleaseTemporaryVariable(expr.type, &expr.bc);
 
 		expr.bc.OptimizeLocally(tempVariableOffsets);
@@ -5999,23 +6020,7 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
 			variableIsOnHeap[slot] == isOnHeap )
 		{
 			auto& other = variableAllocations[slot];
-
-			bool sameType = false;
-			if (other.IsPrimitive() && t.IsPrimitive())
-			{
-				if (other.IsReference() == t.IsReference()
-					&& other.GetSizeOnStackDWords() == t.GetSizeOnStackDWords()
-					&& other.GetAlignment() == t.GetAlignment())
-				{
-					sameType = true;
-				}
-			}
-			else
-			{
-				sameType = other.IsEqualExceptConst(t);
-			}
-
-			if (sameType)
+			if (other.IsEqualExceptConst(t))
 			{
 				// We can't return by slot, must count variable sizes
 				int offset = GetVariableOffset(slot);
@@ -6706,13 +6711,7 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 				// The reference on the stack will not be used
 				ctx->bc.Instr(asBC_PopPtr);
-
-				// TODO: runtime optimize: should have immediate comparison for null pointer
-				int offset = AllocateVariable(asCDataType::CreateNullHandle(), true);
-				// TODO: runtime optimize: ClrVPtr is not necessary, because the VM should initialize the variable to null anyway (it is currently not done for null pointers though)
-				ctx->bc.InstrSHORT(asBC_ClrVPtr, (asWORD)offset);
-				ctx->bc.InstrW_W(asBC_CmpPtr, ctx->type.stackOffset, offset);
-				DeallocateVariable(offset);
+				ctx->bc.InstrSHORT(asBC_CmpPtrNull, ctx->type.stackOffset);
 
 				int afterLabel = nextLabel++;
 				ctx->bc.InstrDWORD(asBC_JZ, afterLabel);
@@ -6864,13 +6863,7 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
 
 					// The reference on the stack will not be used
 					tmp.bc.Instr(asBC_PopPtr);
-
-					// TODO: runtime optimize: should have immediate comparison for null pointer
-					int offset = AllocateVariable(asCDataType::CreateNullHandle(), true);
-					// TODO: runtime optimize: ClrVPtr is not necessary, because the VM should initialize the variable to null anyway (it is currently not done for null pointers though)
-					tmp.bc.InstrSHORT(asBC_ClrVPtr, (asWORD)offset);
-					tmp.bc.InstrW_W(asBC_CmpPtr, tmp.type.stackOffset, offset);
-					DeallocateVariable(offset);
+					tmp.bc.InstrSHORT(asBC_CmpPtrNull, tmp.type.stackOffset);
 
 					afterLabel = nextLabel++;
 					tmp.bc.InstrDWORD(asBC_JZ, afterLabel);
@@ -7094,23 +7087,26 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		int s = ctx->type.dataType.GetSizeInMemoryBytes();
 		if( s < 4 )
 		{
-			ConvertToTempVariable(ctx);
+			ConvertToVariable(ctx);
+			ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+			int offset = AllocateVariable(asCDataType::CreatePrimitive(ttInt, false), true);
+
 			if( ctx->type.dataType.IsIntegerType() )
 			{
 				if( s == 1 )
-					ctx->bc.InstrSHORT(asBC_sbTOi, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_sbTOi, offset, ctx->type.stackOffset);
 				else if( s == 2 )
-					ctx->bc.InstrSHORT(asBC_swTOi, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(ttInt);
+					ctx->bc.InstrW_W(asBC_swTOi, offset, ctx->type.stackOffset);
 			}
 			else if( ctx->type.dataType.IsUnsignedType() )
 			{
 				if( s == 1 )
-					ctx->bc.InstrSHORT(asBC_ubTOi, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_ubTOi, offset, ctx->type.stackOffset);
 				else if( s == 2 )
-					ctx->bc.InstrSHORT(asBC_uwTOi, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(ttUInt);
+					ctx->bc.InstrW_W(asBC_uwTOi, offset, ctx->type.stackOffset);
 			}
+
+			ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
 		}
 
 		if( (to.IsIntegerType() && to.GetSizeInMemoryDWords() == 1 && !to.IsEnumType()) ||
@@ -7119,18 +7115,13 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
-				if( ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
+				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
-					ctx->type.dataType.SetTokenType(to.GetTokenType());
-					ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
-				}
-				else
-				{
-					ConvertToTempVariable(ctx);
+					ConvertToVariable(ctx);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
-					int offset = AllocateVariable(to, true);
+					int offset = AllocateVariable(asCDataType::CreatePrimitive(ttInt, false), true);
 					ctx->bc.InstrW_W(asBC_i64TOi, offset, ctx->type.stackOffset);
-					ctx->type.SetVariable(to, offset, true);
+					ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion from 64-bit integer truncates and can be incorrect", node);
@@ -7138,21 +7129,22 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_fTOi, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(asCDataType::CreatePrimitive(ttInt, false), true);
+				ctx->bc.InstrW_W(asBC_fTOi, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
-				int offset = AllocateVariable(to, true);
+				int offset = AllocateVariable(asCDataType::CreatePrimitive(ttInt, false), true);
 				ctx->bc.InstrW_W(asBC_dTOi, offset, ctx->type.stackOffset);
-				ctx->type.SetVariable(to, offset, true);
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
@@ -7162,21 +7154,31 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			s = to.GetSizeInMemoryBytes();
 			if( s < 4 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+
 				if( s == 1 )
 				{
-					ctx->bc.InstrSHORT(asBC_iTOb, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_iTOb, offset, ctx->type.stackOffset);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
 				else if( s == 2 )
 				{
-					ctx->bc.InstrSHORT(asBC_iTOw, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_iTOw, offset, ctx->type.stackOffset);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
+
+				ctx->type.SetVariable(to, offset, true);
+			}
+			else
+			{
+				ctx->type.dataType.SetTokenType(to.GetTokenType());
+				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 			}
 		}
 		else if( to.IsIntegerType() && to.GetSizeInMemoryDWords() == 2 )
@@ -7191,7 +7193,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				}
 				else
 				{
-					ConvertToTempVariable(ctx);
+					ConvertToVariable(ctx);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 					int offset = AllocateVariable(to, true);
 					if( ctx->type.dataType.IsUnsignedType() )
@@ -7203,7 +7205,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_fTOi64, offset, ctx->type.stackOffset);
@@ -7214,10 +7216,11 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_dTOi64, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_dTOi64, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
@@ -7228,18 +7231,13 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
-				if( ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
+				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
-					ctx->type.dataType.SetTokenType(to.GetTokenType());
-					ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
-				}
-				else
-				{
-					ConvertToTempVariable(ctx);
+					ConvertToVariable(ctx);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
-					int offset = AllocateVariable(to, true);
+					int offset = AllocateVariable(asCDataType::CreatePrimitive(ttUInt, false), true);
 					ctx->bc.InstrW_W(asBC_i64TOi, offset, ctx->type.stackOffset);
-					ctx->type.SetVariable(to, offset, true);
+					ctx->type.SetVariable(asCDataType::CreatePrimitive(ttUInt, false), offset, true);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion from 64-bit integer truncates and can be incorrect", node);
@@ -7247,21 +7245,22 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_fTOu, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(asCDataType::CreatePrimitive(ttUInt, false), true);
+				ctx->bc.InstrW_W(asBC_fTOu, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttUInt, false), offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
-				int offset = AllocateVariable(to, true);
+				int offset = AllocateVariable(asCDataType::CreatePrimitive(ttUInt, false), true);
 				ctx->bc.InstrW_W(asBC_dTOu, offset, ctx->type.stackOffset);
-				ctx->type.SetVariable(to, offset, true);
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttUInt, false), offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
@@ -7271,21 +7270,31 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			s = to.GetSizeInMemoryBytes();
 			if( s < 4 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+
 				if( s == 1 )
 				{
-					ctx->bc.InstrSHORT(asBC_iTOb, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_iTOb, offset, ctx->type.stackOffset);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
 				else if( s == 2 )
 				{
-					ctx->bc.InstrSHORT(asBC_iTOw, ctx->type.stackOffset);
+					ctx->bc.InstrW_W(asBC_iTOw, offset, ctx->type.stackOffset);
 
 					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
+
+				ctx->type.SetVariable(to, offset, true);
+			}
+			else
+			{
+				ctx->type.dataType.SetTokenType(to.GetTokenType());
+				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 			}
 		}
 		else if( to.IsUnsignedType() && to.GetSizeInMemoryDWords() == 2 )
@@ -7300,7 +7309,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 				}
 				else
 				{
-					ConvertToTempVariable(ctx);
+					ConvertToVariable(ctx);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 					int offset = AllocateVariable(to, true);
 					if( ctx->type.dataType.IsUnsignedType() )
@@ -7312,7 +7321,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_fTOu64, offset, ctx->type.stackOffset);
@@ -7323,10 +7332,11 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_dTOu64, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_dTOu64, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 
 				if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
 					Warning("Implicit conversion from float to integer loses precision", node);
@@ -7336,14 +7346,15 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		{
 			if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_iTOf, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_iTOf, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 			}
 			else if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_i64TOf, offset, ctx->type.stackOffset);
@@ -7351,14 +7362,15 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsUnsignedType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_uTOf, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_uTOf, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 			}
 			else if( ctx->type.dataType.IsUnsignedType() && ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_u64TOf, offset, ctx->type.stackOffset);
@@ -7366,7 +7378,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsFloat64Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_dTOf, offset, ctx->type.stackOffset);
@@ -7380,7 +7392,7 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		{
 			if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_iTOd, offset, ctx->type.stackOffset);
@@ -7388,14 +7400,15 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsIntegerType() && ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_i64TOd, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_i64TOd, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 			}
 			else if( ctx->type.dataType.IsUnsignedType() && ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_uTOd, offset, ctx->type.stackOffset);
@@ -7403,14 +7416,15 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 			else if( ctx->type.dataType.IsUnsignedType() && ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 			{
-				ConvertToTempVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_u64TOd, ctx->type.stackOffset);
-				ctx->type.dataType.SetTokenType(to.GetTokenType());
-				ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
+				ConvertToVariable(ctx);
+				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+				int offset = AllocateVariable(to, true);
+				ctx->bc.InstrW_W(asBC_u64TOd, offset, ctx->type.stackOffset);
+				ctx->type.SetVariable(to, offset, true);
 			}
 			else if( ctx->type.dataType.IsFloat32Type() )
 			{
-				ConvertToTempVariable(ctx);
+				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 				ctx->bc.InstrW_W(asBC_fTOd, offset, ctx->type.stackOffset);
@@ -9825,9 +9839,8 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 				// Added the branch decision
 				ctx->type = e.type;
 				ConvertToVariable(ctx);
-				ctx->bc.InstrSHORT(asBC_CpyVtoR4, ctx->type.stackOffset);
-				ctx->bc.Instr(asBC_ClrHi);
-				ctx->bc.InstrDWORD(asBC_JZ, elseLabel);
+				ctx->bc.InstrSHORT(asBC_CpyVtoR1, ctx->type.stackOffset);
+				ctx->bc.InstrDWORD(asBC_JLowZ, elseLabel);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 
 				// Add the left expression
@@ -9896,9 +9909,8 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 					// Add the branch decision
 					ctx->type = e.type;
 					ConvertToVariable(ctx);
-					ctx->bc.InstrSHORT(asBC_CpyVtoR4, ctx->type.stackOffset);
-					ctx->bc.Instr(asBC_ClrHi);
-					ctx->bc.InstrDWORD(asBC_JZ, elseLabel);
+					ctx->bc.InstrSHORT(asBC_CpyVtoR1, ctx->type.stackOffset);
+					ctx->bc.InstrDWORD(asBC_JLowZ, elseLabel);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 
 					// Start of the left expression
@@ -10028,9 +10040,8 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 					// Add the branch decision
 					ctx->type = e.type;
 					ConvertToVariable(ctx);
-					ctx->bc.InstrSHORT(asBC_CpyVtoR4, ctx->type.stackOffset);
-					ctx->bc.Instr(asBC_ClrHi);
-					ctx->bc.InstrDWORD(asBC_JZ, elseLabel);
+					ctx->bc.InstrSHORT(asBC_CpyVtoR1, ctx->type.stackOffset);
+					ctx->bc.InstrDWORD(asBC_JLowZ, elseLabel);
 					ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 
 					// Assign the result of the left expression to the temporary variable
@@ -15782,6 +15793,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 						instruction = asBC_POWi;
 					else
 						instruction = asBC_POWu;
+					Error("Cannot pow on integer values", node);
 				}
 			}
 			else
@@ -15815,6 +15827,7 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 						instruction = asBC_POWi64;
 					else
 						instruction = asBC_POWu64;
+					Error("Cannot pow on integer values", node);
 				}
 			}
 		}
@@ -16910,17 +16923,16 @@ void asCCompiler::CompileBooleanOperator(asCScriptNode *node, asCExprContext *lc
 			int label1 = nextLabel++;
 			int label2 = nextLabel++;
 
-			ctx->bc.InstrSHORT(asBC_CpyVtoR4, lctx->type.stackOffset);
-			ctx->bc.Instr(asBC_ClrHi);
+			ctx->bc.InstrSHORT(asBC_CpyVtoR1, lctx->type.stackOffset);
 			if( op == ttAnd )
 			{
-				ctx->bc.InstrDWORD(asBC_JNZ, label1);
+				ctx->bc.InstrDWORD(asBC_JLowNZ, label1);
 				ctx->bc.InstrW_DW(asBC_SetV4, (asWORD)offset, 0);
 				ctx->bc.InstrINT(asBC_JMP, label2);
 			}
 			else if( op == ttOr )
 			{
-				ctx->bc.InstrDWORD(asBC_JZ, label1);
+				ctx->bc.InstrDWORD(asBC_JLowZ, label1);
 #if AS_SIZEOF_BOOL == 1
 				ctx->bc.InstrSHORT_B(asBC_SetV1, (short)offset, VALUE_OF_BOOLEAN_TRUE);
 #else
@@ -17111,23 +17123,52 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 		if( rctx->type.isVariable && !rctx->type.isTemporary && rctx->type.stackOffset <= 0 )
 			rctx->type.isVariable = false;
 
-		// TODO: runtime optimize: don't do REFCPY if not necessary
-		ConvertToVariableNotIn(lctx, rctx);
-		ConvertToVariable(rctx);
+		if (rctx->type.IsNullConstant())
+		{
+			// TODO: runtime optimize: don't do REFCPY if not necessary
+			ConvertToVariable(lctx);
 
-		// Pop the pointers from the stack as they will not be used
-		lctx->bc.Instr(asBC_PopPtr);
-		rctx->bc.Instr(asBC_PopPtr);
+			// Pop the pointers from the stack as they will not be used
+			lctx->bc.Instr(asBC_PopPtr);
 
-		MergeExprBytecode(ctx, lctx);
-		MergeExprBytecode(ctx, rctx);
+			MergeExprBytecode(ctx, lctx);
+
+			int b = lctx->type.stackOffset;
+			ctx->bc.InstrSHORT(asBC_CmpPtrNull, b);
+		}
+		else if (lctx->type.IsNullConstant())
+		{
+			// TODO: runtime optimize: don't do REFCPY if not necessary
+			ConvertToVariable(rctx);
+
+			// Pop the pointers from the stack as they will not be used
+			rctx->bc.Instr(asBC_PopPtr);
+
+			MergeExprBytecode(ctx, rctx);
+
+			int c = rctx->type.stackOffset;
+			ctx->bc.InstrSHORT(asBC_CmpPtrNull, c);
+		}
+		else
+		{
+			// TODO: runtime optimize: don't do REFCPY if not necessary
+			ConvertToVariableNotIn(lctx, rctx);
+			ConvertToVariable(rctx);
+
+			// Pop the pointers from the stack as they will not be used
+			lctx->bc.Instr(asBC_PopPtr);
+			rctx->bc.Instr(asBC_PopPtr);
+
+			MergeExprBytecode(ctx, lctx);
+			MergeExprBytecode(ctx, rctx);
+
+			int b = lctx->type.stackOffset;
+			int c = rctx->type.stackOffset;
+
+			ctx->bc.InstrW_W(asBC_CmpPtr, b, c);
+		}
 
 		int a = AllocateVariable(ctx->type.dataType, true);
-		int b = lctx->type.stackOffset;
-		int c = rctx->type.stackOffset;
-
-		ctx->bc.InstrW_W(asBC_CmpPtr, b, c);
-
 		if( opToken == ttEqual || opToken == ttIs )
 			ctx->bc.Instr(asBC_TZ);
 		else if( opToken == ttNotEqual || opToken == ttNotIs )
@@ -17342,7 +17383,8 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 	else if (!descr->traits.GetTrait(asTRAIT_ALLOWDISCARD))
 	{
 		if (descr->returnType.GetTokenType() != ttVoid
-			&& descr->objectType != nullptr && descr->IsReadOnly()
+			&& ((descr->objectType != nullptr && descr->IsReadOnly())
+				|| descr->traits.GetTrait(asTRAIT_MIXIN))
 			&& FAngelscriptManager::Get().ConfigSettings->bWarnOnUnusedReturnValueForConstMethods)
 		{
 			bool bAllParamsAreConst = true;

@@ -617,7 +617,7 @@ FORCEINLINE void MakeRawJITCall_NoParam(UObject* Object, asJITFunction_Raw InFun
 	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
 	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
 
-	using TFuncPtr = bool(*)(FScriptExecution&, void*);
+	using TFuncPtr = void(*)(FScriptExecution&, void*);
 	((TFuncPtr)InFunction)(
 		Execution, Object
 	);
@@ -633,7 +633,7 @@ FORCEINLINE void MakeRawJITCall_Arg(UObject* Object, asJITFunction_Raw InFunctio
 	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
 	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
 
-	using TFuncPtr = bool(*)(FScriptExecution&, void*, TArgument Arg);
+	using TFuncPtr = void(*)(FScriptExecution&, void*, TArgument Arg);
 	((TFuncPtr)InFunction)(
 		Execution, Object, ArgValue
 	);
@@ -649,13 +649,10 @@ FORCEINLINE TReturnValue MakeRawJITCall_ReturnValue(UObject* Object, asJITFuncti
 	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
 	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
 
-	TReturnValue ReturnValue{};
-	using TFuncPtr = bool(*)(FScriptExecution&, void*, void*);
-	((TFuncPtr)InFunction)(
-		Execution, &ReturnValue, Object
+	using TFuncPtr = TReturnValue(*)(FScriptExecution&, void*);
+	return ((TFuncPtr)InFunction)(
+		Execution, Object
 	);
-
-	return ReturnValue;
 }
 
 template<typename TArgument, typename TReturnValue>
@@ -668,13 +665,10 @@ FORCEINLINE TReturnValue MakeRawJITCall_Arg_ReturnValue(UObject* Object, asJITFu
 	FAngelscriptGameThreadScopeWorldContext WorldContext(Object);
 	FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
 
-	TReturnValue ReturnValue{};
-	using TFuncPtr = bool(*)(FScriptExecution&, void*, void*, TArgument Arg);
-	((TFuncPtr)InFunction)(
-		Execution, &ReturnValue, Object, ArgValue
+	using TFuncPtr = TReturnValue(*)(FScriptExecution&, void*, TArgument Arg);
+	return ((TFuncPtr)InFunction)(
+		Execution, Object, ArgValue
 	);
-	
-	return ReturnValue;
 }
 
 void UASFunction::FinalizeArguments()
@@ -1398,6 +1392,19 @@ FString UASClass::GetSourceFilePath() const
 	if (Module->Code.Num() == 0)
 		return TEXT("");
 	return Module->Code[0].AbsoluteFilename;
+}
+
+FString UASClass::GetRelativeSourceFilePath() const
+{
+	if (ScriptTypePtr == nullptr)
+		return TEXT("");
+	auto& Manager = FAngelscriptManager::Get();
+	auto Module = Manager.GetModule(((asITypeInfo*)ScriptTypePtr)->GetModule());
+	if (!Module.IsValid())
+		return TEXT("");
+	if (Module->Code.Num() == 0)
+		return TEXT("");
+	return Module->Code[0].RelativeFilename;
 }
 
 bool UASClass::IsDeveloperOnly() const

@@ -25,7 +25,7 @@ struct FJITDatabase
 	TArray<void*> SystemFunctionPointerLookups;
 	TArray<void**> GlobalVarLookups;
 	TArray<void**> TypeInfoLookups;
-	TArray<void**> PropertyOffsetLookups;
+	TArray<TPair<uint64, uint32*>> PropertyOffsetLookups;
 
 	static void Clear();
 	static FJITDatabase& Get();
@@ -59,6 +59,18 @@ struct FStaticJITContext
 	asITypeInfo* LastPushedTypeInfo = nullptr;
 	int32 LastPushedTypeId = 0;
 
+	enum class EVariableType : uint8
+	{
+		Byte,
+		Word,
+		DWord,
+		QWord,
+		Float,
+		Double,
+		Object,
+		Pointer,
+	};
+
 	struct FVariableAsLocal
 	{
 		FAngelscriptTypeUsage Type;
@@ -68,7 +80,7 @@ struct FStaticJITContext
 		bool bIsReference = false;
 		bool bIsValue = false;
 		bool bIsConstant = false;
-		bool bIsTempMemoryArray = false;
+		EVariableType RepresentedType;
 	};
 
 	TMap<int32, FVariableAsLocal> LocalVariables;
@@ -82,6 +94,22 @@ struct FStaticJITContext
 	bool bReturnIsReference = false;
 	bool bReturnIsValue = false;
 	bool bReturnOnStack = false;
+	bool bReturnValueDirectly = false;
+	bool bReturnIsFloatingPoint = false;
+	int ReturnSizeBytes = 0;
+	EVariableType ReturnVariableType;
+
+	enum class EValueRegisterState : uint8
+	{
+		ValueRegister,
+		DWordRegister,
+		ByteRegister,
+		FloatRegister,
+		DoubleRegister,
+
+		// We don't have any information about this value register state yet
+		Indeterminate,
+	};
 
 	enum class EEntryType : uint8
 	{
@@ -103,6 +131,8 @@ struct FStaticJITContext
 
 	struct FInstruction
 	{
+		TArray<int32> JumpTargets;
+		TArray<int32> ReceivedJumps;
 		asDWORD* BC;
 		struct FAngelscriptBytecode* Bytecode;
 		FString Label;
@@ -110,8 +140,9 @@ struct FStaticJITContext
 		int32 StackOffsetBeforeInstr = 0;
 		bool bJumpPartOfSwitch = false;
 		bool bIsConditionalJump = false;
-		TArray<int32> JumpTargets;
-		TArray<int32> ReceivedJumps;
+
+		EValueRegisterState ValueRegisterStateFromJump = EValueRegisterState::Indeterminate;
+		bool bHasMultipleValueRegisterStates = false;
 	};
 	TArray<FInstruction> Instructions;
 	int32 CurrentInstructionIndex = -1;
@@ -159,11 +190,19 @@ struct FStaticJITContext
 
 	// * Local variable management
 	FString VArg(int32 ArgumentIndex);
+	FString VArg_Address(int32 ArgumentIndex);
+	FString VArg_Var(int32 ArgumentIndex);
+	FString VArg_SignedVar(int32 ArgumentIndex);
 	int32 VArg_Offset(int32 ArgumentIndex);
+	EVariableType VArg_Type(int32 ArgumentIndex);
+	FString VArg_LiteralTypename(int32 ArgumentIndex);
+	FString VArg_SignedTypename(int32 ArgumentIndex);
+	bool VArg_IsNumeric(int32 ArgumentIndex);
 	bool VArg_IsConstant(int32 ArgumentIndex);
 	bool VArg_ContainsNonNullPtr(int32 ArgumentIndex);
 
 	FString VAddress(short VariableOffset);
+	FString VVar(short VariableOffset);
 
 	// * Stack management
 	struct FStackExpression
@@ -172,8 +211,12 @@ struct FStaticJITContext
 		FString Expression;
 		int32 OffsetOnStack;
 		int32 VarOffsetLiteral = 0;
+		bool bIsVolatile = false;
 		bool bIsVarLiteral = false;
 		bool bGuaranteeNonNull = false;
+		bool bIsVArgValue = false;
+		int32 VArgValueOffset = 0;
+		EVariableType ValueType;
 	};
 
 	TArray<FStackExpression> FloatingStackExpressions;
@@ -192,8 +235,10 @@ struct FStaticJITContext
 	TArray<FPropertyInParm> PropertiesInParm;
 	bool bParmIsExecuted = false;
 
+	void Push(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull = false);
+	void PushVolatile(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull = false);
 	FStackExpression& PushStatic(int32 DWords);
-	void Push(int32 DWords, const FString& Expression, bool bAssumeNonNull = false);
+	void PushVArgValue(int32 DWords, int32 ArgumentIndex);
 	void Pop(int32 DWords);
 	void PopMultiple(int32 TotalDWords);
 
@@ -203,23 +248,44 @@ struct FStaticJITContext
 	template<typename... Args>
 	void PushPtr(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Push(2, *Format(Fmt, InArgs...));
+		Push(2, EVariableType::Pointer, *Format(Fmt, InArgs...));
 	}
 
 	template<typename... Args>
 	void PushQWord(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Push(2, *Format(Fmt, InArgs...));
+		Push(2, EVariableType::QWord, *Format(Fmt, InArgs...));
 	}
 
 	template<typename... Args>
 	void PushDWord(const ANSICHAR* Fmt, Args... InArgs)
 	{
-		Push(1, *Format(Fmt, InArgs...));
+		Push(1, EVariableType::DWord, *Format(Fmt, InArgs...));
+	}
+
+	template<typename... Args>
+	void PushVolatilePtr(const ANSICHAR* Fmt, Args... InArgs)
+	{
+		PushVolatile(2, EVariableType::Pointer, *Format(Fmt, InArgs...));
+	}
+
+	template<typename... Args>
+	void PushVolatileQWord(const ANSICHAR* Fmt, Args... InArgs)
+	{
+		PushVolatile(2, EVariableType::QWord, *Format(Fmt, InArgs...));
+	}
+
+	template<typename... Args>
+	void PushVolatileDWord(const ANSICHAR* Fmt, Args... InArgs)
+	{
+		PushVolatile(1, EVariableType::DWord, *Format(Fmt, InArgs...));
 	}
 
 	void MaterializeStackAtOffset(int32 Offset);
 	void MaterializeWholeStack();
+	void MaterializeAllPushedVariables();
+	void MaterializePushedVariableAtOffset(int32 VariableOffset);
+	void MaterializeStackVolatiles();
 
 	FString StackAddress_At(int32 Offset);
 	FString StackValue_At(int32 Offset, int32 DWordSize);
@@ -283,6 +349,29 @@ struct FStaticJITContext
 
 	// * Jumps
 	void Jump(FInstruction& TargetInstruction);
+	void ReturnEmptyValue();
+
+	// * Value Register Management
+	EValueRegisterState ValueRegisterState = EValueRegisterState::ValueRegister;
+
+	void MaterializeValueRegister(bool bAllowIndeterminate = false);
+	FString GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+	FString GetValueRegisterForSignedComparisonMaybeMaterialize();
+
+	// * Exception handling
+	void ExceptionCleanupAndReturn(bool bAfterCurrentOp, bool bSetNullptrException);
+
+	struct FExceptionCleanup
+	{
+		FString Label;
+		TArray<int> Positions;
+		TArray<asCObjectType*> Types;
+
+		bool bCalledAddNullptrException = false;
+		bool bCalledWithoutAddNullptrException = false;
+	};
+
+	TArray<FExceptionCleanup> ExceptionCleanupLabels;
 
 	class asCScriptEngine* GetEngine();
 };
@@ -321,7 +410,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 
 	FJITFile& GetFile(asIScriptModule* Module);
 	FString GetUniqueFunctionName(FJITFile& File, asIScriptFunction* Function, int32 EntryCount);
-	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, int32 BCCount);
+	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, FStringView LabelSuffix);
 	FString GetUniqueModuleName(FJITFile& File, asIScriptModule* Module);
 	FString GetUniqueSymbolName(const FString& SymbolName);
 

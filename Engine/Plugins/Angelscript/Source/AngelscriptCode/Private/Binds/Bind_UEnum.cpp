@@ -261,7 +261,12 @@ struct FEnumType : FAngelscriptType
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		if (Enum == nullptr)
-			return false;
+		{
+			// Script enums are _always_ 1 byte
+			check(GetValueSize(Usage) == 1);
+			OutCppForm.CppType = TEXT("uint8");
+			return true;
+		}
 
 		if (Enum->GetCppForm() == UEnum::ECppForm::EnumClass)
 			OutCppForm.CppGenericType = TEXT("uint8");

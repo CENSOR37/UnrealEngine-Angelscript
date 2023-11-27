@@ -28,18 +28,6 @@ FAngelscriptBytecode& FAngelscriptBytecode::GetBytecode(asEBCInstr Instr)
 	return **Bytecode;
 }
 
-struct FDestructorCall
-{
-	asCObjectType* ObjectType;
-
-	FDestructorCall(asITypeInfo* InObjectType)
-		: ObjectType((asCObjectType*)InObjectType)
-	{
-	}
-
-	void CallDestroy(FStaticJITContext& Context, const FString& AddressExpression);
-};
-
 struct FDefaultConstructCall
 {
 	asCObjectType* ObjectType;
@@ -76,116 +64,6 @@ struct FAssignCall
 	void CallAssign(FStaticJITContext& Context, const FString& AddressExpression, const FString& SourceExpression);
 };
 
-void ExceptionCleanup(FStaticJITContext& Context, bool bAfterCurrentOp = false)
-{
-	// Destruct any objects that are alive at this point in the bytecode
-	asDWORD* CleanupBC = Context.BC;
-	if (bAfterCurrentOp)
-	{
-		// Move to next instruction for determining object live status
-		CleanupBC = Context.GetNextBC(CleanupBC);
-	}
-
-	asUINT bcPos = CleanupBC - Context.BC_FunctionStart;
-
-	auto& objVariableInfo = Context.ScriptFunction->scriptData->objVariableInfo;
-	auto& objVariablePos = Context.ScriptFunction->scriptData->objVariablePos;
-
-	TArray<int, TInlineAllocator<64>> liveObjects;
-	liveObjects.SetNumZeroed(objVariablePos.GetLength());
-
-	for( int n = 0; n < (int)objVariableInfo.GetLength(); n++ )
-	{
-		// Find the first variable info with a larger position than the current
-		// As the variable info are always placed on the instruction right after the
-		// one that initialized or freed the object, the current position needs to be
-		// considered as valid.
-		if( objVariableInfo[n].programPos > bcPos )
-		{
-			// We've determined how far the execution ran, now determine which variables are alive
-			for( --n; n >= 0; n-- )
-			{
-				switch( objVariableInfo[n].option )
-				{
-				case asOBJ_UNINIT: // Object was destroyed
-					{
-						// TODO: optimize: This should have been done by the compiler already
-						// Which variable is this?
-						asUINT var = 0;
-						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
-						{
-							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
-							{
-								var = v;
-								break;
-							}
-						}
-
-						liveObjects[var] -= 1;
-					}
-					break;
-				case asOBJ_INIT: // Object was created
-					{
-						// Which variable is this?
-						asUINT var = 0;
-						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
-						{
-							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
-							{
-								var = v;
-								break;
-							}
-						}
-						liveObjects[var] += 1;
-					}
-					break;
-				case asBLOCK_BEGIN: // Start block
-					// We should ignore start blocks, since it just means the
-					// program was within the block when the exception ocurred
-					break;
-				case asBLOCK_END: // End block
-					// We need to skip the entire block, as the objects created
-					// and destroyed inside this block are already out of scope
-					{
-						int nested = 1;
-						while( nested > 0 )
-						{
-							int option = objVariableInfo[--n].option;
-							if( option == 3 )
-								nested++;
-							if( option == 2 )
-								nested--;
-						}
-					}
-					break;
-				}
-			}
-
-			// We're done with the investigation
-			break;
-		}
-	}
-
-	for( asUINT n = 0; n < objVariablePos.GetLength(); n++ )
-	{
-		int pos = objVariablePos[n];
-		if( n < Context.ScriptFunction->scriptData->objVariablesOnHeap )
-		{
-			continue;
-		}
-		else
-		{
-			// Only destroy the object if it is truly alive
-			if( liveObjects[n] > 0 )
-			{
-				auto* objType = (asCObjectType*)Context.ScriptFunction->scriptData->objVariableTypes[n];
-
-				FDestructorCall DestructorCall(objType);
-				DestructorCall.CallDestroy(Context, Context.VAddress(pos));
-			}
-		}
-	}
-}
 
 struct FScriptSystemCall
 {
@@ -639,38 +517,21 @@ struct FScriptSystemCall
 		// Handle copying return value if needed
 		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("FunctionReturnValue"), bReturnIsNativeReference);
 
-		if (bCheckedForObject)
-			Context.Line("}");
-
-		DoFunctionCleanup(Context, BaseOffset);
-
 		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction && bCheckedForObject)
+		if (bCheckedForObject)
 		{
-			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.Line("} else [[unlikely]] {");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("}");
 		}
-		else if (!bIsTrivialFunction)
+
+		if (!bIsTrivialFunction)
 		{
-			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("if (Execution.bExceptionThrown) [[unlikely]]");
 			Context.Line("{");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
-			Context.Line("}");
-		}
-		else if (HasObjectPointer() && bCheckedForObject)
-		{
-			Context.Line("if (Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/true, /*bSetNullptrException=*/false);
 			Context.Line("}");
 		}
 
@@ -762,38 +623,21 @@ struct FScriptSystemCall
 		if (!Call.bHandledReturnValue && Call.ReturnValue.Len() != 0)
 			CopyReturnValue(Context, Call.ReturnValue, false);
 
-		if (bCheckedForObject)
-			Context.Line("}");
-
-		DoFunctionCleanup(Context, BaseOffset);
-
 		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction && bCheckedForObject)
+		if (bCheckedForObject)
 		{
-			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.Line("} else [[unlikely]] {");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("}");
 		}
-		else if (!bIsTrivialFunction)
+
+		if (!bIsTrivialFunction)
 		{
-			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("if (Execution.bExceptionThrown) [[unlikely]]");
 			Context.Line("{");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
-			Context.Line("}");
-		}
-		else if (bCheckedForObject)
-		{
-			Context.Line("if (Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/true, /*bSetNullptrException=*/false);
 			Context.Line("}");
 		}
 
@@ -1037,38 +881,21 @@ struct FScriptSystemCall
 
 		CopyReturnValue(Context, TEXT("FunctionReturnValue"), false);
 
-		if (bCheckedForObject)
-			Context.Line("}");
-
-		DoFunctionCleanup(Context, BaseOffset);
-
 		Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
-		if (!bIsTrivialFunction && bCheckedForObject)
+		if (bCheckedForObject)
 		{
-			Context.Line("if (Execution.bExceptionThrown || Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  if (Object == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.Line("} else [[unlikely]] {");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("}");
 		}
-		else if (!bIsTrivialFunction)
+
+		if (!bIsTrivialFunction)
 		{
-			Context.Line("if (Execution.bExceptionThrown)");
+			Context.Line("if (Execution.bExceptionThrown) [[unlikely]]");
 			Context.Line("{");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
-			Context.Line("}");
-		}
-		else if (bCheckedForObject)
-		{
-			Context.Line("if (Object == nullptr)");
-			Context.Line("{");
-			Context.Line("  SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-			Context.Line(" return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/true, /*bSetNullptrException=*/false);
 			Context.Line("}");
 		}
 
@@ -1084,7 +911,7 @@ struct FScriptSystemCall
 			{
 				if (ScriptFunction->returnType.IsObjectHandle())
 				{
-					Context.Line("l_objectRegister = (asPWORD){0};", ReturnValue);
+					Context.Line("l_objectRegister = (void*){0};", ReturnValue);
 				}
 				else
 				{
@@ -1096,25 +923,40 @@ struct FScriptSystemCall
 				if (ScriptFunction->returnType.IsReference())
 				{
 					if (bNativeReference)
-						Context.Line("l_valueRegister = (asQWORD)(asPWORD)&{0};", ReturnValue);
+						Context.Line("l_valueRegister = (asQWORD)&{0};", ReturnValue);
 					else
-						Context.Line("l_valueRegister = (asQWORD)(asPWORD){0};", ReturnValue);
+						Context.Line("l_valueRegister = (asQWORD){0};", ReturnValue);
+					Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+				}
+				else if (ScriptFunction->returnType.GetTokenType() == ttFloat32)
+				{
+					Context.Line("l_floatRegister = {0};", ReturnValue);
+					Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::FloatRegister;
+				}
+				else if (ScriptFunction->returnType.GetTokenType() == ttFloat64)
+				{
+					Context.Line("l_doubleRegister = {0};", ReturnValue);
+					Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DoubleRegister;
 				}
 				else
 				{
 					switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
 					{
 					case 1:
-						Context.Line("l_valueRegister = (asQWORD)*(asBYTE*)&{0};", ReturnValue);
+						Context.Line("l_byteRegister = (asBYTE&){0};", ReturnValue);
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 						break;
 					case 2:
-						Context.Line("l_valueRegister = (asQWORD)*(asWORD*)&{0};", ReturnValue);
+						Context.Line("l_dwordRegister = (asDWORD)(asWORD&){0};", ReturnValue);
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
 						break;
 					case 4:
-						Context.Line("l_valueRegister = (asQWORD)*(asDWORD*)&{0};", ReturnValue);
+						Context.Line("l_dwordRegister = (asDWORD&){0};", ReturnValue);
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
 						break;
 					case 8:
-						Context.Line("l_valueRegister = *(asQWORD*)&{0};", ReturnValue);
+						Context.Line("l_valueRegister = (asQWORD&){0};", ReturnValue);
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 						break;
 					default:
 						check(false);
@@ -1123,10 +965,6 @@ struct FScriptSystemCall
 				}
 			}
 		}
-	}
-
-	void DoFunctionCleanup(FStaticJITContext& Context, int32 BaseOffset)
-	{
 	}
 
 	void MakeDynamicCall(FStaticJITContext& Context)
@@ -1146,12 +984,10 @@ struct FScriptSystemCall
 			BaseOffset += 2;
 
 		Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset * 4);
-		DoFunctionCleanup(Context, BaseOffset);
 
 		Context.Line("if (Execution.bExceptionThrown)");
 		Context.Line("{");
-		ExceptionCleanup(Context, /*bAfterCurrentOp=*/ true);
-		Context.Line("    return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/true, /*bSetNullptrException=*/false);
 		Context.Line("}");
 
 		Context.Line("}");
@@ -1349,10 +1185,9 @@ struct FCallScriptFunction
 	{
 		FString ArgumentString;
 		FString ArgumentTypeString;
+		FString ReturnTypeString = TEXT("void");
 		FString HeadCode;
 		FString FootCode;
-
-		Context.AddStateVar("bool", "bCallSuccess");
 
 		bool bCheckedObject = false;
 		if (ScriptFunction->objectType != nullptr)
@@ -1496,36 +1331,33 @@ struct FCallScriptFunction
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("UObject*");
 
-				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
-				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
-				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
-
+				ReturnTypeString = FString::Printf(TEXT("%s*"), *LiteralType);
 				if (bStoreReturnValueInVM)
-					FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+				{
+					HeadCode = TEXT("l_valueRegister = (asQWORD)");
+					Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+				}
 			}
 			else if (ScriptFunction->returnType.IsReferenceType())
 			{
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("UObject*");
 
-				HeadCode += FString::Printf(TEXT("%s CallReturnValue = nullptr;\n"), *LiteralType);
-				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
-				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
-
+				ReturnTypeString = FString::Printf(TEXT("%s"), *LiteralType);
 				if (bStoreReturnValueInVM)
-					FootCode += TEXT("\nl_objectRegister = (asPWORD)CallReturnValue;");
+					HeadCode = TEXT("l_objectRegister = (void*)");
 			}
 			else if (ScriptFunction->returnType.IsReference())
 			{
 				if (LiteralType.Len() == 0)
 					LiteralType = TEXT("FUnknownValueType");
 
-				HeadCode += FString::Printf(TEXT("%s* CallReturnValue = nullptr;\n"), *LiteralType);
-				ArgumentString = FString::Printf(TEXT(",\n\t\tCallReturnValue")) + ArgumentString;
-				ArgumentTypeString = FString::Printf(TEXT(",%s*&"), *LiteralType) + ArgumentTypeString;
-
+				ReturnTypeString = FString::Printf(TEXT("%s*"), *LiteralType);
 				if (bStoreReturnValueInVM)
-					FootCode += TEXT("\nl_valueRegister = (asQWORD)CallReturnValue;");
+				{
+					HeadCode = TEXT("l_valueRegister = (asQWORD)");
+					Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+				}
 			}
 			else if (ScriptFunction->returnType.IsObject())
 			{
@@ -1552,52 +1384,83 @@ struct FCallScriptFunction
 					}
 				}
 
-				HeadCode += TEXT("asQWORD CallReturnValue = 0;\n");
-				ArgumentString = FString::Printf(TEXT(",\n\t\t(%s&)CallReturnValue"), *LiteralType) + ArgumentString;
-				ArgumentTypeString = FString::Printf(TEXT(",%s&"), *LiteralType) + ArgumentTypeString;
-
+				ReturnTypeString = LiteralType;
 				if (bStoreReturnValueInVM)
-					FootCode += TEXT("\nl_valueRegister = CallReturnValue;");
+				{
+					switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
+					{
+					case 1:
+						HeadCode = TEXT("l_byteRegister = (asBYTE)");
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+					break;
+					case 2:
+						HeadCode = TEXT("l_dwordRegister = (asDWORD)");
+						Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+					break;
+					case 4:
+						if (ScriptFunction->returnType.GetTokenType() == ttFloat32)
+						{
+							HeadCode = TEXT("l_floatRegister = ");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::FloatRegister;
+						}
+						else
+						{
+							HeadCode = TEXT("l_dwordRegister = (asDWORD)");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+						}
+					break;
+					case 8:
+						if (ScriptFunction->returnType.GetTokenType() == ttFloat64)
+						{
+							HeadCode = TEXT("l_doubleRegister = ");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DoubleRegister;
+						}
+						else
+						{
+							HeadCode = TEXT("l_valueRegister = (asQWORD)");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+						}
+					break;
+					default: check(false); break;
+					}
+				}
 			}
 		}
 
 		if (RealFunction != nullptr && GenerateData != nullptr)
 		{
 			Context.File->ExternFunctions.Add(RealFunction);
-			Context.Line("{2}  bCallSuccess = {0}(Execution{1});{3}", GenerateData->FunctionSymbolName, ArgumentString, HeadCode, FootCode);
+			Context.Line("{2} {0}(Execution{1});{3}", GenerateData->FunctionSymbolName, ArgumentString, HeadCode, FootCode);
 		}
 		else
 		{
 			Context.Line("asCObjectType* CallObjectType = (asCObjectType*)(((UObject*)CallObject)->GetClass()->ScriptTypePtr);");
 			Context.Line("asCScriptFunction* CallRealFunction = CallObjectType->virtualFunctionTable[{0}];", ScriptFunction->vfTableIdx);
-			Context.Line("auto CastedCallFunction = (bool(*)(FScriptExecution&{0}))CallRealFunction->jitFunction_Raw;", ArgumentTypeString);
-			Context.Line("{1}  bCallSuccess = CastedCallFunction(Execution{0});{2}", ArgumentString, HeadCode, FootCode);
+			Context.Line("auto CastedCallFunction = ({0}(*)(FScriptExecution&{1}))CallRealFunction->jitFunction_Raw;", ReturnTypeString, ArgumentTypeString);
+			Context.Line("{1} CastedCallFunction(Execution{0});{2}", ArgumentString, HeadCode, FootCode);
 		}
 
-		if (bCheckedObject)
-			Context.Line("} else { bCallSuccess = false; }");
-
-		if (!bIgnoreExceptions)
+		// Check for thrown angelscript exceptions
+		if (bIgnoreExceptions)
 		{
 			if (bCheckedObject)
 			{
-				Context.Line("  if (!bCallSuccess)");
-				Context.Line("  {");
-				Context.Line("    if (CallObject == nullptr) SCRIPT_NULL_POINTER_EXCEPTION();");
-				ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
-				// TODO: Do we need to clean up the return argument here?
-				Context.Line("    return false;");
-				Context.Line("  }");
+				Context.Line("}");
 			}
-			else
+		}
+		else
+		{
+			if (bCheckedObject)
 			{
-				Context.Line("  if (!bCallSuccess)");
-				Context.Line("  {");
-				ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
-				// TODO: Do we need to clean up the return argument here?
-				Context.Line("    return false;");
-				Context.Line("  }");
+				Context.Line("} else [[unlikely]] {");
+				Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/bIsDestructor, /*bSetNullptrException=*/true);
+				Context.Line("}");
 			}
+
+			Context.Line("if (Execution.bExceptionThrown) [[unlikely]]");
+			Context.Line("{");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/bIsDestructor, /*bSetNullptrException=*/false);
+			Context.Line("}");
 		}
 	}
 
@@ -1607,12 +1470,10 @@ struct FCallScriptFunction
 		{
 			Context.Line("  asCScriptFunction* SignatureFunc = {0};", Context.ReferenceFunction(ScriptFunction));
 			Context.Line("  int FunctionId = SCRIPT_ENGINE->importedFunctions[SignatureFunc->GetId() & ~FUNC_IMPORTED]->boundFunctionId;");
-			Context.Line("  if (FunctionId == -1)");
+			Context.Line("  if (FunctionId == -1) [[unlikely]]");
 			Context.Line("  {");
 			Context.Line("     SCRIPT_UNBOUND_EXCEPTION();");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
-			// TODO: Do we need to clean up the return argument here?
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/bIsDestructor, /*bSetNullptrException=*/false);
 			Context.Line("  }");
 			Context.Line("  asCScriptFunction* CallFunction = SCRIPT_ENGINE->scriptFunctions[FunctionId];");
 		}
@@ -1687,20 +1548,26 @@ struct FCallScriptFunction
 		{
 			Context.Line("  if (CallContext->m_status != asEXECUTION_FINISHED)");
 			Context.Line("  {");
-			ExceptionCleanup(Context, /*bAfterCurrentOp=*/bIsDestructor);
-			// TODO: Do we need to clean up the return argument here?
-			Context.Line("    return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/bIsDestructor, /*bSetNullptrException=*/false);
 			Context.Line("  }");
 		}
 
 		if (!ScriptFunction->DoesReturnOnStack() && OverrideObjectAddress.Len() == 0)
 		{
 			if (ScriptFunction->returnType.IsReference())
+			{
 				Context.Line("  l_valueRegister = CallContext->m_regs.valueRegister;");
+				Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+			}
 			else if (ScriptFunction->returnType.IsObjectHandle())
-				Context.Line("  l_objectRegister = (asPWORD)CallContext->m_regs.objectRegister;");
+			{
+				Context.Line("  l_objectRegister = (void*)CallContext->m_regs.objectRegister;");
+			}
 			else if(ScriptFunction->returnType.GetTokenType() != ttVoid)
+			{
 				Context.Line("  l_valueRegister = CallContext->m_regs.valueRegister;");
+				Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+			}
 		}
 	}
 };
@@ -2513,7 +2380,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshGPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr("*(asPWORD*){0}", Context.ReferenceGlobalVariable(
+		Context.PushVolatilePtr("*(asPWORD*){0}", Context.ReferenceGlobalVariable(
 			(void*)asBC_PTRARG(Context.BC)
 		));
 		return true;
@@ -2531,6 +2398,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshC4)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		auto& Expr = Context.PushStatic(1);
+		Expr.ValueType = FStaticJITContext::EVariableType::DWord;
 		Expr.Expression = Context.BCConstant_DWord();
 		return true;
 	}
@@ -2546,15 +2414,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		if (Context.VArg_IsConstant(0))
-		{
-			auto& Expr = Context.PushStatic(1);
-			Expr.Expression = FString::Printf(TEXT("*(asDWORD*)(%s)"), *Context.VArg(0));
-		}
-		else
-		{
-			Context.PushDWord("*(asDWORD*){0}", Context.VArg(0));
-		}
+		Context.PushVArgValue(1, 0);
 		return true;
 	}
 
@@ -2570,7 +2430,8 @@ IMPL_BYTECODE_BEGIN(asBC_PSF)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		auto& Expr = Context.PushStatic(2);
-		Expr.Expression = Context.VArg(0);
+		Expr.Expression = Context.VArg_Address(0);
+		Expr.ValueType = FStaticJITContext::EVariableType::Pointer;
 		Expr.bGuaranteeNonNull = true;
 		return true;
 	}
@@ -2617,8 +2478,24 @@ IMPL_BYTECODE_BEGIN(asBC_NOT)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// The reason we do greater than here instead of an equals is to work around this compiler bug: https://developercommunity.visualstudio.com/t/Bug:-ICE-C1002-caused-with-a-simple-loop/1574281
-		Context.Line("*(asDWORD*){0} = (*(asBYTE*){0} > 0) ? 0 : 1;", Context.VArg(0));
+		switch (Context.VArg_Type(0))
+		{
+			case FStaticJITContext::EVariableType::Byte:
+				Context.Line("{0} = !{0};", Context.VArg_Var(0));
+			break;
+			case FStaticJITContext::EVariableType::Word:
+				Context.Line("{0} = (asWORD)(! (*(asBYTE*)&{0}));", Context.VArg_Var(0));
+			break;
+			case FStaticJITContext::EVariableType::DWord:
+				Context.Line("{0} = (asDWORD)(! (*(asBYTE*)&{0}));", Context.VArg_Var(0));
+			break;
+			case FStaticJITContext::EVariableType::QWord:
+				Context.Line("{0} = (asQWORD)(! (*(asBYTE*)&{0}));", Context.VArg_Var(0));
+			break;
+			default:
+				check(false);
+			break;
+		}
 		return true;
 	}
 };
@@ -2628,7 +2505,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshG4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushDWord("*(asDWORD*){0}", Context.ReferenceGlobalVariable(
+		Context.PushVolatileDWord("*(asDWORD*){0}", Context.ReferenceGlobalVariable(
 			(void*)asBC_PTRARG(Context.BC)
 		));
 		return true;
@@ -2648,11 +2525,23 @@ IMPL_BYTECODE_BEGIN(asBC_LdGRdR4)
 		// Load the address of a global variable in the register, then
 		// copy the value of the global variable into a local variable
 
-		Context.Line("l_valueRegister = (asQWORD){0};", Context.ReferenceGlobalVariable(
-			(void*)asBC_PTRARG(Context.BC)
-		));
-		Context.Line("*(asDWORD*){0} = **(asDWORD**)&l_valueRegister;", Context.VArg(0));
+		FString GlobalVariable = Context.ReferenceGlobalVariable((void*)asBC_PTRARG(Context.BC));
+		Context.Line("l_valueRegister = (asQWORD){0};", GlobalVariable);
 
+		switch (Context.VArg_Type(0))
+		{
+			case FStaticJITContext::EVariableType::DWord:
+				Context.Line("{0} = *(asDWORD*){1};", Context.VArg_Var(0), GlobalVariable);
+			break;
+			case FStaticJITContext::EVariableType::Float:
+				Context.Line("{0} = *(float*){1};", Context.VArg_Var(0), GlobalVariable);
+			break;
+			default:
+				check(false);
+			break;
+		}
+
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
 
@@ -2686,6 +2575,102 @@ IMPL_BYTECODE_BEGIN(asBC_CALL)
 };
 IMPL_BYTECODE_END(asBC_CALL)
 
+IMPL_BYTECODE_BEGIN(asBC_SaveReturnValue)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		if (!Context.bReturnOnStack)
+		{
+			if (Context.bReturnIsReference)
+			{
+				Context.MaterializeValueRegister();
+				return true;
+			}
+			else if (Context.bReturnIsPointer)
+			{
+				return true;
+			}
+			else if (Context.bReturnIsValue)
+			{
+				if (Context.bReturnIsFloatingPoint)
+				{
+					if (Context.ReturnSizeBytes == 4)
+					{
+						if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::FloatRegister)
+						{
+							Context.MaterializeValueRegister();
+							Context.Line("  l_floatRegister = value_as<float>(l_valueRegister);");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::FloatRegister;
+						}
+					}
+					else if (Context.ReturnSizeBytes == 8)
+					{
+						if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::DoubleRegister)
+						{
+							Context.MaterializeValueRegister();
+							Context.Line("  l_doubleRegister = value_as<double>(l_valueRegister);");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DoubleRegister;
+						}
+					}
+					else
+					{
+						check(false);
+					}
+				}
+				else
+				{
+					switch (Context.ReturnSizeBytes)
+					{
+					case 1:
+						if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister)
+						{
+							Context.Line("  l_byteRegister = (asBYTE&)l_dwordRegister;");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+						}
+						else if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::ByteRegister)
+						{
+							Context.MaterializeValueRegister();
+							Context.Line("  l_byteRegister = (asBYTE&)l_valueRegister;");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+						}
+					break;
+					case 2:
+						if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::DWordRegister)
+						{
+							Context.MaterializeValueRegister();
+							Context.Line("  l_dwordRegister = (asWORD&)l_valueRegister;");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+						}
+					break;
+					case 4:
+						if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::DWordRegister)
+						{
+							Context.MaterializeValueRegister();
+							Context.Line("  l_dwordRegister = (asDWORD&)l_valueRegister;");
+							Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+						}
+					break;
+					case 8:
+						if (Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::ValueRegister)
+						{
+							Context.MaterializeValueRegister();
+						}
+					break;
+					default:
+						check(false);
+					break;
+					}
+				}
+
+				return true;
+			}
+		}
+
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_SaveReturnValue)
+
 IMPL_BYTECODE_BEGIN(asBC_RET)
 {
 	bool Implement(FStaticJITContext& Context) const override
@@ -2693,14 +2678,66 @@ IMPL_BYTECODE_BEGIN(asBC_RET)
 		if (!Context.bReturnOnStack)
 		{
 			if (Context.bReturnIsReference)
-				Context.Line("  l_ReturnValue = ({0})l_valueRegister;", Context.LiteralReturnType);
+			{
+				check(Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::ValueRegister || Context.ValueRegisterState != FStaticJITContext::EValueRegisterState::Indeterminate);
+				Context.Line("  return ({0})l_valueRegister;", Context.LiteralReturnType);
+				return true;
+			}
 			else if (Context.bReturnIsPointer)
-				Context.Line("  l_ReturnValue = ({0})l_objectRegister;", Context.LiteralReturnType);
-			else  if (Context.bReturnIsValue)
-				Context.Line("  l_ReturnValue = ({0}&)l_valueRegister;", Context.LiteralReturnType);
+			{
+				Context.Line("  return ({0})l_objectRegister;", Context.LiteralReturnType);
+				return true;
+			}
+			else if (Context.bReturnIsValue)
+			{
+				if (Context.bReturnIsFloatingPoint)
+				{
+					if (Context.ReturnSizeBytes == 4)
+					{
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::FloatRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return l_floatRegister;");
+					}
+					else if (Context.ReturnSizeBytes == 8)
+					{
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DoubleRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return l_doubleRegister;");
+					}
+					else
+					{
+						check(false);
+					}
+				}
+				else
+				{
+					switch (Context.ReturnSizeBytes)
+					{
+					case 1:
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::ByteRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return ({0})l_byteRegister;", Context.LiteralReturnType);
+					break;
+					case 2:
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return ({0})l_dwordRegister;", Context.LiteralReturnType);
+					break;
+					case 4:
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return ({0})l_dwordRegister;", Context.LiteralReturnType);
+					break;
+					case 8:
+						check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::ValueRegister || Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::Indeterminate);
+						Context.Line("  return ({0})l_valueRegister;", Context.LiteralReturnType);
+					break;
+					default:
+						check(false);
+					break;
+					}
+				}
+
+				return true;
+			}
 		}
 
-		Context.Line("  return true;");
+		Context.Line("  return;");
 		return true;
 	}
 };
@@ -2738,7 +2775,9 @@ IMPL_BYTECODE_BEGIN(asBC_JZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(l_valueRegister == 0) {");
+		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+		Context.Line("if({0} == 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2761,7 +2800,9 @@ IMPL_BYTECODE_BEGIN(asBC_JNZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(l_valueRegister != 0) {");
+		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+		Context.Line("if({0} != 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2784,7 +2825,9 @@ IMPL_BYTECODE_BEGIN(asBC_JS)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(int*)&l_valueRegister < 0) {");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} < 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2807,7 +2850,9 @@ IMPL_BYTECODE_BEGIN(asBC_JNS)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(int*)&l_valueRegister >= 0) {");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} >= 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2830,7 +2875,9 @@ IMPL_BYTECODE_BEGIN(asBC_JP)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(int*)&l_valueRegister > 0) {");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} > 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2853,7 +2900,9 @@ IMPL_BYTECODE_BEGIN(asBC_JNP)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(int*)&l_valueRegister <= 0) {");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} <= 0) {", ValueRegister);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -2870,10 +2919,12 @@ IMPL_BYTECODE_BEGIN(asBC_TZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister == 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+		Context.Line("if({0} == 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2888,10 +2939,12 @@ IMPL_BYTECODE_BEGIN(asBC_TNZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister != 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+		Context.Line("if({0} != 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2906,10 +2959,12 @@ IMPL_BYTECODE_BEGIN(asBC_TS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister < 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} < 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2924,10 +2979,12 @@ IMPL_BYTECODE_BEGIN(asBC_TNS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister >= 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} >= 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2942,10 +2999,12 @@ IMPL_BYTECODE_BEGIN(asBC_TP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister > 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} > 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2960,10 +3019,12 @@ IMPL_BYTECODE_BEGIN(asBC_TNP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("if(*(int*)&l_valueRegister <= 0)");
-		Context.Line("   l_valueRegister = (asQWORD)1;");
+		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+		Context.Line("if({0} <= 0)", ValueRegister);
+		Context.Line("   l_byteRegister = 1;");
 		Context.Line("else");
-		Context.Line("   l_valueRegister = (asQWORD)0;");
+		Context.Line("   l_byteRegister = 0;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -2978,7 +3039,7 @@ IMPL_BYTECODE_BEGIN(asBC_NEGi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = - *(int*){0};", Context.VArg(0));
+		Context.Line("{0} = - {0};", Context.VArg_SignedVar(0));
 		return true;
 	}
 };
@@ -2988,7 +3049,8 @@ IMPL_BYTECODE_BEGIN(asBC_NEGf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = - *(float*){0};", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = -{0};", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -2998,7 +3060,8 @@ IMPL_BYTECODE_BEGIN(asBC_NEGd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = - *(double*){0};", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = -{0};", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -3008,7 +3071,8 @@ IMPL_BYTECODE_BEGIN(asBC_INCi16)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(short**)&l_valueRegister)++;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int16**)&l_valueRegister)++;");
 		return true;
 	}
 
@@ -3023,7 +3087,8 @@ IMPL_BYTECODE_BEGIN(asBC_INCi8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(char**)&l_valueRegister)++;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int8**)&l_valueRegister)++;");
 		return true;
 	}
 
@@ -3038,7 +3103,8 @@ IMPL_BYTECODE_BEGIN(asBC_DECi16)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(short**)&l_valueRegister)--;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int16**)&l_valueRegister)--;");
 		return true;
 	}
 
@@ -3053,7 +3119,8 @@ IMPL_BYTECODE_BEGIN(asBC_DECi8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(char**)&l_valueRegister)--;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int8**)&l_valueRegister)--;");
 		return true;
 	}
 
@@ -3068,7 +3135,8 @@ IMPL_BYTECODE_BEGIN(asBC_INCi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(int**)&l_valueRegister)++;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int32**)&l_valueRegister)++;");
 		return true;
 	}
 
@@ -3083,7 +3151,8 @@ IMPL_BYTECODE_BEGIN(asBC_DECi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(**(int**)&l_valueRegister)--;");
+		Context.MaterializeValueRegister();
+		Context.Line("(**(int32**)&l_valueRegister)--;");
 		return true;
 	}
 
@@ -3098,6 +3167,7 @@ IMPL_BYTECODE_BEGIN(asBC_INCf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("(**(float**)&l_valueRegister)++;");
 		return true;
 	}
@@ -3113,6 +3183,7 @@ IMPL_BYTECODE_BEGIN(asBC_DECf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("(**(float**)&l_valueRegister)--;");
 		return true;
 	}
@@ -3128,6 +3199,7 @@ IMPL_BYTECODE_BEGIN(asBC_INCd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("(**(double**)&l_valueRegister)++;");
 		return true;
 	}
@@ -3143,6 +3215,7 @@ IMPL_BYTECODE_BEGIN(asBC_DECd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("(**(double**)&l_valueRegister)--;");
 		return true;
 	}
@@ -3158,7 +3231,8 @@ IMPL_BYTECODE_BEGIN(asBC_IncVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(*(int*){0})++;", Context.VArg(0));
+		check(Context.VArg_IsNumeric(0));
+		Context.Line("{0}++;", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -3168,7 +3242,8 @@ IMPL_BYTECODE_BEGIN(asBC_DecVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("(*(int*){0})--;", Context.VArg(0));
+		check(Context.VArg_IsNumeric(0));
+		Context.Line("{0}--;", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -3178,7 +3253,8 @@ IMPL_BYTECODE_BEGIN(asBC_BNOT)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = ~*(asDWORD*){0};", Context.VArg(0));
+		check(Context.VArg_IsNumeric(0));
+		Context.Line("{0} = ~{0};", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -3188,11 +3264,10 @@ IMPL_BYTECODE_BEGIN(asBC_BAND)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asDWORD*){1}) & (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} & {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3202,11 +3277,10 @@ IMPL_BYTECODE_BEGIN(asBC_BOR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asDWORD*){1}) | (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} | {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3216,11 +3290,10 @@ IMPL_BYTECODE_BEGIN(asBC_BXOR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asDWORD*){1}) ^ (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} ^ {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3230,11 +3303,10 @@ IMPL_BYTECODE_BEGIN(asBC_BSLL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asDWORD*){1}) << (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} << {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3244,11 +3316,10 @@ IMPL_BYTECODE_BEGIN(asBC_BSRL)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(asDWORD*){1}) >> (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3258,11 +3329,10 @@ IMPL_BYTECODE_BEGIN(asBC_BSRA)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (*(int*){1}) >> (*(asDWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+		check(Context.VArg_IsNumeric(2));
+		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -3285,12 +3355,10 @@ IMPL_BYTECODE_BEGIN(asBC_CopyScript)
 
 		if (!Context.IsStackValueNonNull(0) || !Context.IsStackValueNonNull(2))
 		{
-			Context.Line("  if (s == nullptr || d == nullptr)");
+			Context.Line("  if (s == nullptr || d == nullptr) [[unlikely]]");
 			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("  }");
 		}
 
@@ -3320,12 +3388,10 @@ IMPL_BYTECODE_BEGIN(asBC_COPY)
 
 		if (!Context.IsStackValueNonNull(0) || !Context.IsStackValueNonNull(2))
 		{
-			Context.Line("  if (s == nullptr || d == nullptr)");
+			Context.Line("  if (s == nullptr || d == nullptr) [[unlikely]]");
 			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("  }");
 		}
 
@@ -3356,6 +3422,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshC8)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		auto& Expr = Context.PushStatic(2);
+		Expr.ValueType = FStaticJITContext::EVariableType::QWord;
 		Expr.Expression = Context.BCConstant_QWord();
 		return true;
 	}
@@ -3371,17 +3438,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshVPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		if (Context.VArg_IsConstant(0))
-		{
-			auto& Expr = Context.PushStatic(2);
-			Expr.Expression = FString::Printf(TEXT("*(asQWORD*)%s"), *Context.VArg(0));
-			if (Context.VArg_ContainsNonNullPtr(0))
-				Expr.bGuaranteeNonNull = true;
-		}
-		else
-		{
-			Context.PushPtr("*(asQWORD*){0}", Context.VArg(0));
-		}
+		Context.PushVArgValue(2, 0);
 		return true;
 	}
 
@@ -3400,12 +3457,10 @@ IMPL_BYTECODE_BEGIN(asBC_RDSPtr)
 		Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
 		if (!Context.IsStackValueNonNull(0))
 		{
-			Context.Line("  if (a == 0)");
+			Context.Line("  if (a == 0) [[unlikely]]");
 			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("  }");
 		}
 		Context.Pop(2);
@@ -3420,13 +3475,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  double Number1 = *(double*){0};", Context.VArg(0));
-		Context.Line("  double Number2 = *(double*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3441,13 +3496,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asDWORD Number1 = *(asDWORD*){0};", Context.VArg(0));
-		Context.Line("  asDWORD Number2 = *(asDWORD*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3462,13 +3517,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  float Number1 = *(float*){0};", Context.VArg(0));
-		Context.Line("  float Number2 = *(float*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3483,13 +3538,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  int Number1 = *(int*){0};", Context.VArg(0));
-		Context.Line("  int Number2 = *(int*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3504,14 +3559,12 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  int Number1 = *(int*){0};", Context.VArg(0));
-		Context.Line("  asDWORD Number2_Mem = (asDWORD){0};", Context.BCConstant_DWord());
-		Context.Line("  int Number2 = *(int*)&Number2_Mem;");
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+
+		Context.Line("  if ({0} == value_as<int>({1}))     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.BCConstant_DWord());
+		Context.Line("  else if ({0} < value_as<int>({1})) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.BCConstant_DWord());
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3526,14 +3579,12 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  float Number1 = *(float*){0};", Context.VArg(0));
-		Context.Line("  asDWORD Number2_Mem = (asDWORD){0};", Context.BCConstant_DWord());
-		Context.Line("  float Number2 = *(float*)&Number2_Mem;");
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("  if ({0} == value_as<float>({1}))     l_byteRegister = 0;", Context.VArg_Var(0), Context.BCConstant_DWord());
+		Context.Line("  else if ({0} < value_as<float>({1})) l_byteRegister = -1;", Context.VArg_Var(0), Context.BCConstant_DWord());
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3548,13 +3599,12 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asDWORD Number1 = *(asDWORD*){0};", Context.VArg(0));
-		Context.Line("  asDWORD Number2 = (asDWORD){0};", Context.BCConstant_DWord());
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+
+		Context.Line("  if ({0} == value_as<uint32>({1}))     l_byteRegister = 0;", Context.VArg_Var(0), Context.BCConstant_DWord());
+		Context.Line("  else if ({0} < value_as<uint32>({1})) l_byteRegister = -1;", Context.VArg_Var(0), Context.BCConstant_DWord());
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -3592,10 +3642,13 @@ IMPL_BYTECODE_BEGIN(asBC_JMPP)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_IsNumeric(0));
+
 		// Create a new switch statement with jumps inside it
 		Context.MaterializeWholeStack();
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 
-		Context.Line("switch(*(asDWORD*){0})", Context.VArg(0));
+		Context.Line("switch({0})", Context.VArg_Var(0));
 		Context.Line("{");
 
 		uint32 MaxLabel = asBC_DWORDARG(Context.BC);
@@ -3629,6 +3682,7 @@ IMPL_BYTECODE_BEGIN(asBC_PopRPtr)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.Line("l_valueRegister = (asQWORD){0};", Context.StackValue_At(0, 2));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		Context.Pop(2);
 		return true;
 	}
@@ -3649,6 +3703,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshRPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.PushPtr("l_valueRegister");
 		return true;
 	}
@@ -3865,10 +3920,8 @@ IMPL_BYTECODE_BEGIN(asBC_FREE)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
 		asCObjectType *objType = (asCObjectType*)asBC_PTRARG(Context.BC);
-
-		Context.Line("{");
-		Context.Line("  asPWORD* a = (asPWORD*)(asPWORD){0};", Context.VArg(0));
 
 		if ((objType->flags & asOBJ_REF) != 0)
 		{
@@ -3877,7 +3930,8 @@ IMPL_BYTECODE_BEGIN(asBC_FREE)
 		}
 		else
 		{
-			Context.Line("  void* obj = *(void**)a;");
+			Context.Line("{");
+			Context.Line("  void* obj = (void*){0};", Context.VArg_Var(0));
 			Context.Line("  if (obj != nullptr)");
 			Context.Line("  {");
 			Context.Line("    asCObjectType* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(objType));
@@ -3887,10 +3941,10 @@ IMPL_BYTECODE_BEGIN(asBC_FREE)
 
 			Context.Line("    SCRIPT_ENGINE->CallFree(*a);");
 			Context.Line("  }");
+			Context.Line("}");
 		}
 
-		Context.Line("  *a = 0;");
-		Context.Line("}");
+		Context.Line("{0} = nullptr;", Context.VArg_Var(0));
 
 		return true;
 	}
@@ -3911,8 +3965,9 @@ IMPL_BYTECODE_BEGIN(asBC_LOADOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("l_objectRegister = *(asPWORD*){0};", Context.VArg(0));
-		Context.Line("*(void**){0} = nullptr;", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		Context.Line("l_objectRegister = (void*){0};", Context.VArg_Var(0));
+		Context.Line("{0} = nullptr;", Context.VArg_Var(0));
 		return true;
 	}
 
@@ -3927,8 +3982,9 @@ IMPL_BYTECODE_BEGIN(asBC_STOREOBJ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asPWORD*){0} = l_objectRegister;", Context.VArg(0));
-		Context.Line("l_objectRegister = 0;");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		Context.Line("{0} = ({1})l_objectRegister;", Context.VArg_Var(0), Context.VArg_LiteralTypename(0));
+		Context.Line("l_objectRegister = nullptr;");
 		return true;
 	}
 
@@ -3999,15 +4055,10 @@ IMPL_BYTECODE_BEGIN(asBC_CHKREF)
 	{
 		if (!Context.IsStackValueNonNull(0))
 		{
+			Context.Line("if ({0} == 0) [[unlikely]]", Context.StackValue_At(0, 2));
 			Context.Line("{");
-			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
-			Context.Line("  if (a == 0)");
-			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
-			Context.Line("  }");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("}");
 		}
 		return true;
@@ -4075,7 +4126,9 @@ IMPL_BYTECODE_BEGIN(asBC_PshNull)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushPtr("nullptr");
+		auto& Expr = Context.PushStatic(2);
+		Expr.ValueType = FStaticJITContext::EVariableType::Pointer;
+		Expr.Expression = TEXT("nullptr");
 		return true;
 	}
 
@@ -4090,7 +4143,8 @@ IMPL_BYTECODE_BEGIN(asBC_ClrVPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(void**){0} = nullptr;", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		Context.Line("{0} = nullptr;", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -4103,6 +4157,7 @@ IMPL_BYTECODE_BEGIN(asBC_OBJTYPE)
 		asITypeInfo* TypeInfo = (asITypeInfo*)asBC_PTRARG(Context.BC);
 
 		auto& Expr = Context.PushStatic(2);
+		Expr.ValueType = FStaticJITContext::EVariableType::Pointer;
 		Expr.Expression = Context.ReferenceTypeInfo(TypeInfo);
 		Expr.bGuaranteeNonNull = true;
 		return true;
@@ -4126,6 +4181,7 @@ IMPL_BYTECODE_BEGIN(asBC_TYPEID)
 		Context.LastPushedTypeId = TypeId;
 
 		auto& Expr = Context.PushStatic(1);
+		Expr.ValueType = FStaticJITContext::EVariableType::DWord;
 		Expr.Expression = Context.ReferenceTypeId(TypeId);
 		return true;
 	}
@@ -4137,11 +4193,59 @@ IMPL_BYTECODE_BEGIN(asBC_TYPEID)
 };
 IMPL_BYTECODE_END(asBC_TYPEID)
 
+void ByteCode_SetVArg_Constant(FStaticJITContext& Context)
+{
+	switch (Context.VArg_Type(0))
+	{
+	case FStaticJITContext::EVariableType::Byte:
+	{
+		asDWORD Arg = asBC_DWORDARG(Context.BC);
+		check(Arg <= 0xff);
+		Context.Line("{0} = 0x{1}u;", Context.VArg_Var(0), FString::Printf(TEXT("%x"), Arg));
+	}
+	break;
+	case FStaticJITContext::EVariableType::Word:
+	{
+		asDWORD Arg = asBC_DWORDARG(Context.BC);
+		check(Arg <= 0xffff);
+		Context.Line("{0} = 0x{1}u;", Context.VArg_Var(0), FString::Printf(TEXT("%x"), Arg));
+	}
+	break;
+	case FStaticJITContext::EVariableType::DWord:
+	{
+		asDWORD Arg = asBC_DWORDARG(Context.BC);
+		Context.Line("{0} = 0x{1}u;", Context.VArg_Var(0), FString::Printf(TEXT("%x"), Arg));
+	}
+	break;
+	case FStaticJITContext::EVariableType::QWord:
+	{
+		asQWORD Arg = asBC_QWORDARG(Context.BC);
+		Context.Line("{0} = 0x{1}ull;", Context.VArg_Var(0), FString::Printf(TEXT("%llx"), Arg));
+	}
+	break;
+	case FStaticJITContext::EVariableType::Float:
+	{
+		asDWORD Arg = asBC_DWORDARG(Context.BC);
+		Context.Line("{0} = value_as<float>(0x{1}u);", Context.VArg_Var(0), FString::Printf(TEXT("%x"), Arg));
+	}
+	break;
+	case FStaticJITContext::EVariableType::Double:
+	{
+		asQWORD Arg = asBC_QWORDARG(Context.BC);
+		Context.Line("{0} = value_as<double>(0x{1}ull);", Context.VArg_Var(0), FString::Printf(TEXT("%llx"), Arg));
+	}
+	break;
+	default:
+		check(false);
+	break;
+	}
+}
+
 IMPL_BYTECODE_BEGIN(asBC_SetV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = {1};", Context.VArg(0), Context.BCConstant_DWord());
+		ByteCode_SetVArg_Constant(Context);
 		return true;
 	}
 };
@@ -4151,7 +4255,7 @@ IMPL_BYTECODE_BEGIN(asBC_SetV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = {1};", Context.VArg(0), Context.BCConstant_QWord());
+		ByteCode_SetVArg_Constant(Context);
 		return true;
 	}
 };
@@ -4161,7 +4265,8 @@ IMPL_BYTECODE_BEGIN(asBC_FreeNullV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = 0;", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		Context.Line("{0} = nullptr;", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -4186,12 +4291,10 @@ IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 			if (!Expr.bGuaranteeNonNull)
 			{
 				Context.Line("{");
-				Context.Line("  if ((asPWORD){0} == 0)", Context.StackValue_At(0, 2));
+				Context.Line("  if ((asPWORD){0} == 0) [[unlikely]]", Context.StackValue_At(0, 2));
 				Context.Line("  {");
 				Context.DebugLineNumber();
-				Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-				ExceptionCleanup(Context);
-				Context.Line("     return false;");
+				Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 				Context.Line("  }");
 				Context.Line("}");
 			}
@@ -4202,12 +4305,10 @@ IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 		{
 			Context.Line("{");
 			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
-			Context.Line("  if (a == 0)");
+			Context.Line("  if (a == 0) [[unlikely]]");
 			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("  }");
 
 			Context.Pop(2);
@@ -4221,11 +4322,17 @@ IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 };
 IMPL_BYTECODE_END(asBC_ADDSi)
 
+void ByteCode_CopyVArg(FStaticJITContext& Context)
+{
+	check(Context.VArg_Type(1) == Context.VArg_Type(0));
+	Context.Line("{0} = {1};", Context.VArg_Var(0), Context.VArg_Var(1));
+}
+
 IMPL_BYTECODE_BEGIN(asBC_CpyVtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.VArg(0), Context.VArg(1));
+		ByteCode_CopyVArg(Context);
 		return true;
 	}
 };
@@ -4235,17 +4342,59 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = *(asQWORD*){1};", Context.VArg(0), Context.VArg(1));
+		ByteCode_CopyVArg(Context);
 		return true;
 	}
 };
 IMPL_BYTECODE_END(asBC_CpyVtoV8)
 
+IMPL_BYTECODE_BEGIN(asBC_CpyVtoR1)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Byte);
+
+		Context.Line("l_byteRegister = {0};", Context.VArg_Var(0));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		return true;
+	}
+
+	virtual int32 GetUsageFlags() const override
+	{
+		return BU_l_valueRegister;
+	};
+};
+IMPL_BYTECODE_END(asBC_CpyVtoR1)
+
 IMPL_BYTECODE_BEGIN(asBC_CpyVtoR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*)&l_valueRegister = *(asDWORD*){0};", Context.VArg(0));
+		if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float)
+		{
+			Context.Line("l_floatRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::FloatRegister;
+		}
+		else if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord)
+		{
+			Context.Line("l_dwordRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+		}
+		else if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::Word)
+		{
+			Context.Line("l_dwordRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DWordRegister;
+		}
+		else if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::Byte)
+		{
+			Context.Line("l_byteRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		}
+		else
+		{
+			check(false);
+		}
+
 		return true;
 	}
 
@@ -4260,7 +4409,26 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoR8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*)&l_valueRegister = *(asQWORD*){0};", Context.VArg(0));
+		if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double)
+		{
+			Context.Line("l_doubleRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::DoubleRegister;
+		}
+		else if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord)
+		{
+			Context.Line("l_valueRegister = {0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		}
+		else if (Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer)
+		{
+			Context.Line("l_valueRegister = (asQWORD){0};", Context.VArg_Var(0));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		}
+		else
+		{
+			check(false);
+		}
+
 		return true;
 	}
 
@@ -4276,17 +4444,128 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoG4)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
-		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.ReferenceGlobalVariable(GlobalVar), Context.VArg(0));
+		FString GlobalVarRef = Context.ReferenceGlobalVariable(GlobalVar);
+
+		switch (Context.VArg_Type(0))
+		{
+		case FStaticJITContext::EVariableType::Byte:
+		case FStaticJITContext::EVariableType::Word:
+		case FStaticJITContext::EVariableType::DWord:
+		{
+			Context.Line("*(asDWORD*){0} = (asDWORD){1};", GlobalVarRef, Context.VArg_Var(0));
+		}
+		break;
+		case FStaticJITContext::EVariableType::Float:
+		{
+			Context.Line("*(asDWORD*){0} = value_as<asDWORD>({1});", GlobalVarRef, Context.VArg_Var(0));
+		}
+		break;
+		default:
+			check(false);
+		break;
+		}
+
 		return true;
 	}
 };
 IMPL_BYTECODE_END(asBC_CpyVtoG4)
 
+void ByteCode_CpyRToV(FStaticJITContext& Context)
+{
+	switch (Context.VArg_Type(0))
+	{
+	case FStaticJITContext::EVariableType::Byte:
+	{
+		if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::ByteRegister)
+		{
+			Context.Line("{0} = l_byteRegister;", Context.VArg_Var(0));
+		}
+		else
+		{
+			Context.MaterializeValueRegister();
+			Context.Line("memcpy({0}, &l_valueRegister, 1);", Context.VArg_Address(0));
+		}
+	}
+	break;
+	case FStaticJITContext::EVariableType::Word:
+	{
+		if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister)
+		{
+			Context.Line("memcpy({0}, &l_dwordRegister, 2);", Context.VArg_Address(0));
+		}
+		else
+		{
+			Context.MaterializeValueRegister();
+			Context.Line("memcpy({0}, &l_valueRegister, 2);", Context.VArg_Address(0));
+		}
+	}
+	break;
+	case FStaticJITContext::EVariableType::DWord:
+	{
+		if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister)
+		{
+			Context.Line("{0} = l_dwordRegister;", Context.VArg_Var(0));
+		}
+		else
+		{
+			Context.MaterializeValueRegister();
+			Context.Line("memcpy({0}, &l_dwordRegister, 1);", Context.VArg_Address(0));
+		}
+	}
+	break;
+	case FStaticJITContext::EVariableType::QWord:
+	{
+		Context.MaterializeValueRegister();
+		Context.Line("{0} = l_valueRegister;", Context.VArg_Var(0));
+	}
+	break;
+	case FStaticJITContext::EVariableType::Pointer:
+	{
+		Context.MaterializeValueRegister();
+		Context.Line("{0} = ({1})l_valueRegister;", Context.VArg_Var(0), Context.VArg_LiteralTypename(0));
+	}
+	break;
+	case FStaticJITContext::EVariableType::Float:
+	{
+		if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::FloatRegister)
+		{
+			Context.Line("{0} = l_floatRegister;", Context.VArg_Var(0));
+		}
+		else if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DWordRegister)
+		{
+			Context.Line("memcpy({0}, &l_dwordRegister, 4);", Context.VArg_Address(0));
+		}
+		else
+		{
+			Context.MaterializeValueRegister();
+			Context.Line("memcpy({0}, &l_valueRegister, 4);", Context.VArg_Address(0));
+		}
+	}
+	break;
+	case FStaticJITContext::EVariableType::Double:
+	{
+		if (Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::DoubleRegister)
+		{
+			Context.Line("{0} = l_doubleRegister;", Context.VArg_Var(0));
+		}
+		else
+		{
+			Context.MaterializeValueRegister();
+			Context.Line("memcpy({0}, &l_valueRegister, 4);", Context.VArg_Address(0));
+		}
+	}
+	break;
+	default:
+		check(false);
+	break;
+	}
+}
+
 IMPL_BYTECODE_BEGIN(asBC_CpyRtoV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = *(asDWORD*)&l_valueRegister;", Context.VArg(0));
+		ByteCode_CpyRToV(Context);
 		return true;
 	}
 
@@ -4301,7 +4580,7 @@ IMPL_BYTECODE_BEGIN(asBC_CpyRtoV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = *(asQWORD*)&l_valueRegister;", Context.VArg(0));
+		ByteCode_CpyRToV(Context);
 		return true;
 	}
 
@@ -4317,7 +4596,24 @@ IMPL_BYTECODE_BEGIN(asBC_CpyGtoV4)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
-		Context.Line("*(asDWORD*){0} = *(asDWORD*){1};", Context.VArg(0), Context.ReferenceGlobalVariable(GlobalVar));
+		FString GlobalVarRef = Context.ReferenceGlobalVariable(GlobalVar);
+
+		switch (Context.VArg_Type(0))
+		{
+		case FStaticJITContext::EVariableType::Byte:
+			Context.Line("{0} = *(asBYTE*){1};", Context.VArg_Var(0), GlobalVarRef);
+		break;
+		case FStaticJITContext::EVariableType::Word:
+		case FStaticJITContext::EVariableType::DWord:
+			Context.Line("{0} = *(asDWORD*){1};", Context.VArg_Var(0), GlobalVarRef);
+		break;
+		case FStaticJITContext::EVariableType::Float:
+			Context.Line("{0} = value_as<float>(*(asDWORD*){1});", Context.VArg_Var(0), GlobalVarRef);
+		break;
+		default:
+			check(false);
+		break;
+		}
 		return true;
 	}
 };
@@ -4327,7 +4623,13 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asBYTE));", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Byte);
+
+		// Value register could be pointing to a variable, so we need to materialize any variables we've pushed
+		Context.MaterializeAllPushedVariables();
+
+		Context.MaterializeValueRegister();
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 1);", Context.VArg_Address(0));
 		return true;
 	}
 
@@ -4342,7 +4644,13 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asWORD));", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Word);
+
+		// Value register could be pointing to a variable, so we need to materialize any variables we've pushed
+		Context.MaterializeAllPushedVariables();
+
+		Context.MaterializeValueRegister();
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 2);", Context.VArg_Address(0));
 		return true;
 	}
 
@@ -4357,7 +4665,13 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asDWORD));", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord || Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+
+		// Value register could be pointing to a variable, so we need to materialize any variables we've pushed
+		Context.MaterializeAllPushedVariables();
+
+		Context.MaterializeValueRegister();
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 4);", Context.VArg_Address(0));
 		return true;
 	}
 
@@ -4372,7 +4686,16 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, sizeof(asQWORD));", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord
+			|| Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double
+			|| Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer
+		);
+
+		// Value register could be pointing to a variable, so we need to materialize any variables we've pushed
+		Context.MaterializeAllPushedVariables();
+
+		Context.MaterializeValueRegister();
+		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 8);", Context.VArg_Address(0));
 		return true;
 	}
 
@@ -4387,10 +4710,10 @@ IMPL_BYTECODE_BEGIN(asBC_RDR1)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ExtendedValue = (asDWORD)**(asBYTE**)&l_valueRegister;");
-		Context.Line("memcpy((void*){0}, &ExtendedValue, sizeof(asDWORD));", Context.VArg(0));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Byte);
+
+		Context.MaterializeValueRegister();
+		Context.Line("{0} = value_read<asBYTE>((void*)l_valueRegister);", Context.VArg_Var(0));
 		return true;
 	}
 
@@ -4405,10 +4728,10 @@ IMPL_BYTECODE_BEGIN(asBC_RDR2)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ExtendedValue = (asDWORD)**(asWORD**)&l_valueRegister;");
-		Context.Line("memcpy((void*){0}, &ExtendedValue, sizeof(asDWORD));", Context.VArg(0));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Word);
+
+		Context.MaterializeValueRegister();
+		Context.Line("{0} = value_read<asWORD>((void*)l_valueRegister);", Context.VArg_Var(0));
 		return true;
 	}
 
@@ -4423,7 +4746,20 @@ IMPL_BYTECODE_BEGIN(asBC_RDR4)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*){0}, (void*)l_valueRegister, sizeof(asDWORD));", Context.VArg(0));
+		Context.MaterializeValueRegister();
+		if(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord)
+		{
+			Context.Line("{0} = value_read<asDWORD>((void*)l_valueRegister);", Context.VArg_Var(0));
+		}
+		else if(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float)
+		{
+			Context.Line("{0} = value_read<float>((void*)l_valueRegister);", Context.VArg_Var(0));
+		}
+		else
+		{
+			check(false);
+		}
+
 		return true;
 	}
 
@@ -4438,7 +4774,24 @@ IMPL_BYTECODE_BEGIN(asBC_RDR8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("memcpy((void*){0}, (void*)l_valueRegister, sizeof(asQWORD));", Context.VArg(0));
+		Context.MaterializeValueRegister();
+		if(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord)
+		{
+			Context.Line("{0} = value_read<asQWORD>((void*)l_valueRegister);", Context.VArg_Var(0));
+		}
+		else if(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double)
+		{
+			Context.Line("{0} = value_read<double>((void*)l_valueRegister);", Context.VArg_Var(0));
+		}
+		else if(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer)
+		{
+			Context.Line("*(void**){0} = value_read<void*>((void*)l_valueRegister);", Context.VArg_Address(0));
+		}
+		else
+		{
+			check(false);
+		}
+
 		return true;
 	}
 
@@ -4454,7 +4807,8 @@ IMPL_BYTECODE_BEGIN(asBC_LDG)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
-		Context.Line("*(asPWORD*)&l_valueRegister = (asPWORD){0};", Context.ReferenceGlobalVariable(GlobalVar));
+		Context.Line("l_valueRegister = (asQWORD){0};", Context.ReferenceGlobalVariable(GlobalVar));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
 
@@ -4469,7 +4823,8 @@ IMPL_BYTECODE_BEGIN(asBC_LDV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD**)&l_valueRegister = (asDWORD*){0};", Context.VArg(0));
+		Context.Line("l_valueRegister = (asQWORD){0};", Context.VArg_Address(0));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
 
@@ -4487,6 +4842,7 @@ IMPL_BYTECODE_BEGIN(asBC_PGA)
 		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
 
 		auto& Expr = Context.PushStatic(2);
+		Expr.ValueType = FStaticJITContext::EVariableType::Pointer;
 		Expr.Expression = Context.ReferenceGlobalVariable(GlobalVar);
 		Expr.bGuaranteeNonNull = true;
 		return true;
@@ -4503,9 +4859,13 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Pointer);
+
 		// NB: Optimized this to return 0 or 1, no need to ever return the -1
-		Context.Line("l_valueRegister = (*(asPWORD*){0} == *(asPWORD*){1}) ? 0 : 1;",
-			Context.VArg(0), Context.VArg(1));
+		Context.Line("l_byteRegister = ((void*){0} == (void*){1}) ? 0 : 1;",
+			Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -4516,11 +4876,52 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtr)
 };
 IMPL_BYTECODE_END(asBC_CmpPtr)
 
+IMPL_BYTECODE_BEGIN(asBC_CmpPtrNull)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+
+		// NB: Optimized this to return 0 or 1, no need to ever return the -1
+		Context.Line("l_byteRegister = ({0} == nullptr) ? 0 : 1;", Context.VArg_Var(0));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		return true;
+	}
+
+	virtual int32 GetUsageFlags() const override
+	{
+		return BU_l_valueRegister;
+	};
+};
+IMPL_BYTECODE_END(asBC_CmpPtrNull)
+
+IMPL_BYTECODE_BEGIN(asBC_ThrowException)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		int32 Type = asBC_WORDARG0(Context.BC);
+		if (Type == 0)
+			Context.Line("SCRIPT_SWITCH_VALUE_INVALID_EXCEPTION();");
+		else
+			Context.Line("SCRIPT_UNKNOWN_EXCEPTION();");
+
+		Context.ExceptionCleanupAndReturn(false, false);
+		return true;
+	}
+
+	virtual int32 GetUsageFlags() const override
+	{
+		return BU_l_valueRegister;
+	};
+};
+IMPL_BYTECODE_END(asBC_ThrowException)
+
 IMPL_BYTECODE_BEGIN(asBC_VAR)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		auto& Expr = Context.PushStatic(2);
+		Expr.ValueType = FStaticJITContext::EVariableType::QWord;
 		Expr.VarOffsetLiteral = asBC_SWORDARG0(Context.BC);
 		Expr.bIsVarLiteral = true;
 		Expr.Expression = FString::Printf(TEXT("%d"), Expr.VarOffsetLiteral);
@@ -4538,7 +4939,9 @@ IMPL_BYTECODE_BEGIN(asBC_iTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,int>(*(int*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = ConvertPrimitiveValue<float,int>({1});", Context.VArg_Var(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -4548,7 +4951,9 @@ IMPL_BYTECODE_BEGIN(asBC_fTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(float*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4558,7 +4963,9 @@ IMPL_BYTECODE_BEGIN(asBC_uTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asDWORD>(*(asDWORD*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = ConvertPrimitiveValue<float,asDWORD>({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4568,7 +4975,9 @@ IMPL_BYTECODE_BEGIN(asBC_fTOu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = asDWORD(*(float*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = asDWORD({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4578,7 +4987,9 @@ IMPL_BYTECODE_BEGIN(asBC_sbTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(signed char*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Byte);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -4588,7 +4999,9 @@ IMPL_BYTECODE_BEGIN(asBC_swTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(signed short*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Word);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -4598,7 +5011,9 @@ IMPL_BYTECODE_BEGIN(asBC_ubTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(unsigned char*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Byte);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4608,7 +5023,9 @@ IMPL_BYTECODE_BEGIN(asBC_uwTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(unsigned short*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Word);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4618,7 +5035,9 @@ IMPL_BYTECODE_BEGIN(asBC_dTOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(double*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = int({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4628,7 +5047,9 @@ IMPL_BYTECODE_BEGIN(asBC_dTOu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = asDWORD(*(double*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = int({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4638,7 +5059,9 @@ IMPL_BYTECODE_BEGIN(asBC_dTOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = float(*(double*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = float({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4648,7 +5071,9 @@ IMPL_BYTECODE_BEGIN(asBC_iTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,int>(*(int*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = ConvertPrimitiveValue<double,int>({1});", Context.VArg_Var(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -4658,7 +5083,9 @@ IMPL_BYTECODE_BEGIN(asBC_uTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asDWORD>(*(asDWORD*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = ConvertPrimitiveValue<double,asDWORD>({1});", Context.VArg_Var(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -4668,7 +5095,9 @@ IMPL_BYTECODE_BEGIN(asBC_fTOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = double(*(float*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = double({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -4678,7 +5107,11 @@ IMPL_BYTECODE_BEGIN(asBC_ADDi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = *(int*){1} + *(int*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} + {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -4688,7 +5121,11 @@ IMPL_BYTECODE_BEGIN(asBC_SUBi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = *(int*){1} - *(int*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} - {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -4698,7 +5135,11 @@ IMPL_BYTECODE_BEGIN(asBC_MULi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = *(int*){1} * *(int*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} * {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -4708,24 +5149,26 @@ IMPL_BYTECODE_BEGIN(asBC_DIVi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
 		Context.Line("{");
-		Context.Line("  int divider = *(int*){0};", Context.VArg(2));
-		Context.Line("  int operand = *(int*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  int divider = {0};", Context.VArg_SignedVar(2));
+		Context.Line("  int operand = {0};", Context.VArg_SignedVar(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == int(0x80000000))");
+		Context.Line("  else if (divider == -1 && operand == int(0x80000000)) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(int*){0} = operand / divider;", Context.VArg(0));
+		Context.Line("{0} = operand / divider;", Context.VArg_SignedVar(0));
 		Context.Line("}");
 		return true;
 	}
@@ -4736,24 +5179,26 @@ IMPL_BYTECODE_BEGIN(asBC_MODi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
 		Context.Line("{");
-		Context.Line("  int divider = *(int*){0};", Context.VArg(2));
-		Context.Line("  int operand = *(int*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  int divider = {0};", Context.VArg_SignedVar(2));
+		Context.Line("  int operand = {0};", Context.VArg_SignedVar(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == int(0x80000000))");
+		Context.Line("  else if (divider == -1 && operand == int(0x80000000)) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(int*){0} = operand % divider;", Context.VArg(0));
+		Context.Line("{0} = operand % divider;", Context.VArg_SignedVar(0));
 		Context.Line("}");
 		return true;
 	}
@@ -4764,7 +5209,11 @@ IMPL_BYTECODE_BEGIN(asBC_ADDf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = *(float*){1} + *(float*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} + {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4774,7 +5223,11 @@ IMPL_BYTECODE_BEGIN(asBC_SUBf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = *(float*){1} - *(float*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} - {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4784,7 +5237,11 @@ IMPL_BYTECODE_BEGIN(asBC_MULf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = *(float*){1} * *(float*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} * {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4795,7 +5252,11 @@ IMPL_BYTECODE_BEGIN(asBC_DIVf)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("*(float*){0} = *(float*){1} / *(float*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} / {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4806,7 +5267,11 @@ IMPL_BYTECODE_BEGIN(asBC_MODf)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("*(float*){0} = std::fmodf(*(float*){1}, *(float*){2});", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = std::fmodf({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4816,7 +5281,11 @@ IMPL_BYTECODE_BEGIN(asBC_ADDd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = *(double*){1} + *(double*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = {1} + {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4826,7 +5295,11 @@ IMPL_BYTECODE_BEGIN(asBC_SUBd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = *(double*){1} - *(double*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = {1} - {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4836,7 +5309,11 @@ IMPL_BYTECODE_BEGIN(asBC_MULd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = *(double*){1} * *(double*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = {1} * {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4847,7 +5324,11 @@ IMPL_BYTECODE_BEGIN(asBC_DIVd)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("*(double*){0} = *(double*){1} / *(double*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = {1} / {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4858,7 +5339,11 @@ IMPL_BYTECODE_BEGIN(asBC_MODd)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We don't implement division by 0 errors here, no need for it
-		Context.Line("*(double*){0} = std::fmod(*(double*){1}, *(double*){2});", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = std::fmod({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -4868,10 +5353,10 @@ IMPL_BYTECODE_BEGIN(asBC_ADDIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(int*){0} = *(int*){1} + *(int*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} + value_as<int>({2});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4881,10 +5366,10 @@ IMPL_BYTECODE_BEGIN(asBC_SUBIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(int*){0} = *(int*){1} - *(int*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} - value_as<int>({2});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4894,10 +5379,10 @@ IMPL_BYTECODE_BEGIN(asBC_MULIi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(int*){0} = *(int*){1} * *(int*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+
+		Context.Line("{0} = {1} * value_as<int>({2});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4907,10 +5392,10 @@ IMPL_BYTECODE_BEGIN(asBC_ADDIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(float*){0} = *(float*){1} + *(float*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} + value_as<float>({2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4920,10 +5405,10 @@ IMPL_BYTECODE_BEGIN(asBC_SUBIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(float*){0} = *(float*){1} - *(float*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} - value_as<float>({2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4933,10 +5418,10 @@ IMPL_BYTECODE_BEGIN(asBC_MULIf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("asDWORD ConstValue = (asDWORD){0};", Context.BCConstant_DWord(1));
-		Context.Line("*(float*){0} = *(float*){1} * *(float*)&ConstValue;", Context.VArg(0), Context.VArg(1));
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = {1} * value_as<float>({2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.BCConstant_DWord(1));
 		return true;
 	}
 };
@@ -4960,12 +5445,10 @@ IMPL_BYTECODE_BEGIN(asBC_ChkRefS)
 	{
 		Context.Line("{");
 		Context.Line("  asPWORD* a = (asPWORD*){0};", Context.StackValue_At(0, 2));
-		Context.Line("  if (*a == 0)");
+		Context.Line("  if (*a == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 		Context.Line("  }");
 		Context.Line("}");
 		return true;
@@ -4977,15 +5460,12 @@ IMPL_BYTECODE_BEGIN(asBC_ChkNullV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+
+		Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VArg_Var(0));
 		Context.Line("{");
-		Context.Line("  asDWORD* a = *(asDWORD**){0};", Context.VArg(0));
-		Context.Line("  if (a == nullptr)");
-		Context.Line("  {");
 		Context.DebugLineNumber();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
-		Context.Line("  }");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 		Context.Line("}");
 		return true;
 	}
@@ -5017,7 +5497,9 @@ IMPL_BYTECODE_BEGIN(asBC_iTOb)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*){0} = (asDWORD)*(asBYTE*){0};", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Byte);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = value_as<asBYTE>({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5026,8 +5508,10 @@ IMPL_BYTECODE_END(asBC_iTOb)
 IMPL_BYTECODE_BEGIN(asBC_iTOw)
 {
 	bool Implement(FStaticJITContext& Context) const override
-	{
-		Context.Line("*(asDWORD*){0} = (asDWORD)*(asWORD*){0};", Context.VArg(0));
+{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Word);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = value_as<asWORD>({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5038,7 +5522,7 @@ IMPL_BYTECODE_BEGIN(asBC_SetV1)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		//NB: Identical to SetV4, Deprecated
-		Context.Line("*(asDWORD*){0} = {1};", Context.VArg(0), Context.BCConstant_DWord());
+		ByteCode_SetVArg_Constant(Context);
 		return true;
 	}
 };
@@ -5049,7 +5533,7 @@ IMPL_BYTECODE_BEGIN(asBC_SetV2)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		//NB: Identical to SetV4, Deprecated
-		Context.Line("*(asDWORD*){0} = {1};", Context.VArg(0), Context.BCConstant_DWord());
+		ByteCode_SetVArg_Constant(Context);
 		return true;
 	}
 };
@@ -5074,7 +5558,9 @@ IMPL_BYTECODE_BEGIN(asBC_i64TOi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(int*){0} = int(*(asINT64*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = value_as<int>({1});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -5084,7 +5570,9 @@ IMPL_BYTECODE_BEGIN(asBC_uTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asINT64*){0} = asINT64(*(asUINT*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = int64({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5094,7 +5582,9 @@ IMPL_BYTECODE_BEGIN(asBC_iTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asINT64*){0} = asINT64(*(int*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		Context.Line("{0} = int64({1});", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -5104,7 +5594,9 @@ IMPL_BYTECODE_BEGIN(asBC_fTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asINT64*){0} = asINT64(*(float*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = int64({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5114,7 +5606,9 @@ IMPL_BYTECODE_BEGIN(asBC_dTOi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asINT64*){0} = asINT64(*(double*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = int64({1});", Context.VArg_SignedVar(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5124,7 +5618,9 @@ IMPL_BYTECODE_BEGIN(asBC_fTOu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = asQWORD(*(float*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		Context.Line("{0} = uint64({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5134,7 +5630,9 @@ IMPL_BYTECODE_BEGIN(asBC_dTOu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = asQWORD(*(double*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		Context.Line("{0} = uint64({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5144,7 +5642,9 @@ IMPL_BYTECODE_BEGIN(asBC_i64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asINT64>(*(asINT64*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = ConvertPrimitiveValue<float,int64>({1});", Context.VArg_Var(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -5154,7 +5654,9 @@ IMPL_BYTECODE_BEGIN(asBC_u64TOf)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(float*){0} = ConvertPrimitiveValue<float,asQWORD>(*(asQWORD*){1});", Context.VArg(0), Context.VArg(1));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = ConvertPrimitiveValue<float,uint64>({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5164,7 +5666,9 @@ IMPL_BYTECODE_BEGIN(asBC_i64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asINT64>(*(asINT64*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = ConvertPrimitiveValue<double,int64>({1});", Context.VArg_Var(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -5174,7 +5678,9 @@ IMPL_BYTECODE_BEGIN(asBC_u64TOd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(double*){0} = ConvertPrimitiveValue<double,asQWORD>(*(asQWORD*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = ConvertPrimitiveValue<double,uint64>({1});", Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -5184,7 +5690,8 @@ IMPL_BYTECODE_BEGIN(asBC_NEGi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asINT64*){0} = -(*(asINT64*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = -{0};", Context.VArg_SignedVar(0));
 		return true;
 	}
 };
@@ -5194,6 +5701,7 @@ IMPL_BYTECODE_BEGIN(asBC_INCi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("++(**(asQWORD**)&l_valueRegister);");
 		return true;
 	}
@@ -5209,6 +5717,7 @@ IMPL_BYTECODE_BEGIN(asBC_DECi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeValueRegister();
 		Context.Line("--(**(asQWORD**)&l_valueRegister);");
 		return true;
 	}
@@ -5224,7 +5733,8 @@ IMPL_BYTECODE_BEGIN(asBC_BNOT64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = ~(*(asQWORD*){0});", Context.VArg(0));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		Context.Line("{0} = ~{0};", Context.VArg_Var(0));
 		return true;
 	}
 };
@@ -5234,7 +5744,11 @@ IMPL_BYTECODE_BEGIN(asBC_ADDi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = *(asQWORD*){1} + *(asQWORD*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} + {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -5244,7 +5758,11 @@ IMPL_BYTECODE_BEGIN(asBC_SUBi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = *(asQWORD*){1} - *(asQWORD*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} - {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -5254,7 +5772,11 @@ IMPL_BYTECODE_BEGIN(asBC_MULi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = *(asQWORD*){1} * *(asQWORD*){2};", Context.VArg(0), Context.VArg(1), Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} * {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
@@ -5264,24 +5786,26 @@ IMPL_BYTECODE_BEGIN(asBC_DIVi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+		
 		Context.Line("{");
-		Context.Line("  asINT64 divider = *(asINT64*){0};", Context.VArg(2));
-		Context.Line("  asINT64 operand = *(asINT64*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asINT64 divider = {0};", Context.VArg_SignedVar(2));
+		Context.Line("  asINT64 operand = {0};", Context.VArg_SignedVar(1));
+		Context.Line("  if (divider == 0) [[unlikely]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63))");
+		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asINT64*){0} = operand / divider;", Context.VArg(0));
+		Context.Line("{0} = operand / divider;", Context.VArg_SignedVar(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5292,24 +5816,26 @@ IMPL_BYTECODE_BEGIN(asBC_MODi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+		
 		Context.Line("{");
-		Context.Line("  asINT64 divider = *(asINT64*){0};", Context.VArg(2));
-		Context.Line("  asINT64 operand = *(asINT64*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asINT64 divider = {0};", Context.VArg_SignedVar(2));
+		Context.Line("  asINT64 operand = {0};", Context.VArg_SignedVar(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63))");
+		Context.Line("  else if (divider == -1 && operand == (asINT64(1)<<63)) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_OVERFLOW_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asINT64*){0} = operand % divider;", Context.VArg(0));
+		Context.Line("{0} = operand % divider;", Context.VArg_SignedVar(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5320,11 +5846,11 @@ IMPL_BYTECODE_BEGIN(asBC_BAND64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asQWORD*){1}) & (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} & {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5334,11 +5860,11 @@ IMPL_BYTECODE_BEGIN(asBC_BOR64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asQWORD*){1}) | (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} | {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5348,11 +5874,11 @@ IMPL_BYTECODE_BEGIN(asBC_BXOR64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asQWORD*){1}) ^ (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} ^ {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5362,11 +5888,11 @@ IMPL_BYTECODE_BEGIN(asBC_BSLL64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asQWORD*){1}) << (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} << {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5376,11 +5902,11 @@ IMPL_BYTECODE_BEGIN(asBC_BSRL64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asQWORD*){1}) >> (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5390,11 +5916,11 @@ IMPL_BYTECODE_BEGIN(asBC_BSRA64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asQWORD*){0} = (*(asINT64*){1}) >> (*(asQWORD*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2)
-		);
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
+		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5404,13 +5930,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asINT64 Number1 = *(asINT64*){0};", Context.VArg(0));
-		Context.Line("  asINT64 Number2 = *(asINT64*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -5425,13 +5951,13 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asQWORD Number1 = *(asQWORD*){0};", Context.VArg(0));
-		Context.Line("  asQWORD Number2 = *(asQWORD*){0};", Context.VArg(1));
-		Context.Line("  if (Number1 == Number2)     l_valueRegister = 0;");
-		Context.Line("  else if (Number1 < Number2) l_valueRegister = -1;");
-		Context.Line("  else                        l_valueRegister = 1;");
-		Context.Line("}");
+		check(Context.VArg_IsNumeric(0));
+		check(Context.VArg_IsNumeric(1));
+
+		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
+		Context.Line("  else                l_byteRegister = 1;");
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
 
@@ -5451,12 +5977,10 @@ IMPL_BYTECODE_BEGIN(asBC_ChkNullS)
 		{
 			Context.Line("{");
 			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(Offset, 2));
-			Context.Line("  if (a == 0)");
+			Context.Line("  if (a == 0) [[unlikely]]");
 			Context.Line("  {");
 			Context.DebugLineNumber();
-			Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-			ExceptionCleanup(Context);
-			Context.Line("     return false;");
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
 			Context.Line("  }");
 			Context.Line("}");
 		}
@@ -5469,7 +5993,32 @@ IMPL_BYTECODE_BEGIN(asBC_ClrHi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asDWORD*)&l_valueRegister &= 0x000000FF;");
+		switch (Context.ValueRegisterState)
+		{
+		case FStaticJITContext::EValueRegisterState::ByteRegister:
+			// Don't need to do anything, value register is already a byte
+		break;
+		case FStaticJITContext::EValueRegisterState::DWordRegister:
+			Context.Line("l_byteRegister = (asBYTE&)l_dwordRegister;");
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		break;
+		case FStaticJITContext::EValueRegisterState::FloatRegister:
+			Context.Line("memcpy((void*)&l_byteRegister, (void*)&l_floatRegister, 1)");
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		break;
+		case FStaticJITContext:: EValueRegisterState::DoubleRegister:
+			Context.Line("memcpy((void*)&l_byteRegister, (void*)&l_doubleRegister, 1)");
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		break;
+		case FStaticJITContext::EValueRegisterState::ValueRegister:
+			Context.Line("l_byteRegister = (asBYTE&)l_valueRegister;");
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		break;
+		default:
+			check(false);
+		break;
+		}
+
 		return true;
 	}
 
@@ -5522,14 +6071,16 @@ IMPL_BYTECODE_BEGIN(asBC_LoadThisR)
 	{
 		if (Context.ScriptFunction->objectType != nullptr)
 		{
-			Context.Line("(asPWORD&)l_valueRegister = ((asPWORD)l_This) + {0};",
+			Context.Line("l_valueRegister = ((asQWORD)l_This) + {0};",
 				OffsetExpr(Context));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		}
 		else
 		{
-			Context.Line("(asPWORD&)l_valueRegister = (*(asPWORD*){0}) + {1};",
-				Context.VAddress(0),
+			Context.Line("l_valueRegister = ((asQWORD){0}) + {1};",
+				Context.VVar(0),
 				OffsetExpr(Context));
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		}
 		return true;
 	}
@@ -5545,7 +6096,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshV8)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.PushQWord("*(asQWORD*){0}", Context.VArg(0));
+		Context.PushVArgValue(2, 0);
 		return true;
 	}
 
@@ -5560,17 +6111,20 @@ IMPL_BYTECODE_BEGIN(asBC_DIVu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
 		Context.Line("{");
-		Context.Line("  asUINT divider = *(asUINT*){0};", Context.VArg(2));
-		Context.Line("  asUINT operand = *(asUINT*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asUINT divider = {0};", Context.VArg_Var(2));
+		Context.Line("  asUINT operand = {0};", Context.VArg_Var(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asUINT*){0} = operand / divider;", Context.VArg(0));
+		Context.Line("{0} = operand / divider;", Context.VArg_Var(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5581,17 +6135,20 @@ IMPL_BYTECODE_BEGIN(asBC_MODu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::DWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
+
 		Context.Line("{");
-		Context.Line("  asUINT divider = *(asUINT*){0};", Context.VArg(2));
-		Context.Line("  asUINT operand = *(asUINT*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asUINT divider = {0};", Context.VArg_Var(2));
+		Context.Line("  asUINT operand = {0};", Context.VArg_Var(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asUINT*){0} = operand % divider;", Context.VArg(0));
+		Context.Line("{0} = operand % divider;", Context.VArg_Var(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5602,17 +6159,20 @@ IMPL_BYTECODE_BEGIN(asBC_DIVu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
 		Context.Line("{");
-		Context.Line("  asQWORD divider = *(asQWORD*){0};", Context.VArg(2));
-		Context.Line("  asQWORD operand = *(asQWORD*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asQWORD divider = {0};", Context.VArg_Var(2));
+		Context.Line("  asQWORD operand = {0};", Context.VArg_Var(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asQWORD*){0} = operand / divider;", Context.VArg(0));
+		Context.Line("{0} = operand / divider;", Context.VArg_Var(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5623,17 +6183,20 @@ IMPL_BYTECODE_BEGIN(asBC_MODu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+
 		Context.Line("{");
-		Context.Line("  asQWORD divider = *(asQWORD*){0};", Context.VArg(2));
-		Context.Line("  asQWORD operand = *(asQWORD*){0};", Context.VArg(1));
-		Context.Line("  if (divider == 0)");
+		Context.Line("  asQWORD divider = {0};", Context.VArg_Var(2));
+		Context.Line("  asQWORD operand = {0};", Context.VArg_Var(1));
+		Context.Line("  if (divider == 0) [[unlikely]]");
 		Context.Line("  {");
 		Context.DebugLineNumber();
 		Context.Line("     SCRIPT_DIV0_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
+		Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/false);
 		Context.Line("  }");
-		Context.Line("*(asQWORD*){0} = operand % divider;", Context.VArg(0));
+		Context.Line("{0} = operand % divider;", Context.VArg_Var(0));
 		Context.Line("}");
 		return true;
 	}
@@ -5653,18 +6216,19 @@ IMPL_BYTECODE_BEGIN(asBC_LoadRObjR)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD tmp = *(asPWORD*){0};", Context.VArg(0));
-		Context.Line("  if (tmp == 0)");
-		Context.Line("  {");
-		Context.DebugLineNumber();
-		Context.Line("     SCRIPT_NULL_POINTER_EXCEPTION();");
-		ExceptionCleanup(Context);
-		Context.Line("     return false;");
-		Context.Line("  }");
-		Context.Line("  tmp = tmp + {0};", OffsetExpr(Context));
-		Context.Line("  *(asPWORD*)&l_valueRegister = tmp;");
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+
+		if (!Context.VArg_ContainsNonNullPtr(0))
+		{
+			Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VArg_Var(0));
+			Context.Line("{");
+			Context.DebugLineNumber();
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+			Context.Line("}");
+		}
+
+		Context.Line("l_valueRegister = (asQWORD)({0}) + {1};", Context.VArg_Var(0), OffsetExpr(Context));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
 
@@ -5688,11 +6252,9 @@ IMPL_BYTECODE_BEGIN(asBC_LoadVObjR)
 
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asPWORD tmp = (asPWORD){0};", Context.VArg(0));
-		Context.Line("  tmp = tmp + {0};", OffsetExpr(Context));
-		Context.Line("  *(asPWORD*)&l_valueRegister = tmp;");
-		Context.Line("}");
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Object);
+		Context.Line("l_valueRegister = (asQWORD)({0}) + {1};", Context.VArg_Address(0), OffsetExpr(Context));
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
 
@@ -5707,10 +6269,16 @@ IMPL_BYTECODE_BEGIN(asBC_RefCpyV)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("*(asPWORD*){0} = (asPWORD){1};",
-			Context.VArg(0), Context.StackValue_At(0, 2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+		Context.Line("{0} = ({1}){2};", Context.VArg_Var(0), Context.VArg_LiteralTypename(0), Context.StackValue_At(0, 2));
+		Context.Pop(2);
 		return true;
 	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return -2;
+	};
 };
 IMPL_BYTECODE_END(asBC_RefCpyV)
 
@@ -5724,7 +6292,25 @@ IMPL_BYTECODE_BEGIN(asBC_JLowZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(asBYTE*)&l_valueRegister == 0) {");
+		switch (Context.ValueRegisterState)
+		{
+		case FStaticJITContext::EValueRegisterState::ByteRegister:
+			Context.Line("if(l_byteRegister == 0) {");
+		break;
+		case FStaticJITContext::EValueRegisterState::DWordRegister:
+			Context.Line("if((asBYTE&)l_dwordRegister == 0) {");
+		break;
+		case FStaticJITContext::EValueRegisterState::FloatRegister:
+		case FStaticJITContext:: EValueRegisterState::DoubleRegister:
+		case FStaticJITContext::EValueRegisterState::ValueRegister:
+			Context.Line("if((asBYTE&)l_valueRegister == 0) {");
+		break;
+		default:
+			check(false);
+		break;
+		}
+
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -5747,7 +6333,24 @@ IMPL_BYTECODE_BEGIN(asBC_JLowNZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		Context.Line("if(*(asBYTE*)&l_valueRegister != 0) {");
+		switch (Context.ValueRegisterState)
+		{
+		case FStaticJITContext::EValueRegisterState::ByteRegister:
+			Context.Line("if(l_byteRegister != 0) {");
+		break;
+		case FStaticJITContext::EValueRegisterState::DWordRegister:
+			Context.Line("if((asBYTE&)l_dwordRegister != 0) {");
+		break;
+		case FStaticJITContext::EValueRegisterState::FloatRegister:
+		case FStaticJITContext:: EValueRegisterState::DoubleRegister:
+		case FStaticJITContext::EValueRegisterState::ValueRegister:
+			Context.Line("if((asBYTE&)l_valueRegister != 0) {");
+		break;
+		default:
+			check(false);
+		break;
+		}
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
 		return true;
@@ -5764,9 +6367,11 @@ IMPL_BYTECODE_BEGIN(asBC_AllocMem)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		Context.MaterializeAllPushedVariables();
+
 		Context.Line("{");
 		Context.Line("  asUINT size = (asUINT){0};", Context.BCConstant_DWord());
-		Context.Line("  asBYTE** var = (asBYTE**){0};", Context.VArg(0));
+		Context.Line("  asBYTE** var = (asBYTE**){0};", Context.VArg_Address(0));
 		Context.Line("  *var = FMemory::Malloc(size);");
 		Context.Line("  FMemory::Memzero(*var, size);");
 		Context.Line("}");
@@ -5779,12 +6384,7 @@ IMPL_BYTECODE_BEGIN(asBC_SetListSize)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asBYTE* var = *(asBYTE**){0};", Context.VArg(0));
-		Context.Line("  asUINT off = (asUINT){0};", Context.BCConstant_DWord(0));
-		Context.Line("  asUINT size = (asUINT){0};", Context.BCConstant_DWord(1));
-		Context.Line("  *(asUINT*)(var+off) = size;");
-		Context.Line("}");
+		check(false);
 		return true;
 	}
 };
@@ -5794,11 +6394,7 @@ IMPL_BYTECODE_BEGIN(asBC_PshListElmnt)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asBYTE* var = *(asBYTE**){0};", Context.VArg(0));
-		Context.Line("  asUINT off = (asUINT){0};", Context.BCConstant_DWord(0));
-		Context.PushPtr("asPWORD(var+off)");
-		Context.Line("}");
+		check(false);
 		return true;
 	}
 
@@ -5813,12 +6409,7 @@ IMPL_BYTECODE_BEGIN(asBC_SetListType)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		Context.Line("{");
-		Context.Line("  asBYTE* var = *(asBYTE**){0};", Context.VArg(0));
-		Context.Line("  asUINT off = (asUINT){0};", Context.BCConstant_DWord(0));
-		Context.Line("  asUINT type = (asUINT){0};", Context.ReferenceTypeId(asBC_DWORDARG(Context.BC+1)));
-		Context.Line("  *(asUINT*)(var+off) = type;");
-		Context.Line("}");
+		check(false);
 		return true;
 	}
 };
@@ -5851,10 +6442,11 @@ IMPL_BYTECODE_BEGIN(asBC_POWf)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		// NB: We skip checking for HUGE_VAL, no point
-		Context.Line("*(float*){0} = FMath::Pow(*(float*){1}, *(float*){2});",
-			Context.VArg(0),
-			Context.VArg(1),
-			Context.VArg(2));
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
+
+		Context.Line("{0} = Math::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5864,8 +6456,12 @@ IMPL_BYTECODE_BEGIN(asBC_POWd)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// NB: No double Pow() in unreal, skipping
-		check(false);
+		// NB: We skip checking for HUGE_VAL, no point
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = Math::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return false;
 	}
 };
@@ -5875,8 +6471,12 @@ IMPL_BYTECODE_BEGIN(asBC_POWdi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// NB: No double Pow() in unreal, skipping
-		check(false);
+		// NB: We skip checking for HUGE_VAL, no point
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+
+		Context.Line("{0} = Math::Pow({1}, (double){2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_SignedVar(2));
 		return false;
 	}
 };
@@ -5886,7 +6486,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWi64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Wtf? Why do we even let you Pow() integers?
+		// Don't allow integer Pow()
 		check(false);
 		return false;
 	}
@@ -5897,7 +6497,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWu64)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Wtf? Why do we even let you Pow() integers?
+		// Don't allow integer Pow()
 		check(false);
 		return false;
 	}

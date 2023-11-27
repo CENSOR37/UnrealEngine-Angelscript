@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 
 #include <cmath>
+#include <type_traits>
 
 #include "Kismet/KismetMathLibrary.h"
 #include "AngelscriptManager.h"
@@ -16,6 +17,17 @@
 #include "as_scriptengine.h"
 #include "as_scriptobject.h"
 #include "EndAngelscriptHeaders.h"
+
+#if defined(_MSC_VER)
+#define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);
+#define SCRIPT_ASSUME(V) __assume(V);
+#elif defined(__GNUC__) || defined(__clang__)
+#define SCRIPT_ASSUME_NOT_NULL(V) __builtin_assume(V != 0);
+#define SCRIPT_ASSUME(V) __builtin_assume(V);
+#else
+#define SCRIPT_ASSUME_NOT_NULL(V) 
+#define SCRIPT_ASSUME(V) 
+#endif
 
 #include "AngelscriptBinds/Bind_TArray_Functions.h"
 
@@ -35,8 +47,14 @@
 #pragma warning(disable : 4102)
 #pragma warning(disable : 4191)
 #pragma warning(disable : 4996)
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+#pragma warning(disable : 4883)
 #endif
+
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Wself-assign"
+#endif
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 enum class EJITException : uint8
 {
@@ -63,9 +81,16 @@ struct ANGELSCRIPTCODE_API FStaticJITFunction
 		asJITFunction_Raw RawFunction
 	);
 
-	static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
-	static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, asPWORD* objectRegister);
-	static void SetException(FScriptExecution& Execution, EJITException Exception);
+	FORCENOINLINE static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
+	FORCENOINLINE static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister);
+	FORCENOINLINE static void SetException(FScriptExecution& Execution, EJITException Exception);
+	FORCENOINLINE static void SetNullPointerException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetDivByZeroException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetOverflowException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetUnboundFunctionException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetOutOfBoundsException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetSwitchValueInvalidException(FScriptExecution& Execution);
+	FORCENOINLINE static void SetUnknownException(FScriptExecution& Execution);
 };
 
 struct FJitRef_Function
@@ -106,10 +131,10 @@ struct FJitRef_GlobalVar
 
 struct FJitRef_PropertyOffset
 {
-	void* Pointer;
+	uint32 Offset;
 
 	FJitRef_PropertyOffset(uint64 PropertyRef);
-	FORCEINLINE short Get() const { return (short&)Pointer;  }
+	FORCEINLINE uint32 Get() const { return Offset;  }
 };
 
 struct FUnknownValueType
@@ -209,7 +234,49 @@ struct TAutoDereference
 template<typename OutT, typename InT>
 FORCEINLINE OutT value_as(InT InValue)
 {
-	return (OutT&)(InValue);
+	if constexpr (std::is_same_v<OutT, InT>)
+	{
+		return InValue;
+	}
+	else if constexpr (sizeof(InT) < sizeof(OutT))
+	{
+		OutT ExtendedValue = {};
+		memcpy(&ExtendedValue, &InValue, sizeof(InT));
+		return ExtendedValue;
+	}
+	else
+	{
+		OutT OutValue;
+		memcpy(&OutValue, &InValue, sizeof(OutT));
+		return OutValue;
+	}
+}
+
+template<typename OutT>
+FORCEINLINE OutT value_read(void* InValue)
+{
+	OutT OutValue;
+	memcpy(&OutValue, InValue, sizeof(OutT));
+	return OutValue;
+}
+
+template<typename OutT, typename InT>
+FORCEINLINE void value_assign_safe(void* OutValue, InT InValue)
+{
+	if constexpr (std::is_same_v<OutT, InT>)
+	{
+		*(OutT*)OutValue = InValue;
+	}
+	else if constexpr (sizeof(InT) < sizeof(OutT))
+	{
+		OutT ExtendedValue = {};
+		memcpy(&ExtendedValue, &InValue, sizeof(InT));
+		memcpy(OutValue, &ExtendedValue, sizeof(OutT));
+	}
+	else
+	{
+		memcpy(OutValue, &InValue, sizeof(OutT));
+	}
 }
 
 // This function is FORCENOINLINE to work around an MSVC
@@ -220,6 +287,18 @@ FORCENOINLINE OutT ConvertPrimitiveValue(InT InValue)
 {
 	return (OutT)(InValue);
 }
+
+// Proxy struct for script structs that are fully POD, allows better code generation
+template<int Size, int Alignment> 
+struct alignas(Alignment) TScriptPODStruct
+{
+	uint8 Data[Size];
+};
+
+template<int Alignment>
+struct alignas(Alignment) TScriptPODEmptyStruct
+{
+};
 
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
@@ -238,7 +317,7 @@ extern FAngelscriptManager* GAngelscriptManager;
 #endif
 
 #define SCRIPT_NULL_POINTER_EXCEPTION() \
-	FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
+	FStaticJITFunction::SetNullPointerException(Execution);
 
 #define SCRIPT_CALL_NATIVE(Function, StackPosition) \
 	FStaticJITFunction::ScriptCallNative(Execution, Function, &l_stack[StackPosition], &l_valueRegister, &l_objectRegister);
@@ -247,21 +326,21 @@ extern FAngelscriptManager* GAngelscriptManager;
 	FStaticJITFunction::ScriptFinishConstruct(Execution, Object, TypeInfo);
 
 #define SCRIPT_DIV0_EXCEPTION() \
-	FStaticJITFunction::SetException(Execution, EJITException::Div0);
+	FStaticJITFunction::SetDivByZeroException(Execution);
 
 #define SCRIPT_OVERFLOW_EXCEPTION() \
-	FStaticJITFunction::SetException(Execution, EJITException::Overflow);
+	FStaticJITFunction::SetOverflowException(Execution);
 
 #define SCRIPT_UNBOUND_EXCEPTION() \
-	FStaticJITFunction::SetException(Execution, EJITException::UnboundFunction);
+	FStaticJITFunction::SetUnboundFunctionException(Execution);
 
 #define SCRIPT_OUT_OF_BOUNDS_EXCEPTION() \
-	FStaticJITFunction::SetException(Execution, EJITException::OutOfBounds);
+	FStaticJITFunction::SetOutOFBoundsException(Execution);
 
-#if defined(_MSC_VER)
-#define SCRIPT_ASSUME_NOT_NULL(V) __assume(V != 0);
-#elif defined(__GNUC__) || defined(__clang__)
-#define SCRIPT_ASSUME_NOT_NULL(V) __builtin_assume(V != 0);
-#else
-#define SCRIPT_ASSUME_NOT_NULL(V) 
-#endif
+#define SCRIPT_SWITCH_VALUE_INVALID_EXCEPTION() \
+	FStaticJITFunction::SetSwitchValueInvalidException(Execution);
+
+#define SCRIPT_UNKNOWN_EXCEPTION() \
+	FStaticJITFunction::SetUnknownException(Execution);
+
+#define SCRIPT_ASSUME_NO_EXCEPTION() SCRIPT_ASSUME(Execution.bExceptionThrown == false)

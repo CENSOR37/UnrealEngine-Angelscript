@@ -521,19 +521,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder
 	});
 
 	TSet_.Method("void Add(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Add);
-	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Add", false);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("bool Contains(const T&in if_handle_then_const Value) const", &FAngelscriptSetBinds::Contains);
-	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Contains", true);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::Contains", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("bool Remove(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Remove);
-	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Remove", false);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::Remove", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("TSet<T>& opAssign(const TSet<T>& Other)", &FAngelscriptSetBinds::Assign);
-	SCRIPT_NATIVE_TEMPLATED_CALL(TSet_, "FAngelscriptSetBinds::Assign", false);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::Assign", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("void Empty(int32 Slack = 0)", &FAngelscriptSetBinds::Empty);

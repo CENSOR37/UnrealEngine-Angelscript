@@ -955,10 +955,12 @@ int asCContext::Execute()
 				FScriptExecution Execution(this);
 
 				asQWORD outValue = 0;
-				if (jitFunction(
+				jitFunction(
 					Execution,
 					m_regs.stackFramePointer,
-					&outValue))
+					&outValue);
+
+				if (!Execution.bExceptionThrown)
 				{
 					m_status = asEXECUTION_FINISHED;
 
@@ -1407,10 +1409,12 @@ void asCContext::CallScriptFunction(asCScriptFunction *func)
 		FScriptExecution Execution(this);
 
 		asQWORD outValue = 0;
-		if (jitFunction(
+		jitFunction(
 			Execution,
 			m_regs.stackPointer,
-			&outValue))
+			&outValue);
+
+		if (!Execution.bExceptionThrown)
 		{
 			// Copy returned value into the correct register for the return type
 			if (!func->DoesReturnOnStack())
@@ -2791,9 +2795,8 @@ void asCContext::ExecuteNext()
 			//                         The instruction is only used for is and !is tests anyway.
 			asPWORD p1 = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
 			asPWORD p2 = *(asPWORD*)(l_fp - asBC_SWORDARG1(l_bc));
-			if( p1 == p2 )     *(int*)&m_regs.valueRegister =  0;
-			else if( p1 < p2 ) *(int*)&m_regs.valueRegister = -1;
-			else               *(int*)&m_regs.valueRegister =  1;
+			if( p1 == p2 ) *(int*)&m_regs.valueRegister =  0;
+			else *(int*)&m_regs.valueRegister =  1;
 			l_bc += 2;
 		}
 		break;
@@ -2807,48 +2810,48 @@ void asCContext::ExecuteNext()
 	//----------------------------
 	// Type conversions
 	case asBC_iTOf:
-		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(int*)(l_fp - asBC_SWORDARG0(l_bc)));
-		l_bc++;
+		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(int*)(l_fp - asBC_SWORDARG1(l_bc)));
+		l_bc += 2;
 		break;
 
 	case asBC_fTOi:
-		*(l_fp - asBC_SWORDARG0(l_bc)) = int(*(float*)(l_fp - asBC_SWORDARG0(l_bc)));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = int(*(float*)(l_fp - asBC_SWORDARG1(l_bc)));
+		l_bc += 2;
 		break;
 
 	case asBC_uTOf:
-		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(l_fp - asBC_SWORDARG0(l_bc)));
-		l_bc++;
+		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(l_fp - asBC_SWORDARG1(l_bc)));
+		l_bc += 2;
 		break;
 
 	case asBC_fTOu:
 		// We must cast to int first, because on some compilers the cast of a negative float value to uint result in 0
-		*(l_fp - asBC_SWORDARG0(l_bc)) = asUINT(int(*(float*)(l_fp - asBC_SWORDARG0(l_bc))));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = asUINT(int(*(float*)(l_fp - asBC_SWORDARG1(l_bc))));
+		l_bc += 2;
 		break;
 
 	case asBC_sbTOi:
 		// *(l_fp - offset) points to a char, and will point to an int afterwards
-		*(l_fp - asBC_SWORDARG0(l_bc)) = *(signed char*)(l_fp - asBC_SWORDARG0(l_bc));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = *(signed char*)(l_fp - asBC_SWORDARG1(l_bc));
+		l_bc += 2;
 		break;
 
 	case asBC_swTOi:
 		// *(l_fp - offset) points to a short, and will point to an int afterwards
-		*(l_fp - asBC_SWORDARG0(l_bc)) = *(short*)(l_fp - asBC_SWORDARG0(l_bc));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = *(short*)(l_fp - asBC_SWORDARG1(l_bc));
+		l_bc += 2;
 		break;
 
 	case asBC_ubTOi:
 		// (l_fp - offset) points to a byte, and will point to an int afterwards
-		*(l_fp - asBC_SWORDARG0(l_bc)) = *(asBYTE*)(l_fp - asBC_SWORDARG0(l_bc));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = *(asBYTE*)(l_fp - asBC_SWORDARG1(l_bc));
+		l_bc += 2;
 		break;
 
 	case asBC_uwTOi:
 		// *(l_fp - offset) points to a word, and will point to an int afterwards
-		*(l_fp - asBC_SWORDARG0(l_bc)) = *(asWORD*)(l_fp - asBC_SWORDARG0(l_bc));
-		l_bc++;
+		*(l_fp - asBC_SWORDARG0(l_bc)) = *(asWORD*)(l_fp - asBC_SWORDARG1(l_bc));
+		l_bc += 2;
 		break;
 
 	case asBC_dTOi:
@@ -3182,14 +3185,14 @@ void asCContext::ExecuteNext()
 
 			// We need to use volatile here to tell the compiler not to rearrange
 			// read and write operations during optimizations.
-			volatile asDWORD val  = *(l_fp - asBC_SWORDARG0(l_bc));
+			volatile asDWORD val  = *(l_fp - asBC_SWORDARG1(l_bc));
 			volatile asBYTE *bPtr = (asBYTE*)(l_fp - asBC_SWORDARG0(l_bc));
 			bPtr[0] = (asBYTE)val; // write the byte
 			bPtr[1] = 0;           // 0 the rest of the DWORD
 			bPtr[2] = 0;
 			bPtr[3] = 0;
 		}
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_iTOw:
@@ -3198,12 +3201,12 @@ void asCContext::ExecuteNext()
 
 			// We need to use volatile here to tell the compiler not to rearrange
 			// read and write operations during optimizations.
-			volatile asDWORD val  = *(l_fp - asBC_SWORDARG0(l_bc));
+			volatile asDWORD val  = *(l_fp - asBC_SWORDARG1(l_bc));
 			volatile asWORD *wPtr = (asWORD*)(l_fp - asBC_SWORDARG0(l_bc));
 			wPtr[0] = (asWORD)val; // write the word
 			wPtr[1] = 0;           // 0 the rest of the DWORD
 		}
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_SetV1:
@@ -3319,24 +3322,24 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_i64TOd:
-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)));
-		l_bc++;
+		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)));
+		l_bc += 2;
 		break;
 
 	case asBC_u64TOd:
 #if defined(_MSC_VER) && _MSC_VER <= 1200 // MSVC6
 		{
 			// MSVC6 doesn't permit UINT64 to double
-			asINT64 v = *(asINT64*)(l_fp - asBC_SWORDARG0(l_bc));
+			asINT64 v = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc));
 			if( v < 0 )
 				*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = 18446744073709551615.0+double(v);
 			else
 				*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(v);
 		}
 #else
-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)));
+		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)));
 #endif
-		l_bc++;
+		l_bc += 2;
 		break;
 
 	case asBC_NEGi64:
@@ -3777,7 +3780,7 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_RefCpyV:
-		// Same as PSF v, REFCPY
+		// Same as PSF v, REFCPY, PopPtr
 		{
 			// Determine destination from argument
 			void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
@@ -3787,6 +3790,9 @@ void asCContext::ExecuteNext()
 
 			// Set the new object in the destination
 			*d = s;
+
+			// Pop the pointer from the stack
+			l_sp += AS_PTR_SIZE;
 		}
 		l_bc += 1;
 		break;
@@ -3910,7 +3916,7 @@ void asCContext::ExecuteNext()
 
 	case asBC_POWf:
 		{
-			float r = powf(*(float*)(l_fp - asBC_SWORDARG1(l_bc)), *(float*)(l_fp - asBC_SWORDARG2(l_bc)));
+			float r = FMath::Pow(*(float*)(l_fp - asBC_SWORDARG1(l_bc)), *(float*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
 			if( r == float(HUGE_VAL) )
 			{
@@ -3929,7 +3935,7 @@ void asCContext::ExecuteNext()
 
 	case asBC_POWd:
 		{
-			double r = pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(double*)(l_fp - asBC_SWORDARG2(l_bc)));
+			double r = FMath::Pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(double*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
 			if( r == HUGE_VAL )
 			{
@@ -3948,7 +3954,7 @@ void asCContext::ExecuteNext()
 
 	case asBC_POWdi:
 		{
-			double r = pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(int*)(l_fp - asBC_SWORDARG2(l_bc)));
+			double r = FMath::Pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), (double)*(int*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
 			if( r == HUGE_VAL )
 			{
@@ -4184,12 +4190,37 @@ void asCContext::ExecuteNext()
 		l_bc += 1;
 		break;
 
+	case asBC_CpyVtoR1:
+		*(asBYTE*)&m_regs.valueRegister = *(asBYTE*)(l_fp - asBC_SWORDARG0(l_bc));
+		l_bc++;
+		break;
+
+	case asBC_SaveReturnValue:
+		l_bc++;
+		break;
+
+	case asBC_CmpPtrNull:
+		{
+			asPWORD p1 = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+			if( p1 == 0 ) *(int*)&m_regs.valueRegister =  0;
+			else *(int*)&m_regs.valueRegister = -1;
+			l_bc++;
+		}
+		break;
+
+	case asBC_ThrowException:
+		{
+			int Type = asBC_WORDARG0(l_bc);
+			if (Type == 0)
+				SetInternalException("Invalid enum value passed to switch");
+			else
+				SetInternalException("Unknown exception");
+			l_bc++;
+		}
+		break;
+
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 209: l_bc = (asDWORD*)209; break;
-	case 210: l_bc = (asDWORD*)210; break;
-	case 211: l_bc = (asDWORD*)211; break;
-	case 212: l_bc = (asDWORD*)212; break;
 	case 213: l_bc = (asDWORD*)213; break;
 	case 214: l_bc = (asDWORD*)214; break;
 	case 215: l_bc = (asDWORD*)215; break;

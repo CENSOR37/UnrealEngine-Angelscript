@@ -1,6 +1,7 @@
 #include "StaticJIT/StaticJITBinds.h"
 #include "StaticJIT/AngelscriptBytecodes.h"
 #if AS_CAN_GENERATE_JIT
+#include "ClassGenerator/ASStruct.h"
 #include "StaticJIT/AngelscriptStaticJIT.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
@@ -547,12 +548,18 @@ struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm
 				SubTypeStr = SubTypeNativeForm.CppGenericType;
 		}
 
+
 		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ObjectAddress);
+		JITContext.Line("uint32 Num = (uint32)It->Array->Num();");
+		JITContext.Line("if ((uint32)It->Index >= Num) [[unlikely]] {");
+		JITContext.Line("FArrayOperations::ThrowOutOfBounds();");
+		JITContext.ExceptionCleanupAndReturn(true, false);
+		JITContext.Line("}");
+
 		if (SubTypeStr.IsEmpty())
-			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed(It);");
+			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed_Unchecked(It, Num);");
 		else
-			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed_Template<{0}>(It);", SubTypeStr);
-		JITContext.Line("if (ElementRef == nullptr) { return false; }");
+			JITContext.Line("void* ElementRef = FArrayOperations::Iterator_Proceed_Template_Unchecked<{0}>(It, Num);", SubTypeStr);
 
 		FNativeFunctionCall Call;
 		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
@@ -573,9 +580,11 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 {
 	const ANSICHAR* Name;
 	bool bTrivial;
+	bool bNeedsCompare;
+	bool bNeedsCopy;
 	
-	FScriptNativeTemplateInstantiation(const ANSICHAR* InName, bool InTrivial)
-		: Name(InName), bTrivial(InTrivial)
+	FScriptNativeTemplateInstantiation(const ANSICHAR* InName, bool InTrivial, bool InNeedsCompare, bool InNeedsCopy)
+		: Name(InName), bTrivial(InTrivial), bNeedsCompare(InNeedsCompare), bNeedsCopy(InNeedsCopy)
 	{
 	}
 
@@ -613,7 +622,12 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 			UScriptStruct* SubStruct = Cast<UScriptStruct>(SubType.GetUnrealStruct());
 			if (SubStruct != nullptr)
 			{
-				if ((SubStruct->StructFlags & STRUCT_IdenticalNative) == 0)
+				if (bNeedsCompare && ((SubStruct->StructFlags & STRUCT_IdenticalNative) == 0 || SubStruct->IsA<UASStruct>()))
+				{
+					bSubtypesAllowed = false;
+				}
+
+				if (bNeedsCopy && (SubStruct->StructFlags & (STRUCT_CopyNative | STRUCT_IsPlainOldData)) == 0)
 				{
 					bSubtypesAllowed = false;
 				}
@@ -666,11 +680,11 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 	}
 };
 
-void FScriptFunctionNativeForm::BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial)
+void FScriptFunctionNativeForm::BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, bool bNeedsCompare, bool bNeedsCopy)
 {
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTemplateInstantiation(Name, bTrivial));
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTemplateInstantiation(Name, bTrivial, bNeedsCompare, bNeedsCopy));
 }
 
 struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
@@ -790,26 +804,32 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 		FString ObjectTypeStr = GetNativeObjectType(Context);
 		auto* ScriptType = Context.CallingFunction->objectType->templateSubTypes[0].GetTypeInfo();
 
+		JITContext.Line("FScriptArray* ArrPtr = (FScriptArray*){0};", Context.ObjectAddress);
+		JITContext.Line("int32 ArrIndex = value_as<int32>({0});", Context.ArgumentValues[0]);
+		JITContext.Line("if (!FArrayOperations::IsValidIndex(*ArrPtr, ArrIndex)) [[unlikely]] {");
+		JITContext.Line("FArrayOperations::ThrowOutOfBounds();");
+		JITContext.ExceptionCleanupAndReturn(true, false);
+		JITContext.Line("}");
+
 		if (!ObjectTypeStr.IsEmpty())
 		{
-			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Template(*({0}*)({1}), value_as<int32>({2}));",
-				ObjectTypeStr, Context.ObjectAddress, Context.ArgumentValues[0]);
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Template_Unchecked(*({0}*)ArrPtr, ArrIndex);", ObjectTypeStr);
 		}
 		else if ((ScriptType->GetFlags() & (asOBJ_VALUE | asOBJ_REF)) != 0 && !JITContext.JIT->IsTypePotentiallyDifferent((asCObjectType*)ScriptType))
 		{
-			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
-				Context.ObjectAddress, ScriptType->size, Context.ArgumentValues[0]);
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*ArrPtr, {0}, ArrIndex);", ScriptType->size);
 		}
 		else if((ScriptType->GetFlags() & asOBJ_ENUM) != 0)
 		{
-			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
-				Context.ObjectAddress, ScriptType->size, Context.ArgumentValues[0]);
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*ArrPtr, {0}, ArrIndex);", ScriptType->size);
 		}
 		else
 		{
-			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex(*(FScriptArray*)({0}), {1}, value_as<int32>({2}));",
-				Context.ObjectAddress, JITContext.ReferenceObjectType(Context.CallingFunction->objectType), Context.ArgumentValues[0]);
+			JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Unchecked(*ArrPtr, {0}, ArrIndex);",
+				JITContext.ReferenceObjectType(Context.CallingFunction->objectType));
 		}
+
+		JITContext.Line("SCRIPT_ASSUME(ElementRef != nullptr);");
 
 		FNativeFunctionCall Call;
 		Call.ReturnValue = TEXT("ElementRef");

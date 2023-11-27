@@ -27,6 +27,7 @@ struct FAngelscriptBytecode
 	virtual bool Implement(FStaticJITContext& Context) const { return false; }
 
 	virtual void WriteDebugComment(FStaticJITContext& Context) const {}
+	virtual bool CanModifyStackVolatiles(FStaticJITContext& Context) const { return true; }
 
 	virtual int32 GetUsageFlags(FStaticJITContext& Context) const { return GetUsageFlags(); };
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const { return 0; };
@@ -138,6 +139,18 @@ struct FNativeFunctionContext
 	class asCScriptFunction* CallingFunction = nullptr;
 
 	int32 AppendArgumentsTo(FString& CallCode, int32 ArgumentStart = 0);
+};
+
+struct FDestructorCall
+{
+	asCObjectType* ObjectType;
+
+	FDestructorCall(asITypeInfo* InObjectType)
+		: ObjectType((asCObjectType*)InObjectType)
+	{
+	}
+
+	void CallDestroy(FStaticJITContext& Context, const FString& AddressExpression);
 };
 
 #endif

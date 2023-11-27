@@ -166,7 +166,7 @@ FString FAngelscriptStaticJIT::GetUniqueFunctionName(FJITFile& File, asIScriptFu
 	return Name;
 }
 
-FString FAngelscriptStaticJIT::GetUniqueLabelName(FJITFile& File, asIScriptFunction* ScriptFunction, int32 BCCount)
+FString FAngelscriptStaticJIT::GetUniqueLabelName(FJITFile& File, asIScriptFunction* ScriptFunction, FStringView LabelSuffix)
 {
 	FString BaseName;
 
@@ -177,13 +177,23 @@ FString FAngelscriptStaticJIT::GetUniqueLabelName(FJITFile& File, asIScriptFunct
 		BaseName += ANSI_TO_TCHAR(ObjectType->GetName());
 		BaseName += TEXT("__");
 		BaseName += ANSI_TO_TCHAR(ScriptFunction->GetName());
-		BaseName += FString::Printf(TEXT("_%d"), BCCount);
+
+		if (LabelSuffix.Len() != 0)
+		{
+			BaseName += TEXT("_");
+			BaseName += LabelSuffix;
+		}
 	}
 	else
 	{
 		BaseName = TEXT("LABEL_");
 		BaseName += ANSI_TO_TCHAR(ScriptFunction->GetName());
-		BaseName += FString::Printf(TEXT("_%d"), BCCount);
+
+		if (LabelSuffix.Len() != 0)
+		{
+			BaseName += TEXT("_");
+			BaseName += LabelSuffix;
+		}
 	}
 
 	SanitizeSymbolName(BaseName);
@@ -338,10 +348,13 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	// Populate the parameters with their offsets
 	FString VMEntryOutArgs;
 	FString VMEntryFooter;
+	FString VMEntryAssignment;
 	FString ParmsEntryOutArgs;
 	FString ParmsEntryHeader;
 	FString ParmsEntryFooter;
+	FString ParmsEntryAssignment;
 	FString CppEntryInArgs;
+	FString FunctionReturnType = TEXT("void");
 
 	bool bParmsEntryValid = true;
 
@@ -353,13 +366,18 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			: TEXT("SCRIPT_DEBUG_CALLSTACK_FRAME"),
 		ANSI_TO_TCHAR(ScriptFunction->GetDeclarationStr(true, true, false, true, false).AddressOf()),
 		(ScriptFunction->GetLineNumber(0, nullptr) & 0xFFFFF));
+	FunctionHead += TEXT("SCRIPT_ASSUME_NO_EXCEPTION()\n");
 
 	// Create the local stack space
 	if (LocalStackSize > 0)
 		FunctionHead += FString::Printf(TEXT("alignas(8) asBYTE l_stack[%d];\n"), LocalStackSize * 4);
 
 	FunctionHead += TEXT("asQWORD l_valueRegister = 0;\n");
-	FunctionHead += TEXT("asPWORD l_objectRegister = 0;\n");
+	FunctionHead += TEXT("asBYTE l_byteRegister = 0;\n");
+	FunctionHead += TEXT("asDWORD l_dwordRegister = 0;\n");
+	FunctionHead += TEXT("float l_floatRegister = 0;\n");
+	FunctionHead += TEXT("double l_doubleRegister = 0;\n");
+	FunctionHead += TEXT("void* l_objectRegister = nullptr;\n");
 
 	// Populate the object pointer if we have it
 	if (ScriptFunction->objectType != nullptr)
@@ -439,6 +457,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			Param.bIsPointer = true;
 			Param.bIsReference = true;
+			Param.RepresentedType = EVariableType::Pointer;
 
 			CppEntryInArgs += FString::Printf(TEXT(", %s* %s"), *Param.LiteralType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s**)(l_fp + %d)"), *Param.LiteralType, -Offset);
@@ -455,6 +474,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				Param.LiteralType = TEXT("UObject*");
 
 			Param.bIsPointer = true;
+			Param.RepresentedType = EVariableType::Pointer;
 
 			CppEntryInArgs += FString::Printf(TEXT(", %s %s"), *Param.LiteralType, *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(%s*)(l_fp + %d)"), *Param.LiteralType, -Offset);
@@ -471,6 +491,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				Param.LiteralType = TEXT("FUnknownValueType");
 
 			Param.bIsReference = true;
+			Param.RepresentedType = EVariableType::Pointer;
 
 			if (DataType.GetSizeInMemoryBytes() < 4 && !DataType.IsObject())
 			{
@@ -487,7 +508,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				if (DataType.IsObject())
 				{
 					auto* ObjectType = (asCObjectType*)DataType.GetTypeInfo();
-					if (bHasNativeCppForm)
+					if (bHasNativeCppForm && (ObjectType->flags & asOBJ_SCRIPT_OBJECT) == 0)
 					{
 						// Native C++ form is available, use size and align from that
 						if (i != 0)
@@ -529,6 +550,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		{
 			Param.LiteralType = TEXT("double");
 			Param.bIsValue = true;
+			Param.RepresentedType = EVariableType::Double;
 
 			CppEntryInArgs += FString::Printf(TEXT(", double %s"), *Param.LocalName);
 			VMEntryOutArgs += FString::Printf(TEXT(",\n\t\t*(double*)(l_fp + %d)"), -Offset);
@@ -542,25 +564,45 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		else
 		{
 			FString VMType;
-			switch (DataType.GetSizeInMemoryDWords())
+			switch (DataType.GetSizeInMemoryBytes())
 			{
-			case 1: VMType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
-			case 2: VMType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
+			case 1:
+				VMType = TEXT("asBYTE");
+				Param.RepresentedType = EVariableType::Byte;
+			break;
+			case 2:
+				VMType = TEXT("asWORD");
+				Param.RepresentedType = EVariableType::Word;
+			break;
+			case 4:
+				if (DataType.GetTokenType() == ttFloat32)
+				{
+					VMType = TEXT("float");
+					Param.RepresentedType = EVariableType::Float;
+				}
+				else
+				{
+					VMType = TEXT("asDWORD");
+					Param.RepresentedType = EVariableType::DWord;
+				}
+			break;
+			case 8:
+				if (DataType.GetTokenType() == ttFloat64)
+				{
+					VMType = TEXT("double");
+					Param.RepresentedType = EVariableType::Double;
+				}
+				else
+				{
+					VMType = TEXT("asQWORD");
+					Param.RepresentedType = EVariableType::QWord;
+				}
+			break;
 			default: check(false); break;
 			}
 
 			if (Param.LiteralType.Len() == 0)
-			{
-				switch (DataType.GetSizeInMemoryBytes())
-				{
-				case 1: Param.LiteralType = TEXT("asBYTE"); break;
-				case 2: Param.LiteralType = TEXT("asWORD"); break;
-				case 4: Param.LiteralType = TEXT("asDWORD"); break;
-				case 8: Param.LiteralType = TEXT("asQWORD"); break;
-				default: check(false); break;
-				}
-			}
-
+				Param.LiteralType = VMType;
 			Param.bIsValue = true;
 
 			// This is a primitive value with a defined C++ type
@@ -614,50 +656,59 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		{
 			bReturnIsReference = true;
 			bReturnIsPointer = true;
+			bReturnValueDirectly = true;
+			ReturnSizeBytes = sizeof(void*);
+			ReturnVariableType = EVariableType::Pointer;
 
 			if (LiteralType.Len() == 0)
 				LiteralType = TEXT("UObject*");
 
-			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
-			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+			VMEntryAssignment = FString::Printf(TEXT("*(%s**)l_outValue = "), *LiteralType);
+			ParmsEntryAssignment = FString::Printf(TEXT("*(%s**)(((SIZE_T)Parms) + %s) = "), *LiteralType, *ParmsEntryParamOffsetVar);
 
 			if (bHasParameters)
 				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
 			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 
 			LiteralType += TEXT("*");
+			FunctionReturnType = LiteralType;
 		}
 		else if (ScriptFunction->returnType.IsReferenceType())
 		{
 			bReturnIsPointer = true;
+			bReturnValueDirectly = true;
+			ReturnSizeBytes = sizeof(void*);
+			ReturnVariableType = EVariableType::Pointer;
 
 			if (LiteralType.Len() == 0)
 				LiteralType = TEXT("UObject*");
 
-			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
-			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+			VMEntryAssignment = FString::Printf(TEXT("*(%s*)l_outValue = "), *LiteralType);
+			ParmsEntryAssignment = FString::Printf(TEXT("*(%s*)(((SIZE_T)Parms) + %s) = "), *LiteralType, *ParmsEntryParamOffsetVar);
 
 			if (bHasParameters)
 				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(void*));\n"));
 			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
+
+			FunctionReturnType = LiteralType;
 		}
 		else if (ScriptFunction->returnType.IsReference())
 		{
 			bReturnIsReference = true;
+			bReturnValueDirectly = true;
+			ReturnSizeBytes = sizeof(void*);
+			ReturnVariableType = EVariableType::Pointer;
 
 			if (LiteralType.Len() == 0)
 				LiteralType = TEXT("FUnknownValueType");
 
-			CppEntryInArgs = FString::Printf(TEXT(", %s*& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
-			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s**)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+			VMEntryAssignment = FString::Printf(TEXT("*(%s**)l_outValue = "), *LiteralType);
+			ParmsEntryAssignment = FString::Printf(TEXT("*(%s**)(((SIZE_T)Parms) + %s) = "), *LiteralType, *ParmsEntryParamOffsetVar);
 
 			if (DataType.IsObject())
 			{
 				auto* ObjectType = (asCObjectType*)DataType.GetTypeInfo();
-				if (bHasNativeCppForm)
+				if (bHasNativeCppForm && (ObjectType->flags & asOBJ_SCRIPT_OBJECT) == 0)
 				{
 					// Native C++ form is available, use size and align from that
 					if (bHasParameters)
@@ -688,11 +739,14 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			}
 
 			LiteralType += TEXT("*");
+			FunctionReturnType = LiteralType;
 		}
 		else if (ScriptFunction->returnType.IsObject())
 		{
 			bReturnIsReference = true;
 			bReturnOnStack = true;
+			bReturnValueDirectly = false;
+			ReturnVariableType = EVariableType::Pointer;
 
 			check(ScriptFunction->DoesReturnOnStack());
 			if (LiteralType.Len() == 0)
@@ -729,19 +783,21 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		}
 		else if (ScriptFunction->returnType.IsFloatExtendedToDouble())
 		{
-			CppEntryInArgs = TEXT(", double& l_ReturnValue") + CppEntryInArgs;
-			VMEntryOutArgs = TEXT(",\n\t\t*(double*)l_outValue") + VMEntryOutArgs;
-			ParmsEntryOutArgs = TEXT(",\n\t\tReturnValue") + ParmsEntryOutArgs;
-
-			ParmsEntryHeader += TEXT("\tdouble ReturnValue = 0.0;\n");
-			ParmsEntryFooter += FString::Printf(TEXT("\t*(float*)(((SIZE_T)Parms) + %s) = (float)ReturnValue;\n"), *ParmsEntryParamOffsetVar);
+			VMEntryAssignment = TEXT("*(float*)l_outValue = (float)");
+			ParmsEntryAssignment = FString::Printf(TEXT("*(float*)(((SIZE_T)Parms) + %s) = "), *ParmsEntryParamOffsetVar);
 
 			if (bHasParameters)
 				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(float));\n"));
 			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 
 			bReturnIsValue = true;
+			bReturnIsFloatingPoint = true;
+			bReturnValueDirectly = true;
+			ReturnSizeBytes = sizeof(double);
+			ReturnVariableType = EVariableType::Double;
+
 			LiteralType = TEXT("double");
+			FunctionReturnType = LiteralType;
 		}
 		else
 		{
@@ -749,10 +805,38 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			{
 				switch (ScriptFunction->returnType.GetSizeInMemoryBytes())
 				{
-				case 1: LiteralType = TEXT("asBYTE"); break;
-				case 2: LiteralType = TEXT("asWORD"); break;
-				case 4: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
-				case 8: LiteralType = ScriptFunction->returnType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
+				case 1:
+					LiteralType = TEXT("asBYTE");
+					ReturnVariableType = EVariableType::Byte;
+				break;
+				case 2:
+					LiteralType = TEXT("asWORD");
+					ReturnVariableType = EVariableType::Word;
+				break;
+				case 4:
+					if (ScriptFunction->returnType.GetTokenType() == ttFloat32)
+					{
+						LiteralType = TEXT("float");
+						ReturnVariableType = EVariableType::Float;
+					}
+					else
+					{
+						LiteralType = TEXT("asDWORD");
+						ReturnVariableType = EVariableType::DWord;
+					}
+				break;
+				case 8:
+					if (ScriptFunction->returnType.GetTokenType() == ttFloat64)
+					{
+						LiteralType = TEXT("double");
+						ReturnVariableType = EVariableType::Double;
+					}
+					else
+					{
+						LiteralType = TEXT("asQWORD");
+						ReturnVariableType = EVariableType::QWord;
+					}
+				break;
 				default: check(false); break;
 				}
 			}
@@ -761,11 +845,16 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, alignof(%s));\n"), *LiteralType);
 			ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
 
-			CppEntryInArgs = FString::Printf(TEXT(", %s& l_ReturnValue"), *LiteralType) + CppEntryInArgs;
-			VMEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)l_outValue"), *LiteralType) + VMEntryOutArgs;
-			ParmsEntryOutArgs = FString::Printf(TEXT(",\n\t\t*(%s*)(((SIZE_T)Parms) + %s)"), *LiteralType, *ParmsEntryParamOffsetVar) + ParmsEntryOutArgs;
+			VMEntryAssignment = FString::Printf(TEXT("*(%s*)l_outValue = "), *LiteralType);
+			ParmsEntryAssignment = FString::Printf(TEXT("*(%s*)(((SIZE_T)Parms) + %s) = "), *LiteralType, *ParmsEntryParamOffsetVar);
+
+			if (ScriptFunction->returnType.GetTokenType() == ttFloat32 || ScriptFunction->returnType.GetTokenType() == ttFloat64)
+				bReturnIsFloatingPoint = true;
 
 			bReturnIsValue = true;
+			bReturnValueDirectly = true;
+			ReturnSizeBytes = ScriptFunction->returnType.GetSizeInMemoryBytes();
+			FunctionReturnType = LiteralType;
 		}
 
 		LiteralReturnType = LiteralType;
@@ -790,7 +879,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		return VariablesRepresented[VariableSpace - Offset];
 	};
 
-	auto RepresentStackVariable = [&](int32 Offset, const asCDataType& DataType, const asCString& VarName, bool bImplicitStackVariable = false)
+	auto RepresentStackVariable = [&](int32 Offset, const asCDataType& DataType, const asCString& VarName)
 	{
 		if (LocalVariables.Contains(Offset))
 			return;
@@ -801,7 +890,35 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 		if (VarName.GetLength() == 0)
 		{
-			LocalVar.LocalName = FString::Printf(TEXT("v_TEMP_%d"), Offset);
+			FString VarType;
+			if (DataType.IsObject())
+			{
+				if (DataType.IsReference() || DataType.IsReferenceType())
+					VarType = TEXT("ptr_");
+			}
+			else
+			{
+				switch (DataType.GetSizeInMemoryBytes())
+				{
+				case 1: VarType = TEXT("byte_"); break;
+				case 2: VarType = TEXT("word_"); break;
+				case 4:
+					if (DataType.GetTokenType() == ttFloat32)
+						VarType = TEXT("float_");
+					else
+						VarType = TEXT("dword_");
+				break;
+				case 8:
+					if (DataType.GetTokenType() == ttFloat64)
+						VarType = TEXT("double_");
+					else
+						VarType = TEXT("qword_");
+				break;
+				default: check(false); break;
+				}
+			}
+
+			LocalVar.LocalName = FString::Printf(TEXT("v_TEMP_%s%d"), *VarType, Offset);
 		}
 		else
 		{
@@ -839,15 +956,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				LocalVar.LiteralType = CppForm.CppGenericType;
 		}
 
-		if (bImplicitStackVariable)
-		{
-			MarkOffset(Offset, DataType.GetSizeInMemoryDWords());
-
-			LocalVar.bIsValue = true;
-			LocalVar.bIsTempMemoryArray = true;
-			FunctionHead += FString::Printf(TEXT("asBYTE %s[8] = {};\n"), *LocalVar.LocalName);
-		}
-		else if (DataType.IsReference() && DataType.IsReferenceType())
+		if (DataType.IsReference() && DataType.IsReferenceType())
 		{
 			if (LocalVar.LiteralType.Len() == 0)
 				LocalVar.LiteralType = TEXT("UObject*");
@@ -860,7 +969,18 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 
 			MarkOffset(Offset, 2);
 
+			LocalVar.RepresentedType = EVariableType::Pointer;
 			LocalVar.LiteralType += TEXT("*");
+		}
+		else if (DataType.IsNullHandle())
+		{
+			LocalVar.LiteralType = TEXT("void*");
+			LocalVar.bIsPointer = true;
+			LocalVar.RepresentedType = EVariableType::Pointer;
+			FunctionHead += FString::Printf(TEXT("%s %s = nullptr;\n"),
+				*LocalVar.LiteralType, *LocalVar.LocalName);
+
+			MarkOffset(Offset, 2);
 		}
 		else if (DataType.IsReferenceType())
 		{
@@ -868,6 +988,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				LocalVar.LiteralType = TEXT("UObject*");
 
 			LocalVar.bIsPointer = true;
+			LocalVar.RepresentedType = EVariableType::Pointer;
 			FunctionHead += FString::Printf(TEXT("%s %s = nullptr;\n"),
 				*LocalVar.LiteralType, *LocalVar.LocalName);
 
@@ -879,6 +1000,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				LocalVar.LiteralType = TEXT("FUnknownValueType");
 
 			LocalVar.bIsReference = true;
+			LocalVar.RepresentedType = EVariableType::Pointer;
 			FunctionHead += FString::Printf(TEXT("%s* %s = nullptr;\n"),
 				*LocalVar.LiteralType, *LocalVar.LocalName);
 			LocalVar.LiteralType += TEXT("*");
@@ -894,10 +1016,11 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				NativeType = LocalVar.LiteralType;
 
 			LocalVar.bIsReference = true;
+			LocalVar.RepresentedType = EVariableType::Object;
 
 			int32 Align = DataType.GetAlignment();
 
-			if (NativeType.Len() != 0)
+			if (NativeType.Len() != 0 && !DataType.IsScriptObject())
 			{
 				if (Align > 1)
 					FunctionHead += FString::Printf(TEXT("alignas(%d) "), Align);
@@ -932,10 +1055,40 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		else
 		{
 			FString VMType;
-			switch (DataType.GetSizeInMemoryDWords())
+			switch (DataType.GetSizeInMemoryBytes())
 			{
-			case 1: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat32 ? TEXT("float") : TEXT("asDWORD"); break;
-			case 2: LocalVar.LiteralType = DataType.GetTokenType() == ttFloat64 ? TEXT("double") : TEXT("asQWORD"); break;
+			case 1:
+				LocalVar.LiteralType = TEXT("asBYTE");
+				LocalVar.RepresentedType = EVariableType::Byte;
+			break;
+			case 2:
+				LocalVar.LiteralType = TEXT("asWORD");
+				LocalVar.RepresentedType = EVariableType::Word;
+			break;
+			case 4:
+				if (DataType.GetTokenType() == ttFloat32)
+				{
+					LocalVar.LiteralType = TEXT("float");
+					LocalVar.RepresentedType = EVariableType::Float;
+				}
+				else
+				{
+					LocalVar.LiteralType = TEXT("asDWORD");
+					LocalVar.RepresentedType = EVariableType::DWord;
+				}
+			break;
+			case 8:
+				if (DataType.GetTokenType() == ttFloat64)
+				{
+					LocalVar.LiteralType = TEXT("double");
+					LocalVar.RepresentedType = EVariableType::Double;
+				}
+				else
+				{
+					LocalVar.LiteralType = TEXT("asQWORD");
+					LocalVar.RepresentedType = EVariableType::QWord;
+				}
+			break;
 			default: check(false); break;
 			}
 
@@ -985,37 +1138,29 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		}
 		else
 		{
-			DataType = asCDataType::CreatePrimitive(ttUInt64, false);
+			DataType = asCDataType::CreateNullHandle();
 		}
 
 		RepresentStackVariable(Offset, DataType, asCString());
 	}
 
-	// Create temporary variables for anything that wasn't listed in our variables count
-	for (int32 i = 0, Count = VariablesRepresented.Num(); i < Count; ++i)
+	// Create variables for any temporary variables in the function
+	for (int i = 0, Count = ScriptFunction->scriptData->temporaryVariables.GetLength(); i < Count; ++i)
 	{
-		if (VariablesRepresented[i])
-			continue;
+		int32 Offset = ScriptFunction->scriptData->temporaryVariables[i].Offset;
+		asCDataType DataType = asCDataType::CreatePrimitive(ScriptFunction->scriptData->temporaryVariables[i].Token, false);
 
-		asCDataType DataType = asCDataType::CreatePrimitive(ttUInt, false);
-		int32 Offset = VariableSpace - i;
-
-		RepresentStackVariable(
-			Offset,
-			DataType,
-			asCString(),
-			true);
+		RepresentStackVariable(Offset, DataType, asCString());
 	}
 
-	FunctionHead = FString::Printf(TEXT("bool %s(FScriptExecution& Execution%s)\n{\n"), *FunctionName, *CppEntryInArgs) + FunctionHead;
-	FunctionDecl = FString::Printf(TEXT("bool %s(FScriptExecution& Execution%s)"), *FunctionName, *CppEntryInArgs);
+	FunctionHead = FString::Printf(TEXT("%s %s(FScriptExecution& Execution%s)\n{\n"), *FunctionReturnType, *FunctionName, *CppEntryInArgs) + FunctionHead;
+	FunctionDecl = FString::Printf(TEXT("%s %s(FScriptExecution& Execution%s)"), *FunctionReturnType, *FunctionName, *CppEntryInArgs);
 
 	// Generate the stub entries
 	FunctionFoot += TEXT("}\n");
-	FunctionFoot += FString::Printf(TEXT("static bool %s_VMEntry(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *FunctionName);
-	FunctionFoot += FString::Printf(TEXT("\tbool bSuccess = %s(Execution%s);\n"), *FunctionName, *VMEntryOutArgs);
+	FunctionFoot += FString::Printf(TEXT("static void %s_VMEntry(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *FunctionName);
+	FunctionFoot += FString::Printf(TEXT("\t%s%s(Execution%s);\n"), *VMEntryAssignment, *FunctionName, *VMEntryOutArgs);
 	FunctionFoot += VMEntryFooter;
-	FunctionFoot += TEXT("\treturn bSuccess;\n");
 	FunctionFoot += TEXT("}\n");
 
 	FString ParmsFunc = TEXT("nullptr");
@@ -1023,7 +1168,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	{
 		FunctionFoot += FString::Printf(TEXT("static void %s_ParmsEntry(FScriptExecution& Execution, void* Object, void* Parms)\n{\n"), *FunctionName);
 		FunctionFoot += ParmsEntryHeader;
-		FunctionFoot += FString::Printf(TEXT("\t%s(Execution%s);\n"), *FunctionName, *ParmsEntryOutArgs);
+		FunctionFoot += FString::Printf(TEXT("\t%s%s(Execution%s);\n"), *ParmsEntryAssignment, *FunctionName, *ParmsEntryOutArgs);
 		FunctionFoot += ParmsEntryFooter;
 		FunctionFoot += TEXT("}\n");
 
@@ -1048,6 +1193,24 @@ void FStaticJITContext::NewInstruction()
 	if (Instr.Label.Len() != 0)
 	{
 		MaterializeWholeStack();
+
+		// Don't allow any use of the value register after landing a jump,
+		// since it will have been optimized away by the jump instruction
+		//MaterializeValueRegister();
+		if (Instr.bHasMultipleValueRegisterStates)
+		{
+			ValueRegisterState = EValueRegisterState::Indeterminate;
+		}
+		else if (ValueRegisterState != EValueRegisterState::Indeterminate)
+		{
+			if (ValueRegisterState != Instr.ValueRegisterStateFromJump)
+				ValueRegisterState = EValueRegisterState::Indeterminate;
+		}
+		else
+		{
+			ValueRegisterState = Instr.ValueRegisterStateFromJump;
+		}
+
 		LocalStackOffset = Instr.StackOffsetBeforeInstr;
 		Line("{0}:", Instr.Label);
 	}
@@ -1055,6 +1218,29 @@ void FStaticJITContext::NewInstruction()
 	{
 		check(Instr.bMarked);
 		check(Instr.StackOffsetBeforeInstr == LocalStackOffset);
+	}
+
+	// If this instruction modifies any variables that we've pushed to the stack before,
+	// make sure those parts of the stack are materialized
+	auto BCInstr = (asEBCInstr)*(asBYTE*)Instr.BC;
+	const auto& BCInfo = asBCInfo[BCInstr];
+	if((BCInfo.type == asBCTYPE_wW_rW_rW_ARG ||
+		BCInfo.type == asBCTYPE_wW_rW_ARG    ||
+		BCInfo.type == asBCTYPE_wW_rW_DW_ARG ||
+		BCInfo.type == asBCTYPE_wW_ARG       ||
+		BCInfo.type == asBCTYPE_wW_W_ARG     ||
+		BCInfo.type == asBCTYPE_wW_DW_ARG    ||
+		BCInfo.type == asBCTYPE_wW_QW_ARG))
+	{
+		int VariableOffset = asBC_SWORDARG0(Instr.BC);
+		MaterializePushedVariableAtOffset(VariableOffset);
+	}
+
+	// If this instruction has the potential to modify anything volatile, materialize
+	// the parts of the stack that could be edited by it
+	if (Instr.Bytecode->CanModifyStackVolatiles(*this))
+	{
+		MaterializeStackVolatiles();
 	}
 }
 
@@ -1079,7 +1265,7 @@ void FStaticJITContext::AddLabel(int32 RelativeBCOffset, bool bConditional)
 			{
 				TargetInstr.Label = JIT->GetUniqueLabelName(
 					*File, ScriptFunction,
-					(int)(TargetBC - BC_FunctionStart));
+					LexToString((int)(TargetBC - BC_FunctionStart)));
 			}
 			return;
 		}
@@ -1109,7 +1295,187 @@ void FStaticJITContext::Jump(FInstruction& TargetInstruction)
 {
 	check(FloatingStackExpressions.Num() == 0);
 	check(LocalStackOffset == TargetInstruction.StackOffsetBeforeInstr);
+
+	if (ValueRegisterState != EValueRegisterState::Indeterminate)
+	{
+		if (TargetInstruction.ValueRegisterStateFromJump == EValueRegisterState::Indeterminate)
+			TargetInstruction.ValueRegisterStateFromJump = ValueRegisterState;
+		else if (TargetInstruction.ValueRegisterStateFromJump != ValueRegisterState)
+			TargetInstruction.bHasMultipleValueRegisterStates = true;
+	}
+	else
+	{
+		TargetInstruction.bHasMultipleValueRegisterStates = true;
+	}
+
 	Line("goto {0};", TargetInstruction.Label);
+}
+
+void FStaticJITContext::ReturnEmptyValue()
+{
+	if (bReturnValueDirectly)
+		Line("return {};");
+	else
+		Line("return;");
+}
+
+void MarkLiveObjectsForExceptionCleanup(FStaticJITContext& Context, bool bAfterCurrentOp, TArray<int, TInlineAllocator<64>>& liveObjects)
+{
+	// Destruct any objects that are alive at this point in the bytecode
+	asDWORD* CleanupBC = Context.BC;
+	if (bAfterCurrentOp)
+	{
+		// Move to next instruction for determining object live status
+		CleanupBC = Context.GetNextBC(CleanupBC);
+	}
+
+	asUINT bcPos = CleanupBC - Context.BC_FunctionStart;
+
+	auto& objVariableInfo = Context.ScriptFunction->scriptData->objVariableInfo;
+	auto& objVariablePos = Context.ScriptFunction->scriptData->objVariablePos;
+
+	liveObjects.SetNumZeroed(objVariablePos.GetLength());
+	for( int n = 0; n < (int)objVariableInfo.GetLength(); n++ )
+	{
+		// Find the first variable info with a larger position than the current
+		// As the variable info are always placed on the instruction right after the
+		// one that initialized or freed the object, the current position needs to be
+		// considered as valid.
+		if( objVariableInfo[n].programPos > bcPos )
+		{
+			// We've determined how far the execution ran, now determine which variables are alive
+			for( --n; n >= 0; n-- )
+			{
+				switch( objVariableInfo[n].option )
+				{
+				case asOBJ_UNINIT: // Object was destroyed
+					{
+						// TODO: optimize: This should have been done by the compiler already
+						// Which variable is this?
+						asUINT var = 0;
+						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
+						{
+							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
+							{
+								var = v;
+								break;
+							}
+						}
+
+						liveObjects[var] -= 1;
+					}
+					break;
+				case asOBJ_INIT: // Object was created
+					{
+						// Which variable is this?
+						asUINT var = 0;
+						for (asUINT v = 0; v < objVariablePos.GetLength(); v++)
+						{
+							if (objVariablePos[v] == objVariableInfo[n].variableOffset)
+							{
+								var = v;
+								break;
+							}
+						}
+						liveObjects[var] += 1;
+					}
+					break;
+				case asBLOCK_BEGIN: // Start block
+					// We should ignore start blocks, since it just means the
+					// program was within the block when the exception ocurred
+					break;
+				case asBLOCK_END: // End block
+					// We need to skip the entire block, as the objects created
+					// and destroyed inside this block are already out of scope
+					{
+						int nested = 1;
+						while( nested > 0 )
+						{
+							int option = objVariableInfo[--n].option;
+							if( option == 3 )
+								nested++;
+							if( option == 2 )
+								nested--;
+						}
+					}
+					break;
+				}
+			}
+
+			// We're done with the investigation
+			break;
+		}
+	}
+}
+
+void FStaticJITContext::ExceptionCleanupAndReturn(bool bAfterCurrentOp, bool bSetNullptrException)
+{
+	auto& objVariablePos = ScriptFunction->scriptData->objVariablePos;
+
+	TArray<int, TInlineAllocator<64>> liveObjects;
+	MarkLiveObjectsForExceptionCleanup(*this, bAfterCurrentOp, liveObjects);
+
+	// Determine which variables need cleanup
+	FExceptionCleanup Cleanup;
+
+	for( asUINT n = 0; n < objVariablePos.GetLength(); n++ )
+	{
+		int pos = objVariablePos[n];
+		if( n < ScriptFunction->scriptData->objVariablesOnHeap )
+		{
+			continue;
+		}
+		else
+		{
+			// Only destroy the object if it is truly alive
+			if( liveObjects[n] > 0 )
+			{
+				auto* objType = (asCObjectType*)ScriptFunction->scriptData->objVariableTypes[n];
+				if (objType->beh.destruct == 0)
+					continue;
+
+				Cleanup.Positions.Add(pos);
+				Cleanup.Types.Add(objType);
+			}
+		}
+	}
+
+	// If we don't have any cleanup to do, just return
+	if (Cleanup.Positions.Num() == 0)
+	{
+		if (bSetNullptrException)
+			Line("SCRIPT_NULL_POINTER_EXCEPTION();");
+		ReturnEmptyValue();
+		return;
+	}
+
+	// Check if we have an existing cleanup label for this
+	for (auto& ExistingLabel : ExceptionCleanupLabels)
+	{
+		if (ExistingLabel.Positions == Cleanup.Positions
+			&& ExistingLabel.Types == Cleanup.Types)
+		{
+			if (bSetNullptrException)
+				ExistingLabel.bCalledAddNullptrException = true;
+			else
+				ExistingLabel.bCalledWithoutAddNullptrException = true;
+
+			Line("goto {0};", ExistingLabel.Label);
+			return;
+		}
+	}
+
+	// Create a new cleanup label
+	Cleanup.Label = JIT->GetUniqueLabelName(
+		*File, ScriptFunction,
+		FString::Printf(TEXT("EXCEPTION_%d"), ExceptionCleanupLabels.Num()));
+	if (bSetNullptrException)
+		Cleanup.bCalledAddNullptrException = true;
+	else
+		Cleanup.bCalledWithoutAddNullptrException = true;
+	ExceptionCleanupLabels.Add(Cleanup);
+
+	Line("goto {0};", Cleanup.Label);
 }
 
 void FStaticJITContext::WriteOutFunction()
@@ -1548,6 +1914,53 @@ FString FStaticJITContext::VArg(int32 ArgumentIndex)
 	}
 }
 
+FString FStaticJITContext::VArg_Address(int32 ArgumentIndex)
+{
+	if (ArgumentIndex == 0)
+	{
+		return VAddress(asBC_SWORDARG0(BC));
+	}
+	else if (ArgumentIndex == 1)
+	{
+		return VAddress(asBC_SWORDARG1(BC));
+	}
+	else if (ArgumentIndex == 2)
+	{
+		return VAddress(asBC_SWORDARG2(BC));
+	}
+	else
+	{
+		check(false);
+		return TEXT("");
+	}
+}
+
+FString FStaticJITContext::VArg_Var(int32 ArgumentIndex)
+{
+	if (ArgumentIndex == 0)
+	{
+		return VVar(asBC_SWORDARG0(BC));
+	}
+	else if (ArgumentIndex == 1)
+	{
+		return VVar(asBC_SWORDARG1(BC));
+	}
+	else if (ArgumentIndex == 2)
+	{
+		return VVar(asBC_SWORDARG2(BC));
+	}
+	else
+	{
+		check(false);
+		return TEXT("");
+	}
+}
+
+FString FStaticJITContext::VArg_SignedVar(int32 ArgumentIndex)
+{
+	return FString::Printf(TEXT("((%s&)%s)"), *VArg_SignedTypename(ArgumentIndex), *VArg_Var(ArgumentIndex));
+}
+
 int32 FStaticJITContext::VArg_Offset(int32 ArgumentIndex)
 {
 	if (ArgumentIndex == 0)
@@ -1587,6 +2000,92 @@ bool FStaticJITContext::VArg_IsConstant(int32 ArgumentIndex)
 	return false;
 }
 
+FStaticJITContext::EVariableType FStaticJITContext::VArg_Type(int32 ArgumentIndex)
+{
+	int32 VariableOffset = VArg_Offset(ArgumentIndex);
+	if (ScriptFunction->objectType != nullptr)
+	{
+		if (VariableOffset == 0)
+			return EVariableType::Pointer;
+	}
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+			return Elem.Value.RepresentedType;
+	}
+
+	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)
+		&& ScriptFunction->returnType.GetTokenType() != ttVoid
+		&& ScriptFunction->DoesReturnOnStack())
+	{
+		return ReturnVariableType;
+	}
+
+	check(false);
+	return EVariableType::Byte;
+}
+
+FString FStaticJITContext::VArg_LiteralTypename(int32 ArgumentIndex)
+{
+	int32 VariableOffset = VArg_Offset(ArgumentIndex);
+	if (ScriptFunction->objectType != nullptr)
+	{
+		if (VariableOffset == 0)
+			return LiteralObjectType;
+	}
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+			return Elem.Value.LiteralType;
+	}
+
+	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)
+		&& ScriptFunction->returnType.GetTokenType() != ttVoid
+		&& ScriptFunction->DoesReturnOnStack())
+	{
+		return LiteralReturnType;
+	}
+
+	check(false);
+	return TEXT("");
+}
+
+FString FStaticJITContext::VArg_SignedTypename(int32 ArgumentIndex)
+{
+	EVariableType Type = VArg_Type(ArgumentIndex);
+	switch (Type)
+	{
+	case EVariableType::Byte:
+		return TEXT("int8");
+	case EVariableType::Word:
+		return TEXT("int16");
+	case EVariableType::DWord:
+		return TEXT("int32");
+	case EVariableType::QWord:
+		return TEXT("int64");
+	default:
+		check(false);
+		return TEXT("");
+	}
+}
+
+bool FStaticJITContext::VArg_IsNumeric(int32 ArgumentIndex)
+{
+	EVariableType Type = VArg_Type(ArgumentIndex);
+	switch (Type)
+	{
+	case EVariableType::Byte:
+	case EVariableType::Word:
+	case EVariableType::DWord:
+	case EVariableType::QWord:
+		return true;
+	default:
+		return false;
+	}
+}
+
 bool FStaticJITContext::VArg_ContainsNonNullPtr(int32 ArgumentIndex)
 {
 	int32 VariableOffset = VArg_Offset(ArgumentIndex);
@@ -1617,12 +2116,7 @@ FString FStaticJITContext::VAddress(short VariableOffset)
 	for (auto& Elem : LocalVariables)
 	{
 		if (Elem.Key == VariableOffset)
-		{
-			if (Elem.Value.bIsTempMemoryArray)
-				return FString::Printf(TEXT("%s"), *Elem.Value.LocalName);
-			else
-				return FString::Printf(TEXT("(&%s)"), *Elem.Value.LocalName);
-		}
+			return FString::Printf(TEXT("(&%s)"), *Elem.Value.LocalName);
 	}
 
 	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)
@@ -1637,6 +2131,54 @@ FString FStaticJITContext::VAddress(short VariableOffset)
 	return TEXT("void");
 }
 
+FString FStaticJITContext::VVar(short VariableOffset)
+{
+	if (ScriptFunction->objectType != nullptr)
+	{
+		if (VariableOffset == 0)
+			return TEXT("l_This");
+	}
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+			return Elem.Value.LocalName;
+	}
+
+	if (VariableOffset == (ScriptFunction->objectType != nullptr ? -2 : 0)
+		&& ScriptFunction->returnType.GetTokenType() != ttVoid
+		&& ScriptFunction->DoesReturnOnStack())
+	{
+		check(bReturnOnStack);
+		return TEXT("l_ReturnValue");
+	}
+
+	check(false);
+	return TEXT("void");
+}
+
+void FStaticJITContext::Push(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull)
+{
+	LocalStackOffset -= DWords;
+	check(LocalStackOffset >= 0);
+
+	const ANSICHAR* StackType = (DWords == 1 ? "asDWORD" : "asQWORD");
+	Line("value_assign_safe<{0}>(&l_stack[{1}], {2});", StackType, LocalStackOffset * 4, Expression);
+}
+
+void FStaticJITContext::PushVolatile(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull)
+{
+	LocalStackOffset -= DWords;
+	check(LocalStackOffset >= 0);
+
+	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
+	Expr.DWords = DWords;
+	Expr.ValueType = Type;
+	Expr.OffsetOnStack = LocalStackOffset;
+	Expr.Expression = Expression;
+	Expr.bIsVolatile = true;
+}
+
 FStaticJITContext::FStackExpression& FStaticJITContext::PushStatic(int32 DWords)
 {
 	LocalStackOffset -= DWords;
@@ -1644,17 +2186,24 @@ FStaticJITContext::FStackExpression& FStaticJITContext::PushStatic(int32 DWords)
 
 	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
 	Expr.DWords = DWords;
+	Expr.ValueType = DWords == 1 ? EVariableType::DWord : EVariableType::QWord;
 	Expr.OffsetOnStack = LocalStackOffset;
 	return Expr;
 }
 
-void FStaticJITContext::Push(int32 DWords, const FString& Expression, bool bAssumeNonNull)
+void FStaticJITContext::PushVArgValue(int32 DWords, int32 ArgumentIndex)
 {
 	LocalStackOffset -= DWords;
 	check(LocalStackOffset >= 0);
 
-	const ANSICHAR* Type = (DWords == 1 ? "asDWORD" : "asQWORD");
-	Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, LocalStackOffset * 4, Expression);
+	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
+	Expr.DWords = DWords;
+	Expr.bIsVArgValue = true;
+	Expr.VArgValueOffset = VArg_Offset(ArgumentIndex);
+	Expr.OffsetOnStack = LocalStackOffset;
+	Expr.ValueType = VArg_Type(ArgumentIndex);
+	Expr.Expression = VArg_Var(ArgumentIndex);
+	Expr.bGuaranteeNonNull = VArg_ContainsNonNullPtr(ArgumentIndex);
 }
 
 void FStaticJITContext::Pop(int32 DWords)
@@ -1699,9 +2248,10 @@ void FStaticJITContext::MaterializeStackAtOffset(int32 Offset)
 		auto& Expr = FloatingStackExpressions[i];
 		if (Expr.OffsetOnStack == FindOffset)
 		{
-			const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
+			const ANSICHAR* StackType = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
+
 			Line("// Materialize stack {0}", Expr.OffsetOnStack);
-			Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack * 4, Expr.Expression);
+			Line("value_assign_safe<{0}>(&l_stack[{1}], {2});", StackType, Expr.OffsetOnStack * 4, Expr.Expression);
 
 			if (Expr.bGuaranteeNonNull)
 			{
@@ -1711,6 +2261,42 @@ void FStaticJITContext::MaterializeStackAtOffset(int32 Offset)
 
 			FloatingStackExpressions.RemoveAt(i);
 			break;
+		}
+	}
+}
+
+void FStaticJITContext::MaterializeAllPushedVariables()
+{
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.bIsVArgValue)
+		{
+			MaterializeStackAtOffset(Expr.OffsetOnStack - LocalStackOffset);
+		}
+	}
+}
+
+void FStaticJITContext::MaterializePushedVariableAtOffset(int32 VariableOffset)
+{
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.bIsVArgValue && Expr.VArgValueOffset == VariableOffset)
+		{
+			MaterializeStackAtOffset(Expr.OffsetOnStack - LocalStackOffset);
+		}
+	}
+}
+
+void FStaticJITContext::MaterializeStackVolatiles()
+{
+	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
+	{
+		auto& Expr = FloatingStackExpressions[i];
+		if (Expr.bIsVolatile)
+		{
+			MaterializeStackAtOffset(Expr.OffsetOnStack - LocalStackOffset);
 		}
 	}
 }
@@ -1761,8 +2347,8 @@ void FStaticJITContext::MaterializeWholeStack()
 	for (int32 i = 0, Count = FloatingStackExpressions.Num(); i < Count; ++i)
 	{
 		auto& Expr = FloatingStackExpressions[i];
-		const ANSICHAR* Type = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
-		Line("*({0}*)&l_stack[{1}] = ({0})({2});", Type, Expr.OffsetOnStack * 4, Expr.Expression);
+		const ANSICHAR* StackType = (Expr.DWords == 1 ? "asDWORD" : "asQWORD");
+		Line("value_assign_safe<{0}>(&l_stack[{1}], {2});", StackType, Expr.OffsetOnStack * 4, Expr.Expression);
 
 		if (Expr.bGuaranteeNonNull)
 		{
@@ -1772,6 +2358,91 @@ void FStaticJITContext::MaterializeWholeStack()
 	}
 
 	FloatingStackExpressions.Empty();
+}
+
+void FStaticJITContext::MaterializeValueRegister(bool bAllowIndeterminate)
+{
+	switch (ValueRegisterState)
+	{
+	case EValueRegisterState::ByteRegister:
+		Line("// Materialize Value Register");
+		Line("l_valueRegister = (asQWORD)l_byteRegister;");
+		ValueRegisterState = EValueRegisterState::ValueRegister;
+	break;
+	case EValueRegisterState::DWordRegister:
+		Line("// Materialize Value Register");
+		Line("l_valueRegister = (asQWORD)l_dwordRegister;");
+		ValueRegisterState = EValueRegisterState::ValueRegister;
+	break;
+	case EValueRegisterState::FloatRegister:
+		Line("// Materialize Value Register");
+		Line("l_valueRegister = value_extend_safe<asQWORD>(l_floatRegister);");
+		ValueRegisterState = EValueRegisterState::ValueRegister;
+	break;
+	case EValueRegisterState::DoubleRegister:
+		Line("// Materialize Value Register");
+		Line("l_valueRegister = value_as_safe<asQWORD>(l_doubleRegister);");
+		ValueRegisterState = EValueRegisterState::ValueRegister;
+	break;
+	case EValueRegisterState::ValueRegister:
+	break;
+	case EValueRegisterState::Indeterminate:
+		check(bAllowIndeterminate);
+	break;
+	default:
+		check(false);
+	break;
+	}
+}
+
+FString FStaticJITContext::GetValueRegisterForUnsignedComparisonMaybeMaterialize()
+{
+	switch (ValueRegisterState)
+	{
+	case EValueRegisterState::ByteRegister:
+		return TEXT("l_byteRegister");
+	break;
+	case EValueRegisterState::DWordRegister:
+		return TEXT("l_dwordRegister");
+	break;
+	case EValueRegisterState::FloatRegister:
+	case EValueRegisterState::DoubleRegister:
+		MaterializeValueRegister();
+		return TEXT("l_valueRegister");
+	break;
+	case EValueRegisterState::ValueRegister:
+		return TEXT("l_valueRegister");
+	break;
+	default:
+		check(false);
+		return TEXT("");
+	break;
+	}
+}
+
+FString FStaticJITContext::GetValueRegisterForSignedComparisonMaybeMaterialize()
+{
+	switch (ValueRegisterState)
+	{
+	case EValueRegisterState::ByteRegister:
+		return TEXT("((int8&)l_byteRegister)");
+	break;
+	case EValueRegisterState::DWordRegister:
+		return TEXT("((int32&)l_dwordRegister)");
+	break;
+	case EValueRegisterState::FloatRegister:
+	case EValueRegisterState::DoubleRegister:
+		MaterializeValueRegister();
+		return TEXT("((int64&)l_valueRegister)");
+	break;
+	case EValueRegisterState::ValueRegister:
+		return TEXT("((int64&)l_valueRegister)");
+	break;
+	default:
+		check(false);
+		return TEXT("");
+	break;
+	}
 }
 
 FString FStaticJITContext::StackAddress_At(int32 DWordOffset)
@@ -1865,15 +2536,33 @@ bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asITypeInfo* TypeInfo)
 			bool bPotentialDifference = false;
 			if (UnrealStruct != nullptr)
 			{
-				// Hardcode a couple of struct types that we know won't change size
-				if (UnrealStruct != TBaseStructure<FVector>::Get()
-					&& UnrealStruct != TBaseStructure<FRotator>::Get()
-					&& UnrealStruct != TBaseStructure<FQuat>::Get()
-					&& UnrealStruct != TBaseStructure<FTransform>::Get()
-					&& UnrealStruct != TBaseStructure<FVector2D>::Get()
-					&& UnrealStruct != TBaseStructure<FLinearColor>::Get()
-					&& UnrealStruct != TBaseStructure<FVector4>::Get()
-					)
+				// Hardcode some base struct types that we know won't change size
+				static TSet<UStruct*> GuaranteedNotDifferentStructs = {
+					TBaseStructure<FVector>::Get(),
+					TBaseStructure<FRotator>::Get(),
+					TBaseStructure<FQuat>::Get(),
+					TBaseStructure<FTransform>::Get(),
+					TBaseStructure<FVector2D>::Get(),
+					TBaseStructure<FLinearColor>::Get(),
+					TBaseStructure<FVector4>::Get(),
+					TBaseStructure<FColor>::Get(),
+					TBaseStructure<FBox>::Get(),
+					TBaseStructure<FBoxSphereBounds>::Get(),
+					TBaseStructure<FFloatInterval>::Get(),
+					TBaseStructure<FFloatRange>::Get(),
+					TBaseStructure<FGuid>::Get(),
+					TBaseStructure<FIntPoint>::Get(),
+					TBaseStructure<FIntVector>::Get(),
+					TBaseStructure<FIntVector4>::Get(),
+					TVariantStructure<FVector2f>::Get(),
+					TVariantStructure<FVector3f>::Get(),
+					TVariantStructure<FVector4f>::Get(),
+					TVariantStructure<FRotator3f>::Get(),
+					TVariantStructure<FQuat4f>::Get(),
+					TVariantStructure<FTransform3f>::Get(),
+				};
+
+				if (!GuaranteedNotDifferentStructs.Contains(UnrealStruct))
 				{
 					bPotentialDifference = true;
 				}
@@ -2050,6 +2739,47 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 		Bytecode.WriteDebugComment(Context);
 		bool bImplemented = Bytecode.Implement(Context);
 		check(bImplemented);
+	}
+
+	// Add blocks for any exception cleanup we need to do
+	if (Context.ExceptionCleanupLabels.Num() != 0)
+	{
+		Context.Line("SCRIPT_ASSUME(false);\n");
+
+		for (FStaticJITContext::FExceptionCleanup& Cleanup : Context.ExceptionCleanupLabels)
+		{
+			FString Variables;
+			for (int Pos : Cleanup.Positions)
+				Variables += FString::Printf(TEXT("%d, "), Pos);
+
+			Context.Line("{0}:", Cleanup.Label);
+			Context.Line("// Exception cleanup for variables {0}", Variables);
+
+			if (Cleanup.bCalledAddNullptrException)
+			{
+				if (Cleanup.bCalledWithoutAddNullptrException)
+				{
+					// Can be called both with or without an existing exception
+					Context.Line("if (!Execution.bExceptionThrown) { SCRIPT_NULL_POINTER_EXCEPTION(); }");
+				}
+				else
+				{
+					// Always adds a nullpointer exception
+					Context.Line("SCRIPT_NULL_POINTER_EXCEPTION();");
+				}
+			}
+
+			for (int i = 0, Count = Cleanup.Positions.Num(); i < Count; ++i)
+			{
+				int Pos = Cleanup.Positions[i];
+				asCObjectType* ObjectType = Cleanup.Types[i];
+
+				FDestructorCall DestructorCall(ObjectType);
+				DestructorCall.CallDestroy(Context, Context.VAddress(Pos));
+			}
+
+			Context.ReturnEmptyValue();
+		}
 	}
 
 	Context.WriteOutFunction();

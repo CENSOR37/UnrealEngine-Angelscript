@@ -362,6 +362,14 @@ public:
 		// The stack needed to execute the function
 		int                             stackNeeded;
 
+		// Hold debug information about temporary variables and their types
+		struct ScriptTempVariable
+		{
+			int Offset;
+			eTokenType Token;
+		};
+		asCArray<ScriptTempVariable>    temporaryVariables;
+
 		// Holds debug information on explicitly declared variables
 		asCArray<asSScriptVariable*>    variables;
 		// Store position, line number pairs for debug information

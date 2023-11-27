@@ -74,10 +74,10 @@ FJitRef_GlobalVar::FJitRef_GlobalVar(uint64 GlobalRef)
 
 FJitRef_PropertyOffset::FJitRef_PropertyOffset(uint64 PropertyRef)
 {
-	Pointer = (void*)PropertyRef;
+	Offset = 0xffff;
 
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.PropertyOffsetLookups.Add(&Pointer);
+	JITDatabase.PropertyOffsetLookups.Add(TPair<uint64,uint32*>(PropertyRef, &Offset));
 }
 
 void FStaticJITFunction::SetException(FScriptExecution& Execution, EJITException Exception)
@@ -98,12 +98,54 @@ void FStaticJITFunction::SetException(FScriptExecution& Execution, EJITException
 		FAngelscriptManager::HandleExceptionFromJIT("Unknown exception.");
 }
 
+void FStaticJITFunction::SetNullPointerException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT(TXT_NULL_POINTER_ACCESS);
+}
+
+void FStaticJITFunction::SetDivByZeroException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT(TXT_DIVIDE_BY_ZERO);
+}
+
+void FStaticJITFunction::SetOverflowException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT(TXT_DIVIDE_OVERFLOW);
+}
+
+void FStaticJITFunction::SetUnboundFunctionException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT(TXT_UNBOUND_FUNCTION);
+}
+
+void FStaticJITFunction::SetOutOfBoundsException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT("Index out of bounds.");
+}
+
+void FStaticJITFunction::SetSwitchValueInvalidException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT("Invalid enum value passed to switch");
+}
+
+void FStaticJITFunction::SetUnknownException(FScriptExecution& Execution)
+{
+	Execution.bExceptionThrown = true;
+	FAngelscriptManager::HandleExceptionFromJIT("Unknown exception");
+}
+
 void FStaticJITFunction::ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo)
 {
 	SCRIPT_ENGINE->FinishConstructObject(Object, TypeInfo);
 }
 
-void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, asPWORD* objectRegister)
+void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister)
 {
 	asCScriptFunction* descr = Function;
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
@@ -142,7 +184,7 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 		tld->activeFunction = prevActiveFunction;
 
 		*valueRegister = gen.returnVal;
-		*objectRegister = (asPWORD)gen.objectRegister;
+		*objectRegister = (void*)gen.objectRegister;
 
 		return;
 	}

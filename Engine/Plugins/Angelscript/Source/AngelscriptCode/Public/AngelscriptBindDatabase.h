@@ -11,7 +11,6 @@ struct FAngelscriptPropertyBind
 	FString Declaration;
 	FString UnrealPath;
 	FString GeneratedName;
-	int32 Offset = 0;
 	bool bCanWrite = false;
 	bool bCanRead = false;
 	bool bCanEdit = false;
@@ -32,7 +31,6 @@ struct FAngelscriptPropertyBind
 		Archive << Data.GeneratedName;
 		Archive << Data.bGeneratedHandle;
 		Archive << Data.bGeneratedUnresolvedObject;
-		Archive << Data.Offset;
 		return Archive;
 	}
 };

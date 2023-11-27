@@ -79,6 +79,9 @@ public:
 	FString GetSourceFilePath() const;
 
 	UFUNCTION(ScriptCallable, Category = "Angelscript")
+	FString GetRelativeSourceFilePath() const;
+
+	UFUNCTION(ScriptCallable, Category = "Angelscript")
 	bool IsDeveloperOnly() const;
 
 	static UObject* GetDefaultConstructorOuter();

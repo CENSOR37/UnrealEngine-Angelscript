@@ -17,6 +17,7 @@
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "StaticJIT/AngelscriptStaticJIT.h"
 #include "AngelscriptBinds/Bind_Helpers.h"
 
 #include "ClassGenerator/ASClass.h"
@@ -615,17 +616,39 @@ struct FUStructType : FAngelscriptType
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		if (Struct == nullptr)
-			return false;
-
-		FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Struct);
-		if (HeaderPath.Len() != 0)
 		{
-			OutCppForm.CppType = StructName;
-			if (!HeaderPath.Contains(TEXT("NoExportTypes.h")))
-				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
-		}
+			// Script types that are POD can still be represented natively. Helps for template containers
+#if AS_CAN_GENERATE_JIT
+			asCObjectType* ObjectType = (asCObjectType*)Usage.ScriptClass;
+			if (ObjectType != nullptr && (ObjectType->flags & asOBJ_POD) != 0
+				&& FAngelscriptManager::Get().StaticJIT != nullptr
+				&& !FAngelscriptManager::Get().StaticJIT->IsTypePotentiallyDifferent(ObjectType)
+				&& ObjectType->GetFirstMethod("opAssign") == nullptr
+			)
+			{
+				int Size = GetValueSize(Usage);
+				if (Size == 0)
+					OutCppForm.CppType = FString::Printf(TEXT("TScriptPODEmptyStruct<%d>"), GetValueAlignment(Usage));
+				else
+					OutCppForm.CppType = FString::Printf(TEXT("TScriptPODStruct<%d,%d>"), GetValueSize(Usage), GetValueAlignment(Usage));
+				return true;
+			}
+#endif
 
-		return true;
+			return false;
+		}
+		else
+		{
+			FString HeaderPath = FAngelscriptBindDatabase::GetSourceHeader(Struct);
+			if (HeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = StructName;
+				if (!HeaderPath.Contains(TEXT("NoExportTypes.h")))
+					OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *HeaderPath);
+			}
+
+			return true;
+		}
 	}
 };
 
