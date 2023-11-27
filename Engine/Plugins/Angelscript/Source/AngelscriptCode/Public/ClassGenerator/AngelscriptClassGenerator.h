@@ -7,6 +7,7 @@
 typedef const TArray<TPair<FName, int64>>& EnumNameList;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAngelscriptPostReload, bool);
 DECLARE_MULTICAST_DELEGATE(FOnAngelscriptFullReload);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptLiteralAssetReload, UObject*, UObject*);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptClassReload, UClass*, UClass*);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptEnumChanged, UEnum*, EnumNameList);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptStructReload, UScriptStruct*, UScriptStruct*);
@@ -28,6 +29,7 @@ struct FAngelscriptClassGenerator
 	static ANGELSCRIPTCODE_API FOnAngelscriptDelegateReload OnDelegateReload;
 	static ANGELSCRIPTCODE_API FOnAngelscriptFullReload OnFullReload;
 	static ANGELSCRIPTCODE_API FOnAngelscriptPostReload OnPostReload;
+	static ANGELSCRIPTCODE_API FOnAngelscriptLiteralAssetReload OnLiteralAssetReload;
 
 	void AddModule(TSharedRef<FAngelscriptModuleDesc> Module);
 

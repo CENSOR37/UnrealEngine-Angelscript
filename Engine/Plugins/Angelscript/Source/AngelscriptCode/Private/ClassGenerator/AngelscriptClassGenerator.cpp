@@ -41,6 +41,7 @@ FOnAngelscriptStructReload FAngelscriptClassGenerator::OnStructReload;
 FOnAngelscriptDelegateReload FAngelscriptClassGenerator::OnDelegateReload;
 FOnAngelscriptPostReload FAngelscriptClassGenerator::OnPostReload;
 FOnAngelscriptFullReload FAngelscriptClassGenerator::OnFullReload;
+FOnAngelscriptLiteralAssetReload FAngelscriptClassGenerator::OnLiteralAssetReload;
 
 static int32 UniqueGeneratedCounter = 1;
 static FORCEINLINE int32 UniqueCounter()

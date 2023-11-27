@@ -159,6 +159,8 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
 		for (auto& Elem : ReloadDelegates)
 			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		for (auto& Elem : ReloadAssets)
+			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
 
 		// Call into unreal's standard reinstancing system to
 		// actually recreate objects using the old classes.

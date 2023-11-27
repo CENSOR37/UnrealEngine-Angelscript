@@ -30,6 +30,7 @@ struct FClassReloadHelper
 		bool bReloadedVolume = false;
 
 		TMap<UClass*, UClass*> ReloadClasses;
+		TMap<UObject*, UObject*> ReloadAssets;
 		TSet<UClass*> NewClasses;
 		TSet<UEnum*> ReloadEnums;
 		TMap<UScriptStruct*, UScriptStruct*> ReloadStructs;
@@ -96,6 +97,12 @@ struct FClassReloadHelper
 		{
 			ReloadState().ReloadDelegates.Add(OldDelegate, NewDelegate);
 			ReloadState().NewDelegates.Add(NewDelegate);
+		});
+		
+		FAngelscriptClassGenerator::OnLiteralAssetReload.AddLambda(
+		[](UObject* OldObject, UObject* NewObject)
+		{
+			ReloadState().ReloadAssets.Add(OldObject, NewObject);
 		});
 
 		FAngelscriptClassGenerator::OnEnumChanged.AddLambda(

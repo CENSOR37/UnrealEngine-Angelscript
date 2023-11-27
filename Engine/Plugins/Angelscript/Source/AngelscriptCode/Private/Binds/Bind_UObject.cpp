@@ -10,6 +10,7 @@
 #include "AngelscriptDocs.h"
 #include "AngelscriptCodeModule.h"
 #include "AngelscriptSettings.h"
+#include "ClassGenerator/AngelscriptClassGenerator.h"
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -372,16 +373,26 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 	{
 		auto* AssetsPackage = FAngelscriptManager::Get().AssetsPackage;
 		auto* ExistingObject = FindObject<UObject>(AssetsPackage, *AssetName);
+
+#if AS_CAN_HOTRELOAD
+		UObject* ReloadedObject = nullptr;
+#endif
+
 		if (ExistingObject != nullptr)
 		{
+#if AS_CAN_HOTRELOAD
 			if (ExistingObject->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
 			{
 				static int32 AssetReplacementCounter = 1;
 				FString NewName = FString::Printf(TEXT("REPLACED_ASSET_%s_%d"), *AssetName, AssetReplacementCounter++);
 				ExistingObject->Rename(*NewName, nullptr, REN_DontCreateRedirectors);
+
+				ReloadedObject = ExistingObject;
 				ExistingObject = nullptr;
 			}
-			else if (!ExistingObject->IsA(AssetClass))
+			else
+#endif
+			if (!ExistingObject->IsA(AssetClass))
 			{
 				FAngelscriptManager::Throw(TCHAR_TO_ANSI(*FString::Printf(TEXT("Script literal asset %s of type %s was already declared before as a different type (%s)."),
 					*AssetName, *AssetClass->GetName(),
@@ -420,6 +431,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
 				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
 			}
+#endif
+
+#if AS_CAN_HOTRELOAD
+			if (ReloadedObject != nullptr)
+				FAngelscriptClassGenerator::OnLiteralAssetReload.Broadcast(ReloadedObject, ExistingObject);
 #endif
 		}
 		else
