@@ -10120,6 +10120,24 @@ int asCCompiler::CompileExpression(asCScriptNode *expr, asCExprContext *ctx)
 	// Convert to polish post fix, i.e: a+b => ab+
 	asCArray<asCScriptNode *> postfix;
 	ConvertToPostFix(expr, postfix);
+	
+	// Check if we should emit a warning for ambiguous precedence
+	// This is the case if we have conflicting operators in the same postfix expression
+	bool bHasAndOperator = false;
+	bool bHasOrOperator = false;
+	for (int i = 0, Count = postfix.GetLength(); i < Count; ++i)
+	{
+		if (postfix[i]->nodeType == snExprTerm)
+			continue;
+
+		if (postfix[i]->tokenType == ttAnd)
+			bHasAndOperator = true;
+		else if (postfix[i]->tokenType == ttOr)
+			bHasOrOperator = true;
+	}
+
+	if (bHasAndOperator && bHasOrOperator)
+		Warning("Ambiguous order of operations between '&&' and '||'. Place parentheses around '&&' expressions to clarify intent", expr);
 
 	// Compile the postfix formatted expression
 	return CompilePostFixExpression(&postfix, ctx);
