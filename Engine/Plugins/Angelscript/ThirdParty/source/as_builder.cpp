@@ -2524,6 +2524,14 @@ void asCBuilder::RegisterGlobalVariables()
 				e->name = gvar->name;
 				e->value = int(gvar->constantValue);
 
+				if (e->value > MAX_int8 || e->value < MIN_int8)
+				{
+					int row, col;
+					gvar->script->ConvertPosToRowCol(gvar->declaredAtNode->tokenPos, &row, &col);
+					WriteError(gvar->script->name, "Enum value too large to fit inside signed byte", row, col);
+					r = -1;
+				}
+
 				enumType->enumValues.PushLast(e);
 			}
 
