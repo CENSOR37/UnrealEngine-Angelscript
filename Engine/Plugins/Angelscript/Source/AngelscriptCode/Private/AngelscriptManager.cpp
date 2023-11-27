@@ -308,8 +308,6 @@ void FAngelscriptManager::Initialize_AnyThread()
 	Engine->SetMessageCallback(asFUNCTION(LogAngelscriptError), 0, asCALL_CDECL);
 	Engine->SetContextCallbacks(&AngelscriptRequestContext, &AngelscriptReturnContext, nullptr);
 
-	FAngelscriptStaticJIT* StaticJIT = nullptr;
-
 	bGeneratePrecompiledData = FParse::Param(FCommandLine::Get(), TEXT("as-generate-precompiled-data"));
 	bScriptDevelopmentMode = GIsEditor || FParse::Param(FCommandLine::Get(), TEXT("as-development-mode"));
 	bUsePrecompiledData = !bGeneratePrecompiledData && !FParse::Param(FCommandLine::Get(), TEXT("as-ignore-precompiled-data"))
@@ -511,6 +509,11 @@ void FAngelscriptManager::Initialize_AnyThread()
 	FCoreDelegates::OnGetOnScreenMessages.AddRaw(this, &FAngelscriptManager::GetOnScreenMessages);
 #endif
 	UpdateLineCallbackState();
+}
+
+bool FAngelscriptManager::IsGeneratingPrecompiledData()
+{
+	return GAngelscriptManager->StaticJIT != nullptr;
 }
 
 void FAngelscriptManager::PostInitialize_GameThread()
@@ -1032,10 +1035,9 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 		SlowTask.MakeDialogDelayed(0.5f);
 	SlowTask.EnterProgressFrame(0.5f);
 
-	ResetDiagnostics();
-
 	FAngelscriptPreprocessor Preprocessor;
 
+	TSet<FFilenamePair> AlreadyDeletedFiles;
 	TArray<FFilenamePair> FileList;
 	FileList.Append(InReloadFiles);
 
@@ -1043,9 +1045,9 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	auto& FileManager = IFileManager::Get();
 	for (auto& FailedFile : PreviouslyFailedReloadFiles)
 	{
-		// Ignore files that failed before and now don't exist anymore
+		// If it was already deleted before, remember that
 		if (!FileManager.FileExists(*FailedFile.AbsolutePath))
-			continue;
+			AlreadyDeletedFiles.Add(FailedFile);
 
 		FileList.AddUnique(FailedFile);
 	}
@@ -1215,7 +1217,10 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 
 	// Mark all needed files for preprocessing
 	for (const auto& PathPair : FilesToHotReload)
-		Preprocessor.AddFile(PathPair.RelativePath, PathPair.AbsolutePath);
+	{
+		const bool bTreatAsDeleted = AlreadyDeletedFiles.Num() != 0 && AlreadyDeletedFiles.Contains(PathPair);
+		Preprocessor.AddFile(PathPair.RelativePath, PathPair.AbsolutePath, bTreatAsDeleted);
+	}
 
 	bool bPreprocessSuccess = Preprocessor.Preprocess();
 	if (!bPreprocessSuccess)
@@ -1238,8 +1243,6 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	{
 		return false;
 	}
-
-	ResetDiagnostics();
 
 	// In the scenario where the initial compile fails and the user presses "Try Again" GEngine is nullptr.
 	// Since the unit tests assumes an existing GEngine we need to skip the unit testing in that case.
@@ -1844,6 +1847,10 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		// Queue up all changed modules for compilation
 		CompilationQueue.Append(InModules);
 
+		// Reset diagnostics for each module
+		for (auto& Elem : Diagnostics)
+			Elem.Value.bIsCompiling = false;
+
 		// Recursively resolve all dependencies
 		{
 			FAngelscriptScopeTimer StageTimer(TEXT("script compilation stage1 and stage2"));
@@ -1861,7 +1868,9 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 					for (auto Section : Module->Code)
 					{
 						auto& Diag = Diagnostics.FindOrAdd(Section.AbsoluteFilename);
+						Diag.Diagnostics.Reset();
 						Diag.Filename = Section.AbsoluteFilename;
+						Diag.bIsCompiling = true;
 					}
 
 					// Add it to a lookup table so imports can do fast lookups later
@@ -3192,8 +3201,27 @@ void FAngelscriptManager::ResetDiagnostics()
 void FAngelscriptManager::EmitDiagnostics(class FSocket* Client)
 {
 	// Output captured diagnostic messages to debugger
-	for(auto& Elem : Diagnostics)
-		EmitDiagnostics(Elem.Value, Client);
+	for (auto Iterator = Diagnostics.CreateIterator(); Iterator; ++Iterator)
+	{
+		if (Iterator->Value.Diagnostics.Num() == 0)
+		{
+			if (Iterator->Value.bHasEmittedAny || Iterator->Value.bIsCompiling)
+				EmitDiagnostics(Iterator->Value, Client);
+
+#if WITH_AS_DEBUGSERVER
+			if (Client == nullptr && (DebugServer == nullptr || DebugServer->HasAnyClients()))
+				Iterator.RemoveCurrent();
+#else
+			Iterator.RemoveCurrent();
+#endif
+		}
+		else
+		{
+			EmitDiagnostics(Iterator->Value, Client);
+			Iterator->Value.bHasEmittedAny = true;
+		}
+	}
+
 	bDiagnosticsDirty = false;
 }
 
@@ -3746,19 +3774,25 @@ void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr)
 	if (Message->type == asMSGTYPE_INFORMATION)
 	{
 		if (bPrintSection)
+		{
 			UE_LOG(Angelscript, Log, TEXT("%s:"), *Section);
+		}
 		UE_LOG(Angelscript, Log, TEXT(" %s"), *ErrorMessage);
 	}
 	else if (Message->type == asMSGTYPE_ERROR)
 	{
 		if (bPrintSection)
+		{
 			UE_LOG(Angelscript, Error, TEXT("%s:"), *Section);
+		}
 		UE_LOG(Angelscript, Error, TEXT(" %s"), *ErrorMessage);
 	}
 	else
 	{
 		if (bPrintSection)
+		{
 			UE_LOG(Angelscript, Warning, TEXT("%s:"), *Section);
+		}
 		UE_LOG(Angelscript, Warning, TEXT(" %s"), *ErrorMessage);
 	}
 

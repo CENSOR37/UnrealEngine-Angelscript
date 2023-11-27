@@ -75,6 +75,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bForcePreprocessEditorCode;
 	static bool bGeneratePrecompiledData;
 	static bool bStaticJITTranspiledCodeLoaded;
+
 	static bool bUseScriptNameForBlueprintLibraryNamespaces;
 	static TArray<FString> BlueprintLibraryNamespacePrefixesToStrip;
 	static TArray<FString> BlueprintLibraryNamespaceSuffixesToStrip;
@@ -365,6 +366,8 @@ public:
 	{
 		FString Filename;
 		TArray<FDiagnostic> Diagnostics;
+		bool bHasEmittedAny = false;
+		bool bIsCompiling = false;
 	};
 
 #if WITH_AS_DEBUGSERVER
@@ -373,7 +376,10 @@ public:
 #endif
 
 	FCriticalSection CompilationLock;
+
 	TMap<FString, FDiagnostics> Diagnostics;
+	TMap<FString, FDiagnostics> LastEmittedDiagnostics;
+
 	bool bDiagnosticsDirty = false;
 	bool bIgnoreCompileErrorDiagnostics = false;
 
@@ -386,10 +392,13 @@ public:
 
 	friend struct FAngelscriptPrecompiledData;
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
+	struct FAngelscriptStaticJIT* StaticJIT = nullptr;
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
 	static bool bScriptDevelopmentMode;
 	static bool bUseAutomaticImportMethod;
+
+	static bool IsGeneratingPrecompiledData();
 
 	// Argument type specializations that were bound by Bind_BlueprintEvent.cpp,
 	// the preprocessor uses this list to look up what push argument function to call

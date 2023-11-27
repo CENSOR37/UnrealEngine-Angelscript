@@ -81,7 +81,7 @@ FString FAngelscriptPreprocessor::FilenameToModuleName(const FString& Filename)
 	return Filename.Replace(TEXT(".as"), TEXT("")).Replace(TEXT("/"), TEXT("."));
 }
 
-void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FString& AbsoluteFilename, bool bLoadAsynchronous)
+void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FString& AbsoluteFilename, bool bLoadAsynchronous, bool bTreatAsDeleted)
 {
 	if (!ensureMsgf(!bIsPreprocessed, TEXT("Cannot add files after preprocessing is done.")))
 		return;
@@ -95,7 +95,11 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FS
 	File.AbsoluteFilename = AbsoluteFilename;
 	File.RelativeFilename = RelativeFilename;
 
-	if (bLoadAsynchronous)
+	if (bTreatAsDeleted)
+	{
+		File.RawCode = TEXT("");
+	}
+	else if (bLoadAsynchronous)
 	{
 		File.bLoadAsynchronous = true;
 		bLoadingAnyFilesAsynchronous = true;
@@ -3648,6 +3652,7 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 			TEXT("		return __Asset_{Name};")
 			TEXT("")
 			TEXT("	__Asset_{Name} = Cast<{Type}>(__CreateLiteralAsset({Type}::StaticClass(), \"{Name}\"));")
+			TEXT("	if (__Asset_{Name} == nullptr) return nullptr;")
 			TEXT("	__Init_{Name}(__Asset_{Name});")
 			TEXT("	__PostLiteralAssetSetup(__Asset_{Name}, \"{Name}\");")
 			TEXT("	return __Asset_{Name};")

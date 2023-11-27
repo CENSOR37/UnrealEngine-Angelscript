@@ -12,7 +12,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	FAngelscriptPreprocessor();
 
 	/* Add a file to be preprocessed. */
-	void AddFile(const FString& ScriptRelativePath, const FString& ScriptAbsoluteFilename, bool bLoadAsynchronous = false);
+	void AddFile(const FString& ScriptRelativePath, const FString& ScriptAbsoluteFilename, bool bLoadAsynchronous = false, bool bTreatAsDeleted = false);
 
 	/* Perform preprocessing on all files. Returns true if successful. */
 	bool Preprocess();
