@@ -37,6 +37,7 @@
 
 FOnAngelscriptClassReload FAngelscriptClassGenerator::OnClassReload;
 FOnAngelscriptEnumChanged FAngelscriptClassGenerator::OnEnumChanged;
+FOnAngelscriptEnumCreated FAngelscriptClassGenerator::OnEnumCreated;
 FOnAngelscriptStructReload FAngelscriptClassGenerator::OnStructReload;
 FOnAngelscriptDelegateReload FAngelscriptClassGenerator::OnDelegateReload;
 FOnAngelscriptPostReload FAngelscriptClassGenerator::OnPostReload;
@@ -3624,8 +3625,15 @@ void FAngelscriptClassGenerator::DoFullReload(FModuleData& ModuleData, FEnumData
 	EnumDesc->ScriptType->SetUserData(Enum);
 
 	// Need to inform editor if we changed an existing enum
-	if (bExistingEnum && bHasChanged)
+	if (!bExistingEnum)
+	{
+		if (FAngelscriptManager::bIsInitialCompileFinished)
+			OnEnumCreated.Broadcast(Enum);
+	}
+	else if (bHasChanged)
+	{
 		OnEnumChanged.Broadcast(Enum, OldNames);
+	}
 }
 
 void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& Module, FEnumData& Enum)

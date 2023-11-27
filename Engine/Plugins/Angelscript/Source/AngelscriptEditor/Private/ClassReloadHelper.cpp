@@ -51,19 +51,30 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 			auto ReplacePinType = [&](FEdGraphPinType& PinType) -> bool
 			{
-				if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
-					return false;
+				if (PinType.PinCategory == UEdGraphSchema_K2::PC_Struct)
+				{
+					UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
+					if (Struct == nullptr)
+						return false;
 
-				UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
-				if (Struct == nullptr)
-					return false;
+					UScriptStruct** NewStruct = ReloadStructs.Find(Struct);
+					if (NewStruct == nullptr)
+						return false;
 
-				UScriptStruct** NewStruct = ReloadStructs.Find(Struct);
-				if (NewStruct == nullptr)
+					PinType.PinSubCategoryObject = *NewStruct;
+					return true;
+				}
+				else if (PinType.PinCategory == UEdGraphSchema_K2::PC_Enum || PinType.PinCategory == UEdGraphSchema_K2::PC_Byte)
+				{
+					if (ReloadEnums.Contains((UEnum*)PinType.PinSubCategoryObject.Get()))
+						return true;
+					else
+						return false;
+				}
+				else
+				{
 					return false;
-
-				PinType.PinSubCategoryObject = *NewStruct;
-				return true;
+				}
 			};
 
 			for (TObjectIterator<UBlueprint> BlueprintIt; BlueprintIt; ++BlueprintIt)
@@ -192,11 +203,22 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 				auto CheckRefresh = [&](FEdGraphPinType& PinType) -> bool
 				{
-					if (PinType.PinCategory != UEdGraphSchema_K2::PC_Struct)
+					if (PinType.PinCategory == UEdGraphSchema_K2::PC_Struct)
+					{
+						UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
+						return NewlyCreatedStructs.Contains(Struct);
+					}
+					else if (PinType.PinCategory == UEdGraphSchema_K2::PC_Enum || PinType.PinCategory == UEdGraphSchema_K2::PC_Byte)
+					{
+						if (ReloadEnums.Contains((UEnum*)PinType.PinSubCategoryObject.Get()))
+							return true;
+						else
+							return false;
+					}
+					else
+					{
 						return false;
-
-					UScriptStruct* Struct = Cast<UScriptStruct>(PinType.PinSubCategoryObject.Get());
-					return NewlyCreatedStructs.Contains(Struct);
+					}
 				};
 
 				for (UK2Node* Node : AllNodes)
@@ -337,6 +359,13 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 			}
 		}
 	}
+
+	// Refresh actions for enums
+	auto& Database = FBlueprintActionDatabase::Get();
+	for (UEnum* ChangedEnum : ReloadEnums)
+		Database.RefreshAssetActions(ChangedEnum);
+	for (UEnum* ChangedEnum : NewEnums)
+		Database.RefreshAssetActions(ChangedEnum);
 }
 
 void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)

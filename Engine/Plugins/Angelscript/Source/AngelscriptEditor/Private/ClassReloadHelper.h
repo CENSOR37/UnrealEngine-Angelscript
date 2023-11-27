@@ -33,6 +33,7 @@ struct FClassReloadHelper
 		TMap<UObject*, UObject*> ReloadAssets;
 		TSet<UClass*> NewClasses;
 		TSet<UEnum*> ReloadEnums;
+		TSet<UEnum*> NewEnums;
 		TMap<UScriptStruct*, UScriptStruct*> ReloadStructs;
 		TMap<UDelegateFunction*, UDelegateFunction*> ReloadDelegates;
 		TSet<UDelegateFunction*> NewDelegates;
@@ -112,6 +113,12 @@ struct FClassReloadHelper
 
 			// Need to refresh blueprints that depend on this
 			FEnumEditorUtils::BroadcastChanges((UUserDefinedEnum*)Enum, OldNames);
+		});
+		
+		FAngelscriptClassGenerator::OnEnumCreated.AddLambda(
+		[](UEnum* Enum)
+		{
+			ReloadState().NewEnums.Add(Enum);
 		});
 
 		FAngelscriptClassGenerator::OnFullReload.AddLambda(
