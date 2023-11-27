@@ -589,9 +589,9 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += TEXT("_FScriptDelegate _Inner;");
 		}
 
-		GeneratedCode += FString::Printf(TEXT("%s() {}"), *DelegateName);
-		GeneratedCode += FString::Printf(TEXT("%s(const %s& Other) { this = Other; }"), *DelegateName, *DelegateName);
-		GeneratedCode += FString::Printf(TEXT("%s& opAssign(const %s& Other) { _Inner = Other._Inner; return this; }"), *DelegateName, *DelegateName);
+		GeneratedCode += FString::Printf(TEXT("%s() __generated no_discard {}"), *DelegateName);
+		GeneratedCode += FString::Printf(TEXT("%s(const %s& Other) __generated no_discard { this = Other; }"), *DelegateName, *DelegateName);
+		GeneratedCode += FString::Printf(TEXT("%s& opAssign(const %s& Other) __generated { _Inner = Other._Inner; return this; }"), *DelegateName, *DelegateName);
 
 		TArray<FString> ArgumentNames;
 		TArray<FString> ArgumentTypes;
@@ -637,16 +637,16 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 
 		if (Delegate.bIsMulticast)
 		{
-			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const __generated {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += TEXT("if (!_Inner.IsBound()) return;");
 			GeneratedCode += PushArgumentCode;
 			GeneratedCode += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			GeneratedCode += TEXT("}");
 
-			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) __generated { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
 
-			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) { _Inner.Unbind(Object, FunctionName); }");
-			GeneratedCode += TEXT("void UnbindObject(UObject Object) { _Inner.UnbindObject(Object); }");
+			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) __generated { _Inner.Unbind(Object, FunctionName); }");
+			GeneratedCode += TEXT("void UnbindObject(UObject Object) __generated { _Inner.UnbindObject(Object); }");
 		}
 		else
 		{
@@ -672,7 +672,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedBody += TEXT(" return __ReturnValue;");
 			GeneratedBody += TEXT("}");
 
-			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const allow_discard {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const allow_discard __generated {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return __ReturnValue; }");
@@ -680,7 +680,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const allow_discard {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const allow_discard __generated {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return __ReturnValue; }");
@@ -688,16 +688,16 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("UObject GetUObject() const property { return _Inner.GetUObject(); }");
-			GeneratedCode += TEXT("FName GetFunctionName() const property { return _Inner.GetFunctionName(); }");
+			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) __generated { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("UObject GetUObject() const property __generated { return _Inner.GetUObject(); }");
+			GeneratedCode += TEXT("FName GetFunctionName() const property __generated { return _Inner.GetFunctionName(); }");
 
-			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
+			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) __generated no_discard { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
 		}
 
 		GeneratedCode +=
-			TEXT("bool IsBound() const { return _Inner.IsBound(); }")
-			TEXT("void Clear() { _Inner.Clear(); }")
+			TEXT("bool IsBound() const __generated { return _Inner.IsBound(); }")
+			TEXT("void Clear() __generated { _Inner.Clear(); }")
 			TEXT("};");
 
 		File.GeneratedCode.Add(GeneratedCode);
@@ -913,7 +913,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			GeneratedStatics += FString::Printf(
 				TEXT("\n %s Spawn(const FVector& Location = FVector::ZeroVector,")
 				TEXT(" const FRotator& Rotation = FRotator::ZeroRotator,")
-				TEXT(" const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr) {")
+				TEXT(" const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr) __generated {")
 				TEXT("return Cast<%s>(SpawnActor(%s, Location, Rotation, Name, bDeferredSpawn, Level));")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -926,7 +926,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 		else if (ClassDesc->CodeSuperClass->IsChildOf(UActorComponent::StaticClass()))
 		{
 			GeneratedStatics += FString::Printf(
-				TEXT("\n %s Get(const AActor Actor, FName WithName = NAME_None) {")
+				TEXT("\n %s Get(const AActor Actor, FName WithName = NAME_None) __generated {")
 				TEXT("%s Value; __Actor_GetComponentByClass(Actor, %s, Value, WithName); return Value;")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -935,7 +935,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			);
 
 			GeneratedStatics += FString::Printf(
-				TEXT("\n %s GetOrCreate(AActor Actor, FName WithName = NAME_None) {")
+				TEXT("\n %s GetOrCreate(AActor Actor, FName WithName = NAME_None) __generated {")
 				TEXT("%s Value; __Actor_GetOrCreateComponentByClass(Actor, %s, Value, WithName); return Value;")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -944,7 +944,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			);
 
 			GeneratedStatics += FString::Printf(
-				TEXT("\n %s Create(AActor Actor, FName WithName = NAME_None) {")
+				TEXT("\n %s Create(AActor Actor, FName WithName = NAME_None) __generated {")
 				TEXT("%s Value; __Actor_CreateComponentByClass(Actor, %s, Value, WithName); return Value;")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -961,7 +961,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() {")
+					TEXT("\n %s Get() __generated {")
 					TEXT("return Cast<%s>(Subsystem::GetEngineSubsystem(%s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -975,7 +975,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() {")
+					TEXT("\n %s Get() __generated {")
 					TEXT("return Cast<%s>(EditorSubsystem::GetEditorSubsystem(%s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -989,7 +989,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() {")
+					TEXT("\n %s Get() __generated {")
 					TEXT("return Cast<%s>(Subsystem::GetGameInstanceSubsystem(%s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1002,7 +1002,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() {")
+					TEXT("\n %s Get() __generated {")
 					TEXT("return Cast<%s>(Subsystem::GetWorldSubsystem(%s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1015,7 +1015,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get(ULocalPlayer LocalPlayer) {")
+					TEXT("\n %s Get(ULocalPlayer LocalPlayer) __generated {")
 					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromLocalPlayer(LocalPlayer, %s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1024,7 +1024,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				);
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get(APlayerController PlayerController) {")
+					TEXT("\n %s Get(APlayerController PlayerController) __generated {")
 					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromPlayerController(PlayerController, %s));")
 					TEXT("}"),
 					*ClassDesc->ClassName,

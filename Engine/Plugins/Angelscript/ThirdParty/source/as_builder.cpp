@@ -1464,6 +1464,8 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 			func->traits.SetTrait(asTRAIT_NODISCARD, true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, ALLOW_DISCARD_TOKEN))
 			func->traits.SetTrait(asTRAIT_ALLOWDISCARD, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, GENERATED_FUNCTION_TOKEN))
+			func->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 		else
 			return asINVALID_DECLARATION;
 
@@ -4606,6 +4608,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_NODISCARD, true);
 			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, ALLOW_DISCARD_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_ALLOWDISCARD, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, GENERATED_FUNCTION_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 
 			decorator = decorator->next;
 		}

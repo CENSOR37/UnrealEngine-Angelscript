@@ -162,7 +162,7 @@ void FAngelscriptBinds::SetPreviousBindIsGeneratedAccessor(bool bIsAccessor)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
 	{
-		Function->traits.SetTrait(asEFuncTrait::asTRAIT_GENERATED_ACCESSOR, bIsAccessor);
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_GENERATED_FUNCTION, bIsAccessor);
 	}
 }
 

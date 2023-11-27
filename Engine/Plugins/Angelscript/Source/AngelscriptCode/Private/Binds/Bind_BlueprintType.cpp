@@ -839,7 +839,10 @@ bool IsEditorOnlyClass(UClass* Class)
 		if (ClassHeaderPath.Contains(TEXT("/Source/Editor/"))
 			|| ClassHeaderPath.Contains(TEXT("\\Source\\Editor\\"))
 			|| ClassHeaderPath.Contains(TEXT("/Plugins/Editor/"))
-			|| ClassHeaderPath.Contains(TEXT("\\Plugins\\Editor\\")))
+			|| ClassHeaderPath.Contains(TEXT("\\Plugins\\Editor\\"))
+			|| ClassHeaderPath.Contains(TEXT("\\Source\\AngelscriptEditor\\"))
+			|| ClassHeaderPath.Contains(TEXT("/Source/AngelscriptEditor/"))
+			)
 		{
 			bIsEditor = true;
 		}
@@ -1049,7 +1052,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
-					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 #endif
 			}
 
@@ -1077,7 +1080,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
-					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 #endif
 			}
 
@@ -1259,7 +1262,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 								FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), GetterFunc);
 
 							if (auto* ScriptFunction = (asCScriptFunction*)FAngelscriptBinds::GetPreviousBind())
-								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 
 							BindOrder.DBBind.Methods.Add(DBMethod);
 						}
@@ -1286,7 +1289,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 								FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), SetterFunc);
 
 							if (auto* ScriptFunction = (asCScriptFunction*)FAngelscriptBinds::GetPreviousBind())
-								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+								ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 
 							BindOrder.DBBind.Methods.Add(DBMethod);
 						}

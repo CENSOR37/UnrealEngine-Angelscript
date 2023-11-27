@@ -859,7 +859,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 
 		for (int32 i = StackSize-1; i >= 0; --i)
 		{
-			auto* ScriptFunction = Context->GetFunction(i);
+			auto* ScriptFunction = (asCScriptFunction*)Context->GetFunction(i);
 
 			FAngelscriptCallFrame Frame;
 
@@ -896,6 +896,11 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 			// Append the script stack frame
 			if (ScriptFunction != nullptr)
 			{
+				if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+				{
+					continue;
+				}
+
 				if (ScriptFunction->GetFuncType() == asEFuncType::asFUNC_SYSTEM)
 				{
 					FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
@@ -1210,7 +1215,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			if (ScriptFunction->traits.GetTrait(asTRAIT_DEPRECATED))
 				continue;
 
-			if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_ACCESSOR))
+			if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
 			{
 				FString PropertyName = ANSI_TO_TCHAR(ScriptFunction->GetName());
 				int TypeId = -1;
@@ -1736,7 +1741,7 @@ int FAngelscriptDebugServer::ResolveDebuggerFrame(int DebuggerFrame)
 
 		for (int32 i = StackSize-1; i >= 0; --i)
 		{
-			auto* ScriptFunction = Context->GetFunction(i);
+			auto* ScriptFunction = (asCScriptFunction*)Context->GetFunction(i);
 			FAngelscriptCallFrame Frame;
 
 #if DO_BLUEPRINT_GUARD
@@ -1769,6 +1774,10 @@ int FAngelscriptDebugServer::ResolveDebuggerFrame(int DebuggerFrame)
 					FString FunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
 					if (FunctionName.StartsWith(TEXT("__")))
 						continue;
+				}
+				if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+				{
+					continue;
 				}
 				ResolvedFrames.Insert(i, 0);
 			}

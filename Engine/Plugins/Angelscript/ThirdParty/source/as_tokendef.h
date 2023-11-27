@@ -335,6 +335,7 @@ const char * const ACCEPT_TEMPORARY_TOKEN     = "accept_temporary_this";
 const char * const EXTERNAL_IMPLICIT_THIS_TOKEN     = "external_implicit_this";
 const char * const NO_DISCARD_TOKEN     = "no_discard";
 const char * const ALLOW_DISCARD_TOKEN     = "allow_discard";
+const char * const GENERATED_FUNCTION_TOKEN     = "__generated";
 
 END_AS_NAMESPACE
 

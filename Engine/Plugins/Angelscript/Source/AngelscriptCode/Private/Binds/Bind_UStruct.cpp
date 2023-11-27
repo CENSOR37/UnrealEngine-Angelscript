@@ -1225,7 +1225,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
-						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 #endif
 				}
 
@@ -1253,7 +1253,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
-						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_ACCESSOR, true);
+						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 #endif
 				}
 
