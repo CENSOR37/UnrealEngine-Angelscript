@@ -3551,7 +3551,7 @@ void FAngelscriptPreprocessor::CondenseFromChunks(FFile& File)
 
 void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 {
-	static const FRegexPattern RangeBasedForPattern(TEXT("for(\\s*)\\(([^:;{]*):([^;{\n]*)\\)(\\s*)(\\{|.*;)"));
+	static const FRegexPattern RangeBasedForPattern(TEXT("for(\\s*)\\(([^:;{]*):([^:;{\n][^;{\n]*)\\)(\\s*)(\\{|.*;)"));
 
 	FString NewCode;
 	int32 PrevPosition = 0;
