@@ -13,4 +13,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMessageDialog((int32)FAngelsc
 		{
 			return FMessageDialog::Open(MessageType, Message, OptionalTitle);
 		});
+
+	FAngelscriptBinds::BindGlobalFunction("EAppReturnType Open(EAppMsgCategory MessageCategory, EAppMsgType MessageType, const FText& Message, FText OptionalTitle = FText())", 
+	[](EAppMsgCategory MessageCategory, EAppMsgType::Type MessageType, const FText& Message, FText OptionalTitle) -> EAppReturnType::Type
+		{
+			return FMessageDialog::Open(MessageCategory, MessageType, Message, OptionalTitle);
+		});
 });
