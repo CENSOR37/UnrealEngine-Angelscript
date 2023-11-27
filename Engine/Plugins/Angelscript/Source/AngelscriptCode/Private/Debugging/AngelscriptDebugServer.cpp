@@ -677,7 +677,30 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		FAngelscriptFindAssets AssetList;
 		*Datagram << AssetList;
 
-		FAngelscriptCodeModule::GetDebugListAssets().Broadcast(AssetList.Assets);
+		UASClass* BaseClass = nullptr;
+		auto ClassDesc = FAngelscriptManager::Get().GetClass(AssetList.ClassName);
+		if (ClassDesc.IsValid() && Cast<UASClass>(ClassDesc->Class) != nullptr)
+			BaseClass = Cast<UASClass>(ClassDesc->Class);
+		FAngelscriptCodeModule::GetDebugListAssets().Broadcast(AssetList.Assets, BaseClass);
+	}
+	else if (MessageType == EDebugMessageType::CreateBlueprint)
+	{
+		FAngelscriptCreateBlueprint CreateBlueprint;
+		*Datagram << CreateBlueprint;
+
+		auto ClassDesc = FAngelscriptManager::Get().GetClass(CreateBlueprint.ClassName);
+		if (ClassDesc.IsValid() && Cast<UASClass>(ClassDesc->Class) != nullptr)
+		{
+			FAngelscriptCodeModule::GetEditorCreateBlueprint().Broadcast(Cast<UASClass>(ClassDesc->Class));
+		}
+		else
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(
+				FString::Printf(
+					TEXT("Cannot create blueprint/asset: class %s does not exist.\nHas the script file been saved?"),
+					*CreateBlueprint.ClassName)
+			));
+		}
 	}
 	else if (MessageType == EDebugMessageType::Disconnect)
 	{

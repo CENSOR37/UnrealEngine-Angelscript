@@ -61,6 +61,7 @@ enum class EDebugMessageType : uint8
 	PingAlive,
 
 	DebugServerVersion,
+	CreateBlueprint,
 };
 
 struct FDebugMessage
@@ -345,12 +346,15 @@ struct FAngelscriptAssetDatabase : FDebugMessage
 struct FAngelscriptFindAssets : FDebugMessage
 {
 	TArray<FString> Assets;
+	FString ClassName;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptFindAssets& Msg)
 	{
 		int32 Version = 1;
 		Ar << Version;
 		Ar << Msg.Assets;
+		if (Ar.IsSaving() || !Ar.AtEnd())
+			Ar << Msg.ClassName;
 		return Ar;
 	}
 };
@@ -363,11 +367,22 @@ struct FAngelscriptDebugDatabaseSettings : FDebugMessage
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDebugDatabaseSettings& Msg)
 	{
-		int32 Version = 3;
+		int32 Version = 4;
 		Ar << Version;
 		Ar << Msg.bAutomaticImports;
 		Ar << Msg.bFloatIsFloat64;
 		Ar << Msg.bUseAngelscriptHaze;
+		return Ar;
+	}
+};
+
+struct FAngelscriptCreateBlueprint : FDebugMessage
+{
+	FString ClassName;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptCreateBlueprint& Msg)
+	{
+		Ar << Msg.ClassName;
 		return Ar;
 	}
 };
@@ -392,6 +407,11 @@ public:
 
 	TArray<FName> BreakOptions;
 	bool ShouldBreakOnActiveSide();
+
+	bool HasAnyClients() const
+	{
+		return Clients.Num() != 0;
+	}
 
 	void ProcessScriptLine(class asCContext* Context);
 	void ProcessException(class asIScriptContext* Context);

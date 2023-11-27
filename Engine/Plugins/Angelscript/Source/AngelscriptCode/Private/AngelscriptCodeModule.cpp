@@ -89,6 +89,18 @@ FAngelscriptDebugListAssets& FAngelscriptCodeModule::GetDebugListAssets()
 	return Delegate;
 }
 
+FAngelscriptEditorCreateBlueprint& FAngelscriptCodeModule::GetEditorCreateBlueprint()
+{
+	static FAngelscriptEditorCreateBlueprint Delegate;
+	return Delegate;
+}
+
+FAngelscriptEditorGetCreateBlueprintDefaultAssetPath& FAngelscriptCodeModule::GetEditorGetCreateBlueprintDefaultAssetPath()
+{
+	static FAngelscriptEditorGetCreateBlueprintDefaultAssetPath Delegate;
+	return Delegate;
+}
+
 void FAngelscriptCodeModule::InitializeAngelscript()
 {
 	static bool bInitialized = false;

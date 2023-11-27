@@ -15,7 +15,9 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPostCompileClassCollection, cons
 DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptPreGenerateClasses, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>&);
 DECLARE_MULTICAST_DELEGATE(FAngelscriptCompilationDelegate);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAngelscriptLiteralAssetCreated, UObject*, const FString&);
-DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptDebugListAssets, TArray<FString>);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAngelscriptDebugListAssets, TArray<FString>, class UASClass*);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAngelscriptEditorCreateBlueprint, class UASClass*);
+DECLARE_DELEGATE_RetVal_OneParam(FString, FAngelscriptEditorGetCreateBlueprintDefaultAssetPath, class UASClass*);
 
 class ANGELSCRIPTCODE_API FAngelscriptCodeModule : public FDefaultModuleImpl
 {
@@ -37,6 +39,8 @@ public:
 	static FAngelscriptLiteralAssetCreated& GetOnLiteralAssetCreated();
 	static FAngelscriptLiteralAssetCreated& GetPostLiteralAssetSetup();
 	static FAngelscriptDebugListAssets& GetDebugListAssets();
+	static FAngelscriptEditorCreateBlueprint& GetEditorCreateBlueprint();
+	static FAngelscriptEditorGetCreateBlueprintDefaultAssetPath& GetEditorGetCreateBlueprintDefaultAssetPath();
 
 	static void InitializeAngelscript();
 
