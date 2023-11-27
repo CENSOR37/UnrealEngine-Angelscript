@@ -9320,6 +9320,26 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 		ctx->shadowed_property_set = 0;
 	}
 
+	// Check if we're maybe assigning something to itself and emit a linting warning
+	if (lctx->type.isVariable && rctx->type.isVariable
+		&& lctx->type.stackOffset == rctx->type.stackOffset
+		&& op == ttAssignment)
+	{
+		const char* varName = "?";
+		if (variables)
+		{
+			if (auto* varDesc = variables->GetVariableByOffset(lctx->type.stackOffset))
+			{
+				if (varDesc->name.GetLength() != 0)
+					varName = varDesc->name.AddressOf();
+			}
+		}
+
+		asCString str;
+		str.Format("Assigning variable %s to itself", varName);
+		Warning(str, opNode);
+	}
+
 	// If the left hand expression is a property accessor, then that should be used
 	// to do the assignment instead of the ordinary operator. The exception is when
 	// the property accessor is for a handle property, and the operation is a value
