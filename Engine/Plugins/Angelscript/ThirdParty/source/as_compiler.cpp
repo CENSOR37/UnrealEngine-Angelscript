@@ -647,8 +647,8 @@ void asCCompiler::CompileDefaultStatements(asCByteCode* bc)
 
 		LineInstr(bc, originalDefaultNode->tokenPos);
 
-		bool hasReturn = false;
-		CompileStatement(parsedNode, &hasReturn, bc);
+		FStopCondition StopCondition;
+		CompileStatement(parsedNode, StopCondition, bc);
 
 		LineInstr(bc, originalDefaultNode->tokenPos + originalDefaultNode->tokenLength);
 	}
@@ -876,16 +876,16 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		// Reserve a label for the cleanup code
 		nextLabel++;
 
-		bool hasReturn;
+		FStopCondition StopCondition;
 		LineInstr(&bc, blockBegin->tokenPos);
-		CompileStatementBlock(block, false, &hasReturn, &bc);
+		CompileStatementBlock(block, false, StopCondition, &bc);
 		LineInstr(&bc, blockBegin->tokenPos + blockBegin->tokenLength);
 
 		// Make sure there is a return in all paths (if not return type is void)
 		// Don't bother with this check if there are compiler errors, e.g. Unreachable code
 		if (!hasCompileErrors && outFunc->returnType != asCDataType::CreatePrimitive(ttVoid, false))
 		{
-			if (hasReturn == false)
+			if (StopCondition.hasReturn == false)
 				Error(TXT_NOT_ALL_PATHS_RETURN, blockBegin);
 		}
 	}
@@ -1505,9 +1505,9 @@ void asCCompiler::LineInstr(asCByteCode *bc, size_t pos)
 	bc->Line(r, c, script->idx);
 }
 
-void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableScope, bool *hasReturn, asCByteCode *bc)
+void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableScope, FStopCondition& stopCondition, asCByteCode *bc)
 {
-	*hasReturn = false;
+	stopCondition.Reset();
 	bool isFinished = false;
 	bool hasUnreachableCode = false;
 	bool hasReturnBefore = false;
@@ -1528,7 +1528,7 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
 		script->ConvertPosToRowCol(node->tokenPos, &currentLine, 0);
 #endif
 
-		if( !hasUnreachableCode && (*hasReturn || isFinished) )
+		if( !hasUnreachableCode && (stopCondition.HasAny() || isFinished) )
 		{
 			// Empty statements don't count
 			if( node->nodeType != snExpressionStatement || node->firstChild )
@@ -1537,7 +1537,7 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
 				Warning(TXT_UNREACHABLE_CODE, node);
 			}
 
-			if( *hasReturn )
+			if( stopCondition.hasReturn )
 				hasReturnBefore = true;
 		}
 
@@ -1548,11 +1548,11 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
 		if( node->nodeType == snDeclaration )
 			CompileDeclaration(node, &statement);
 		else
-			CompileStatement(node, hasReturn, &statement);
+			CompileStatement(node, stopCondition, &statement);
 
 		// Ignore missing returns in unreachable code paths
-		if( !(*hasReturn) && hasReturnBefore )
-			*hasReturn = true;
+		if( !(stopCondition.hasReturn) && hasReturnBefore )
+			stopCondition.hasReturn = true;
 
 		LineInstr(bc, node->tokenPos);
 		bc->AddCode(&statement);
@@ -1576,7 +1576,7 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
 			// Call variable destructors here, for variables not yet destroyed
 			// If the block is terminated with a break, continue, or
 			// return the variables are already destroyed
-			if( !isFinished && !*hasReturn )
+			if( !isFinished && !stopCondition.hasReturn )
 				CallDestructor(v->type, v->stackOffset, v->onHeap, bc);
 
 			// Don't deallocate function parameters
@@ -1879,11 +1879,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			// If we're passing a variable to an out reference, mark it as initialized for future use
 			if (refType == asTM_OUTREF && ctx->type.isVariable && !ctx->type.isTemporary && variables != nullptr)
 			{
-				sVariable* v = variables->GetVariableByOffset(ctx->type.stackOffset);
-				if (v != nullptr)
-				{
-					v->isInitialized = true;
-				}
+				MarkVariableInitialized(ctx->type.stackOffset);
 			}
 
 			// Add the type id as hidden arg if the parameter is a ? type
@@ -3435,7 +3431,6 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 				tempVariableOffsets.PushLast(oldOffset);
 
 				freeVariables.PushLast(oldSlot);
-
 				var->stackOffset = newOffset;
 				var->isInitialized = true;
 
@@ -4415,17 +4410,17 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
 	return 0;
 }
 
-void asCCompiler::CompileStatement(asCScriptNode *statement, bool *hasReturn, asCByteCode *bc)
+void asCCompiler::CompileStatement(asCScriptNode *statement, FStopCondition& stopCondition, asCByteCode *bc)
 {
 	// Don't clear the hasReturn flag if this is an empty statement
 	// to avoid false errors of 'not all paths return'
 	if( statement->nodeType != snExpressionStatement || statement->firstChild )
-		*hasReturn = false;
+		stopCondition.hasReturn = false;
 
 	if( statement->nodeType == snStatementBlock )
-		CompileStatementBlock(statement, true, hasReturn, bc);
+		CompileStatementBlock(statement, true, stopCondition, bc);
 	else if( statement->nodeType == snIf )
-		CompileIfStatement(statement, hasReturn, bc);
+		CompileIfStatement(statement, stopCondition, bc);
 	else if( statement->nodeType == snFor )
 		CompileForStatement(statement, bc);
 	else if( statement->nodeType == snWhile )
@@ -4435,20 +4430,30 @@ void asCCompiler::CompileStatement(asCScriptNode *statement, bool *hasReturn, as
 	else if( statement->nodeType == snExpressionStatement )
 		CompileExpressionStatement(statement, bc);
 	else if( statement->nodeType == snBreak )
+	{
 		CompileBreakStatement(statement, bc);
+		stopCondition.hasBreak = true;
+	}
 	else if( statement->nodeType == snContinue )
+	{
 		CompileContinueStatement(statement, bc);
+		stopCondition.hasContinue = true;
+	}
 	else if( statement->nodeType == snSwitch )
-		CompileSwitchStatement(statement, hasReturn, bc);
+		CompileSwitchStatement(statement, stopCondition, bc);
 	else if( statement->nodeType == snReturn )
 	{
 		CompileReturnStatement(statement, bc);
-		*hasReturn = true;
+		stopCondition.hasReturn = true;
 	}
 }
 
-void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCode *bc)
+void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, FStopCondition& stopCondition, asCByteCode *bc)
 {
+	FBlockInitializedVariables PrevInitializedVariables = MoveTemp(BlockInitializedVariables);
+	bool bPrevRecordInitializedVariables = bRecordInitializedVariables;
+	bRecordInitializedVariables = true;
+
 	// TODO: inheritance: Must guarantee that all options in the switch case call a constructor, or that none call it.
 
 	// Reserve label for break statements
@@ -4512,6 +4517,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 	// correct label to each CompileCase()
 	int firstCaseLabel = nextLabel;
 	int defaultLabel = 0;
+	bool bHasDefaultLabel = false;
 
 	asCArray<int> caseValues;
 	asCArray<int> caseLabels;
@@ -4571,6 +4577,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 
 			// Reserve label for this case
 			defaultLabel = nextLabel++;
+			bHasDefaultLabel = true;
 		}
 
 		cnode = cnode->next;
@@ -4583,8 +4590,59 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 		return;
 	}
 
+	// Check whether the switch is exhaustive for all enum cases
+	bool bSwitchIsExhaustive = false;
+	int exceptionLabel = 0;
+	if (!bHasDefaultLabel)
+	{
+		if (originalTypeInfo != nullptr && (originalTypeInfo->flags & asOBJ_ENUM) != 0)
+		{
+			// Show a warning if not every case of the enum is covered
+			asCString MissingValues;
+
+			bSwitchIsExhaustive = true;
+			asCEnumType* EnumType = (asCEnumType*)originalTypeInfo;
+			for (int i = 0, Count = EnumType->enumValues.GetLength(); i < Count; ++i)
+			{
+				const int Value = EnumType->enumValues[i]->value;
+				const bool bValueExists = caseValues.IndexOf(Value) != -1;
+				if (!bValueExists)
+				{
+					// Special case for MAX values, they aren't required
+					if (EnumType->enumValues[i]->name == "MAX" || EnumType->enumValues[i]->name.EndsWith("_MAX"))
+						continue;
+
+					if (MissingValues.GetLength() != 0)
+						MissingValues += ", ";
+					MissingValues += EnumType->enumValues[i]->name;
+					bSwitchIsExhaustive = false;
+				}
+			}
+
+			if (!bSwitchIsExhaustive)
+			{
+				asCString Message  = "Switch is missing cases. Add a default case or add cases for: ";
+				Warning(Message + MissingValues, snode);
+			}
+		}
+	}
+	else
+	{
+		bSwitchIsExhaustive = true;
+	}
+
 	if( defaultLabel == 0 )
-		defaultLabel = breakLabel;
+	{
+		if (bSwitchIsExhaustive && originalTypeInfo != nullptr && (originalTypeInfo->flags & asOBJ_ENUM) != 0)
+		{
+			exceptionLabel = nextLabel++;
+			defaultLabel = exceptionLabel;
+		}
+		else
+		{
+			defaultLabel = breakLabel;
+		}
+	}
 
 	//---------------------------------
 	// Output the optimized case comparisons
@@ -4714,16 +4772,26 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
     // Output case implementations
 	//----------------------------------
 
+	TArray<FBlockInitializedVariables> CaseInitializedVariables;
+
 	// Compile case implementations, each one with the label before it
+	bool bAllCasesHaveReturn = true;
+
 	cnode = snode->firstChild->next;
 	while( cnode )
 	{
 		// Each case should have a constant expression
+		FStopCondition CaseStopCondition;
+		bool bCaseHasFallthrough = true;
+		bool bCaseIsEmpty = false;
+
 		if( cnode->firstChild && cnode->firstChild->nodeType == snExpression )
 		{
 			expr.bc.Label((short)firstCaseLabel++);
 
-			CompileCase(cnode->firstChild->next, &expr.bc);
+			if (cnode->firstChild->next == nullptr)
+				bCaseIsEmpty = true;
+			CompileCase(cnode->firstChild->next, CaseStopCondition, &bCaseHasFallthrough, &expr.bc);
 		}
 		else
 		{
@@ -4736,8 +4804,28 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 				break;
 			}
 
-			CompileCase(cnode->firstChild, &expr.bc);
+			if (cnode->firstChild == nullptr)
+				bCaseIsEmpty = true;
+			CompileCase(cnode->firstChild, CaseStopCondition, &bCaseHasFallthrough, &expr.bc);
 		}
+
+		UndoInitializedVariables(BlockInitializedVariables);
+
+		if (!CaseStopCondition.hasReturn && (!bCaseHasFallthrough || cnode->next == nullptr))
+			CaseInitializedVariables.Emplace(MoveTemp(BlockInitializedVariables));
+		else
+			BlockInitializedVariables.Reset();
+
+		// Non-empty cases that have fallthrough create a warning, because this is most often a mistake
+		if (bCaseHasFallthrough && !bCaseIsEmpty && cnode->next != nullptr)
+			Warning("Non-empty switch case with fallthrough to the next case", cnode);
+
+		if (!CaseStopCondition.hasReturn && (!bCaseHasFallthrough || cnode->next == nullptr))
+			bAllCasesHaveReturn = false;
+
+		// Jump past the exception label if we're going to have one
+		if (bCaseHasFallthrough && exceptionLabel != 0 && cnode->next == nullptr)
+			expr.bc.InstrINT(asBC_JMP, breakLabel);
 
 		cnode = cnode->next;
 	}
@@ -4746,21 +4834,56 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, bool *, asCByteCo
 
 	bc->AddCode(&expr.bc);
 
+	// Add an exception handler if we don't have a default case and we were passed an unexpected value
+	if (exceptionLabel != 0)
+	{
+		bc->Label((short)exceptionLabel);
+		bc->InstrWORD(asBC_ThrowException, 0);
+	}
+
 	// Add break label
 	bc->Label((short)breakLabel);
 
 	breakLabels.PopLast();
 	RemoveVariableScope();
+
+	bRecordInitializedVariables = bPrevRecordInitializedVariables;
+	BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
+
+	// If the switch is exhaustive, we allow any variable that is initialized
+	// in all cases to be counted as initialized from now on
+	if (bSwitchIsExhaustive && CaseInitializedVariables.Num() != 0)
+	{
+		for (sVariable* var : CaseInitializedVariables[0])
+		{
+			bool bMissingFromAnyCase = false;
+			for (int i = 1, Count = CaseInitializedVariables.Num(); i < Count; ++i)
+			{
+				if (!CaseInitializedVariables[i].Contains(var))
+				{
+					bMissingFromAnyCase = true;
+					break;
+				}
+			}
+
+			if (!bMissingFromAnyCase)
+				MarkVariableInitialized(var->stackOffset);
+		}
+	}
+
+	if (bSwitchIsExhaustive)
+		stopCondition.hasReturn = bAllCasesHaveReturn;
 }
 
-void asCCompiler::CompileCase(asCScriptNode *node, asCByteCode *bc)
+void asCCompiler::CompileCase(asCScriptNode *node, FStopCondition& stopCondition, bool *hasFallthrough, asCByteCode *bc)
 {
 	bool isFinished = false;
-	bool hasReturn = false;
+
+	FStopCondition localStopCondition;
 	bool hasUnreachableCode = false;
 	while( node )
 	{
-		if( !hasUnreachableCode && (hasReturn || isFinished) )
+		if( !hasUnreachableCode && (localStopCondition.HasAny() || isFinished))
 		{
 			hasUnreachableCode = true;
 			Warning(TXT_UNREACHABLE_CODE, node);
@@ -4779,7 +4902,7 @@ void asCCompiler::CompileCase(asCScriptNode *node, asCByteCode *bc)
 			CompileDeclaration(node, &statement);
 		}
 		else
-			CompileStatement(node, &hasReturn, &statement);
+			CompileStatement(node, localStopCondition, &statement);
 
 		LineInstr(bc, node->tokenPos);
 		bc->AddCode(&statement);
@@ -4789,9 +4912,13 @@ void asCCompiler::CompileCase(asCScriptNode *node, asCByteCode *bc)
 
 		node = node->next;
 	}
+
+	stopCondition = localStopCondition;
+	if (hasFallthrough)
+		*hasFallthrough = !isFinished && !localStopCondition.HasAny();
 }
 
-void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCByteCode *bc)
+void asCCompiler::CompileIfStatement(asCScriptNode *inode, FStopCondition& stopCondition, asCByteCode *bc)
 {
 	// We will use one label for the if statement
 	// and possibly another for the else statement
@@ -4846,9 +4973,18 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 	// Compile the if statement
 	bool origIsConstructorCalled = m_isConstructorCalled;
 
-	bool hasReturn1;
+	FStopCondition stopCondition1;
 	asCByteCode ifBC(builder);
-	CompileStatement(inode->firstChild->next, &hasReturn1, &ifBC);
+
+	FBlockInitializedVariables PrevInitializedVariables = MoveTemp(BlockInitializedVariables);
+	bool bPrevRecordInitializedVariables = bRecordInitializedVariables;
+	bRecordInitializedVariables = true;
+
+	CompileStatement(inode->firstChild->next, stopCondition1, &ifBC);
+
+	FBlockInitializedVariables IfInitializedVariables = MoveTemp(BlockInitializedVariables);
+	FBlockInitializedVariables ElseInitializedVariables;
+	UndoInitializedVariables(IfInitializedVariables);
 
 	// Add the byte code
 	LineInstr(bc, inode->firstChild->next->tokenPos);
@@ -4874,7 +5010,7 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 		m_isConstructorCalled = origIsConstructorCalled;
 
 		int afterElse = 0;
-		if( !hasReturn1 )
+		if( !stopCondition1.hasReturn )
 		{
 			afterElse = nextLabel++;
 
@@ -4885,9 +5021,13 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 		// Add label for the else statement
 		bc->Label((short)afterLabel);
 
-		bool hasReturn2;
+		FStopCondition stopCondition2;
 		asCByteCode elseBC(builder);
-		CompileStatement(inode->lastChild, &hasReturn2, &elseBC);
+
+		CompileStatement(inode->lastChild, stopCondition2, &elseBC);
+
+		ElseInitializedVariables = MoveTemp(BlockInitializedVariables);
+		UndoInitializedVariables(ElseInitializedVariables);
 
 		// Add byte code for the else statement
 		LineInstr(bc, inode->lastChild->tokenPos);
@@ -4899,23 +5039,42 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
 			Error(TXT_ELSE_WITH_EMPTY_STATEMENT, inode->lastChild);
 		}
 
-		if( !hasReturn1 )
+		if( !stopCondition1.hasReturn )
 		{
 			// Add label for the end of else statement
 			bc->Label((short)afterElse);
 		}
 
 		// The if statement only has return if both alternatives have
-		*hasReturn = hasReturn1 && hasReturn2;
+		stopCondition = stopCondition1.And(stopCondition2);
 
 		if( !origIsConstructorCalled && m_isConstructorCalled )
 			constructorCall2 = true;
+
+		bRecordInitializedVariables = bPrevRecordInitializedVariables;
+		BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
+
+		if (stopCondition1.hasReturn && !stopCondition2.hasReturn)
+		{
+			ApplyInitializedVariables(ElseInitializedVariables);
+		}
+		else if (!stopCondition1.hasReturn && stopCondition2.hasReturn)
+		{
+			ApplyInitializedVariables(IfInitializedVariables);
+		}
+		else
+		{
+			MergeInitializedVariablesBlocks(IfInitializedVariables, ElseInitializedVariables);
+		}
 	}
 	else
 	{
 		// Add label for the end of if statement
 		bc->Label((short)afterLabel);
-		*hasReturn = false;
+		stopCondition.Reset();
+
+		bRecordInitializedVariables = bPrevRecordInitializedVariables;
+		BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
 	}
 
 	// Make sure both or neither conditions call a constructor
@@ -4941,6 +5100,10 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	continueLabels.PushLast(continueLabel);
 	breakLabels.PushLast(afterLabel);
+
+	FBlockInitializedVariables PrevInitializedVariables = MoveTemp(BlockInitializedVariables);
+	bool bPrevRecordInitializedVariables = bRecordInitializedVariables;
+	bRecordInitializedVariables = true;
 
 	//---------------------------------------
 	// Compile the initialization statement
@@ -5012,9 +5175,9 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	//------------------------------
 	// Compile loop statement
-	bool hasReturn;
+	FStopCondition stopCondition;
 	asCByteCode forBC(builder);
-	CompileStatement(fnode->lastChild, &hasReturn, &forBC);
+	CompileStatement(fnode->lastChild, stopCondition, &forBC);
 
 	//-------------------------------
 	// Join the code pieces
@@ -5064,12 +5227,20 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	}
 
 	RemoveVariableScope();
+
+	UndoInitializedVariables(BlockInitializedVariables);
+	bRecordInitializedVariables = bPrevRecordInitializedVariables;
+	BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
 }
 
 void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 {
 	// Add a variable scope that will be used by CompileBreak/Continue to know where to stop deallocating variables
 	AddVariableScope(true, true);
+
+	FBlockInitializedVariables PrevInitializedVariables = MoveTemp(BlockInitializedVariables);
+	bool bPrevRecordInitializedVariables = bRecordInitializedVariables;
+	bRecordInitializedVariables = true;
 
 	// We will use two labels for the while loop
 	int beforeLabel = nextLabel++;
@@ -5120,9 +5291,9 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 	bc->InstrPTR(asBC_JitEntry, 0);
 
 	// Compile statement
-	bool hasReturn;
+	FStopCondition stopCondition;
 	asCByteCode whileBC(builder);
-	CompileStatement(wnode->lastChild, &hasReturn, &whileBC);
+	CompileStatement(wnode->lastChild, stopCondition, &whileBC);
 
 	// Add byte code for the statement
 	LineInstr(bc, wnode->lastChild->tokenPos);
@@ -5138,6 +5309,10 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 	breakLabels.PopLast();
 
 	RemoveVariableScope();
+
+	UndoInitializedVariables(BlockInitializedVariables);
+	bRecordInitializedVariables = bPrevRecordInitializedVariables;
+	BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
 }
 
 void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
@@ -5157,9 +5332,9 @@ void asCCompiler::CompileDoWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 	bc->Label((short)beforeLabel);
 
 	// Compile statement
-	bool hasReturn;
+	FStopCondition stopCondition;
 	asCByteCode whileBC(builder);
-	CompileStatement(wnode->firstChild, &hasReturn, &whileBC);
+	CompileStatement(wnode->firstChild, stopCondition, &whileBC);
 
 	// Add byte code for the statement
 	LineInstr(bc, wnode->firstChild->tokenPos);
@@ -5547,7 +5722,6 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 
 				expr.bc.Instr(asBC_PopRPtr);
 			}
-
 		}
 		else // if( !v->type.IsReference() )
 		{
@@ -5656,7 +5830,6 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 		DestroyVariables(bc);
 	}
 
-	// Jump to the end of the function
 	bc->InstrINT(asBC_JMP, 0);
 }
 
@@ -5669,8 +5842,12 @@ void asCCompiler::DestroyVariables(asCByteCode *bc)
 	while( vs )
 	{
 		for( int n = (int)vs->variables.GetLength() - 1; n >= 0; n-- )
+		{
 			if( vs->variables[n]->stackOffset > 0 )
+			{
 				CallDestructor(vs->variables[n]->type, vs->variables[n]->stackOffset, vs->variables[n]->onHeap, bc, false);
+			}
+		}
 
 		vs = vs->parent;
 	}
@@ -5690,7 +5867,7 @@ void asCCompiler::DestroyVariables(asCByteCode *bc)
 				bool isOnHeap = variableIsOnHeap[slot];
 
 				// Call destructor
-				CallDestructor(dt, offset, isOnHeap, bc);
+				CallDestructor(dt, offset, isOnHeap, bc, false);
 			}
 		}
 	}
@@ -5714,6 +5891,17 @@ void asCCompiler::RemoveVariableScope()
 {
 	if( variables )
 	{
+		if (variables->variables.GetLength() != 0)
+		{
+			for (int i = BlockInitializedVariables.Num() - 1; i >= 0; --i)
+			{
+				if (variables->variables.IndexOf(BlockInitializedVariables[i]) != -1)
+				{
+					BlockInitializedVariables.RemoveAtSwap(i);
+				}
+			}
+		}
+
 		asCVariableScope *var = variables;
 		variables = variables->parent;
 		asDELETE(var,asCVariableScope);
@@ -6063,6 +6251,54 @@ void asCCompiler::Dereference(asCExprContext *ctx, bool generateCode)
 	}
 }
 
+void asCCompiler::MarkVariableInitialized(int stackOffset)
+{
+	if (variables == nullptr)
+		return;
+
+	sVariable* var = variables->GetVariableByOffset(stackOffset);
+	if (var == nullptr)
+		return;
+	if (var->isInitialized)
+		return;
+
+	var->isInitialized = true;
+	if (bRecordInitializedVariables)
+	{
+		check(!BlockInitializedVariables.Contains(var));
+		BlockInitializedVariables.Add(var);
+	}
+}
+
+void asCCompiler::UndoInitializedVariables(const FBlockInitializedVariables& Vars)
+{
+	for (sVariable* Var : Vars)
+		Var->isInitialized = false;
+}
+
+void asCCompiler::ApplyInitializedVariables(const FBlockInitializedVariables& Vars)
+{
+	for (sVariable* Var : Vars)
+	{
+		Var->isInitialized = true;
+		if (variables != nullptr && bRecordInitializedVariables)
+			BlockInitializedVariables.Add(Var);
+	}
+}
+
+void asCCompiler::MergeInitializedVariablesBlocks(const FBlockInitializedVariables& BranchOne, const FBlockInitializedVariables& BranchTwo)
+{
+	for (sVariable* Var : BranchOne)
+	{
+		if (BranchTwo.Contains(Var))
+		{
+			Var->isInitialized = true;
+			if (variables != nullptr && bRecordInitializedVariables)
+				BlockInitializedVariables.Add(Var);
+		}
+	}
+}
+
 bool asCCompiler::IsVariableInitialized(asCExprValue *type, asCScriptNode *node)
 {
 	// No need to check if there is no variable scope
@@ -6255,8 +6491,7 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 				bc->InstrW_W(asBC_CpyVtoV8, lvalue->stackOffset, rvalue->stackOffset);
 
 			// Mark variable as initialized
-			sVariable *v = variables->GetVariableByOffset(lvalue->stackOffset);
-			if( v ) v->isInitialized = true;
+			MarkVariableInitialized(lvalue->stackOffset);
 		}
 		else if( lvalue->dataType.IsReference() )
 		{
@@ -6353,8 +6588,7 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 		// Mark variable as initialized
 		if( variables )
 		{
-			sVariable *v = variables->GetVariableByOffset(lvalue->stackOffset);
-			if( v ) v->isInitialized = true;
+			MarkVariableInitialized(lvalue->stackOffset);
 		}
 	}
 
@@ -10644,7 +10878,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			// Mark the variable as initialized so that the user will not be bother by it again
 			v = variables->GetVariable(name.AddressOf());
 			asASSERT(v);
-			if( v ) v->isInitialized = true;
+			if( v ) MarkVariableInitialized(v->stackOffset);
 		}
 
 		// Return -1 to signal that the variable wasn't found

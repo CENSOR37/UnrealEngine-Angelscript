@@ -246,13 +246,44 @@ protected:
 
 	void Reset(asCBuilder *builder, asCScriptCode *script, asCScriptFunction *outFunc);
 
+	struct FStopCondition
+	{
+		bool hasReturn = false;
+		bool hasBreak = false;
+		bool hasContinue = false;
+		bool hasMultiple = false;
+
+		void Reset()
+		{
+			hasReturn = false;
+			hasBreak = false;
+			hasContinue = false;
+			hasMultiple = false;
+		}
+
+		bool HasAny() const
+		{
+			return hasReturn || hasBreak || hasContinue || hasMultiple;
+		}
+
+		FStopCondition And(const FStopCondition& Other) const
+		{
+			FStopCondition Out;
+			Out.hasReturn = hasReturn && Other.hasReturn;
+			Out.hasBreak = hasBreak && Other.hasBreak;
+			Out.hasContinue = hasContinue && Other.hasContinue;
+			Out.hasMultiple = HasAny() && Other.HasAny();
+			return Out;
+		}
+	};
+
 	// Statements
-	void CompileStatementBlock(asCScriptNode *block, bool ownVariableScope, bool *hasReturn, asCByteCode *bc);
+	void CompileStatementBlock(asCScriptNode *block, bool ownVariableScope, FStopCondition& stopCondition, asCByteCode *bc);
 	void CompileDeclaration(asCScriptNode *decl, asCByteCode *bc);
-	void CompileStatement(asCScriptNode *statement, bool *hasReturn, asCByteCode *bc);
-	void CompileIfStatement(asCScriptNode *node, bool *hasReturn, asCByteCode *bc);
-	void CompileSwitchStatement(asCScriptNode *node, bool *hasReturn, asCByteCode *bc);
-	void CompileCase(asCScriptNode *node, asCByteCode *bc);
+	void CompileStatement(asCScriptNode *statement, FStopCondition& stopCondition, asCByteCode *bc);
+	void CompileIfStatement(asCScriptNode *node, FStopCondition& stopCondition, asCByteCode *bc);
+	void CompileSwitchStatement(asCScriptNode *node, FStopCondition& stopCondition, asCByteCode *bc);
+	void CompileCase(asCScriptNode *node, FStopCondition& stopCondition, bool *hasFallthrough, asCByteCode *bc);
 	void CompileForStatement(asCScriptNode *node, asCByteCode *bc);
 	void CompileWhileStatement(asCScriptNode *node, asCByteCode *bc);
 	void CompileDoWhileStatement(asCScriptNode *node, asCByteCode *bc);
@@ -399,6 +430,8 @@ protected:
 	bool IsVariableOnHeap(int offset);
 	bool IsVariableOnHeapOrReference(int offset);
 
+	void MarkVariableInitialized(int stackOffset);
+
 	// This ordered array indicates the type of each variable
 	asCArray<asCDataType> variableAllocations;
 
@@ -423,6 +456,14 @@ protected:
 	// This array holds the string constants that were allocated during the compilation, 
 	// so they can be released upon completion, whether the compilation was successful or not.
 	asCArray<void*>       usedStringConstants;
+
+	typedef TArray<sVariable*, TInlineAllocator<16>> FBlockInitializedVariables;
+	bool bRecordInitializedVariables = false;
+	FBlockInitializedVariables BlockInitializedVariables;
+
+	void UndoInitializedVariables(const FBlockInitializedVariables& Vars);
+	void ApplyInitializedVariables(const FBlockInitializedVariables& Vars);
+	void MergeInitializedVariablesBlocks(const FBlockInitializedVariables& BranchOne, const FBlockInitializedVariables& BranchTwo);
 
 	bool isCompilingDefaultArg;
 	bool isProcessingDeferredParams;
