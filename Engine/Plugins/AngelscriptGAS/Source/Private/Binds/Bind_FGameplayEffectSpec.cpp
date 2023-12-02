@@ -21,7 +21,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayEffectSpec(FAngelscri
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FGameplayEffectSpec_, "FGameplayEffectSpec");
 
-	FGameplayEffectSpec_.Property("const UGameplayAbility unresolved_object Def", &FGameplayEffectSpec::Def);
+	FGameplayEffectSpec_.Property("const UGameplayEffect unresolved_object Def", &FGameplayEffectSpec::Def);
 	FGameplayEffectSpec_.Property("TMap<FName, float32> SetByCallerNameMagnitudes", &FGameplayEffectSpec::SetByCallerNameMagnitudes);
 	FGameplayEffectSpec_.Property("TMap<FGameplayTag, float32> SetByCallerTagMagnitudes", &FGameplayEffectSpec::SetByCallerTagMagnitudes);
 });
