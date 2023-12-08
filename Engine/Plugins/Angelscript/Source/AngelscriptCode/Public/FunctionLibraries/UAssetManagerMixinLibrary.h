@@ -57,4 +57,11 @@ public:
 	{
 		AssetManager->GetPrimaryAssetTypeInfoList(AssetTypeInfoList);
 	}
+
+	/** Gets the management rules for a specific asset, this will merge the type and individual values */
+	UFUNCTION(ScriptCallable)
+	static FPrimaryAssetRules GetPrimaryAssetRules(UAssetManager* AssetManager, const FPrimaryAssetId& PrimaryAssetId)
+	{
+		return AssetManager->GetPrimaryAssetRules(PrimaryAssetId);
+	}
 };
