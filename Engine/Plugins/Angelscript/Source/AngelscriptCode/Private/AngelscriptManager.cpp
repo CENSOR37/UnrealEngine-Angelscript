@@ -859,7 +859,8 @@ void FAngelscriptManager::InitialCompile()
 
 	if (bSuccess)
 	{
-		ECompileResult Result = CompileModules(ECompileType::Initial, ModulesToCompile);
+		TArray<TSharedRef<FAngelscriptModuleDesc>> CompiledModules;
+		ECompileResult Result = CompileModules(ECompileType::Initial, ModulesToCompile, CompiledModules);
 		if (Result == ECompileResult::Error)
 		{
 			bSuccess = false;
@@ -1234,7 +1235,8 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	// Notify for progress after preprocessor
 	SlowTask.EnterProgressFrame(2.5f);
 
-	ECompileResult Result = CompileModules(CompileType, Preprocessor.GetModulesToCompile());
+	TArray<TSharedRef<FAngelscriptModuleDesc>> CompiledModules;
+	ECompileResult Result = CompileModules(CompileType, Preprocessor.GetModulesToCompile(), CompiledModules);
 	if (Result == ECompileResult::ErrorNeedFullReload)
 	{
 		return false;
@@ -1255,14 +1257,14 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 		{
 			RelativeFileList.Add(FilenamePair.RelativePath);
 		}
-		HotReloadTestRunner->PrepareTests(GetActiveModules(), Preprocessor.GetModulesToCompile(), RelativeFileList, FAngelscriptManager::bUseAutomaticImportMethod);
+		HotReloadTestRunner->PrepareTests(GetActiveModules(), CompiledModules, RelativeFileList, FAngelscriptManager::bUseAutomaticImportMethod);
 	}
 
 	if(Result == ECompileResult::FullyHandled || Result == ECompileResult::PartiallyHandled)
 	{
 		FAngelscriptPostCompileClassCollection& PostCompileDelegate = FAngelscriptCodeModule::GetPostCompileClassCollection();
 			if (PostCompileDelegate.IsBound())
-				PostCompileDelegate.Broadcast(Preprocessor.GetModulesToCompile());
+				PostCompileDelegate.Broadcast(CompiledModules);
 	}
 
 #if WITH_AS_DEBUGSERVER
@@ -1801,7 +1803,7 @@ TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleByFilena
 	return TSharedPtr<struct FAngelscriptModuleDesc>();
 }
 
-ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& InModules)
+ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& InModules, TArray<TSharedRef<FAngelscriptModuleDesc>>& OutCompiledModules)
 {
 	// We allocate from the memstack in the script compiler, so use a MemMark to deallocate everything at the end
 	FMemMark MemoryMark(FMemStack::Get());
@@ -2931,6 +2933,8 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 				QueuedFullReloadFiles.Add(RepeatFile);
 		}
 	}
+
+	OutCompiledModules = MoveTemp(CompiledModules);
 
 	return Result;
 }
