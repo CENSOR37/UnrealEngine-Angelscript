@@ -136,9 +136,9 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
-	static float GetSetByCallerMagnitude(const FGameplayEffectSpec& Spec, FGameplayTag DataTag, float DefaultIfNotFound = 0.f)
+	static float GetSetByCallerMagnitude(const FGameplayEffectSpec& Spec, FGameplayTag DataTag, bool bWarnIfNotFound = true, float DefaultIfNotFound = 0.f)
 	{
-		return Spec.GetSetByCallerMagnitude(DataTag, true, DefaultIfNotFound);
+		return Spec.GetSetByCallerMagnitude(DataTag, bWarnIfNotFound, DefaultIfNotFound);
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
