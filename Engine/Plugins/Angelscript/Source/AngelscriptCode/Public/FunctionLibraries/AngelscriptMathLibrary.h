@@ -56,6 +56,27 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FTransform TInterpTo(const FTransform& Current, const FTransform& Target, float DeltaTime, float InterpSpeed)
+	{
+		if (InterpSpeed <= 0.f)
+		{
+			return Target;
+		}
+
+		const float Alpha = FMath::Clamp(DeltaTime * InterpSpeed, 0.f, 1.f);
+
+		FTransform Result;
+
+		FTransform NCurrent = Current;
+		FTransform NTarget = Target;
+		NCurrent.NormalizeRotation();
+		NTarget.NormalizeRotation();
+
+		Result.Blend(NCurrent, NTarget, Alpha);
+		return Result;
+	}
+
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End)
 	{
 		return FMath::LineBoxIntersection(Box, Start, End, End - Start);
