@@ -4,6 +4,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "StaticJIT/StaticJITConfig.h"
+#include "AngelscriptManager.h"
 #include "UObject/Class.h"
 
 #if WITH_EDITOR
@@ -31,7 +32,14 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 
 		Serialize(Writer);
 
-		FFileHelper::SaveArrayToFile(Data, *Path);
+		bool bSaveSuccess = FFileHelper::SaveArrayToFile(Data, *Path);
+		if (IsRunningCookCommandlet())
+		{
+			if (!bSaveSuccess)
+			{
+				UE_LOG(Angelscript, Error, TEXT("Unable to write the Script/Binds.Cache file during cook"));
+			}
+		}
 	}
 
 #if WITH_EDITOR
@@ -85,6 +93,11 @@ void FAngelscriptBindDatabase::Load(const FString& Path, bool bGeneratingPrecomp
 
 		FMemoryReader Reader(Data);
 		Serialize(Reader);
+
+		if (Classes.Num() == 0 && Structs.Num() == 0)
+		{
+			UE_LOG(Angelscript, Fatal, TEXT("Unable to load script bind database, Script/Binds.Cache file is missing or old. This will cause script compilation and execution to fail."));
+		}
 	}
 
 #if AS_CAN_GENERATE_JIT
