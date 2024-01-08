@@ -1921,7 +1921,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			}
 
 			if (ctx->type.dataType.IsPrimitive() && paramType->IsPrimitive()
-				&& !ctx->type.dataType.IsEqualExceptRefAndConst(*paramType))
+				&& !ctx->type.dataType.IsEqualExceptRefAndConst(*paramType)
+				&& paramType->GetTokenType() != ttQuestion)
 			{
 				if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
 				ImplicitConversion(ctx, dt, node, allowNarrowing ? asIC_IMPLICIT_CONV_ALLOW_NARROWING : asIC_IMPLICIT_CONV, true);

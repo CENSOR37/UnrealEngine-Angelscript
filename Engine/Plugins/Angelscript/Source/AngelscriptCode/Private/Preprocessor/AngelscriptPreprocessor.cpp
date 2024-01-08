@@ -536,7 +536,11 @@ FString FAngelscriptPreprocessor::GetPushArgumentSuffix(const FString& Type)
 
 	FString PushType = Type;
 	PushType.RemoveFromStart(TEXT("const "));
-	PushType.RemoveFromEnd(TEXT("&"));
+
+	int RefIndex;
+	if (PushType.FindLastChar('&', RefIndex))
+		PushType = PushType.Mid(0, RefIndex);
+
 	PushType.TrimStartAndEndInline();
 
 	// If we don't have a specialization for this type, call the generic push functions
