@@ -190,7 +190,13 @@ void AActor::DestroyConstructedComponents()
 					UObject* ComponentArchetype = Component->GetArchetype();
 					if (ComponentArchetype == ComponentArchetype->GetClass()->ClassDefaultObject)
 					{
-						bDestroyComponent = true;
+// AS FIX (LV): During reinstancing, if the component class and the actor class are both being reinstanced at the same time,
+//              we may end up with a default component counting as orphaned here. In that case, we do _not_ want to destroy it,
+//              because we're about to copy data from it to the new instance of the component, and destroying it would cause
+//              the values of all the properties to be lost during the reload.
+						if (!GIsReinstancing)
+							bDestroyComponent = true;
+// END AS FIX
 					}
 				}
 			}
