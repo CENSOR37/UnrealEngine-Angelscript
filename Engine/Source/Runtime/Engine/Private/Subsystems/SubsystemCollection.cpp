@@ -257,6 +257,9 @@ USubsystem* FSubsystemCollectionBase::AddAndInitializeSubsystem(UClass* Subsyste
 			{
 				USubsystem* Subsystem = NewObject<USubsystem>(Outer, SubsystemClass);
 				SubsystemMap.Add(SubsystemClass,Subsystem);
+// AS FIX(LV): Reset the subsystems list cache so it gets regenerated
+				SubsystemArrayMap.Empty();
+// END AS FIX
 				Subsystem->InternalOwningSubsystem = this;
 				Subsystem->Initialize(*this);
 				return Subsystem;
