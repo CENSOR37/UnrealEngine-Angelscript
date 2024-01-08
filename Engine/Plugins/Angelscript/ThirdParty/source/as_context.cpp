@@ -1492,16 +1492,6 @@ void asCContext::PrepareScriptFunction()
 
 	// Initialize the stack pointer with the space needed for local variables
 	m_regs.stackPointer -= m_currentFunction->scriptData->variableSpace;
-
-	// Call the line callback for each script function, to guarantee that infinitely recursive scripts can
-	// be interrupted, even if the scripts have been compiled with asEP_BUILD_WITHOUT_LINE_CUES
-	if( CanEverRunLineCallback && m_lineCallback )
-	{
-		if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
-		{
-			m_lineCallback(this);
-		}
-	}
 }
 
 bool asCContext::CallInterfaceMethod(asCScriptFunction *func)
