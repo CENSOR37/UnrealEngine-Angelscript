@@ -61,6 +61,7 @@ asCDataType::asCDataType()
 	isUnresolvedObject     = false;
 	isErrorDataType        = false;
 	isFloatExtendedToDouble = false;
+	anyImplicitIntegerType = false;
 }
 
 asCDataType::asCDataType(const asCDataType &dt)
@@ -78,6 +79,7 @@ asCDataType::asCDataType(const asCDataType &dt)
 	isUnresolvedObject     = dt.isUnresolvedObject;
 	isErrorDataType     = dt.isErrorDataType;
 	isFloatExtendedToDouble = dt.isFloatExtendedToDouble;
+	anyImplicitIntegerType = dt.anyImplicitIntegerType;
 }
 
 asCDataType::~asCDataType()
@@ -276,6 +278,8 @@ asCDataType &asCDataType::operator =(const asCDataType &dt)
 	autoConstRef      = dt.autoConstRef;
 	isUnresolvedObject     = dt.isUnresolvedObject;
 	isErrorDataType     = dt.isErrorDataType;
+	isFloatExtendedToDouble     = dt.isFloatExtendedToDouble;
+	anyImplicitIntegerType     = dt.anyImplicitIntegerType;
 
 	return (asCDataType &)*this;
 }

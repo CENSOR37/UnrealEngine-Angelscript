@@ -148,6 +148,12 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	bool bWarnOnUnusedReturnValueForConstMethods = true;
 
+	/**
+	 * Show a warning when an implicit conversion between signed/unsigned integers can cause incorrect results.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	bool bWarnOnImplicitSignedUnsignedConversion = true;
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

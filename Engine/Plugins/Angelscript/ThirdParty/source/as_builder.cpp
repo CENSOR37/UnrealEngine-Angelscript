@@ -6388,6 +6388,10 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 		{
 			dt.MakeHandle(true);
 		}
+		else if (str == ANY_IMPLICIT_INTEGER_TOKEN)
+		{
+			dt.SetAnyImplicitIntegerType(true);
+		}
 		else if (str == AUTO_CONSTREF_TOKEN)
 		{
 			if (dt.IsAuto())

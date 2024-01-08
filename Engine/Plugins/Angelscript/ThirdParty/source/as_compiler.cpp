@@ -4514,6 +4514,8 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, FStopCondition& s
 		to.SetTokenType(ttInt);
 	else if( expr.type.dataType.IsUnsignedType() )
 		to.SetTokenType(ttUInt);
+	if (expr.type.dataType.IsEnumType())
+		to.SetAnyImplicitIntegerType(true);
 
 	// Save the original type info of the expression if this is an enum, so we can typecheck against it later
 	asCTypeInfo* originalTypeInfo = nullptr;
@@ -7030,6 +7032,10 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 	asUINT cost = asCC_NO_CONV;
 	if (ctx->type.dataType.IsEnumType() && !to.IsEnumType())
 	{
+		// Enums cannot be cast implicitly to anything else
+		if (convType != asIC_EXPLICIT_VAL_CAST && !to.IsAnyImplicitIntegerType())
+			return asCC_NO_CONV;
+
 		if (to.GetSizeInMemoryBytes() == ctx->type.dataType.GetSizeInMemoryBytes() )
 			cost = asCC_ENUM_DIFF_SIZE_CONV;
 		else
@@ -7037,10 +7043,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 
 		if (to.IsIntegerType())
 			cost += 1;
-		else if (to.IsFloat32Type())
+		else if (to.IsUnsignedType())
 			cost += 2;
-		else if (to.IsFloat64Type())
+		else if (to.IsFloat32Type())
 			cost += 3;
+		else if (to.IsFloat64Type())
+			cost += 4;
 	}
 	else if( ((to.IsIntegerType() || to.IsUnsignedType()) && !to.IsEnumType()) && ctx->type.dataType.IsFloat32Type() )
 		cost = asCC_FLOAT_TO_INT_CONV;
@@ -7085,8 +7093,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		// When generating the code the decision has already been made, so we don't bother determining the cost
 
 		// Convert smaller types to 32bit first
-		int s = ctx->type.dataType.GetSizeInMemoryBytes();
-		if( s < 4 )
+		int OriginalSize = ctx->type.dataType.GetSizeInMemoryBytes();
+		if( OriginalSize < 4 )
 		{
 			ConvertToVariable(ctx);
 			ReleaseTemporaryVariable(ctx->type, &ctx->bc);
@@ -7094,20 +7102,22 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 
 			if( ctx->type.dataType.IsIntegerType() )
 			{
-				if( s == 1 )
+				if( OriginalSize == 1 )
 					ctx->bc.InstrW_W(asBC_sbTOi, offset, ctx->type.stackOffset);
-				else if( s == 2 )
+				else if( OriginalSize == 2 )
 					ctx->bc.InstrW_W(asBC_swTOi, offset, ctx->type.stackOffset);
+
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
 			}
 			else if( ctx->type.dataType.IsUnsignedType() )
 			{
-				if( s == 1 )
+				if( OriginalSize == 1 )
 					ctx->bc.InstrW_W(asBC_ubTOi, offset, ctx->type.stackOffset);
-				else if( s == 2 )
+				else if( OriginalSize == 2 )
 					ctx->bc.InstrW_W(asBC_uwTOi, offset, ctx->type.stackOffset);
-			}
 
-			ctx->type.SetVariable(asCDataType::CreatePrimitive(ttInt, false), offset, true);
+				ctx->type.SetVariable(asCDataType::CreatePrimitive(ttUInt, false), offset, true);
+			}
 		}
 
 		if( (to.IsIntegerType() && to.GetSizeInMemoryDWords() == 1 && !to.IsEnumType()) ||
@@ -7116,6 +7126,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
+				if (ctx->type.dataType.IsUnsignedType() && OriginalSize >= to.GetSizeInMemoryBytes() && !to.IsAnyImplicitIntegerType() )
+				{
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && FAngelscriptManager::Get().ConfigSettings->bWarnOnImplicitSignedUnsignedConversion )
+						Warning("Implicit conversion from unsigned to signed integer type can be incorrect", node);
+				}
+
 				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
 					ConvertToVariable(ctx);
@@ -7152,25 +7168,25 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 
 			// Convert to smaller integer if necessary
-			s = to.GetSizeInMemoryBytes();
-			if( s < 4 )
+			int TargetSize = to.GetSizeInMemoryBytes();
+			if( TargetSize < 4 )
 			{
 				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 
-				if( s == 1 )
+				if( TargetSize == 1 )
 				{
 					ctx->bc.InstrW_W(asBC_iTOb, offset, ctx->type.stackOffset);
 
-					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && OriginalSize > 1)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
-				else if( s == 2 )
+				else if( TargetSize == 2 )
 				{
 					ctx->bc.InstrW_W(asBC_iTOw, offset, ctx->type.stackOffset);
 
-					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && OriginalSize > 2)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
 
@@ -7187,6 +7203,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
+				if (ctx->type.dataType.IsUnsignedType() && OriginalSize >= to.GetSizeInMemoryBytes() && !to.IsAnyImplicitIntegerType() )
+				{
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && FAngelscriptManager::Get().ConfigSettings->bWarnOnImplicitSignedUnsignedConversion )
+						Warning("Implicit conversion from unsigned to signed integer type can be incorrect", node);
+				}
+
 				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
 					ctx->type.dataType.SetTokenType(to.GetTokenType());
@@ -7232,6 +7254,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
+				if (ctx->type.dataType.IsIntegerType())
+				{
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && !to.IsAnyImplicitIntegerType() && FAngelscriptManager::Get().ConfigSettings->bWarnOnImplicitSignedUnsignedConversion )
+						Warning("Implicit conversion from signed to unsigned integer type can be incorrect", node);
+				}
+
 				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
 					ConvertToVariable(ctx);
@@ -7268,25 +7296,25 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			}
 
 			// Convert to smaller integer if necessary
-			s = to.GetSizeInMemoryBytes();
-			if( s < 4 )
+			int TargetSize = to.GetSizeInMemoryBytes();
+			if( TargetSize < 4 )
 			{
 				ConvertToVariable(ctx);
 				ReleaseTemporaryVariable(ctx->type, &ctx->bc);
 				int offset = AllocateVariable(to, true);
 
-				if( s == 1 )
+				if( TargetSize == 1 )
 				{
 					ctx->bc.InstrW_W(asBC_iTOb, offset, ctx->type.stackOffset);
 
-					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && OriginalSize > 1)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
-				else if( s == 2 )
+				else if( TargetSize == 2 )
 				{
 					ctx->bc.InstrW_W(asBC_iTOw, offset, ctx->type.stackOffset);
 
-					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr)
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && OriginalSize > 2)
 						Warning("Implicit conversion to smaller integer truncates and can be incorrect", node);
 				}
 
@@ -7303,6 +7331,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 			if( ctx->type.dataType.IsIntegerType() ||
 				ctx->type.dataType.IsUnsignedType() )
 			{
+				if (ctx->type.dataType.IsIntegerType())
+				{
+					if( convType != asIC_EXPLICIT_VAL_CAST && node != nullptr && !to.IsAnyImplicitIntegerType() && FAngelscriptManager::Get().ConfigSettings->bWarnOnImplicitSignedUnsignedConversion )
+						Warning("Implicit conversion from signed to unsigned integer type can be incorrect", node);
+				}
+
 				if( ctx->type.dataType.GetSizeInMemoryDWords() == 2 )
 				{
 					ctx->type.dataType.SetTokenType(to.GetTokenType());
@@ -8798,6 +8832,9 @@ void asCCompiler::ImplicitConversionConstant(asCExprContext *from, const asCData
 	// If the base type is correct there is no more to do
 	if( to.IsEqualExceptRefAndConst(from->type.dataType) ) return;
 
+	// Enums cannot be cast implicitly to anything
+	if (from->type.dataType.IsEnumType() && convType != asIC_EXPLICIT_VAL_CAST && !to.IsEnumType() && !to.IsAnyImplicitIntegerType()) return;
+
 	// References cannot be constants
 	if( from->type.dataType.IsReference() ) return;
 
@@ -10137,19 +10174,51 @@ int asCCompiler::CompileExpression(asCScriptNode *expr, asCExprContext *ctx)
 	// This is the case if we have conflicting operators in the same postfix expression
 	bool bHasAndOperator = false;
 	bool bHasOrOperator = false;
+	uint32 FoundPrecedenceGroup = 0;
+	bool bAmbiguousPrecedence = false;
 	for (int i = 0, Count = postfix.GetLength(); i < Count; ++i)
 	{
 		if (postfix[i]->nodeType == snExprTerm)
 			continue;
 
-		if (postfix[i]->tokenType == ttAnd)
+		uint32 PrecedenceGroup = 0;
+		switch (postfix[i]->tokenType)
+		{
+		case ttAnd:
 			bHasAndOperator = true;
-		else if (postfix[i]->tokenType == ttOr)
+		break;
+		case ttOr:
 			bHasOrOperator = true;
+		break;
+		case ttStarStar:
+		case ttStar:
+		case ttSlash:
+		case ttPlus:
+		case ttMinus:
+			PrecedenceGroup = 2;
+		break;
+		case ttPercent: PrecedenceGroup = 3; break;
+		case ttAmp: PrecedenceGroup = 4; break;
+		case ttBitXor: PrecedenceGroup = 5; break;
+		case ttBitOr: PrecedenceGroup = 6; break;
+		case ttBitShiftLeft: PrecedenceGroup = 7; break;
+		case ttBitShiftRight: PrecedenceGroup = 8; break;
+		case ttBitShiftRightArith: PrecedenceGroup = 9; break;
+		}
+
+		if (PrecedenceGroup != 0)
+		{
+			if (FoundPrecedenceGroup == 0)
+				FoundPrecedenceGroup = PrecedenceGroup;
+			else if (FoundPrecedenceGroup != PrecedenceGroup)
+				bAmbiguousPrecedence = true;
+		}
 	}
 
 	if (bHasAndOperator && bHasOrOperator)
 		Warning("Ambiguous order of operations between '&&' and '||'. Place parentheses around '&&' expressions to clarify intent", expr);
+	else if (bAmbiguousPrecedence)
+		Warning("Ambiguous order of operations between different operators. Place parentheses around expressions to clarify intent", expr);
 
 	// Compile the postfix formatted expression
 	return CompilePostFixExpression(&postfix, ctx);
@@ -12979,27 +13048,7 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 
 		asCDataType to = ctx->type.dataType;
 
-		if( ctx->type.dataType.IsIntegerType() )
-		{
-			if( ctx->type.dataType.GetSizeInMemoryBytes() == 1 )
-				to = asCDataType::CreatePrimitive(ttUInt8, false);
-			else if( ctx->type.dataType.GetSizeInMemoryBytes() == 2 )
-				to = asCDataType::CreatePrimitive(ttUInt16, false);
-			else if( ctx->type.dataType.GetSizeInMemoryBytes() == 4 )
-				to = asCDataType::CreatePrimitive(ttUInt, false);
-			else if( ctx->type.dataType.GetSizeInMemoryBytes() == 8 )
-				to = asCDataType::CreatePrimitive(ttUInt64, false);
-			else
-			{
-				Error(TXT_INVALID_TYPE, node);
-				return -1;
-			}
-		}
-
-		if( ctx->type.dataType.IsReference() ) ConvertToVariable(ctx);
-		ImplicitConversion(ctx, to, node, asIC_IMPLICIT_CONV);
-
-		if( ctx->type.dataType.IsUnsignedType() )
+		if( ctx->type.dataType.IsUnsignedType() || ctx->type.dataType.IsIntegerType() )
 		{
 			if( ctx->type.isConstant )
 			{
@@ -15693,10 +15742,10 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 	reservedVariables.SetLength(l);
 
 	// Verify that the conversion was successful
-	if( !lctx->type.dataType.IsIntegerType() &&
-		!lctx->type.dataType.IsUnsignedType() &&
+	if( !(lctx->type.dataType.IsIntegerType() && !lctx->type.dataType.IsEnumType()) &&
+		!(lctx->type.dataType.IsUnsignedType() && !lctx->type.dataType.IsEnumType()) &&
 		!lctx->type.dataType.IsFloat32Type() &&
-		!lctx->type.dataType.IsFloat64Type() )
+		!lctx->type.dataType.IsFloat64Type())
 	{
 		asCString str;
 		str.Format(TXT_NO_CONVERSION_s_TO_MATH_TYPE, lctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
@@ -15706,8 +15755,8 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 		return;
 	}
 
-	if( !rctx->type.dataType.IsIntegerType() &&
-		!rctx->type.dataType.IsUnsignedType() &&
+	if( !(rctx->type.dataType.IsIntegerType() && !rctx->type.dataType.IsEnumType()) &&
+		!(rctx->type.dataType.IsUnsignedType() && !rctx->type.dataType.IsEnumType()) &&
 		!rctx->type.dataType.IsFloat32Type() &&
 		!rctx->type.dataType.IsFloat64Type() )
 	{
@@ -16138,6 +16187,17 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 			return;
 		}
 
+		if (lctx->type.dataType.IsEnumType() && (!rctx->type.dataType.IsEnumType() || rctx->type.dataType.GetTypeInfo() != lctx->type.dataType.GetTypeInfo()))
+		{
+			asCString str;
+			str.Format(TXT_ILLEGAL_OPERATION_ON_s, rctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
+			Error(str, node);
+
+			// Set an integer value and allow the compiler to continue
+			ctx->type.SetConstantDW(asCDataType::CreatePrimitive(ttInt, true), 0);
+			return;
+		}
+
 		// Convert left hand operand to integer if it's not already one
 		asCDataType to;
 		if( lctx->type.dataType.GetSizeInMemoryDWords() == 2 ||
@@ -16153,6 +16213,8 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 			to.SetTokenType( to.GetSizeOnStackDWords() == 1 ? ttUInt : ttUInt64 );
 		else
 			to.SetTokenType( to.GetSizeOnStackDWords() == 1 ? ttInt : ttInt64 );
+		if (lctx->type.dataType.IsEnumType())
+			to.SetAnyImplicitIntegerType(true);
 		ImplicitConversion(lctx, to, node, asIC_IMPLICIT_CONV, true);
 		reservedVariables.SetLength(l);
 
@@ -16311,7 +16373,11 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
 		// Right operand must be 32bit uint
 		l = int(reservedVariables.GetLength());
 		lctx->bc.GetVarsUsed(reservedVariables);
-		ImplicitConversion(rctx, asCDataType::CreatePrimitive(ttUInt, true), node, asIC_IMPLICIT_CONV, true);
+
+		asCDataType rightType = asCDataType::CreatePrimitive(ttUInt, true);
+		rightType.SetAnyImplicitIntegerType(true);
+
+		ImplicitConversion(rctx, rightType, node, asIC_IMPLICIT_CONV, true);
 		reservedVariables.SetLength(l);
 		if( !rctx->type.dataType.IsUnsignedType() )
 		{
@@ -16526,6 +16592,7 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 
 	if (lctx->type.dataType.IsEnumType())
 	{
+		to.SetAnyImplicitIntegerType(true);
 		if (!rctx->type.dataType.IsEnumType() || rctx->type.dataType.GetTypeInfo() != lctx->type.dataType.GetTypeInfo())
 		{
 			asCString str;
@@ -16535,6 +16602,7 @@ void asCCompiler::CompileComparisonOperator(asCScriptNode *node, asCExprContext 
 	}
 	if (rctx->type.dataType.IsEnumType())
 	{
+		to.SetAnyImplicitIntegerType(true);
 		if (!lctx->type.dataType.IsEnumType() || lctx->type.dataType.GetTypeInfo() != rctx->type.dataType.GetTypeInfo())
 		{
 			asCString str;

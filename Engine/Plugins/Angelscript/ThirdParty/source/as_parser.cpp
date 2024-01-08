@@ -434,6 +434,11 @@ asCScriptNode *asCParser::ParseTypeMod(bool isParam)
 		node->AddChildLast(ParseToken(ttIdentifier));
 		if (isSyntaxError) return node;
 	}
+	else if (IdentifierIs(t, ANY_IMPLICIT_INTEGER_TOKEN))
+	{
+		node->AddChildLast(ParseToken(ttIdentifier));
+		if (isSyntaxError) return node;
+	}
 
 	return node;
 }
@@ -1128,7 +1133,9 @@ bool asCParser::IsType(sToken &nextToken)
 		GetToken(&t2);
 	}
 
-	if (t2.type == ttIdentifier && IdentifierIs(t2, AUTO_CONSTREF_TOKEN))
+	while (t2.type == ttIdentifier && 
+		(IdentifierIs(t2, AUTO_CONSTREF_TOKEN)
+		|| IdentifierIs(t2, ANY_IMPLICIT_INTEGER_TOKEN)))
 	{
 		GetToken(&t2);
 	}

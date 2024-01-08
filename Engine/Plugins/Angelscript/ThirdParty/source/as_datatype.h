@@ -153,6 +153,9 @@ public:
 	void SetIsErrorDataType(bool b) { isErrorDataType = b; }
 	bool IsErrorDataType() const { return isErrorDataType; }
 
+	void SetAnyImplicitIntegerType(bool b) { anyImplicitIntegerType = b; }
+	bool IsAnyImplicitIntegerType() const { return anyImplicitIntegerType; }
+
 	static bool floatIsFloat64;
 
 protected:
@@ -174,6 +177,7 @@ protected:
 	bool isUnresolvedObject:1; // Used when object pointers need to be resolved before use
 	bool isErrorDataType:1; // Used when the datatype was replaced because of a lookup error
 	bool isFloatExtendedToDouble : 1;
+	bool anyImplicitIntegerType : 1;
 };
 
 struct asSAccessPermission
