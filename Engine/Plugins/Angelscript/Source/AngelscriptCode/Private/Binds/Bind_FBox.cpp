@@ -39,7 +39,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder
 	FBox_.Method("FBox opAdd(const FBox& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FBox&) const));
 	FBox_.Method("FBox& opAddAssign(const FBox& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
 	FBox_.Method("bool opEquals(const FBox& Other) const", METHODPR_TRIVIAL(bool, FBox, operator==, (const FBox&) const));
-	FBox_.Method("bool Intersect(const FBox& other) const", METHOD_TRIVIAL(FBox, Intersect));
 
 	FToStringHelper::Register(TEXT("FBox"), [](void* Ptr, FString& Str)
 	{
@@ -72,14 +71,32 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 	FBox_.Method("FVector& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
 	FBox_.Method("FVector GetCenter() const", METHOD_TRIVIAL(FBox, GetCenter));
 	FBox_.Method("FVector GetExtent() const", METHOD_TRIVIAL(FBox, GetExtent));
+	FBox_.Method("float64 GetVolume() const", METHOD_TRIVIAL(FBox, GetVolume));
 	FBox_.Method("void GetCenterAndExtents(FVector& Center, FVector& Extents) const", METHOD_TRIVIAL(FBox, GetCenterAndExtents));
 	FBox_.Method("FVector GetClosestPointTo( const FVector& In ) const", METHOD_TRIVIAL(FBox, GetClosestPointTo));
 	FBox_.Method("FBox InverseTransformBy( const FTransform& M ) const", METHOD_TRIVIAL(FBox, InverseTransformBy));
 
 	FBox_.Method("FBox TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBox, FBox, TransformBy, (const FTransform&) const));
 
+	FBox_.Method("bool Equals(const FBox& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FBox, Equals));
+
+	FBox_.Method("bool Intersect(const FBox& Other) const", METHOD_TRIVIAL(FBox, Intersect));
+	FBox_.Method("bool IntersectXY(const FBox& Other) const", METHOD_TRIVIAL(FBox, IntersectXY));
+
+	FBox_.Method("FBox Overlap(const FBox& Other) const", METHOD_TRIVIAL(FBox, Overlap));
+
+	FBox_.Method("FBox ExpandBy(float64 W) const", METHODPR_TRIVIAL(FBox, FBox, ExpandBy, (double) const));
+	FBox_.Method("FBox ExpandBy(const FVector& V) const", METHODPR_TRIVIAL(FBox, FBox, ExpandBy, (const FVector&) const));
+	FBox_.Method("FBox ShiftBy(const FVector& Offset) const", METHODPR_TRIVIAL(FBox, FBox, ShiftBy, (const FVector&) const));
+	FBox_.Method("FBox MoveTo(const FVector& Destination) const", METHODPR_TRIVIAL(FBox, FBox, MoveTo, (const FVector&) const));
+
 	FBox_.Method("bool IsInside( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInside, (const FVector&) const));
  	FBox_.Method("bool IsInsideOrOn( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOn, (const FVector&) const));
+	FBox_.Method("bool IsInside( const FBox& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInside, (const FBox&) const));
+
+	FBox_.Method("bool IsInsideXY( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideXY, (const FVector&) const));
+ 	FBox_.Method("bool IsInsideOrOnXY( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOnXY, (const FVector&) const));
+	FBox_.Method("bool IsInsideXY( const FBox& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideXY, (const FBox&) const));
 
 	{
 		FAngelscriptBinds::FNamespace ns("FBox");
