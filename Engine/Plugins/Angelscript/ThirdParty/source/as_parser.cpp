@@ -4516,6 +4516,34 @@ asCScriptNode *asCParser::ParseSwitch()
 	return node;
 }
 
+asCScriptNode *asCParser::ParseFallthrough()
+{
+	asCScriptNode *node = CreateNode(snFallthrough);
+	if( node == 0 ) return 0;
+
+	sToken t;
+	GetToken(&t);
+	if( t.type != ttFallthrough )
+	{
+		Error(ExpectedToken("fallthrough"), &t);
+		Error(InsteadFound(t), &t);
+		return node;
+	}
+
+	node->UpdateSourcePos(t.pos, t.length);
+
+	GetToken(&t);
+	if( t.type != ttEndStatement )
+	{
+		Error(ExpectedToken(";"), &t);
+		Error(InsteadFound(t), &t);
+	}
+
+	node->UpdateSourcePos(t.pos, t.length);
+
+	return node;
+}
+
 // BNF:9: CASE          ::= (('case' EXPR) | 'default') ':' {STATEMENT}
 asCScriptNode *asCParser::ParseCase()
 {
@@ -4546,13 +4574,14 @@ asCScriptNode *asCParser::ParseCase()
 		return node;
 	}
 
-	// Parse statements until we find either of }, case, default, and break
+	// Parse statements until we find either of }, case, default, break, and fallthrough
 	GetToken(&t);
 	RewindTo(&t);
 	while( t.type != ttCase &&
 		   t.type != ttDefault &&
 		   t.type != ttEndStatementBlock &&
-		   t.type != ttBreak )
+		   t.type != ttBreak &&
+		   t.type != ttFallthrough )
 	{
 		if( IsVarDecl() )
 			// Variable declarations are not allowed, but we parse it anyway to give a good error message
@@ -4568,6 +4597,8 @@ asCScriptNode *asCParser::ParseCase()
 	// If the case was ended with a break statement, add it to the node
 	if( t.type == ttBreak )
 		node->AddChildLast(ParseBreak());
+	else if( t.type == ttFallthrough )
+		node->AddChildLast(ParseFallthrough());
 
 	return node;
 }

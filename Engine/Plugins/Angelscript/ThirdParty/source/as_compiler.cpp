@@ -4845,7 +4845,7 @@ void asCCompiler::CompileSwitchStatement(asCScriptNode *snode, FStopCondition& s
 			BlockInitializedVariables.Reset();
 
 		// Non-empty cases that have fallthrough create a warning, because this is most often a mistake
-		if (bCaseHasFallthrough && !bCaseIsEmpty && cnode->next != nullptr)
+		if (bCaseHasFallthrough && !bCaseIsEmpty && cnode->next != nullptr && cnode->lastChild->nodeType != snFallthrough)
 			Warning("Non-empty switch case with fallthrough to the next case", cnode);
 
 		if (!CaseStopCondition.hasReturn && (!bCaseHasFallthrough || cnode->next == nullptr))

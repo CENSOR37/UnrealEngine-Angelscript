@@ -179,6 +179,7 @@ enum eTokenType
 	ttAuto,                // auto
 	ttStruct,              // struct
 	ttLocal,               // local
+	ttFallthrough,         // fallthrough
 
 	ttAccess,
 	ttUnresolvedObject,
@@ -304,6 +305,7 @@ sTokenWord const tokenWords[] =
 	asTokenDef("void"      , ttVoid),
 	asTokenDef("while"     , ttWhile),
 	//asTokenDef("xor"       , ttXor),
+	asTokenDef("fallthrough", ttFallthrough),
 };
 
 const unsigned int numTokenWords = sizeof(tokenWords)/sizeof(sTokenWord);
