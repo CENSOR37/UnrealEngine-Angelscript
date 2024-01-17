@@ -37,7 +37,7 @@ class ANGELSCRIPTGAS_API UAngelscriptAttributeSet : public UAttributeSet
 
 public:
 	// The default behavior of the attribute set is to replicate all attributes for the entire lifetime of the set. If you don't want an attribute to be replicated, add its name to this list.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Replication")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Replication", meta=(HideInDetailsView))
 	TArray<FName> ReplicatedAttributeBlackList;
 	
 	UFUNCTION(BlueprintCallable, Category = "Replication")
