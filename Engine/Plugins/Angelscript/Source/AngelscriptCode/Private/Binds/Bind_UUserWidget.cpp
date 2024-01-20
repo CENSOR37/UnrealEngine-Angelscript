@@ -17,7 +17,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 {
 	auto UUserWidget_ = FAngelscriptBinds::ExistingClass("UUserWidget");
 
-	UUserWidget_.Method("FText GetPaletteCategory()", [](UUserWidget* Widget)
+	UUserWidget_.Method("FText GetPaletteCategory() const", [](UUserWidget* Widget)
 	{
 #if WITH_EDITORONLY_DATA
 		return Widget->PaletteCategory;
