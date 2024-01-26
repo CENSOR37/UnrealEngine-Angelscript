@@ -43,8 +43,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FFileHelper(FAngelscriptBinds:
 	EEncodingOptions_["ForceUTF8"] = FFileHelper::EEncodingOptions::ForceUTF8;
 	EEncodingOptions_["ForceUTF8WithoutBOM"] = FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM;
 
-	FAngelscriptBinds::BindGlobalFunction("bool LoadFileToString(FString& Result, const FString& Filename, FFileHelper::EHashOptions HashOptions = FFileHelper::EHashOptions::None, uint32 ReadFlags = EFileRead::None)",
+	FAngelscriptBinds::BindGlobalFunction("bool LoadFileToString(FString& Result, const FString& Filename, FFileHelper::EHashOptions HashOptions = FFileHelper::EHashOptions::None, uint32 ReadFlags = uint32(EFileRead::None))",
 		[](FString& Result, const FString& Filename, FFileHelper::EHashOptions HashOptions, uint32 ReadFlags) { return FFileHelper::LoadFileToString(Result, *Filename, HashOptions, ReadFlags); });
-	FAngelscriptBinds::BindGlobalFunction("bool SaveStringToFile(const FString& String, const FString& Filename, FFileHelper::EEncodingOptions EncodingOptions = FFileHelper::EEncodingOptions::AutoDetect, uint32 WriteFlags = EFileWrite::None)",
+	FAngelscriptBinds::BindGlobalFunction("bool SaveStringToFile(const FString& String, const FString& Filename, FFileHelper::EEncodingOptions EncodingOptions = FFileHelper::EEncodingOptions::AutoDetect, uint32 WriteFlags = uint32(EFileWrite::None))",
 		[](const FString& String, const FString& Filename, FFileHelper::EEncodingOptions EncodingOptions, uint32 WriteFlags) { return FFileHelper::SaveStringToFile(String, *Filename, EncodingOptions, &IFileManager::Get(), WriteFlags); });
 });
