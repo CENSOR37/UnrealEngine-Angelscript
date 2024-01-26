@@ -311,8 +311,16 @@ public:
 		{
 			if (FGameplayAbilitySpec* ExistingSpec = AbilitySystemComponent->FindAbilitySpecFromHandle(Spec.Handle))
 			{
+				const int32 ReplicationID = ExistingSpec->ReplicationID;
+				const int32 ReplicationKey = ExistingSpec->ReplicationKey;
+				const int32 MostRecentArrayReplicationKey = ExistingSpec->MostRecentArrayReplicationKey;
+
 				*ExistingSpec = Spec;
-				AbilitySystemComponent->MarkAbilitySpecDirty(Spec, bWasAddOrRemove);
+				ExistingSpec->ReplicationID = ReplicationID;
+				ExistingSpec->ReplicationKey = ReplicationKey;
+				ExistingSpec->MostRecentArrayReplicationKey = MostRecentArrayReplicationKey;
+
+				AbilitySystemComponent->MarkAbilitySpecDirty(*ExistingSpec, bWasAddOrRemove);
 			}
 		}
 	}
