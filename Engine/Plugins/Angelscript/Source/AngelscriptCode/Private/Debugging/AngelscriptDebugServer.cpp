@@ -145,7 +145,7 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 			TSharedPtr<FFileBreakpoints>& ActiveBreakpoints = SectionBreakpoints.FindOrAdd(Section);
 			if (!ActiveBreakpoints.IsValid())
 			{
-				TSharedPtr<FFileBreakpoints>& BreakpointStore = Breakpoints.FindOrAdd(ANSI_TO_TCHAR(Context->m_currentFunction->GetModuleName()));
+				TSharedPtr<FFileBreakpoints>& BreakpointStore = Breakpoints.FindOrAdd(ANSI_TO_TCHAR(Context->m_currentFunction->module->baseModuleName.AddressOf()));
 				if (!BreakpointStore.IsValid())
 				{
 					BreakpointStore = MakeShared<FFileBreakpoints>();

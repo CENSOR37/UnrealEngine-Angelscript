@@ -220,6 +220,9 @@ public:
 
 	asCString name;
 
+	// Base name of the module, excluding any suffixes that get added during hotreload
+	asCString baseModuleName;
+
 	asCScriptEngine  *engine;
 	asCBuilder       *builder;
 	asCArray<asPWORD> userData;

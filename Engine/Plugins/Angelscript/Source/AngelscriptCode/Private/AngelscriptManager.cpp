@@ -3005,6 +3005,7 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 
 	// Generate the angelscript module
 	auto* ScriptModule = (asCModule*)Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
+	ScriptModule->baseModuleName = TCHAR_TO_ANSI(*Module->ModuleName);
 
 	Module->CombinedDependencyHash = Module->CodeHash;
 
