@@ -5229,6 +5229,12 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	asCByteCode forBC(builder);
 	CompileStatement(fnode->lastChild, stopCondition, &forBC);
 
+	if( fnode->lastChild->nodeType == snExpressionStatement && fnode->lastChild->firstChild == 0 )
+	{
+		// Don't allow  for ( expr );
+		Error("For with empty statement", fnode->lastChild);
+	}
+
 	//-------------------------------
 	// Join the code pieces
 	bc->AddCode(&initBC);
@@ -5332,6 +5338,12 @@ void asCCompiler::CompileWhileStatement(asCScriptNode *wnode, asCByteCode *bc)
 			expr.bc.OptimizeLocally(tempVariableOffsets);
 			bc->AddCode(&expr.bc);
 		}
+	}
+
+	if( wnode->firstChild->next->nodeType == snExpressionStatement && wnode->firstChild->next->firstChild == 0 )
+	{
+		// Don't allow  while ( expr );
+		Error("While with empty statement", wnode->firstChild->next);
 	}
 
 	// Add a suspend bytecode inside the loop to guarantee
