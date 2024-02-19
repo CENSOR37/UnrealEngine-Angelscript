@@ -157,6 +157,7 @@ protected:
 	asCScriptNode *ParseAssignment();
 	asCScriptNode *ParseAssignOperator();
 	asCScriptNode *ParseCondition();
+	asCScriptNode *ParseConditionAsAssignment();
 	asCScriptNode *ParseExpression();
 	asCScriptNode *ParseExprTerm();
 	asCScriptNode *ParseExprOperator();

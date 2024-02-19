@@ -1998,6 +1998,15 @@ asCScriptNode *asCParser::ParseCondition()
 	return node;
 }
 
+asCScriptNode *asCParser::ParseConditionAsAssignment()
+{
+	asCScriptNode *node = CreateNode(snAssignment);
+	if( node == 0 ) return 0;
+
+	node->AddChildLast(ParseCondition());
+	return node;
+}
+
 // BNF:9: EXPR          ::= EXPRTERM {EXPROP EXPRTERM}
 asCScriptNode *asCParser::ParseExpression()
 {
@@ -3836,7 +3845,7 @@ int asCParser::ParseVarInit(asCScriptCode *in_script, asCScriptNode *in_init)
 		if( t.type == ttStartStatementBlock )
 			scriptNode = ParseInitList();
 		else
-			scriptNode = ParseAssignment();
+			scriptNode = ParseConditionAsAssignment();
 	}
 	else if( t.type == ttOpenParanthesis )
 	{
@@ -4184,7 +4193,7 @@ asCScriptNode *asCParser::ParseInitList()
 			else
 			{
 				RewindTo(&t1);
-				node->AddChildLast(ParseAssignment());
+				node->AddChildLast(ParseConditionAsAssignment());
 				if( isSyntaxError ) return node;
 
 
@@ -4310,7 +4319,7 @@ asCScriptNode *asCParser::ParseDeclaration(bool isClassProp, bool isGlobalVar)
 				}
 				else
 				{
-					node->AddChildLast(ParseAssignment());
+					node->AddChildLast(ParseConditionAsAssignment());
 					if( isSyntaxError ) return node;
 				}
 			}
