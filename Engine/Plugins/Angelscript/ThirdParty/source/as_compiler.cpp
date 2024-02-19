@@ -1641,6 +1641,9 @@ int asCCompiler::CompileGlobalVariable(asCBuilder *in_builder, asCScriptCode *in
 	Reset(in_builder, in_script, in_outFunc);
 	m_globalVar = in_gvar;
 
+	in_builder->MarkDependency(in_gvar->datatype.GetTypeInfo(), in_node, in_script);
+	TGuardValue<bool> ScopeMakeHardDependencies(builder->bValueDependenciesAreHard, true);
+
 	// Add a variable scope (even though variables can't be declared)
 	AddVariableScope();
 
@@ -10925,6 +10928,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			{
 				// scoped enum value found
 				found = true;
+				builder->MarkDependency(scopeType, errNode, script);
 			}
 			else if( !engine->ep.requireEnumScope )
 			{
