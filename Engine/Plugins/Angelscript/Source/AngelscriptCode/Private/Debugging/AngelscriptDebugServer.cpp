@@ -2052,6 +2052,29 @@ bool FAngelscriptDebugServer::GetDebuggerValue(const FString& Path, FDebuggerVal
 				}
 			}
 		}
+
+		// See if it's an enum
+		if (!bValidValue)
+		{
+			if (!NamespaceName.IsEmpty() && !VariableName.IsEmpty())
+			{
+				auto* EnumType = CastToEnumType((asCTypeInfo*)Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*NamespaceName)));
+				if (EnumType != nullptr)
+				{
+					for (int i = 0, Count = EnumType->enumValues.GetLength(); i < Count; ++i)
+					{
+						if (EnumType->enumValues[i]->name == TCHAR_TO_ANSI(*VariableName))
+						{
+							CurrentValue.Name = Expr[0].Name;
+							CurrentValue.Type = NamespaceName;
+							CurrentValue.Value = FString::Printf(TEXT("%d"), EnumType->enumValues[i]->value);
+							bValidValue = true;
+							break;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	// No value was found in scope, nothing to show

@@ -289,6 +289,39 @@ struct FEnumType : FAngelscriptType
 
 		return true;
 	}
+
+	bool GetStringIdentifier(const FAngelscriptTypeUsage& Usage, void* Address, FString& OutString) const override
+	{
+		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
+		if (UsedEnum == nullptr)
+			return false;
+
+		int32 EnumValue = 0;
+		EnumValue = Usage.ResolvePrimitive<uint8>(Address);
+
+		FString EnumName = UsedEnum->GetNameByValue(EnumValue).ToString();
+		OutString = EnumName;
+
+		return !EnumName.IsEmpty();
+	}
+
+	bool FromStringIdentifier(const FAngelscriptTypeUsage& Usage, const FString& InString, void* BufferPtr) const override
+	{
+		auto* UsedEnum = Enum != nullptr ? Enum : (UEnum*)Usage.ScriptClass->GetUserData();
+		if (UsedEnum == nullptr)
+			return false;
+
+		int EnumValue = UsedEnum->GetValueByName(*InString);
+		if (EnumValue != -1)
+		{
+			*(uint8*)BufferPtr = EnumValue;
+			return true;
+		}
+
+		LexFromString(EnumValue, *InString);
+		*(uint8*)BufferPtr = EnumValue;
+		return true;
+	}
 };
 
 static const FName NAME_Enum_BlueprintType("BlueprintType");

@@ -435,7 +435,7 @@ struct FUStructType : FAngelscriptType
 			{
 				DbgValue.Name = Property->GetName();
 				if (bMetaDebuggable)
-					DbgValue.Name = TEXT("[") + DbgValue.Name + TEXT("]");
+					DbgValue.Name = TEXT("<") + DbgValue.Name + TEXT(">");
 				FoundProperties.Add(DbgValue.Name);
 				Scope.Values.Add(MoveTemp(DbgValue));
 				bHasMembers = true;
@@ -558,7 +558,7 @@ struct FUStructType : FAngelscriptType
 
 			FString PropertyName = Property->GetName();
 			if (bMetaDebuggable)
-				PropertyName = TEXT("[") + PropertyName + TEXT("]");
+				PropertyName = TEXT("<") + PropertyName + TEXT(">");
 
 			if (PropertyName != Member)
 				continue;
