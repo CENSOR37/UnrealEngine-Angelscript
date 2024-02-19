@@ -1373,7 +1373,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 		"Perform a move-assign from the passed in array into this array.\n"
 		"The passed in array will be emptied in the process as its memory is moved over.");
 
-	TArray_.Method("bool IsValidIndex(int32 Index) const", FUNC_TRIVIAL(FArrayOperations::IsValidIndex));
+	TArray_.Method("bool IsValidIndex(int32 __any_implicit_integer Index) const", FUNC_TRIVIAL(FArrayOperations::IsValidIndex));
 
 	TArray_.Method("const T& Last(int32 __any_implicit_integer IndexFromEnd = 0) const", &FArrayOperations::Last);
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);

@@ -3,6 +3,7 @@
 #include "Editor.h"
 #include "ISettingsModule.h"
 #include "Modules/ModuleManager.h"
+#include "Settings/LevelEditorViewportSettings.h"
 
 #include "EditorStatics.generated.h"
 
@@ -26,6 +27,16 @@ public:
 			return GEditor->GetGridSize();
 		}
 		return 0.f;
+	}
+
+	UFUNCTION(ScriptCallable)
+	static bool IsGridEnabled()
+	{
+		if (GEditor)
+		{
+			return GetDefault<ULevelEditorViewportSettings>()->GridEnabled;
+		}
+		return false;
 	}
 
 	UFUNCTION(ScriptCallable)
