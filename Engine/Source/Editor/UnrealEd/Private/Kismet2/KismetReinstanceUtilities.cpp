@@ -2792,6 +2792,7 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UCla
 		for (TPair<UObject*, UObject*> AdditionalReplace : GAngelscriptAdditionalReplacementObjects)
 		{
 			OldToNewInstanceMap.Add(AdditionalReplace.Key, AdditionalReplace.Value);
+			ObjectRemappingHelper.ReplacedObjects.Add(AdditionalReplace.Key, AdditionalReplace.Value);
 			SourceObjects.Add(AdditionalReplace.Key);
 		}
 	}
