@@ -302,6 +302,25 @@ public:
 	asCArray<sFuncDef *>                       funcDefs;
 	asCArray<sMixinClass *>                    mixinClasses;
 	asCArray<class asCParser*>                 parsers;
+
+#if WITH_EDITOR
+	// Each editor-only code block has its start and end line recorded here for error checking
+	TArray<TPair<size_t,size_t>> EditorOnlyBlockCharacterPositions;
+	bool isEditorOnlyModule = false;
+
+	void SetEditorOnlyBlockLinePositions(const TArray<TPair<int,int>>& LinePositions);
+	bool IsNodeInEditorOnlyCode(asCScriptCode* script, asCScriptNode* node);
+
+	void CheckEditorOnlyType(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script);
+	void CheckEditorOnlyFunction(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script);
+	void CheckEditorOnlyProperty(asCObjectProperty* Property, asCScriptNode* node, asCScriptCode* script);
+	void CheckEditorOnlyGlobal(asCGlobalProperty* Property, asCScriptNode* node, asCScriptCode* script);
+#else
+	FORCEINLINE void CheckEditorOnlyType(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script) {}
+	FORCEINLINE void CheckEditorOnlyFunction(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script) {}
+	FORCEINLINE void CheckEditorOnlyProperty(asCObjectProperty* Property, asCScriptNode* node, asCScriptCode* script) {}
+	FORCEINLINE void CheckEditorOnlyGlobal(asCGlobalProperty* Property, asCScriptNode* node, asCScriptCode* script) {}
+#endif
 #endif
 };
 

@@ -3092,6 +3092,12 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 	ScriptModule->SetUserData((void*)(size_t)Module->CombinedDependencyHash, 0);
 #endif
 
+#if WITH_EDITOR
+	// Allow the script compiler to see which lines are editor-only so it can emit warnings
+	ScriptModule->builder->SetEditorOnlyBlockLinePositions(Module->EditorOnlyBlockLines);
+	ScriptModule->builder->isEditorOnlyModule = Module->ModuleName.StartsWith(TEXT("Editor.")) || Module->ModuleName.Contains(TEXT(".Editor."));
+#endif
+
 	Module->ScriptModule = ScriptModule;
 }
 

@@ -460,6 +460,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int32 GetPreviousGlobalVariableId() { return PreviouslyBoundGlobalProperty; }
 	static void DeprecatePreviousBind(const ANSICHAR* DeprecationMessage);
 	static void SetPreviousBindIsGeneratedAccessor(bool bIsAccessor);
+	static void SetPreviousBindIsEditorOnly(bool bEditorOnly);
 	static void SetPreviousBindRequiresWorldContext(bool bRequiresWorldContext);
 	static void SetPreviousBindIsPropertyAccessor(bool bIsProperty);
 	static void SetPreviousBindIsCallable(bool bIsCallable);

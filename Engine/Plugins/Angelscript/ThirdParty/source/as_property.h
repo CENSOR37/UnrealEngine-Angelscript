@@ -63,8 +63,9 @@ public:
 		isCompositeIndirect(o.isCompositeIndirect), isPrivate(o.isPrivate), isProtected(o.isProtected), isAppBindProperty(o.isAppBindProperty),
 		exposedType(o.exposedType)
 #if WITH_EDITOR
-		, isDeprecated(o.isDeprecated)
 		, DeprecationMessage(o.DeprecationMessage)
+		, isDeprecated(o.isDeprecated)
+		, isEditorOnly(o.isEditorOnly)
 #endif
 	{}
 
@@ -81,8 +82,9 @@ public:
 	asSAccessSpecifier* accessSpecifier = nullptr;
 
 #if WITH_EDITOR
-	bool isDeprecated = false;
 	asCString DeprecationMessage;
+	bool isDeprecated = false;
+	bool isEditorOnly = false;
 #endif
 
 	inline const char* GetName() const
@@ -159,6 +161,9 @@ public:
 	asCAtomic refCount;
 	bool        memoryAllocated;
 	bool        isPureConstant = false;
+#if WITH_EDITOR
+	bool isEditorOnly = false;
+#endif
 };
 
 class asCCompGlobPropType : public asIFilter

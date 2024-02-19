@@ -464,7 +464,11 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 	// Examine return type
 	returnType = outFunc->returnType;
 	if (auto* TypeInfo = returnType.GetTypeInfo())
+	{
 		builder->MarkDependency(TypeInfo, func, script);
+		if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+			builder->CheckEditorOnlyType(TypeInfo, func, script);
+	}
 
 	// Check if this is a constructor or destructor
 	if( returnType.GetTokenType() == ttVoid && outFunc->objectType )
@@ -584,7 +588,11 @@ int asCCompiler::SetupParametersAndReturnVariable(asCArray<asCString> &parameter
 			vs.DeclareVariable("", type, stackPos, true);
 
 		if (auto* TypeInfo = type.GetTypeInfo())
+		{
 			builder->MarkDependency(TypeInfo, func, script);
+			if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+				builder->CheckEditorOnlyType(TypeInfo, func, script);
+		}
 
 		// If we have an external implicit this, store the data for that now
 		if (outFunc->traits.GetTrait(asTRAIT_EXTERNAL_IMPLICIT_THIS) && n == 0 && type.GetTypeInfo() != nullptr)
@@ -10602,6 +10610,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					}
 				}
 
+				if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+					builder->CheckEditorOnlyProperty(prop, errNode, script);
+
 				if( !objType )
 				{
 					// The object pointer is located at stack position 0
@@ -10777,6 +10788,8 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 						}
 
 						builder->MarkDependency(prop, errNode, script);
+						if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+							builder->CheckEditorOnlyGlobal(prop, errNode, script);
 
 						// If the global property is a pure constant
 						// we can allow the compiler to optimize it. Pure
@@ -14148,6 +14161,8 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 			{
 				asCObjectType* inType = CastToObjectType(ctx->type.dataType.GetTypeInfo());
 				builder->MarkDependency(inType, node, script);
+				if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+					builder->CheckEditorOnlyType(inType, node, script);
 
 				// We need to look for get/set property accessors.
 				// If found, the context stores information on the get/set accessors
@@ -14324,8 +14339,14 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 						ctx->type.dataType.MakeConstValueOrConstObject(true);
 
 					if (auto* TypeInfo = prop->type.GetTypeInfo())
+					{
 						builder->MarkDependency(TypeInfo, node, script);
+						if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+							builder->CheckEditorOnlyType(TypeInfo, node, script);
+					}
 
+					if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+						builder->CheckEditorOnlyProperty(prop, node, script);
 					ctx->noDiscardExpression = true;
 				}
 				else
@@ -17394,6 +17415,8 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		ProcessDeferredParams(ctx);
 		builder->MarkDependency(descr, ctx->exprNode, script);
+		if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION) && ctx->exprNode != nullptr)
+			builder->CheckEditorOnlyFunction(descr, ctx->exprNode, script);
 
 		return;
 	}
@@ -17439,6 +17462,8 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 			ctx->bc.CallPtr(asBC_CallPtr, funcPtrVar, argSize);
 
 		builder->MarkDependency(descr, ctx->exprNode, script);
+		if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION) && ctx->exprNode != nullptr)
+			builder->CheckEditorOnlyFunction(descr, ctx->exprNode, script);
 	}
 
 	ctx->noDiscardExpression = false;

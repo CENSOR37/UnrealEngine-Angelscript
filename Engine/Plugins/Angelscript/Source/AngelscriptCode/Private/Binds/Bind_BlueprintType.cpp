@@ -22,6 +22,7 @@
 #include "UObject/GarbageCollectionSchema.h"
 
 #include "AngelscriptDocs.h"
+#include "AngelscriptSettings.h"
 
 #if WITH_EDITOR
 #include "HAL/FileManager.h"
@@ -41,6 +42,7 @@ static const FName NAME_ScriptCallable("ScriptCallable");
 static const FName NAME_Property_BlueprintGetter("BlueprintGetter");
 static const FName NAME_Property_BlueprintSetter("BlueprintSetter");
 static const FName NAME_Func_Tooltip("ToolTip");
+static const FName NAME_META_DisallowInstantiation("AngelscriptDisallowInstantiation");
 
 static void BindUClassLookup();
 
@@ -624,6 +626,11 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 	}
 };
 
+#if WITH_EDITOR
+ANGELSCRIPTCODE_API bool IsEditorOnlyClass(UClass* Class);
+ANGELSCRIPTCODE_API bool ShouldDisallowInstantiation(UClass* Class);
+#endif
+
 static void BindUClass(UClass* Class, const FString& TypeName)
 {
 	// Bind into angelscript engine
@@ -634,15 +641,23 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 	FAngelscriptType::Register(Type);
 
 	// Tell the angelscript type what UClass is associated with it
-	auto* TypeInfo = Class_.GetTypeInfo();
-	if (TypeInfo)
-		TypeInfo->SetUserData(Class);
+	auto* TypeInfo = (asCTypeInfo*)Class_.GetTypeInfo();
+	if (TypeInfo != nullptr)
+	{
+		TypeInfo->plainUserData = (SIZE_T)Class;
 
 #if WITH_EDITOR
-	const FString& Tooltip = Class->GetMetaData(NAME_Func_Tooltip);
-	if (Tooltip.Len() != 0)
-		FAngelscriptDocs::AddUnrealDocumentationForType(TypeInfo->GetTypeId(), Tooltip);
+		const FString& Tooltip = Class->GetMetaData(NAME_Func_Tooltip);
+		if (Tooltip.Len() != 0)
+			FAngelscriptDocs::AddUnrealDocumentationForType(TypeInfo->GetTypeId(), Tooltip);
+
+		if (IsEditorOnlyClass(Class))
+			TypeInfo->flags |= asOBJ_EDITOR_ONLY;
+
+		if (ShouldDisallowInstantiation(Class))
+			TypeInfo->flags |= asOBJ_DISALLOW_INSTANTIATION;
 #endif
+	}
 }
 
 static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, UClass* Class)
@@ -832,6 +847,12 @@ bool IsEditorOnlyClass(UClass* Class)
 
 	bool bIsEditor = false;
 
+	// Check if the class is in a package that's specifically marked editor only by the game
+	if (FAngelscriptManager::Get().ConfigSettings->AdditionalEditorOnlyScriptPackageNames.Contains(Class->GetOutermost()->GetFName()))
+	{
+		bIsEditor = true;
+	}
+
 	// See if we can find the module that this class is in
 	FString ClassHeaderPath;
 	if (FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath))
@@ -853,6 +874,22 @@ bool IsEditorOnlyClass(UClass* Class)
 
 	CachedEditorClasses.Add(Class, bIsEditor);
 	return bIsEditor;
+}
+
+bool ShouldDisallowInstantiation(UClass* Class)
+{
+	if (!FAngelscriptManager::Get().ConfigSettings->bAllowRawConstructorsForComponentsAndActors)
+	{
+		if (Class->IsChildOf(AActor::StaticClass()))
+			return true;
+		if (Class->IsChildOf(UActorComponent::StaticClass()))
+			return true;
+	}
+
+	if (Class->HasMetaData(NAME_META_DisallowInstantiation))
+		return true;
+
+	return false;
 }
 #endif
 
@@ -996,6 +1033,10 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		FString DeprecationMessage;
 		if (bIsDeprecated)
 			DeprecationMessage = Property->GetMetaData(NAME_Property_DeprecationMessage);
+
+		bool bIsEditorOnly = false;
+		if (Property->HasAnyPropertyFlags(CPF_EditorOnly))
+			bIsEditorOnly = true;
 #endif
 
 		if (bHasSetter || bHasGetter)
@@ -1052,7 +1093,11 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+				{
 					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+					if (bIsEditorOnly)
+						ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+				}
 #endif
 			}
 
@@ -1080,7 +1125,11 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 				if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+				{
 					ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+					if (bIsEditorOnly)
+						ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+				}
 #endif
 			}
 
@@ -1104,7 +1153,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 				DBProperties.Add(DBProp);
 
 #if WITH_EDITOR
-			if (bIsDeprecated)
+			if (bIsDeprecated || bIsEditorOnly)
 			{
 				auto* ObjectType = (asCObjectType*)Binds.GetTypeInfo();
 				if (ObjectType != nullptr)
@@ -1112,8 +1161,16 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					asCObjectProperty* ScriptProperty = ObjectType->GetFirstProperty(TCHAR_TO_ANSI(*PropertyName));
 					if (ScriptProperty != nullptr)
 					{
-						ScriptProperty->isDeprecated = true;
-						ScriptProperty->DeprecationMessage = TCHAR_TO_ANSI(*DeprecationMessage);
+						if (bIsDeprecated)
+						{
+							ScriptProperty->isDeprecated = true;
+							ScriptProperty->DeprecationMessage = TCHAR_TO_ANSI(*DeprecationMessage);
+						}
+
+						if (bIsEditorOnly)
+						{
+							ScriptProperty->isEditorOnly = true;
+						}
 					}
 					else
 					{

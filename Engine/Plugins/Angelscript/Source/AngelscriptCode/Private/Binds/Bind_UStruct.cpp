@@ -1189,6 +1189,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 			const FString& PropertyTooltip = Property->GetMetaData(NAME_Struct_Tooltip);
 			if (PropertyTooltip.Len() != 0)
 				FAngelscriptDocs::AddUnrealDocumentationForProperty(ScriptType->GetTypeId(), Property->GetOffset_ForUFunction(), PropertyTooltip);
+
+			bool bIsEditorOnly = false;
+			if (Property->HasAnyPropertyFlags(CPF_EditorOnly))
+				bIsEditorOnly = true;
 #endif
 
 			FAngelscriptPropertyBind DBProp;
@@ -1248,7 +1252,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+					{
 						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+						if (bIsEditorOnly)
+							ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+					}
 #endif
 				}
 
@@ -1276,7 +1284,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 						FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
 
 					if (auto* ScriptFunction = (asCScriptFunction*)Binds.GetPreviousBind())
+					{
 						ScriptFunction->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+						if (bIsEditorOnly)
+							ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+					}
 #endif
 				}
 
@@ -1300,23 +1312,31 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 					DBBind.Properties.Add(DBProp);
 
 #if WITH_EDITOR
-				if (bIsDeprecated)
+			if (bIsDeprecated || bIsEditorOnly)
+			{
+				auto* ObjectType = (asCObjectType*)Binds.GetTypeInfo();
+				if (ObjectType != nullptr)
 				{
-					auto* ObjectType = (asCObjectType*)Binds.GetTypeInfo();
-					if (ObjectType != nullptr)
+					asCObjectProperty* ScriptProperty = ObjectType->GetFirstProperty(TCHAR_TO_ANSI(*PropertyName));
+					if (ScriptProperty != nullptr)
 					{
-						asCObjectProperty* ScriptProperty = ObjectType->GetFirstProperty(TCHAR_TO_ANSI(*PropertyName));
-						if (ScriptProperty != nullptr)
+						if (bIsDeprecated)
 						{
 							ScriptProperty->isDeprecated = true;
 							ScriptProperty->DeprecationMessage = TCHAR_TO_ANSI(*DeprecationMessage);
 						}
-						else
+
+						if (bIsEditorOnly)
 						{
-							ensure(false);
+							ScriptProperty->isEditorOnly = true;
 						}
 					}
+					else
+					{
+						ensure(false);
+					}
 				}
+			}
 #endif
 			}
 		}

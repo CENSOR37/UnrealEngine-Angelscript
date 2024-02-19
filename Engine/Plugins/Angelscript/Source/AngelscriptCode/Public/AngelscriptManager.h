@@ -1102,6 +1102,9 @@ struct FAngelscriptModuleDesc
 	};
 
 	TArray<FUsageRestriction> UsageRestrictions;
+
+	// Each editor-only code block has its start and end line recorded here for error checking
+	TArray<TPair<int,int>> EditorOnlyBlockLines;
 #endif
 
 	/* Internal angelscript data that get set during compilation. */

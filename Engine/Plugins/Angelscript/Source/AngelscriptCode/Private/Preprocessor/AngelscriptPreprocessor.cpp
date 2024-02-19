@@ -2681,12 +2681,15 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	};
 	TArray<FActiveIfDef> IfDefStack;
 	TArray<FActiveIfDef> ClassIfDefs;
+	bool bIfDefStackIsFalse = false;
 
 	FMacro ParsingMacro;
 	bool bIsParsingMacro = false;
 
 	FMacro PendingClassMacro;
 	bool bHasClassMacro = false;
+
+	bool bIsEditorOnlyBlock = false;
 
 	int32 ScopeCount = 0;
 	int32 ClassExitScope = 0;
@@ -2721,19 +2724,72 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		return true;
 	};
 
-	auto SubmitChunk = [&]()
+	auto UpdateEditorBlockLines = [&]
 	{
-		if (ChunkStart == ChunkEnd)
+		bool bHasEditorIfDef = false;
+		for (auto& IfDef : IfDefStack)
+		{
+			if (IfDef.Condition == TEXT("EDITOR"))
+			{
+				bHasEditorIfDef = true;
+				break;
+			}
+		}
+
+		if (bHasEditorIfDef)
+		{
+			if (!bIsEditorOnlyBlock)
+			{
+				// Start a new editor block
+				bIsEditorOnlyBlock = true;
+#if WITH_EDITOR
+				File.Module->EditorOnlyBlockLines.Add(TPair<int,int>(LineNumber, -1));
+#endif
+			}
+		}
+		else
+		{
+			if (bIsEditorOnlyBlock)
+			{
+				// The editor block has ended, record the ending line number
+				bIsEditorOnlyBlock = false;
+#if WITH_EDITOR
+				File.Module->EditorOnlyBlockLines.Last().Value = LineNumber;
+#endif
+			}
+		}
+	};
+
+	auto UpdateIfDefStack = [&]()
+	{
+		bIfDefStackIsFalse = false;
+		for (auto& IfDef : IfDefStack)
+		{
+			if (!IfDef.bValue)
+			{
+				bIfDefStackIsFalse = true;
+				break;
+			}
+		}
+	};
+
+	auto SubmitChunk = [&](bool bIncludeCurrentCharInChunk)
+	{
+		int SubmitEnd = ChunkEnd;
+		if (bIncludeCurrentCharInChunk)
+			SubmitEnd += 1;
+
+		if (ChunkStart == SubmitEnd)
 			return;
 
 		int32 ChunkIndex = File.ChunkedCode.Add();
 		FChunk& Chunk = File.ChunkedCode[ChunkIndex];
 
 		Chunk.Type = ChunkType;
-		Chunk.Content = File.RawCode.Mid(ChunkStart, ChunkEnd-ChunkStart);
+		Chunk.Content = File.RawCode.Mid(ChunkStart, SubmitEnd-ChunkStart);
 		Chunk.FileLineNumber = ChunkLine;
 		Chunk.ChunkStartPos = ChunkStart;
-		Chunk.ChunkEndPos = ChunkEnd;
+		Chunk.ChunkEndPos = SubmitEnd;
 
 		if (NamespaceStack.Num() > 0)
 		{
@@ -2769,7 +2825,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		Chunk.Defaults.Append(PendingDefaults);
 		PendingDefaults.Empty();
 
-		ChunkStart = ChunkEnd;
+		ChunkStart = SubmitEnd;
 		if (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct)
 			ClassIfDefs.Reset();
 
@@ -2833,39 +2889,41 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 		int16 Char = File.RawCode[ChunkEnd];
 
 		// Handle preprocessor ifdefs
-		if (Char == '#')
+		if (Char == '#' && !bInComment)
 		{
 			if ((RawSize - ChunkEnd) >= 7
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifdef "), 7) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifdef "), 7) == 0)
 			{
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 7);
 				const bool bValue = PreprocessorFlags.Find(Identifier) != nullptr;
 				KillRawLine(File, ChunkEnd);
 				IfDefStack.Push({bValue, bValue, false, Identifier});
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 8
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0)
 			{
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 8);
 				const bool bValue = PreprocessorFlags.Find(Identifier) == nullptr;
 				KillRawLine(File, ChunkEnd);
 				IfDefStack.Push({bValue, bValue, false, Identifier});
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 4
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#if "), 4) == 0)
 			{
 				FString PreProc = ReadIdentifier(File, ChunkEnd + 4);
 				bool bValue = ParsePreProc(File, LineNumber, PreProc);
 				KillRawLine(File, ChunkEnd);
 
 				IfDefStack.Push({bValue, bValue, false, PreProc});
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 6
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#elif "), 6) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#elif "), 6) == 0)
 			{
 				FString PreProc = ReadIdentifier(File, ChunkEnd + 6);
 				KillRawLine(File, ChunkEnd);
@@ -2891,10 +2949,12 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							IfDefStack.Last().bAnyBranchTaken = true;
 					}
 				}
+
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 5
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#else"), 5) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#else"), 5) == 0)
 			{
 				KillRawLine(File, ChunkEnd);
 
@@ -2908,12 +2968,17 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					IfDefStack.Last().bValue = !IfDefStack.Last().bAnyBranchTaken;
 					IfDefStack.Last().bAnyBranchTaken = true;
 					IfDefStack.Last().bHasElse = true;
-					IfDefStack.Last().Condition = TEXT("!") + IfDefStack.Last().Condition;
+					if (IfDefStack.Last().Condition.StartsWith(TEXT("!")))
+						IfDefStack.Last().Condition = IfDefStack.Last().Condition.Mid(1);
+					else
+						IfDefStack.Last().Condition = TEXT("!") + IfDefStack.Last().Condition;
 				}
+
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 6
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#endif"), 6) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#endif"), 6) == 0)
 			{
 				KillRawLine(File, ChunkEnd);
 
@@ -2926,10 +2991,12 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				{
 					IfDefStack.Pop();
 				}
+
+				UpdateIfDefStack();
+				UpdateEditorBlockLines();
 			}
 			else if ((RawSize - ChunkEnd) >= 22
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage allow "), 22) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage allow "), 22) == 0)
 			{
 				FString Pattern = ReadUntilWhitespace(File, ChunkEnd + 22);
 				KillRawLine(File, ChunkEnd);
@@ -2944,8 +3011,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 			}
 			else if ((RawSize - ChunkEnd) >= 25
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage disallow "), 25) == 0
-				&& !bInComment)
+				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#restrict usage disallow "), 25) == 0)
 			{
 				FString Pattern = ReadUntilWhitespace(File, ChunkEnd + 25);
 				KillRawLine(File, ChunkEnd);
@@ -2961,18 +3027,10 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			}
 		}
 
-
-		if (IfDefStack.Num() != 0)
+		if (bIfDefStackIsFalse)
 		{
-			// Only keep code if all if/ifdef on the stack are true
-			bool Keep = true;
-			for (auto& It : IfDefStack)
-			{
-				Keep = Keep && It.bValue;
-			}
-
 			// If we're currently ifdefed out, and we're not whitespace, turn into whitespace
-			if (Char != ' ' && Char != '\n' && Char != '\r' && Char != '\t' && !Keep)
+			if (Char != ' ' && Char != '\n' && Char != '\r' && Char != '\t')
 			{
 				Char = ' ';
 				File.RawCode[ChunkEnd] = ' ';
@@ -2992,7 +3050,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& !bInComment
 				&& IsStartOfIdentifier())
 			{
-				SubmitChunk();
+				SubmitChunk(false);
 
 				// Record the comment that we should add to this chunk
 				if (PrevCommentStart != -1)
@@ -3018,7 +3076,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& !bInString
 				&& IsStartOfIdentifier())
 			{
-				SubmitChunk();
+				SubmitChunk(false);
 
 				// Record the comment that we should add to this chunk
 				if (PrevCommentStart != -1)
@@ -3243,7 +3301,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 					&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("enum"), 4) == 0
 					&& IsWhitespace(File.RawCode[ChunkEnd + 4]))
 				{
-					SubmitChunk();
+					SubmitChunk(false);
 
 					// Record the comment that we should add to this chunk
 					if (PrevCommentStart != -1)
@@ -3379,11 +3437,8 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 			if (ScopeCount == ClassExitScope
 				&& (ChunkType == EChunkType::Class || ChunkType == EChunkType::Struct || ChunkType == EChunkType::Enum))
 			{
-				// Include closing brace in chunk
-				ChunkEnd += 1;
-
-				// Class chunk is now over
-				SubmitChunk();
+				// Class chunk is now over, include the closing brace 
+				SubmitChunk(true);
 				ChunkLine = LineNumber;
 				ChunkType = EChunkType::Global;
 			}
@@ -3482,9 +3537,10 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 	}
 
 	// Submit the last chunk in the file
-	SubmitChunk();
+	SubmitChunk(false);
 
 	// Show an error if we never closed our preprocessor condition
+
 	if (IfDefStack.Num() != 0)
 	{
 		LineError(File, LineNumber, TEXT("Preceding preprocessor #if/#ifdef/#else was not closed, missing #endif."));

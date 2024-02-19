@@ -741,6 +741,13 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName, *AngelscriptSuperClass->ClassName));
 						ClassData.ReloadReq = EReloadRequirement::Error;
 					}
+					else if (SuperFunctionDesc->Meta.Contains(NAME_Meta_EditorOnly) && !FunctionDesc->Meta.Contains(NAME_Meta_EditorOnly))
+					{
+						FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+							TEXT("BlueprintOverride method %s in class %s overrides an editor-only parent function, but is not in editor-only code."),
+							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+						ClassData.ReloadReq = EReloadRequirement::Error;
+					}
 				}
 				else
 				{
@@ -958,6 +965,14 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 							*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
 						ClassData.ReloadReq = EReloadRequirement::Error;
 					}
+				}
+
+				if (ParentFunction->HasAnyFunctionFlags(FUNC_EditorOnly) && !FunctionDesc->Meta.Contains(NAME_Meta_EditorOnly))
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+						TEXT("BlueprintOverride method %s in class %s overrides an editor-only parent function, but is not in editor-only code."),
+						*FunctionDesc->FunctionName, *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
 				}
 			}
 		}

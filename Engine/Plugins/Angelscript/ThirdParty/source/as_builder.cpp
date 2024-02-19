@@ -47,6 +47,8 @@
 #include "as_scriptobject.h"
 #include "as_debug.h"
 #include <functional>
+#include "AngelscriptManager.h"
+#include "AngelscriptSettings.h"
 
 BEGIN_AS_NAMESPACE
 
@@ -2209,6 +2211,11 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		// is garbage collected.
 		st->flags = asOBJ_REF | asOBJ_SCRIPT_OBJECT | asOBJ_NOCOUNT;
 
+#if WITH_EDITOR
+		if (IsNodeInEditorOnlyCode(decl->script, decl->node))
+			st->flags |= asOBJ_EDITOR_ONLY;
+#endif
+
 		if (isShared)
 			st->flags |= asOBJ_SHARED;
 
@@ -2548,7 +2555,12 @@ void asCBuilder::RegisterGlobalVariables()
 			gvar->index = prop->id;
 			gvar->property = prop;
 
-			if (prop->nameSpace != module->defaultNamespace)
+#if WITH_EDITOR
+			if (IsNodeInEditorOnlyCode(gvar->script, gvar->declaredAtNode))
+				prop->isEditorOnly = true;
+#endif
+
+			if (prop->nameSpace != module->defaultNamespace || prop->name.StartsWith("__StaticClass_"))
 				engine->allScriptGlobalVariables.Add(prop);
 
 			module->scriptGlobals.Add(prop);
@@ -3298,6 +3310,13 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 		{
 			MarkStructuralDependency(ot, ot->derivedFrom, decl->node, decl->script);
 		}
+
+		CheckEditorOnlyType(ot->derivedFrom, decl->node, decl->script);
+	}
+
+	if (ot->shadowType != nullptr)
+	{
+		CheckEditorOnlyType((asCObjectType*)ot->shadowType, decl->node, decl->script);
 	}
 
 	// Enumerate each of the declared properties
@@ -3374,12 +3393,18 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 			if (Property != nullptr)
 				Property->accessSpecifier = accessSpecifier;
 
+#if WITH_EDITOR
+			if (IsNodeInEditorOnlyCode(file, nd))
+				Property->isEditorOnly = true;
+#endif
+
 			if (auto* TypeInfo = dt.GetTypeInfo())
 			{
 				if (TypeInfo->flags & asOBJ_VALUE)
 					MarkStructuralDependency(ot, TypeInfo, nd, file);
 				else
 					MarkDependency(TypeInfo, nd, file);
+				CheckEditorOnlyType(TypeInfo, nd, file);
 			}
 
 			// Skip the initialization node
@@ -3614,7 +3639,22 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 		if (func->IsOverride())
 		{
 			// If we haven't been put in the virtual function table that means we didn't override anything!
-			if (func->vfTableIdx == - 1)
+			bool bOverrideEditorOnlyIncorrect = false;
+#if WITH_EDITOR
+			if (func->vfTableIdx != -1)
+			{
+				if ((unsigned)func->vfTableIdx < ot->derivedFrom->virtualFunctionTable.GetLength())
+				{
+					asCScriptFunction* parentFunc = ot->derivedFrom->virtualFunctionTable[func->vfTableIdx];
+					if (parentFunc && parentFunc->traits.GetTrait(asTRAIT_EDITOR_ONLY) && !func->traits.GetTrait(asTRAIT_EDITOR_ONLY))
+					{
+						bOverrideEditorOnlyIncorrect = true;
+					}
+				}
+			}
+#endif
+
+			if (func->vfTableIdx == -1 || bOverrideEditorOnlyIncorrect)
 			{
 				asCScriptCode* script = decl->script;
 				asCScriptNode* node = decl->node;
@@ -3634,7 +3674,11 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 				}
 
 				asCString msg;
-				msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, func->GetDeclaration(true, false, false, true));
+				if (bOverrideEditorOnlyIncorrect)
+					msg.Format("Method '%s' overrides an editor-only parent function, but is not in editor-only code", func->GetDeclaration(true, false, false, true));
+				else
+					msg.Format(TXT_METHOD_s_DOES_NOT_OVERRIDE, func->GetDeclaration(true, false, false, true));
+
 				WriteError(msg, script, node);
 			}
 		}
@@ -5109,6 +5153,11 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
 	// Make sure the default args are declared correctly
 	ValidateDefaultArgs(file, node, engine->scriptFunctions[funcId]);
 	CheckForConflictsDueToDefaultArgs(file, node, engine->scriptFunctions[funcId], objType);
+
+#if WITH_EDITOR
+	if (IsNodeInEditorOnlyCode(file, node))
+		engine->scriptFunctions[funcId]->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+#endif
 
 	if( objType )
 	{
@@ -6768,6 +6817,8 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCS
 {
 	if (!module)
 		return;
+	if (TypeInfo == nullptr)
+		return;
 	if (TypeInfo->module == nullptr)
 		return;
 
@@ -6807,6 +6858,111 @@ void asCBuilder::MarkDependency(asCScriptFunction* Function, asCScriptNode* node
 		MarkDependency(Function->objectType, node, script);
 	}
 }
+
+#if WITH_EDITOR
+void asCBuilder::SetEditorOnlyBlockLinePositions(const TArray<TPair<int,int>>& LinePositions)
+{
+	if (scripts.GetLength() == 0)
+		return;
+
+	asCScriptCode* script = scripts[0];
+	for (auto& LineStartAndEnd : LinePositions)
+	{
+		TPair<size_t,size_t>& CharacterStartAndEnd = EditorOnlyBlockCharacterPositions.Emplace_GetRef();
+		if ((asUINT)LineStartAndEnd.Key <= script->linePositions.GetLength())
+			CharacterStartAndEnd.Key = script->linePositions[LineStartAndEnd.Key - 1];
+		else
+			CharacterStartAndEnd.Key = 0;
+
+		if ((asUINT)LineStartAndEnd.Value < script->linePositions.GetLength())
+			CharacterStartAndEnd.Value = script->linePositions[LineStartAndEnd.Value];
+		else
+			CharacterStartAndEnd.Value = (size_t)-1;
+	}
+}
+
+bool asCBuilder::IsNodeInEditorOnlyCode(asCScriptCode* script, asCScriptNode* node)
+{
+	if (isEditorOnlyModule)
+		return true;
+	if (scripts.GetLength() == 0 || script != scripts[0])
+		return false;
+	if (node == nullptr)
+		return false;
+
+	for (auto& CharacterStartAndEnd : EditorOnlyBlockCharacterPositions)
+	{
+		if (node->tokenPos >= CharacterStartAndEnd.Key && node->tokenPos <= CharacterStartAndEnd.Value)
+			return true;
+	}
+
+	return false;
+}
+
+void asCBuilder::CheckEditorOnlyType(asCTypeInfo* TypeInfo, asCScriptNode* node, asCScriptCode* script)
+{
+	if (TypeInfo != nullptr && (TypeInfo->flags & asOBJ_EDITOR_ONLY))
+	{
+		if (!IsNodeInEditorOnlyCode(script, node))
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			{
+				asCString str;
+				str.Format("Cannot use editor-only type %s outside of an EDITOR block", TypeInfo->GetName());
+				WriteError(str, script, node);
+			}
+		}
+	}
+}
+
+void asCBuilder::CheckEditorOnlyFunction(asCScriptFunction* Function, asCScriptNode* node, asCScriptCode* script)
+{
+	if (Function != nullptr && (Function->traits.GetTrait(asTRAIT_EDITOR_ONLY) || (Function->objectType != nullptr && Function->objectType->flags & asOBJ_EDITOR_ONLY)))
+	{
+		if (!IsNodeInEditorOnlyCode(script, node))
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			{
+				asCString str;
+				str.Format("Cannot use editor-only function %s outside of an EDITOR block", Function->GetName());
+				WriteError(str, script, node);
+			}
+		}
+	}
+}
+
+void asCBuilder::CheckEditorOnlyProperty(asCObjectProperty* Property, asCScriptNode* node, asCScriptCode* script)
+{
+	if (Property != nullptr && Property->isEditorOnly)
+	{
+		if (!IsNodeInEditorOnlyCode(script, node))
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			{
+				asCString str;
+				str.Format("Cannot use editor-only property %s outside of an EDITOR block", Property->GetName());
+				WriteError(str, script, node);
+			}
+		}
+	}
+}
+
+void asCBuilder::CheckEditorOnlyGlobal(asCGlobalProperty* Property, asCScriptNode* node, asCScriptCode* script)
+{
+	if (Property != nullptr && Property->isEditorOnly)
+	{
+		if (!IsNodeInEditorOnlyCode(script, node))
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			{
+				asCString str;
+				str.Format("Cannot use editor-only property %s outside of an EDITOR block", Property->name.AddressOf());
+				WriteError(str, script, node);
+			}
+		}
+	}
+}
+#endif
 
 #endif // AS_NO_COMPILER
 

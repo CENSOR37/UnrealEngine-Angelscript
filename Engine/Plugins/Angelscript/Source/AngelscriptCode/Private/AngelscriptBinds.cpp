@@ -166,6 +166,14 @@ void FAngelscriptBinds::SetPreviousBindIsGeneratedAccessor(bool bIsAccessor)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindIsEditorOnly(bool bEditorOnly)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_EDITOR_ONLY, bEditorOnly);
+	}
+}
+
 void FAngelscriptBinds::SetPreviousBindRequiresWorldContext(bool bRequiresWorldContext)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())

@@ -361,6 +361,24 @@ struct FAngelscriptFunctionSignature
 			DBBind.ScriptName = ScriptName;
 	}
 
+#if WITH_EDITOR
+	bool IsFunctionEditorOnly() const
+	{
+		if (Function->HasAnyFunctionFlags(FUNC_EditorOnly))
+			return true;
+
+		if (Function->HasAnyFunctionFlags(FUNC_Static))
+		{
+			extern ANGELSCRIPTCODE_API bool IsEditorOnlyClass(UClass* Class);
+			UClass* Class = Function->GetOuterUClass();
+			if (Class != nullptr && IsEditorOnlyClass(Class))
+				return true;
+		}
+
+		return false;
+	}
+#endif
+
 	void ModifyScriptFunction(int FunctionId)
 	{
 		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected
@@ -397,6 +415,11 @@ struct FAngelscriptFunctionSignature
 				{
 					ScriptFunction->traits.SetTrait(asTRAIT_DEPRECATED, true);
 					ScriptFunction->deprecationMessage = TCHAR_TO_UTF8(*DeprecationMessage);
+				}
+
+				if (IsFunctionEditorOnly())
+				{
+					ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
 				}
 #endif
 			}

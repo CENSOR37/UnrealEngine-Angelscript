@@ -205,7 +205,7 @@ enum asEObjTypeFlags
 	asOBJ_TEMPLATE_SUBTYPE_COVARIANT  = (1<<16),
 	asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE = (1<<17),
 	asOBJ_NOCOUNT                    = (1<<18),
-	asOBJ_APP_CLASS_ALIGN8           = (1<<19),
+	asOBJ_DISALLOW_INSTANTIATION     = (1<<19),
 	asOBJ_IMPLICIT_HANDLE            = (1<<20),
 	asOBJ_BASICMATHTYPE              = (1<<21),
 	asOBJ_MASK_VALID_FLAGS           = 0x3FFFFF,
@@ -219,7 +219,7 @@ enum asEObjTypeFlags
 	asOBJ_TEMPLATE_SUBTYPE           = (1<<28),
 	asOBJ_TYPEDEF                    = (1<<29),
 	asOBJ_ABSTRACT                   = (1<<30),
-	asOBJ_APP_ALIGN16                = (1<<31)
+	asOBJ_EDITOR_ONLY                = (1<<31)
 };
 
 // Behaviours

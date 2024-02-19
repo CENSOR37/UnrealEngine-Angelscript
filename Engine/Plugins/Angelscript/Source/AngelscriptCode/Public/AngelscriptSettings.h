@@ -30,6 +30,14 @@ enum class EAngelscriptMathNamespace : uint8
 	FMath UMETA(DisplayName = "FMath::"),
 };
 
+UENUM()
+enum class EAngelscriptStaticClassMode : uint8
+{
+	Allowed,
+	Deprecated,
+	Disallowed,
+};
+
 UCLASS(Config=Engine, DefaultConfig)
 class ANGELSCRIPTCODE_API UAngelscriptSettings : public UObject
 {
@@ -43,24 +51,20 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	TArray<FString> PreprocessorFlags;
 
-	/* Whether to allow Asset() references to be used within script. (Requires editor restart) */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
-	bool bAllowScriptAssetReferences = false;
-
 	/* Whether to allow any C++ function that starts with Get...() to be accessed as a property. (Requires editor restart) */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bAllowImplicitPropertyAccessors = true;
 
 	/* Whether to use the new automatic import system (explicit import statements no longer used) */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	bool bAutomaticImports = true;
 
 	/* Emit warnings when import statements are used while automatic imports are turned on. */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (EditCondition = "bAutomaticImports", EditConditionHides, ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (EditCondition = "bAutomaticImports", EditConditionHides, ConfigRestartRequired = true))
 	bool bWarnOnManualImportStatements = true;
 
 	/* Namespace to use for math library functions in angelscript */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	EAngelscriptMathNamespace MathNamespace = EAngelscriptMathNamespace::Math;
 
 	/* Whether UFUNCTION()s should be BlueprintCallable by default without explicit BlueprintCallable specifier. */
@@ -83,9 +87,20 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bMarkNonUpropertyPropertiesAsTransient = false;
 
-	/* Whether we should use the ScriptName meta tag for namespaced binds if available. */
+	/**
+	 * Whether to deprecate or disallow the usage of AAnyClass::StaticClass().
+	 * The newer alternative does not require the StaticClass call, the class name can be used directly.
+	 */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	EAngelscriptStaticClassMode StaticClassDeprecation = EAngelscriptStaticClassMode::Allowed;
+
+	/* Whether we should use the ScriptName meta tag for namespaced binds if available. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	bool bUseScriptNameForBlueprintLibraryNamespaces = true;
+
+	/* Whether to allow actor and component classes to be instantiated using their raw constructor, instead of forcing SpawnActor or UComponent::Create() calls. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
+	bool bAllowRawConstructorsForComponentsAndActors = false;
 
 	/**
 	 * Whether any code that is placed within check() asserts, Print() statements and other development-only functions should only be allowed to call const methods.
@@ -124,35 +139,56 @@ public:
 	bool bScriptFloatIsFloat64 = true;
 
 	/* Deprecate usage of the 'double' type in script, in favor of 'float64' or just 'float' when bScriptFloatIsFloat64. */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors", Meta = (ConfigRestartRequired = true))
 	bool bDeprecateDoubleType = false;
 
 	/* Emit a warning when using a float constant (eg `0.f`) to initialize a double value. */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors", Meta = (ConfigRestartRequired = true))
 	bool bWarnOnFloatConstantsForDoubleValues = false;
 
 	/* Emit a warning for precision loss when integer division is used. */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors", Meta = (ConfigRestartRequired = true))
 	bool bWarnIntegerDivision = true;
 
 	/**
 	 * Throw an exception when calling a function that requires a World Context to be set, but the current object is not in a world.
 	 * Note: this error is only checked in editor for performance reasons.
 	 */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
 	bool bErrorWhenUsingInvalidWorldContext = true;
 
 	/**
 	 * Show a warning when the result of a const method is not used.
 	 */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
 	bool bWarnOnUnusedReturnValueForConstMethods = true;
 
 	/**
 	 * Show a warning when an implicit conversion between signed/unsigned integers can cause incorrect results.
 	 */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
 	bool bWarnOnImplicitSignedUnsignedConversion = true;
+
+	/**
+	 * Show an error when a function or property that is editor-only is used outside of an EDITOR block or editor-only script module.
+	 *
+	 * Note: Can cause false positives if a function or property is declared separately in editor-only and not-editor-only blocks.
+	 * In that case, put the preprocessor directives inside the function body, instead of around the whole function.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
+	bool bErrorOnIncorrectEditorOnlyCode = true;
+
+	/**
+	 * Show a warning when a comparison operator overload is implemented targeting a different type than the containing type.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
+	bool bWarnOnDivergentComparisonOperatorOverloads = true;
+
+	/**
+	 * Script package names (/Script/ModuleName) that should be considered editor-only for the purposes of checking for incorrect usage.
+	 */
+	UPROPERTY(Config)
+	TArray<FName> AdditionalEditorOnlyScriptPackageNames;
 
 	static UAngelscriptSettings& Get()
 	{

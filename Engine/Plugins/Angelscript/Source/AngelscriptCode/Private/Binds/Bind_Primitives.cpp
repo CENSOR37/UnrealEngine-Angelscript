@@ -252,6 +252,9 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 			const FString& Tooltip = BoolProp->GetMetaData(NAME_Property_ToolTip);
 			if (Tooltip.Len() != 0)
 				FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+			if (BoolProp->HasAnyPropertyFlags(CPF_EditorOnly))
+				BindClass.SetPreviousBindIsEditorOnly(true);
 #endif
 		}
 
@@ -270,6 +273,9 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 			const FString& Tooltip = BoolProp->GetMetaData(NAME_Property_ToolTip);
 			if (Tooltip.Len() != 0)
 				FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), Tooltip, TEXT(""), nullptr);
+
+			if (BoolProp->HasAnyPropertyFlags(CPF_EditorOnly))
+				BindClass.SetPreviousBindIsEditorOnly(true);
 #endif
 		}
 
