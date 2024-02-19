@@ -443,184 +443,184 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	// Ease double
 	FAngelscriptBinds::BindGlobalFunction("float64 EaseIn(const float64& A, const float64& B, float64 Alpha, float64 Exp) no_discard", [](const double& A, const double& B, double Alpha, double Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseIn<double>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseIn<double>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 EaseOut(const float64& A, const float64& B, float64 Alpha, float64 Exp) no_discard", [](const double& A, const double& B, double Alpha, double Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseOut<double>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseOut<double>(A, B, Alpha, Exp);
 	});
 	
 	FAngelscriptBinds::BindGlobalFunction("float64 EaseInOut(const float64& A, const float64& B, float64 Alpha, float64 Exp) no_discard", [](const double& A, const double& B, double Alpha, double Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseInOut<double>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseInOut<double>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 SinusoidalIn(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinIn<double>(0.f, 1.f, Alpha));
+		return FMath::InterpSinIn<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 SinusoidalOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpSinOut<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 SinusoidalInOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinInOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpSinInOut<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 ExpoIn(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoIn<double>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoIn<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 ExpoOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoOut<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 ExpoInOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoInOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoInOut<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 CircularIn(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularIn<double>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularIn<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 CircularOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularOut<double>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float64 CircularInOut(const float64& A, const float64& B, float64 Alpha) no_discard", [](const double& A, const double& B, double Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularInOut<double>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularInOut<double>(A, B, Alpha);
 	});
 
 	// Ease float
 	FAngelscriptBinds::BindGlobalFunction("float32 EaseIn(const float32& A, const float32& B, float32 Alpha, float32 Exp) no_discard", [](const float& A, const float& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseIn<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseIn<float>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 EaseOut(const float32& A, const float32& B, float32 Alpha, float32 Exp) no_discard", [](const float& A, const float& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseOut<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseOut<float>(A, B, Alpha, Exp);
 	});
 	
 	FAngelscriptBinds::BindGlobalFunction("float32 EaseInOut(const float32& A, const float32& B, float32 Alpha, float32 Exp) no_discard", [](const float& A, const float& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseInOut<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseInOut<float>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 SinusoidalIn(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinIn<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 SinusoidalOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinOut<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 SinusoidalInOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinInOut<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 ExpoIn(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoIn<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 ExpoOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoOut<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 ExpoInOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoInOut<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 CircularIn(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularIn<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 CircularOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularOut<float>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("float32 CircularInOut(const float32& A, const float32& B, float32 Alpha) no_discard", [](const float& A, const float& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularInOut<float>(A, B, Alpha);
 	});
 
 	// Ease Vector
 	FAngelscriptBinds::BindGlobalFunction("FVector EaseIn(const FVector& A, const FVector& B, float32 Alpha, float32 Exp) no_discard", [](const FVector& A, const FVector& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseIn<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseIn<FVector>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector EaseOut(const FVector& A, const FVector& B, float32 Alpha, float32 Exp) no_discard", [](const FVector& A, const FVector& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseOut<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseOut<FVector>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector EaseInOut(const FVector& A, const FVector& B, float32 Alpha, float32 Exp) no_discard", [](const FVector& A, const FVector& B, float Alpha, float Exp)
 	{
-		return FMath::Lerp(A, B, FMath::InterpEaseInOut<float>(0.f, 1.f, Alpha, Exp));
+		return FMath::InterpEaseInOut<FVector>(A, B, Alpha, Exp);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector SinusoidalIn(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinIn<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector SinusoidalOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector SinusoidalInOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpSinInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpSinInOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector ExpoIn(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoIn<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector ExpoOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector ExpoInOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpExpoInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpExpoInOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector CircularIn(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularIn<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularIn<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector CircularOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("FVector CircularInOut(const FVector& A, const FVector& B, float32 Alpha) no_discard", [](const FVector& A, const FVector& B, float Alpha)
 	{
-		return FMath::Lerp(A, B, FMath::InterpCircularInOut<float>(0.f, 1.f, Alpha));
+		return FMath::InterpCircularInOut<FVector>(A, B, Alpha);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction("bool IsPointInBox(const FVector& Point, const FVector& BoxOrigin, const FVector& BoxExtent) no_discard",
