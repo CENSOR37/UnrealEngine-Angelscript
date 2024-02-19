@@ -12540,6 +12540,16 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 			bForceAllCodeIsConst = true;
 			ForceConstFunction = firstFunc->name;
 		}
+
+		if (firstFunc->objectType != objectType
+			&& scope == "Super"
+			&& outFunc != nullptr
+			&& firstFunc->name != outFunc->name)
+		{
+			asCString msg;
+			msg.Format("Calling Super::%s from different child function %s", name.AddressOf(), outFunc->name.AddressOf());
+			Warning(msg, node);
+		}
 	}
 
 	if( funcs.GetLength() == 0 )
