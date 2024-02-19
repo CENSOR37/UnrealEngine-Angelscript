@@ -897,6 +897,19 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 
 	asCByteCode bc(builder);
 
+	// Show warnings about divergent function signatures for comparison operators
+	if (FAngelscriptManager::Get().ConfigSettings->bWarnOnDivergentComparisonOperatorOverloads
+		&& in_outFunc->name.StartsWith("op"))
+	{
+		if (in_outFunc->name == "opEquals" || in_outFunc->name == "opCmp")
+		{
+			if (in_outFunc->parameterTypes.GetLength() != 0 && in_outFunc->parameterTypes[0].GetTypeInfo() != in_outFunc->objectType)
+			{
+				Warning("Comparison operator parameter type does not match containing object type", in_func);
+			}
+		}
+	}
+
 	// TODO: memory: We can parse the statement block one statement at a time, thus save even more memory
 	// TODO: optimize: For large functions, the parsing of the statement block can take a long time. Presumably because a lot of memory needs to be allocated
 	if (blockBegin != nullptr)
