@@ -89,6 +89,8 @@ const static FName FUNCMETA_BlueprintProtected("BlueprintProtected");
 const static FName FUNCMETA_CrumbFunction("CrumbFunction");
 const static FName FUNCMETA_ScriptNoOp("ScriptNoOp");
 
+const static FName CLASSMETA_NotAngelscriptSpawnable("NotAngelscriptSpawnable");
+
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptClassGenerator::EnsureClassAnalyzed(const FString& ClassName)
 {
 	FDataRef* Ref = DataRefByName.Find(ClassName);
@@ -5221,6 +5223,21 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 						ModuleData.NewModule->bModuleSwapInError = true;
 					}
 				}
+			}
+
+			// Ensure that the component isn't marked so it can't be added in angelscript
+			if (DefComp.ComponentClass != nullptr && DefComp.ComponentClass->HasMetaData(CLASSMETA_NotAngelscriptSpawnable))
+			{
+				int LineNumber = ClassDesc->LineNumber;
+				auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+				if (PropDesc.IsValid())
+					LineNumber = PropDesc->LineNumber;
+
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, LineNumber,
+					FString::Printf(TEXT("Component type %s has NotAngelscriptSpawnable meta tag and cannot be a DefaultComponent"),
+						*DefComp.ComponentClass->GetName()), true);
+				ModuleData.NewModule->bModuleSwapInError = true;
 			}
 		}
 	}

@@ -11822,10 +11822,22 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
 		return CompileConversion(node, ctx);
 	}
 
-	if( dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_IMPLICIT_HANDLE) )
+
+	if (auto* TypeInfo = dt.GetTypeInfo())
 	{
-		// Types declared as implicit handle must not attempt to construct a handle
-		dt.MakeHandle(false);
+		if( TypeInfo->flags & asOBJ_IMPLICIT_HANDLE )
+		{
+			// Types declared as implicit handle must not attempt to construct a handle
+			dt.MakeHandle(false);
+		}
+
+		auto* ObjectType = CastToObjectType(TypeInfo);
+		if (TypeInfo->flags & asOBJ_DISALLOW_INSTANTIATION || (ObjectType != nullptr && ObjectType->shadowType != nullptr && ObjectType->shadowType->GetFlags() & asOBJ_DISALLOW_INSTANTIATION))
+		{
+			Error("Cannot create this object type by constructor. For actors, use SpawnActor(). For components, use UComponentClass::Create()", node);
+			ctx->type.SetDummy();
+			return -1;
+		}
 	}
 
 	// Don't accept syntax like object@(expr)

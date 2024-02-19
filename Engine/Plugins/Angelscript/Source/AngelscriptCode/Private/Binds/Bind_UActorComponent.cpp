@@ -4,6 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "Components/SceneComponent.h"
 #include "AngelscriptBinds/Bind_Actor.h"
+#include "AngelscriptSettings.h"
 
 #include "UObject/UObjectIterator.h"
 #include "UObject/Class.h"
@@ -329,10 +330,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 
 		FString ClassName = Type->GetAngelscriptTypeName();
 		FAngelscriptBinds Binds = FAngelscriptBinds::ExistingClass(ClassName);
-		FString Decl = FString::Printf(TEXT("%s f(AActor InActor, FName Name = NAME_None)"), *ClassName);
 
-		Binds.Factory(Decl, &FAngelscriptActorBinds::CreateComponentFromMeta, Class);
-		FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+		if (FAngelscriptManager::Get().ConfigSettings->bAllowRawConstructorsForComponentsAndActors)
+		{
+			FString Decl = FString::Printf(TEXT("%s f(AActor InActor, FName Name = NAME_None)"), *ClassName);
+
+			Binds.Factory(Decl, &FAngelscriptActorBinds::CreateComponentFromMeta, Class);
+			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+		}
 
 		// Static accessors to get or create components
 		{
@@ -345,7 +350,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 				FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 			}
 
+			bool bSpawnable = true;
+#if WITH_EDITOR
+			if (Class->HasMetaData(NAME_NotAngelscriptSpawnable))
+				bSpawnable = false;
+#endif
+
 			// UActorComponent::GetOrCreate(Actor)
+			if (bSpawnable)
 			{
 				FString FuncDecl = FString::Printf(TEXT("%s GetOrCreate(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl, FUNC(FAngelscriptActorBinds::GetOrCreateComponentFromMeta), Class);
@@ -353,6 +365,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 			}
 
 			// UActorComponent::Create(Actor)
+			if (bSpawnable)
 			{
 				FString FuncDecl = FString::Printf(TEXT("%s Create(AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl, FUNC(FAngelscriptActorBinds::CreateComponentFromMeta), Class);
