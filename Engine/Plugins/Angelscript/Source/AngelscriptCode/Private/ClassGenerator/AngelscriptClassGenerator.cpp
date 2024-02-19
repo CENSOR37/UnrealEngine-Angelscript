@@ -556,8 +556,8 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 		int32 ArgCount = ScriptFunction->GetParamCount();
 		for (int32 i = 0; i < ArgCount; ++i)
 		{
-			const char* ParamName;
-			const char* ParamDefaultValue;
+			const char* ParamName = nullptr;
+			const char* ParamDefaultValue = nullptr;
 			asDWORD RefFlags = 0;
 			ScriptFunction->GetParam(i, nullptr, &RefFlags, &ParamName, &ParamDefaultValue);
 
@@ -1438,9 +1438,9 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FDelegateData&
 	int32 ArgCount = ScriptSignature->GetParamCount();
 	for (int32 i = 0; i < ArgCount; ++i)
 	{
-		const char* ParamName;
-		const char* ParamDefaultValue;
-		asDWORD RefFlags;
+		const char* ParamName = nullptr;
+		const char* ParamDefaultValue = nullptr;
+		asDWORD RefFlags = 0;
 		ScriptSignature->GetParam(i, nullptr, &RefFlags, &ParamName, &ParamDefaultValue);
 
 		auto Type = FAngelscriptTypeUsage::FromParam(ScriptSignature, i);
@@ -2559,6 +2559,7 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 	);
 
 	NewStruct->bIsScriptStruct = true;
+	NewStruct->SetSuperStruct(nullptr);
 
 	if (ReplacedStruct != nullptr)
 		NewStruct->Guid = ReplacedStruct->Guid;
@@ -3889,9 +3890,10 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	ClassDesc->DefaultsCode = ClassData.OldClass->DefaultsCode;
 
 	// Make sure our parent is soft reloaded so we don't have to re-link properties multiple times
-	if (auto* ParentClass = Cast<UASClass>(Class->GetSuperClass()))
+	UClass* SuperClass = Class->GetSuperClass();
+	if (auto* ParentASClass = Cast<UASClass>(SuperClass))
 	{
-		EnsureReloaded(ParentClass);
+		EnsureReloaded(ParentASClass);
 	}
 
 	// Re-link all the class' properties into the right place
@@ -3946,6 +3948,42 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	Class->SetPropertiesSize(PropertiesSize);
 	if (ScriptType != nullptr)
 		Class->ContainerSize = ScriptType->GetSize();
+
+	// Update class flags so we catch when the specifiers have changed
+	if(!ClassDesc->bPlaceable)
+		Class->ClassFlags |= CLASS_NotPlaceable; 
+	else
+		Class->ClassFlags &= ~CLASS_NotPlaceable; 
+
+	if (ClassDesc->bAbstract)
+		Class->ClassFlags |= CLASS_Abstract;
+	else
+		Class->ClassFlags &= ~CLASS_Abstract;
+
+	if (ClassDesc->bTransient)
+		Class->ClassFlags |= CLASS_Transient;
+	else if (!SuperClass->HasAnyClassFlags(CLASS_Transient))
+		Class->ClassFlags &= ~CLASS_Transient;
+
+	if (ClassDesc->bHideDropdown)
+		Class->ClassFlags |= CLASS_HideDropDown;
+	else
+		Class->ClassFlags &= ~CLASS_HideDropDown;
+
+	if (ClassDesc->bDefaultToInstanced)
+		Class->ClassFlags |= CLASS_DefaultToInstanced;
+	else if (!SuperClass->HasAnyClassFlags(CLASS_DefaultToInstanced))
+		Class->ClassFlags &= ~CLASS_DefaultToInstanced;
+
+	if (ClassDesc->bEditInlineNew)
+		Class->ClassFlags |= CLASS_EditInlineNew;
+	else
+		Class->ClassFlags &= ~CLASS_EditInlineNew;
+
+	if (ClassDesc->bIsDeprecatedClass)
+		Class->ClassFlags |= CLASS_Deprecated;
+	else if (!SuperClass->HasAnyClassFlags(CLASS_Deprecated))
+		Class->ClassFlags &= ~CLASS_Deprecated;
 
 	// Re-link all the class' functions so they point to the right script function
 	for (auto FuncDesc : ClassDesc->Methods)

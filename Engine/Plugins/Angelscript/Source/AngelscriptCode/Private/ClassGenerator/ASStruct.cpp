@@ -191,7 +191,14 @@ void UASStruct::PrepareCppStructOps()
 
 void UASStruct::UpdateScriptType()
 {
-	((FASStructOps*)GetCppStructOps())->SetFromStruct(this);
+	FASStructOps* Ops = ((FASStructOps*)GetCppStructOps());
+	Ops->SetFromStruct(this);
+
+	// Update struct flags that may have changed in the new script type
+	if (Ops->EqualsFunction != nullptr)
+		StructFlags = EStructFlags(StructFlags | STRUCT_IdenticalNative);
+	else
+		StructFlags = EStructFlags(StructFlags & ~STRUCT_IdenticalNative);
 }
 
 void UASStruct::SetGuid(FName FromName)
