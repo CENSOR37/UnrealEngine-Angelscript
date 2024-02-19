@@ -5332,6 +5332,19 @@ void UEditorEngine::ReplaceActors(UActorFactory* Factory, const FAssetData& Asse
 				NewActor->RegisterAllComponents();
 			}
 		}
+// AS FIX (LV): Replacing actors also copies properties for script classes
+		else if (bCopySourceProperties && NewActor != nullptr && NewActor->GetClass()->bIsScriptClass)
+		{
+			if (NewActor->GetClass()->IsChildOf(OldActor->GetClass()))
+			{
+				NewActor->UnregisterAllComponents();
+				FCopyPropertiesForUnrelatedObjectsParams Options;
+				Options.bNotifyObjectReplacement = true;
+				UEditorEngine::CopyPropertiesForUnrelatedObjects(OldActor, NewActor, Options);
+				NewActor->RegisterAllComponents();
+			}
+		}
+// END AS FIX
 
 		if (NewActor)
 		{
