@@ -43,6 +43,8 @@
 #define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name), #Name, true
 #define FUNC(Name) (&Name), #Name, false
 #define FUNC_TRIVIAL(Name) (&Name), #Name, true
+#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name), #CustomNative, false
+#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name), #CustomNative, true
 #else
 #define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
 #define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
@@ -52,6 +54,8 @@
 #define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name)
 #define FUNC(Name) (&Name)
 #define FUNC_TRIVIAL(Name) (&Name)
+#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name)
+#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name)
 #endif
 
 /* Template metamagic for determining function pointer type from lambda. */

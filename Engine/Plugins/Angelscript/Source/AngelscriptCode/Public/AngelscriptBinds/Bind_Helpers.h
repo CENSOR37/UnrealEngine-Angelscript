@@ -7,36 +7,100 @@
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
+struct TASAnyReference
+{
+	TASAnyReference(void* InPtr)
+		: Ptr(InPtr)
+	{
+	}
+
+	template<typename T>
+	TASAnyReference(const T& InReference)
+		: Ptr((void*)&InReference)
+	{
+	}
+
+	void* GetPointer() const
+	{
+		return Ptr;
+	}
+
+private:
+	void* Ptr;
+};
+
 struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 {
 	static UObject* GetObjectFromProperty(void* Container, asCScriptFunction* Function)
 	{
-		auto* Prop = (FProperty*)Function->userData;
-		return *(UObject**)Prop->ContainerPtrToValuePtr<void>(Container);
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		return *(UObject**)((SIZE_T)Container + Offset);
 	}
 
 	static UObject* GetUnresolvedObjectFromProperty(void* Container, asCScriptFunction* Function)
 	{
-		auto* Prop = (FProperty*)Function->userData;
-		return ((FObjectPtr*)Prop->ContainerPtrToValuePtr<void>(Container))->Get();
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		return ((FObjectPtr*)((SIZE_T)Container + Offset))->Get();
 	}
 
 	static void* GetValueFromProperty(void* Container, asCScriptFunction* Function)
 	{
-		auto* Prop = (FProperty*)Function->userData;
-		return Prop->ContainerPtrToValuePtr<void>(Container);
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		return (void*)((SIZE_T)Container + Offset);
 	}
 
 	static void SetObjectFromProperty(void* Container, asCScriptFunction* Function, UObject* NewValue)
 	{
-		auto* Prop = (FProperty*)Function->userData;
-		Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Container), &NewValue);
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		*(UObject**)((SIZE_T)Container + Offset) = NewValue;
 	}
 
 	static void SetValueFromProperty(void* Container, asCScriptFunction* Function, void* NewValue)
 	{
 		auto* Prop = (FProperty*)Function->userData;
 		Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Container), NewValue);
+	}
+
+	static void SetValueFromProperty_Native(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		FProperty* Prop = (FProperty*)Function->userData;
+		Prop->CopySingleValue(Prop->ContainerPtrToValuePtr<void>(Container), NewValue.GetPointer());
+	}
+
+	static void SetValueFromProperty_Byte(void* Container, asCScriptFunction* Function, void* NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue, 1);
+	}
+
+	static void SetValueFromProperty_NativeByte(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue.GetPointer(), 1);
+	}
+
+	static void SetValueFromProperty_DWord(void* Container, asCScriptFunction* Function, void* NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue, 4);
+	}
+
+	static void SetValueFromProperty_NativeDWord(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue.GetPointer(), 4);
+	}
+
+	static void SetValueFromProperty_QWord(void* Container, asCScriptFunction* Function, void* NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue, 8);
+	}
+
+	static void SetValueFromProperty_NativeQWord(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue.GetPointer(), 8);
 	}
 
 	static UClass* GetStaticClassFromClass(asCScriptFunction* Function)
@@ -46,13 +110,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 
 	static bool GetBoolFromProperty(void* Container, asCScriptFunction* Function)
 	{
-		auto* Prop = (FBoolProperty*)Function->userData;
+		FBoolProperty* Prop = (FBoolProperty*)Function->userData;
 		return Prop->GetPropertyValue_InContainer(Container);
 	}
 
 	static void SetBoolFromProperty(void* Container, asCScriptFunction* Function, bool Value)
 	{
-		auto* Prop = (FBoolProperty*)Function->userData;
+		FBoolProperty* Prop = (FBoolProperty*)Function->userData;
 		return Prop->SetPropertyValue_InContainer(Container, Value);
 	}
 };

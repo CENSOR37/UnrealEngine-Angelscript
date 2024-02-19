@@ -770,17 +770,17 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 
 					if (DBProp.bGeneratedHandle)
 					{
-						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else if (DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
@@ -791,12 +791,27 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 
 					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
-						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), (void*)Property);
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 1)
+					{
+						Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_Byte, FAngelscriptBindHelpers::SetValueFromProperty_NativeByte), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 4)
+					{
+						Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_DWord, FAngelscriptBindHelpers::SetValueFromProperty_NativeDWord), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 8)
+					{
+						Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_QWord, FAngelscriptBindHelpers::SetValueFromProperty_NativeQWord), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 					else
 					{
-						Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), (void*)Property);
+						Binds.Method(Decl, FUNC_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty, FAngelscriptBindHelpers::SetValueFromProperty_Native), (void*)Property);
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 					}
 				}
@@ -1071,17 +1086,17 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 				if (DBProp.bGeneratedHandle)
 				{
-					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else if (DBProp.bGeneratedUnresolvedObject)
 				{
-					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetUnresolvedObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else
 				{
-					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetValueFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 
@@ -1106,14 +1121,30 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			if (DBProp.bGeneratedSetter)
 			{
 				FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
+
 				if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 				{
-					Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetObjectFromProperty), Params, (void*)Property);
+					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromProperty), Params, (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+				}
+				else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 1)
+				{
+					Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_Byte, FAngelscriptBindHelpers::SetValueFromProperty_NativeByte), Params, (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+				}
+				else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 4)
+				{
+					Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_DWord, FAngelscriptBindHelpers::SetValueFromProperty_NativeDWord), Params, (void*)(SIZE_T)Property->GetOffset_ForUFunction());
+					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+				}
+				else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData) && Property->ElementSize == 8)
+				{
+					Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty_QWord, FAngelscriptBindHelpers::SetValueFromProperty_NativeQWord), Params, (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 				else
 				{
-					Binds.Method(Decl, FUNC(FAngelscriptBindHelpers::SetValueFromProperty), Params, (void*)Property);
+					Binds.Method(Decl, FUNC_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromProperty, FAngelscriptBindHelpers::SetValueFromProperty_Native), Params, (void*)Property);
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 				}
 
