@@ -33,6 +33,7 @@ public:
 	static FAngelscriptComponentCreated& GetComponentCreated();
 	static FAngelscriptCompilationDelegate& GetPreCompile();
 	static FAngelscriptCompilationDelegate& GetPostCompile();
+	static FAngelscriptCompilationDelegate& GetOnInitialCompileFinished();
 	static FAngelscriptClassAnalyzeDelegate& GetClassAnalyze();
 	static FAngelscriptPreGenerateClasses& GetPreGenerateClasses();
 	static FAngelscriptPostCompileClassCollection& GetPostCompileClassCollection();

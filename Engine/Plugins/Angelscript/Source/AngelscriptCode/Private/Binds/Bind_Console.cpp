@@ -4,6 +4,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptSharedPtr.h"
+#include "AngelscriptCodeModule.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -13,12 +14,41 @@ template<typename VarType>
 struct FScriptConsoleVariable
 {
 	IConsoleVariable* Variable = nullptr;
+	FDelegateHandle LateInitializeDelegateHandle;
 
 	FScriptConsoleVariable(const FString& Name, VarType DefaultValue, const FString& Help)
 	{
 		Variable = IConsoleManager::Get().FindConsoleVariable(*Name);
 		if (Variable == nullptr)
-			Variable = IConsoleManager::Get().RegisterConsoleVariable(*Name, DefaultValue, *Help);
+		{
+			if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
+			{
+				// If we're still in the initial compile, we should not initialize the CVar until after compile is finished.
+				// The initial compile can happen on a separate thread, so registering it now might end up crashing.
+				FString NameCopy = Name;
+				FString HelpCopy = Help;
+				LateInitializeDelegateHandle = FAngelscriptCodeModule::GetOnInitialCompileFinished().AddLambda(
+					[this, NameCopy, DefaultValue, HelpCopy]()
+					{
+						Variable = IConsoleManager::Get().RegisterConsoleVariable(*NameCopy, DefaultValue, *HelpCopy);
+						LateInitializeDelegateHandle.Reset();
+					}
+				);
+			}
+			else
+			{
+				Variable = IConsoleManager::Get().RegisterConsoleVariable(*Name, DefaultValue, *Help);
+			}
+		}
+	}
+
+	~FScriptConsoleVariable()
+	{
+		if (LateInitializeDelegateHandle.IsValid())
+		{
+			FAngelscriptCodeModule::GetOnInitialCompileFinished().Remove(LateInitializeDelegateHandle);
+			LateInitializeDelegateHandle.Reset();
+		}
 	}
 
 	bool GetBool() const

@@ -518,6 +518,7 @@ bool FAngelscriptManager::IsGeneratingPrecompiledData()
 
 void FAngelscriptManager::PostInitialize_GameThread()
 {
+	FAngelscriptCodeModule::GetOnInitialCompileFinished().Broadcast();
 }
 
 void FAngelscriptManager::StartHotReloadThread()
