@@ -5,9 +5,9 @@
 
 struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
 {
-	static UActorComponent* CreateComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
-	static UActorComponent* GetComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
-	static UActorComponent* GetOrCreateComponent(AActor* Actor, UClass* ComponentClass, const FName& WithName);
+	static UActorComponent* CreateComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
+	static UActorComponent* GetComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
+	static UActorComponent* GetOrCreateComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
 	static void GetAllComponents(AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents);
 
 	static UActorComponent* GetComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
@@ -36,8 +36,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
 
 	static AActor* SpawnActorFromMeta(class asCScriptFunction* Meta, const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level);
 
-	static AActor* SpawnActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level);
-	static AActor* SpawnPersistentActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn);
+	static AActor* SpawnActor(const TSubclassOf<AActor>& Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level);
+	static AActor* SpawnPersistentActor(const TSubclassOf<AActor>& Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn);
 	static void FinishSpawningActor(AActor* Actor);
 	static void FinishSpawningActor_Transform(AActor* Actor, const FTransform& Transform);
 };

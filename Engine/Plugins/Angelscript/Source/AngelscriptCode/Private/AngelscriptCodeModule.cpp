@@ -53,6 +53,12 @@ FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetPostCompile()
 	return Delegate;
 }
 
+FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetOnInitialCompileFinished()
+{
+	static FAngelscriptCompilationDelegate Delegate;
+	return Delegate;
+}
+
 FAngelscriptClassAnalyzeDelegate& FAngelscriptCodeModule::GetClassAnalyze()
 {
 	static FAngelscriptClassAnalyzeDelegate Delegate;

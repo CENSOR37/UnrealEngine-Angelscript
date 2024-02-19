@@ -57,9 +57,10 @@ struct FAngelscriptMethodBind
 {
 	FString Declaration;
 	FString UnrealPath;
-	int32 WorldContextArgument = -1;
 	FString ClassName;
 	FString ScriptName;
+	int8 WorldContextArgument = -1;
+	int8 DeterminesOutputTypeArgument = -1;
 	bool bStaticInUnreal = false;
 	bool bStaticInScript = false;
 	bool bGlobalScope = false;
@@ -79,6 +80,7 @@ struct FAngelscriptMethodBind
 		Archive << Data.bNotAngelscriptProperty;
 		Archive << Data.bTrivial;
 		Archive << Data.WorldContextArgument;
+		Archive << Data.DeterminesOutputTypeArgument;
 		Archive << Data.ClassName;
 		Archive << Data.ScriptName;
 		return Archive;

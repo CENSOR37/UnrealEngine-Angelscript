@@ -190,7 +190,7 @@ AActor* FAngelscriptActorBinds::SpawnActorFromMeta(class asCScriptFunction* Meta
 	return World->SpawnActor(ActorClass, &Location, &Rotation, Params);
 }
 
-AActor* FAngelscriptActorBinds::SpawnActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level)
+AActor* FAngelscriptActorBinds::SpawnActor(const TSubclassOf<AActor>& Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn, ULevel* Level)
 {
 	UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
@@ -223,7 +223,7 @@ AActor* FAngelscriptActorBinds::SpawnActor(UClass* Class, const FVector& Locatio
 	return World->SpawnActor(Class, &Location, &Rotation, Params);
 }
 
-AActor* FAngelscriptActorBinds::SpawnPersistentActor(UClass* Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn)
+AActor* FAngelscriptActorBinds::SpawnPersistentActor(const TSubclassOf<AActor>& Class, const FVector& Location, const FRotator& Rotation, const FName& Name, bool bDeferredSpawn)
 {
 	UObject* WorldContext = FAngelscriptManager::CurrentWorldContext;
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull);
@@ -442,8 +442,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBind
 #endif
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor SpawnActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
+	  "AActor SpawnActor(const TSubclassOf<AActor>& Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr)",
 		FUNC(FAngelscriptActorBinds::SpawnActor));
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
 	FAngelscriptBinds::BindGlobalFunction(
 	  "void FinishSpawningActor(AActor Actor)",
@@ -455,7 +456,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBind
 
 	// SpawnPersistentActor is a special case for player-tied things that should always stick around
 	FAngelscriptBinds::BindGlobalFunction(
-	  "AActor SpawnPersistentActor(UClass Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false)",
+	  "AActor SpawnPersistentActor(const TSubclassOf<AActor>& Class, const FVector& Location = FVector::ZeroVector, const FRotator& Rotation = FRotator::ZeroRotator, const FName& Name = NAME_None, bool bDeferredSpawn = false)",
 		FUNC(FAngelscriptActorBinds::SpawnPersistentActor));
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
 });

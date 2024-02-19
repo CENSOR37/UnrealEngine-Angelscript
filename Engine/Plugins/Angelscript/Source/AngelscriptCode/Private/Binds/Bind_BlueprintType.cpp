@@ -663,10 +663,21 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, UClass* Class)
 {
 	// Bind the StaticClass() function.
+	if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation != EAngelscriptStaticClassMode::Disallowed)
 	{
 		FAngelscriptBinds::FNamespace ns(TypeName);
 		FAngelscriptBinds::BindGlobalFunction("UClass StaticClass()", FUNC_TRIVIAL(FAngelscriptBindHelpers::GetStaticClassFromClass), Class);
 		FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+
+		if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated)
+			FAngelscriptBinds::DeprecatePreviousBind("Types can now be used as values directly");
+	}
+
+	// Bind the static class global variable used for direct type access
+	{
+		FString Decl = FString::Printf(TEXT("const TSubclassOf<%s> __StaticClass_%s"), *TypeName, *TypeName);
+		TSubclassOf<UObject>* ClassValue = new TSubclassOf<UObject>(Class);
+		FAngelscriptBinds::BindGlobalVariable(Decl, ClassValue);
 	}
 }
 
@@ -1666,6 +1677,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscrip
 	TSubclassOf_.ImplicitConstructor("void f(UClass Class)", FUNC(FAngelscriptSubclassOfHelpers::ImplicitConstruct));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	TSubclassOf_.Method("UClass opImplConv() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetClass));
+	TSubclassOf_.Method("UObject opImplConv() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetClass));
 
 	TSubclassOf_.Method("void Set(UClass Class) const", FUNC(FAngelscriptSubclassOfHelpers::SetClass));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
@@ -1677,6 +1689,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSubclassOf((int32)FAngelscrip
 
 	TSubclassOf_.Method("UClass Get() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetClass));
 	TSubclassOf_.Method("bool IsValid() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::IsValid));
+	TSubclassOf_.Method("T handle_only GetDefaultObject() const", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::GetDefaultObject));
 });
 
 struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>

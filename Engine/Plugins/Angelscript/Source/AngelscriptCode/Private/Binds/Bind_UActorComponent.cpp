@@ -20,7 +20,7 @@
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
-UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, UClass* ComponentClass, const FName& WithName)
+UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName)
 {
 	if (InActor == nullptr)
 	{
@@ -28,7 +28,7 @@ UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, UClass
 		return nullptr;
 	}
 
-	if (ComponentClass == nullptr)
+	if (ComponentClass.Get() == nullptr)
 	{
 		FAngelscriptManager::Throw("Class was null.");
 		return nullptr;
@@ -58,7 +58,7 @@ UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, UClass
 	}
 
 	FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
-	UActorComponent* Component = NewObject<UActorComponent>(InActor, ComponentClass, WithName);
+	UActorComponent* Component = NewObject<UActorComponent>(InActor, ComponentClass.Get(), WithName);
 
 	if (!ensure(Component))
 		return nullptr;
@@ -118,7 +118,7 @@ UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, UClass
 	return Component;
 }
 
-UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, UClass* ComponentClass, const FName& WithName)
+UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName)
 {
 	if (OnActor == nullptr)
 	{
@@ -126,7 +126,7 @@ UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, UClass* C
 		return nullptr;
 	}
 
-	if (ComponentClass == nullptr)
+	if (ComponentClass.Get() == nullptr)
 	{
 		FAngelscriptManager::Throw("Class was null.");
 		return nullptr;
@@ -135,7 +135,7 @@ UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, UClass* C
 	// If a name is passed in, always find a component with that name only, or create it
 	if (WithName == NAME_None)
 	{
-		return OnActor->FindComponentByClass(ComponentClass);
+		return OnActor->FindComponentByClass(ComponentClass.Get());
 	}
 	else
 	{
@@ -145,7 +145,7 @@ UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, UClass* C
 				continue;
 			if (Comp->GetFName() != WithName)
 				continue;
-			if (Comp->IsA(ComponentClass))
+			if (Comp->IsA(ComponentClass.Get()))
 			{
 				return Comp;
 			}
@@ -155,7 +155,7 @@ UActorComponent* FAngelscriptActorBinds::GetComponent(AActor* OnActor, UClass* C
 	return nullptr;
 }
 
-UActorComponent* FAngelscriptActorBinds::GetOrCreateComponent(AActor* OnActor, UClass* ComponentClass, const FName& WithName)
+UActorComponent* FAngelscriptActorBinds::GetOrCreateComponent(AActor* OnActor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName)
 {
 	if (OnActor == nullptr)
 	{
@@ -163,13 +163,13 @@ UActorComponent* FAngelscriptActorBinds::GetOrCreateComponent(AActor* OnActor, U
 		return nullptr;
 	}
 
-	if (ComponentClass == nullptr)
+	if (ComponentClass.Get() == nullptr)
 	{
 		FAngelscriptManager::Throw("Class was null.");
 		return nullptr;
 	}
 
-	if (auto* ExistingComponent = FAngelscriptActorBinds::GetComponent(OnActor, ComponentClass, WithName))
+	if (auto* ExistingComponent = FAngelscriptActorBinds::GetComponent(OnActor, ComponentClass.Get(), WithName))
 		return ExistingComponent;
 
 	return FAngelscriptActorBinds::CreateComponent(OnActor, ComponentClass, WithName);
@@ -311,12 +311,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UActorComponent([]
 	FComponentReference_.Method("UActorComponent GetComponent(AActor OwningActor) const", &FComponentReference::GetComponent);
 });
 
+const static FName NAME_NotAngelscriptSpawnable("NotAngelscriptSpawnable");
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscriptBinds::EOrder::Late + 150, []
 {
 	FAngelscriptBinds AActor_ = FAngelscriptBinds::ExistingClass("AActor");
-	AActor_.Method("UActorComponent CreateComponent(UClass ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::CreateComponent));
-	AActor_.Method("UActorComponent GetComponent(UClass ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::GetComponent));
-	AActor_.Method("UActorComponent GetOrCreateComponent(UClass ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::GetOrCreateComponent));
+	AActor_.Method("UActorComponent CreateComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::CreateComponent));
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
+
+	AActor_.Method("UActorComponent GetComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::GetComponent));
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
+
+	AActor_.Method("UActorComponent GetOrCreateComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::GetOrCreateComponent));
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
+
 	AActor_.Method("void GetAllComponents(UClass ComponentClass, TArray<UActorComponent>& OutComponents)", FUNC(FAngelscriptActorBinds::GetAllComponents));
 
 	for (UClass* Class : TObjectRange<UClass>())

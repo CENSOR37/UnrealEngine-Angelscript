@@ -250,4 +250,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void StripCommentsFromLine(FString& Line);
 
 	FString GetPushArgumentSuffix(const FString& Type);
+
+	UAngelscriptSettings* ConfigSettings;
 };

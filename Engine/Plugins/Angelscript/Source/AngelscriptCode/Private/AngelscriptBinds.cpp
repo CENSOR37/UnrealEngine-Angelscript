@@ -198,6 +198,14 @@ void FAngelscriptBinds::SetPreviousBindNoDiscard(bool bNoDiscard)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(int ArgumentIndex)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->determinesOutputTypeArgumentIndex = ArgumentIndex;
+	}
+}
+
 void FAngelscriptBinds::SetPreviousBindForceConstArgumentExpressions(bool bForceConst)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())

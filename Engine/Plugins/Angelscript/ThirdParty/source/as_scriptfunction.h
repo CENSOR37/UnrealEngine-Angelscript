@@ -392,7 +392,8 @@ public:
 
 	int spaceNeededForArguments = 0;
 	int totalSpaceBeforeFunction = 0;
-	int                          hiddenArgumentIndex = -1;
+	int8 hiddenArgumentIndex = -1;
+	int8 determinesOutputTypeArgumentIndex = -1;
 
 	int                          id;
 	asEFuncType                  funcType;

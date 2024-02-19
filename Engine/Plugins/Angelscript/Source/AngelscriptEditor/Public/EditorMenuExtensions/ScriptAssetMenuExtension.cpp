@@ -43,6 +43,31 @@ void UScriptAssetMenuExtension::CallFunctionOnSelection(UFunction* Function, FEx
 	UStruct* AssetDataStruct = FindObject<UStruct>(nullptr, TEXT("/Script/CoreUObject.AssetData"));
 
 	TArray<TSharedPtr<FStructOnScope>> CallWithStructs;
+	TArray<UObject*> CallWithObjects;
+
+	bool bFunctionTakesObject = false;
+	for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+	{
+		auto* ObjectField = CastField<FObjectProperty>(*It);
+		if (ObjectField != nullptr)
+		{
+			bool bIsSupportedClass = false;
+			for (auto SupportedClass : SupportedClasses)
+			{
+				if (ObjectField->PropertyClass == SupportedClass)
+				{
+					bIsSupportedClass = true;
+				}
+			}
+
+			if (bIsSupportedClass)
+			{
+				bFunctionTakesObject = true;
+			}
+		}
+		break;
+	}
+
 	for (const FAssetData& Asset : Selection.SelectedAssets)
 	{
 		if (!SupportsAsset(Asset))
@@ -63,14 +88,29 @@ void UScriptAssetMenuExtension::CallFunctionOnSelection(UFunction* Function, FEx
 				 continue;
 		}
 
-		CallWithStructs.Add(MakeShared<FStructOnScope>(AssetDataStruct, (uint8*)&Asset));
+		if (bFunctionTakesObject)
+			CallWithObjects.Add(Asset.GetAsset());
+		else
+			CallWithStructs.Add(MakeShared<FStructOnScope>(AssetDataStruct, (uint8*)&Asset));
 	}
 
 	FScriptEditorPromptOptions Options;
-	FScriptEditorPrompts::ShowPromptToCallFunction(
-		this,
-		Function->GetFName(),
-		Options,
-		CallWithStructs
-	);
+	if (CallWithStructs.Num() != 0)
+	{
+		FScriptEditorPrompts::ShowPromptToCallFunction(
+			this,
+			Function->GetFName(),
+			Options,
+			CallWithStructs
+		);
+	}
+	else if (CallWithObjects.Num() != 0)
+	{
+		FScriptEditorPrompts::ShowPromptToCallFunction(
+			this,
+			Function->GetFName(),
+			Options,
+			CallWithObjects
+		);
+	}
 }

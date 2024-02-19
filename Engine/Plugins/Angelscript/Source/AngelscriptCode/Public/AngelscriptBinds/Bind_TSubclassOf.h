@@ -118,4 +118,13 @@ struct ANGELSCRIPTCODE_API FAngelscriptSubclassOfHelpers
 	{
 		return *Ptr == Other;
 	}
+
+	static UObject* GetDefaultObject(TSubclassOf<UObject>* Ptr)
+	{
+		UClass* Class = Ptr->Get();
+		if (Class != nullptr)
+			return Class->GetDefaultObject();
+		else
+			return nullptr;
+	}
 };

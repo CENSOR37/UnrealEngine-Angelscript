@@ -472,6 +472,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void SetPreviousBindForceConstArgumentExpressions(bool bForceConst);
 	static void PreviousBindPassScriptFunctionAsFirstParam();
 	static void PreviousBindPassScriptObjectTypeAsFirstParam();
+	static void SetPreviousBindArgumentDeterminesOutputType(int ArgumentIndex);
 
 	template<typename T>
 	static void SetPreviousBoundGlobalVariablePureConstant(T ConstantValue)

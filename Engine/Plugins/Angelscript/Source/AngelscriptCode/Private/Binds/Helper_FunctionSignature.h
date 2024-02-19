@@ -14,6 +14,7 @@
 
 static const FName NAME_Signature_ScriptName("ScriptName");
 static const FName NAME_Signature_WorldContext("WorldContext");
+static const FName NAME_Signature_DeterminesOutputType("DeterminesOutputType");
 static const FName NAME_Signature_ScriptGlobalScope("ScriptGlobalScope");
 static const FName NAME_Signature_ToolTip("ToolTip");
 static const FName NAME_Signature_Category("Category");
@@ -37,7 +38,8 @@ struct FAngelscriptFunctionSignature
 	TArray<FString> ArgumentDefaults;
 
 	bool bAllTypesValid = true;
-	int32 WorldContextArgument = -1;
+	int8 WorldContextArgument = -1;
+	int8 DeterminesOutputTypeArgument = -1;
 
 	FString Declaration;
 	FString ClassName;
@@ -220,6 +222,20 @@ struct FAngelscriptFunctionSignature
 			}
 		}
 
+		// Check if we're using the DeterminesOutputType functionality to change the return type dynamically
+		const FString& DeterminesOutputTypeParam = Function->GetMetaData(NAME_Signature_DeterminesOutputType);
+		if (DeterminesOutputTypeParam.Len() != 0)
+		{
+			for (int32 ArgIndex = 0, ArgCount = ArgumentTypes.Num(); ArgIndex < ArgCount; ++ArgIndex)
+			{
+				if (ArgumentNames[ArgIndex] == DeterminesOutputTypeParam)
+				{
+					DeterminesOutputTypeArgument = ArgIndex;
+					break;
+				}
+			}
+		}
+
 		if (OverrideName)
 			ScriptName = OverrideName;
 		else
@@ -272,6 +288,8 @@ struct FAngelscriptFunctionSignature
 
 						if (WorldContextArgument >= 0)
 							WorldContextArgument -= 1;
+						if (DeterminesOutputTypeArgument >= 0)
+							DeterminesOutputTypeArgument -= 1;
 						break;
 					}
 				}
@@ -308,6 +326,7 @@ struct FAngelscriptFunctionSignature
 		Function = InFunction;
 		Declaration = DBBind.Declaration;
 		WorldContextArgument = DBBind.WorldContextArgument;
+		DeterminesOutputTypeArgument = DBBind.DeterminesOutputTypeArgument;
 		bStaticInUnreal = DBBind.bStaticInUnreal;
 		bStaticInScript = DBBind.bStaticInScript;
 		bGlobalScope = DBBind.bGlobalScope;
@@ -352,6 +371,7 @@ struct FAngelscriptFunctionSignature
 		if (bStaticInUnreal)
 			DBBind.ClassName = ClassName;
 		DBBind.WorldContextArgument = WorldContextArgument;
+		DBBind.DeterminesOutputTypeArgument = DeterminesOutputTypeArgument;
 		DBBind.bStaticInUnreal = bStaticInUnreal;
 		DBBind.bStaticInScript = bStaticInScript;
 		DBBind.bGlobalScope = bGlobalScope;
@@ -381,11 +401,9 @@ struct FAngelscriptFunctionSignature
 
 	void ModifyScriptFunction(int FunctionId)
 	{
-		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected
-#if WITH_EDITOR
-			|| bDeprecated
+#if !WITH_EDITOR
+		if (WorldContextArgument != -1 || bNotAngelscriptProperty || bBlueprintProtected || DeterminesOutputTypeArgument != -1)
 #endif
-)
 		{
 			auto* ScriptFunction = (asCScriptFunction*)FAngelscriptManager::Get().GetScriptEngine()->GetFunctionById(FunctionId);
 			if (ScriptFunction != nullptr)
@@ -400,6 +418,11 @@ struct FAngelscriptFunctionSignature
 #endif
 				}
 				
+				if (DeterminesOutputTypeArgument != -1)
+				{
+					ScriptFunction->determinesOutputTypeArgumentIndex = DeterminesOutputTypeArgument;
+				}
+
 				if (bNotAngelscriptProperty)
 				{
 					ScriptFunction->SetProperty(false);

@@ -541,12 +541,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		return Self->Get() == Object;
 	});
 
-	TSoftClassPtr_.Method("UClass Get() const", [](FSoftObjectPtr* Self) -> UClass*
+	TSoftClassPtr_.Method("TSubclassOf<T> Get() const", [](FSoftObjectPtr* Self) -> TSubclassOf<UObject>
 	{
 		UClass* Object = Cast<UClass>(Self->Get());
 		if (Object != nullptr && !Object->IsChildOf(GetSoftPtrSubType()))
-			return nullptr;
-		return Object;
+			return TSubclassOf<UObject>();
+		return TSubclassOf<UObject>(Object);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Returns the class selected at the specified path.\nIf the class is not loaded, returns nullptr.");
 

@@ -319,10 +319,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject NewObject(UObject Outer, UClass Class, FName Name = NAME_None, bool bTransient = false)",
-	[](UObject* Outer, const UClass* Class, FName Name, bool bTransient) -> UObject*
+	  "UObject NewObject(UObject Outer, const TSubclassOf<UObject>& Class, FName Name = NAME_None, bool bTransient = false)",
+	[](UObject* Outer, const TSubclassOf<UObject>& Class, FName Name, bool bTransient) -> UObject*
 	{
-		if (Class == nullptr)
+		if (Class.Get() == nullptr)
 		{
 			FAngelscriptManager::Throw("Class was nullptr.");
 			return nullptr;
@@ -339,8 +339,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 			Flags |= RF_Transient;
 
 		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
-		return NewObject<UObject>(Outer, Class, Name, Flags);
+		return NewObject<UObject>(Outer, Class.Get(), Name, Flags);
 	});
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(1);
 
 #if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::BindGlobalFunction(

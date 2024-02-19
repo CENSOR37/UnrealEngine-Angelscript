@@ -4701,7 +4701,16 @@ void FAngelscriptClassGenerator::SetScriptStaticClass(TSharedPtr<FAngelscriptCla
 	// this way, ::StaticClass() works on script classes.
 	asCModule* ScriptModule = (asCModule*)ClassDesc->ScriptType->GetModule();
 
-	asCGlobalProperty* Property = ScriptModule->scriptGlobals.FindFirst(TCHAR_TO_ANSI(*ClassDesc->StaticClassGlobalVariableName), ScriptModule->defaultNamespace);
+	asSNameSpace* ScriptNamespace = nullptr;
+	if (ClassDesc->Namespace.IsSet())
+		ScriptNamespace = ScriptModule->engine->FindNameSpace(TCHAR_TO_ANSI(*ClassDesc->Namespace.GetValue()));
+	else
+		ScriptNamespace = ScriptModule->defaultNamespace;
+
+	asCGlobalProperty* Property = ScriptModule->scriptGlobals.FindFirst(
+		TCHAR_TO_ANSI(*ClassDesc->StaticClassGlobalVariableName),
+		ScriptNamespace
+	);
 	if (Property == nullptr)
 	{
 		ensure(false);
@@ -4709,7 +4718,7 @@ void FAngelscriptClassGenerator::SetScriptStaticClass(TSharedPtr<FAngelscriptCla
 	}
 
 	void* VarAddr = Property->GetAddressOfValue();
-	*(UClass**)VarAddr = Class;
+	**(TSubclassOf<UObject>**)VarAddr = Class;
 }
 
 void FAngelscriptClassGenerator::CleanupRemovedClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc)

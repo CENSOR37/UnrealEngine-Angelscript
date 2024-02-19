@@ -955,6 +955,8 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	DebugSettings.bAutomaticImports = FAngelscriptManager::bUseAutomaticImportMethod;
 	DebugSettings.bFloatIsFloat64 = GetDefault<UAngelscriptSettings>()->bScriptFloatIsFloat64;
 	DebugSettings.bUseAngelscriptHaze = !!WITH_ANGELSCRIPT_HAZE;
+	DebugSettings.bDeprecateStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated;
+	DebugSettings.bDisallowStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Disallowed;
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
 
 	auto Root = MakeShared<FJsonObject>();
@@ -1139,6 +1141,14 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		}
 
 		FuncDesc->SetArrayField(TEXT("args"), ArgDesc);
+
+		if (ScriptFunction->determinesOutputTypeArgumentIndex != -1)
+		{
+			if (ScriptFunction->hiddenArgumentIndex != -1 && ScriptFunction->hiddenArgumentIndex < ScriptFunction->determinesOutputTypeArgumentIndex)
+				FuncDesc->SetNumberField(TEXT("outputTypeIndex"), ScriptFunction->determinesOutputTypeArgumentIndex-1);
+			else
+				FuncDesc->SetNumberField(TEXT("outputTypeIndex"), ScriptFunction->determinesOutputTypeArgumentIndex);
+		}
 
 		if (!ScriptFunction->IsProperty())
 			FuncDesc->SetBoolField(TEXT("isProperty"), false);

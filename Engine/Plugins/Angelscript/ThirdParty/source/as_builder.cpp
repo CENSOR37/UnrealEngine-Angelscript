@@ -1200,7 +1200,7 @@ asCObjectProperty *asCBuilder::GetObjectProperty(asCDataType &obj, const char *p
 }
 #endif
 
-bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asCGlobalProperty **outProp, sGlobalVariableDescription **outDesc, bool *isAppProp)
+bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asCGlobalProperty **outProp, sGlobalVariableDescription **outDesc, bool *isAppProp, bool bAllowAnyModule)
 {
 	if( outProp )   *outProp = 0;
 	if( outDesc )   *outDesc = 0;
@@ -1229,7 +1229,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	// Check previously compiled global variables
 	if( module )
 	{
-		if (engine->ep.automaticImports && ns && ns != module->defaultNamespace)
+		if (engine->ep.automaticImports && ((ns && ns != module->defaultNamespace) || bAllowAnyModule))
 		{
 			globProp = engine->allScriptGlobalVariables.FindFirst(prop, ns);
 			if( globProp )
@@ -1252,7 +1252,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	return false;
 }
 
-asCGlobalProperty *asCBuilder::GetGlobalProperty(const char *prop, asSNameSpace *ns, bool *isCompiled, bool *isPureConstant, asQWORD *constantValue, bool *isAppProp)
+asCGlobalProperty *asCBuilder::GetGlobalProperty(const char *prop, asSNameSpace *ns, bool *isCompiled, bool *isPureConstant, asQWORD *constantValue, bool *isAppProp, bool bAllowAnyModule)
 {
 	if( isCompiled )     *isCompiled     = true;
 	if( isPureConstant ) *isPureConstant = false;
@@ -1261,7 +1261,7 @@ asCGlobalProperty *asCBuilder::GetGlobalProperty(const char *prop, asSNameSpace 
 
 	asCGlobalProperty          *globProp = 0;
 	sGlobalVariableDescription *globDesc = 0;
-	if( DoesGlobalPropertyExist(prop, ns, &globProp, &globDesc, isAppProp) )
+	if( DoesGlobalPropertyExist(prop, ns, &globProp, &globDesc, isAppProp, bAllowAnyModule) )
 	{
 #ifndef AS_NO_COMPILER
 		if( globDesc )
@@ -1473,6 +1473,8 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 			func->traits.SetTrait(asTRAIT_ALLOWDISCARD, true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, GENERATED_FUNCTION_TOKEN))
 			func->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, DEPRECATED_TOKEN))
+			func->traits.SetTrait(asTRAIT_DEPRECATED, true);
 		else
 			return asINVALID_DECLARATION;
 
@@ -4667,6 +4669,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_ALLOWDISCARD, true);
 			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, GENERATED_FUNCTION_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, DEPRECATED_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_DEPRECATED, true);
 
 			decorator = decorator->next;
 		}
@@ -6838,7 +6842,7 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCS
 
 void asCBuilder::MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script)
 {
-	if (bValueDependenciesAreHard)
+	if (bValueDependenciesAreHard && !Variable->name.StartsWith("__StaticClass_"))
 		MarkHardValueDependency(Variable->module, node, script);
 	else
 		MarkDependency(Variable->module, node, script);
@@ -6848,7 +6852,7 @@ void asCBuilder::MarkDependency(asCScriptFunction* Function, asCScriptNode* node
 {
 	if (Function->module != nullptr)
 	{
-		if (bValueDependenciesAreHard)
+		if (bValueDependenciesAreHard && (Function->name != "StaticClass" || !Function->traits.GetTrait(asTRAIT_GENERATED_FUNCTION)))
 			MarkHardValueDependency(Function->module, node, script);
 		else
 			MarkDependency(Function->module, node, script);

@@ -3224,6 +3224,7 @@ bool asCParser::IsFuncDecl(bool isMethod)
 						&& !IdentifierIs(t1, NO_DISCARD_TOKEN)
 						&& !IdentifierIs(t1, ALLOW_DISCARD_TOKEN)
 						&& !IdentifierIs(t1, GENERATED_FUNCTION_TOKEN)
+						&& !IdentifierIs(t1, DEPRECATED_TOKEN)
 					)
 					{
 						RewindTo(&t1);
@@ -4999,6 +5000,7 @@ void asCParser::ParseMethodAttributes(asCScriptNode* funcNode)
 			|| IdentifierIs(t1, NO_DISCARD_TOKEN)
 			|| IdentifierIs(t1, ALLOW_DISCARD_TOKEN)
 			|| IdentifierIs(t1, GENERATED_FUNCTION_TOKEN)
+			|| IdentifierIs(t1, DEPRECATED_TOKEN)
 		)
 		{
 			funcNode->AddChildLast(ParseIdentifier());

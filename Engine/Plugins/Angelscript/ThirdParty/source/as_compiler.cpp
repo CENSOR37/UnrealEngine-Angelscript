@@ -661,6 +661,143 @@ bool asCCompiler::AreAllTemplateSubtypesCovariant(const asCDataType& to, const a
 	return true;
 }
 
+bool asCCompiler::AreTemplateTypesWithFailedCovariance(const asCDataType& to, const asCDataType& from) const
+{
+	const bool bBothTypesFlaggedCovariant = (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT)
+		&& (from.GetTypeInfo() && from.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT);
+	if (!bBothTypesFlaggedCovariant)
+	{
+		return false;
+	}
+
+	auto* toInstance = (asCObjectType*)to.GetTypeInfo();
+	auto* fromInstance = (asCObjectType*)from.GetTypeInfo();
+	if (toInstance == fromInstance || toInstance->templateBaseType != fromInstance->templateBaseType)
+	{
+		return false;
+	}
+
+	for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
+	{
+		const asCDataType& fromSubType = fromInstance->templateSubTypes[i];
+		const asCDataType& toSubType = toInstance->templateSubTypes[i];
+
+		if (toSubType.IsEqualExceptTypeInfo(fromSubType))
+		{
+			asCTypeInfo* fromClass = fromSubType.GetTypeInfo();
+			asCTypeInfo* toClass = toSubType.GetTypeInfo();
+			if (fromClass == toClass)
+			{
+				continue;
+			}
+			else if (fromClass->GetFlags() & asOBJ_REF && toClass->GetFlags() & asOBJ_REF)
+			{
+				if (((asCObjectType*)fromClass)->DerivesOrShadows(toClass))
+				{
+					continue;
+				}
+			}
+			else if (AreAllTemplateSubtypesCovariant(toSubType, fromSubType)) // handle nested templates
+			{
+				continue;
+			}
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy) const
+{
+	// Find which object type to apply
+	asCObjectType* DetermineObjectType = CastToObjectType(determinedBy.GetTypeInfo());
+	if (DetermineObjectType == nullptr)
+		return original;
+
+	// For template types, use the first subtype that is a reference type
+	if (DetermineObjectType->flags & asOBJ_TEMPLATE)
+	{
+		bool bFoundSubType = false;
+		for (int i = 0, Count = DetermineObjectType->templateSubTypes.GetLength(); i < Count; ++i)
+		{
+			asCObjectType* ObjectSubType = CastToObjectType(DetermineObjectType->templateSubTypes[i].GetTypeInfo());
+			if (ObjectSubType != nullptr && !(ObjectSubType->flags & asOBJ_VALUE))
+			{
+				DetermineObjectType = ObjectSubType;
+				bFoundSubType = true;
+				break;
+			}
+		}
+
+		if (!bFoundSubType)
+			return original;
+	}
+
+	// Value types cannot be used as determining types
+	if (DetermineObjectType->flags & asOBJ_VALUE)
+		return original;
+
+	// Special Case: if the type is UClass it's too generic to use
+	if (DetermineObjectType->name == "UClass")
+		return original;
+
+	// Apply it to the original output type
+	asCObjectType* OriginalObjectType = CastToObjectType(original.GetTypeInfo());
+	if (OriginalObjectType == nullptr)
+		return original;
+
+	// If the original type was a template, replace the first reference subtype it has with the determined type
+	if (OriginalObjectType->flags & asOBJ_TEMPLATE)
+	{
+		bool bReplacedSubType = false;
+		for (int i = 0, Count = OriginalObjectType->templateSubTypes.GetLength(); i < Count; ++i)
+		{
+			asCObjectType* ObjectSubType = CastToObjectType(OriginalObjectType->templateSubTypes[i].GetTypeInfo());
+			if (ObjectSubType == nullptr)
+				continue;
+			if (ObjectSubType->flags & asOBJ_VALUE)
+				continue;
+
+			if (DetermineObjectType == ObjectSubType)
+				return original;
+
+			if (DetermineObjectType->DerivesOrShadows(ObjectSubType))
+			{
+				asCArray<asCDataType> NewSubTypes = OriginalObjectType->templateSubTypes;
+				NewSubTypes[i].SetTypeInfo(DetermineObjectType);
+
+				asCString ErrorMessage;
+				asCObjectType* NewTemplateInstance = engine->GetTemplateInstanceType(OriginalObjectType->templateBaseType, NewSubTypes, nullptr, &ErrorMessage);
+
+				asCDataType NewType = original;
+				NewType.SetTypeInfo(NewTemplateInstance);
+				return NewType;
+			}
+		}
+
+		if (!bReplacedSubType)
+			return original;
+	}
+
+	// Value types cannot be determined
+	if (OriginalObjectType->flags & asOBJ_VALUE)
+		return original;
+
+	// Need to make sure the new type is a subclass of the original type, otherwise this is invalid
+	if (!DetermineObjectType->DerivesOrShadows(OriginalObjectType))
+		return original;
+
+	if (DetermineObjectType == OriginalObjectType)
+		return original;
+
+	// Else, just return the determined type
+	asCDataType NewType = original;
+	NewType.SetTypeInfo(DetermineObjectType);
+	return NewType;
+}
+
 void asCCompiler::CompileDefaultStatements(asCByteCode* bc)
 {
 	asASSERT( m_classDecl );
@@ -3091,7 +3228,11 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 		outFunc->AddVariable(name, type, offset);
 
 		if (auto* TypeInfo = type.GetTypeInfo())
+		{
 			builder->MarkDependency(TypeInfo, node, script);
+			if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+				builder->CheckEditorOnlyType(TypeInfo, node, script);
+		}
 
 		// Keep the node for the variable decl
 		asCScriptNode *varNode = node;
@@ -3471,7 +3612,7 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 			auto* var = variables->GetVariableByOffset(oldOffset);
 
-			if (oldAlloc.IsEqualExceptConst(newAlloc) && !variableIsOnHeap[oldSlot] && !variableIsOnHeap[newSlot] && !var->isPureConstant)
+			if ((oldAlloc.IsEqualExceptConst(newAlloc) || AreAllTemplateSubtypesCovariant(oldAlloc, newAlloc)) && !variableIsOnHeap[oldSlot] && !variableIsOnHeap[newSlot] && !var->isPureConstant)
 			{
 				variableIsTemporary[oldSlot] = true;
 				variableIsTemporary[newSlot] = false;
@@ -3516,6 +3657,17 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 
 				return false;
 			}
+		}
+
+		if (AreTemplateTypesWithFailedCovariance(type, expr->type.dataType))
+		{
+			asCString str;
+			str.Format("Cannot convert from %s to %s",
+				expr->type.dataType.Format(outFunc->nameSpace).AddressOf(),
+				type.Format(outFunc->nameSpace).AddressOf()
+			);
+			Error(str, node);
+			return false;
 		}
 
 		// Look for appropriate constructor
@@ -8258,6 +8410,28 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
 		{
 			ctx->type.dataType.SetTypeInfo(to.GetTypeInfo());
 		}
+		else if (AreTemplateTypesWithFailedCovariance(to, ctx->type.dataType))
+		{
+			return asCC_NO_CONV;
+		}
+	}
+
+	{
+		// If this is a the same template type, that has covariance turned on, but
+		// the subtypes are not actually covariant, then we don't allow conversion at all.
+		// This is to prevent implicit conversion shenanigans, so we don't get an invalid sequence of
+		// TSubclassOf<> -> opImplConv to UClass -> ImplicitConstruct from UClass
+		const bool bBothTypesFlaggedCovariant = (to.GetTypeInfo() && to.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT)
+			&& (ctx->type.dataType.GetTypeInfo() && ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT);
+		if (bBothTypesFlaggedCovariant)
+		{
+			auto* toInstance = (asCObjectType*)to.GetTypeInfo();
+			auto* fromInstance = (asCObjectType*)ctx->type.dataType.GetTypeInfo();
+			if (toInstance != fromInstance && toInstance->templateBaseType == fromInstance->templateBaseType)
+			{
+				return asCC_NO_CONV;
+			}
+		}
 	}
 
 	// If the desired type is an asOBJ_ASHANDLE then we'll assume it is allowed to implicitly
@@ -9662,6 +9836,21 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 			lctx->type.isLValue = true; // Handle may not have been an lvalue, but the dereferenced object is
 		}
 
+		// If this is a the same template type, that has covariance turned on, but
+		// the subtypes are not actually covariant, then we don't allow conversion at all.
+		// This is to prevent implicit conversion shenanigans, so we don't get an invalid sequence of
+		// TSubclassOf<> -> opImplConv to UClass -> ImplicitConstruct from UClass
+		if (AreTemplateTypesWithFailedCovariance(lctx->type.dataType, rctx->type.dataType))
+		{
+			asCString str;
+			str.Format("Cannot convert from %s to %s",
+				rctx->type.dataType.Format(outFunc->nameSpace).AddressOf(),
+				lctx->type.dataType.Format(outFunc->nameSpace).AddressOf()
+			);
+			Error(str, lexpr);
+			return -1;
+		}
+
 		// Check for overloaded assignment operator
 		if( CompileOverloadedDualOperator(opNode, lctx, rctx, false, ctx) )
 		{
@@ -10790,6 +10979,16 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				bool isAppProp = false;
 				asQWORD constantValue = 0;
 				asCGlobalProperty *prop = builder->GetGlobalProperty(name.AddressOf(), ns, &isCompiled, &isPureConstant, &constantValue, &isAppProp);
+
+				// If a global property with this name doesn't exist, see if we are referencing a class type instead, and
+				// use the property that contains that class' reflection data
+				if (!prop && !noFunction)
+				{
+					asCString StaticClassName = "__StaticClass_";
+					StaticClassName += name;
+					prop = builder->GetGlobalProperty(StaticClassName.AddressOf(), ns, &isCompiled, &isPureConstant, &constantValue, &isAppProp, true);
+				}
+
 				if( prop )
 				{
 					found = true;
@@ -12916,25 +13115,28 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 			bool isConst = ctx->type.dataType.IsObjectConst();
 			asCArray<int> funcs;
 			asCObjectType *ot = CastToObjectType(ctx->type.dataType.GetTypeInfo());
-			ot->FindMethod(opName, [&](asCScriptFunction* func)
+			if (ot != nullptr)
 			{
-				if( func->parameterTypes.GetLength() == 0 &&
-					(!isConst || func->IsReadOnly()) )
+				ot->FindMethod(opName, [&](asCScriptFunction* func)
 				{
-					funcs.PushLast(func->id);
-				}
-			});
-
-			// Make sure any template methods are instantiated
-			if ((ot->flags & asOBJ_TEMPLATE) != 0)
-			{
-				for (asUINT n = 0; n < funcs.GetLength(); n++)
-				{
-					auto* desc = builder->GetFunctionDescription(funcs[n]);
-					if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+					if( func->parameterTypes.GetLength() == 0 &&
+						(!isConst || func->IsReadOnly()) )
 					{
-						auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
-						funcs[n] = funcInst->id;
+						funcs.PushLast(func->id);
+					}
+				});
+
+				// Make sure any template methods are instantiated
+				if ((ot->flags & asOBJ_TEMPLATE) != 0)
+				{
+					for (asUINT n = 0; n < funcs.GetLength(); n++)
+					{
+						auto* desc = builder->GetFunctionDescription(funcs[n]);
+						if (desc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+						{
+							auto* funcInst = engine->GenerateTemplateFunction(ot, desc);
+							funcs[n] = funcInst->id;
+						}
 					}
 				}
 			}
@@ -15300,6 +15502,18 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 		Error(str, node);
 	}
 
+	asCDataType overrideReturnType;
+	bool bUseOverrideReturnType = false;
+
+	if (func->determinesOutputTypeArgumentIndex != -1 && args[func->determinesOutputTypeArgumentIndex] != nullptr)
+	{
+		bUseOverrideReturnType = true;
+		overrideReturnType = ApplyDeterminesOutputType(
+			func->returnType,
+			args[func->determinesOutputTypeArgumentIndex]->type.dataType
+		);
+	}
+
 	// Store the expression node for error reporting
 	if( ctx->exprNode == 0 )
 		ctx->exprNode = node;
@@ -15371,7 +15585,10 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 		asASSERT(!useVariable);
 
 		useVariable = true;
-		stackOffset = AllocateVariable(func->returnType, true);
+		if (bUseOverrideReturnType)
+			stackOffset = AllocateVariable(overrideReturnType, true);
+		else
+			stackOffset = AllocateVariable(func->returnType, true);
 		ctx->bc.InstrSHORT(asBC_PSF, short(stackOffset));
 	}
 
@@ -15380,7 +15597,7 @@ void asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectTyp
 
 	MoveArgsToStack(funcId, &ctx->bc, args, objectType ? true : false);
 
-	PerformFunctionCall(funcId, ctx, false, &args, 0, useVariable, stackOffset, funcPtrVar, virtualCall);
+	PerformFunctionCall(funcId, ctx, false, &args, 0, useVariable, stackOffset, funcPtrVar, virtualCall, bUseOverrideReturnType ? &overrideReturnType : nullptr);
 }
 
 int asCCompiler::CompileOperator(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType op, bool leftToRight)
@@ -17331,7 +17548,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 }
 
 
-void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar, bool virtualCall)
+void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar, bool virtualCall, asCDataType* overrideReturnType)
 {
 	asCScriptFunction *descr = builder->GetFunctionDescription(funcId);
 
@@ -17551,7 +17768,11 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		ctx->noDiscardFunction.Clear();
 	}
 
-	if( (descr->returnType.IsObject() || descr->returnType.IsFuncdef()) && !descr->returnType.IsReference() )
+	asCDataType functionReturnType = descr->returnType;
+	if (overrideReturnType != nullptr)
+		functionReturnType = *overrideReturnType;
+
+	if( (functionReturnType.IsObject() || functionReturnType.IsFuncdef()) && !functionReturnType.IsReference() )
 	{
 		int returnOffset = 0;
 
@@ -17563,7 +17784,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 			// The variable was allocated before the function was called
 			returnOffset = varOffset;
-			ctx->type.SetVariable(descr->returnType, returnOffset, true);
+			ctx->type.SetVariable(functionReturnType, returnOffset, true);
 
 			// The variable was initialized by the function, so we need to mark it as initialized here
 			ctx->bc.ObjInfo(varOffset, asOBJ_INIT);
@@ -17574,15 +17795,15 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 			{
 				// Use the given variable
 				returnOffset = varOffset;
-				ctx->type.SetVariable(descr->returnType, returnOffset, false);
+				ctx->type.SetVariable(functionReturnType, returnOffset, false);
 			}
 			else
 			{
 				// Allocate a temporary variable for the returned object
 				// The returned object will actually be allocated on the heap, so
 				// we must force the allocation of the variable to do the same
-				returnOffset = AllocateVariable(descr->returnType, true, !descr->returnType.IsObjectHandle());
-				ctx->type.SetVariable(descr->returnType, returnOffset, true);
+				returnOffset = AllocateVariable(functionReturnType, true, !functionReturnType.IsObjectHandle());
+				ctx->type.SetVariable(functionReturnType, returnOffset, true);
 			}
 
 			// Move the pointer from the object register to the temporary variable
@@ -17591,7 +17812,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		ReleaseTemporaryVariable(tmpExpr, &ctx->bc);
 
-		if (descr->returnType.IsReferenceType())
+		if (functionReturnType.IsReferenceType())
 		{
 			ctx->type.dataType.MakeReference(false);
 			ctx->type.isLValue = false;
@@ -17608,7 +17829,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		ProcessDeferredParams(ctx);
 
-		if (descr->returnType.IsReferenceType())
+		if (functionReturnType.IsReferenceType())
 		{
 			ctx->bc.InstrSHORT(asBC_PshVPtr, (short)returnOffset);
 		}
@@ -17617,10 +17838,10 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 			ctx->bc.InstrSHORT(asBC_PSF, (short)returnOffset);
 		}
 
-		if (bForceAllCodeIsConst && !descr->returnType.IsNonPrimitiveValueType())
+		if (bForceAllCodeIsConst && !functionReturnType.IsNonPrimitiveValueType())
 			ctx->type.dataType.MakeConstValueOrConstObject(true);
 	}
-	else if( descr->returnType.IsReference() )
+	else if( functionReturnType.IsReference() )
 	{
 		asASSERT(useVariable == false);
 
@@ -17645,12 +17866,12 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 			ctx->deferredParams.PushLast(defer);
 		}
 
-		ctx->type.Set(descr->returnType);
-		if( !descr->returnType.IsPrimitive() )
+		ctx->type.Set(functionReturnType);
+		if( !functionReturnType.IsPrimitive() )
 		{
 			ctx->bc.Instr(asBC_PshRPtr);
-			if( descr->returnType.IsObject() &&
-				!descr->returnType.IsObjectHandle() )
+			if( functionReturnType.IsObject() &&
+				!functionReturnType.IsObjectHandle() )
 			{
 				// We are getting the pointer to the object
 				// not a pointer to a object variable
@@ -17663,7 +17884,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		if (bForceAllCodeIsConst)
 		{
-			const bool bIsReferenceToUObject = !descr->returnType.IsNonPrimitiveValueType();
+			const bool bIsReferenceToUObject = !functionReturnType.IsNonPrimitiveValueType();
 			const bool bWasReturnOfUObjectMethod = (descr->objectType != nullptr && (descr->objectType->flags & asOBJ_VALUE) == 0);
 			if (bIsReferenceToUObject || bWasReturnOfUObjectMethod)
 				ctx->type.dataType.MakeConstValueOrConstObject(true);
@@ -17675,7 +17896,7 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 
 		asCExprValue tmpExpr = ctx->type;
 
-		if( descr->returnType.GetSizeInMemoryBytes() )
+		if( functionReturnType.GetSizeInMemoryBytes() )
 		{
 			// Allocate a temporary variable to hold the value, but make sure
 			// the temporary variable isn't used in any of the deferred arguments
@@ -17686,19 +17907,19 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 				if( expr )
 					expr->bc.GetVarsUsed(reservedVariables);
 			}
-			int offset = AllocateVariable(descr->returnType, true);
+			int offset = AllocateVariable(functionReturnType, true);
 			reservedVariables.SetLength(l);
 
-			ctx->type.SetVariable(descr->returnType, offset, true);
+			ctx->type.SetVariable(functionReturnType, offset, true);
 
 			// Move the value from the return register to the variable
-			if( descr->returnType.GetSizeOnStackDWords() == 1 )
+			if( functionReturnType.GetSizeOnStackDWords() == 1 )
 				ctx->bc.InstrSHORT(asBC_CpyRtoV4, (short)offset);
-			else if( descr->returnType.GetSizeOnStackDWords() == 2 )
+			else if( functionReturnType.GetSizeOnStackDWords() == 2 )
 				ctx->bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
 		}
 		else
-			ctx->type.Set(descr->returnType);
+			ctx->type.Set(functionReturnType);
 
 		ReleaseTemporaryVariable(tmpExpr, &ctx->bc);
 

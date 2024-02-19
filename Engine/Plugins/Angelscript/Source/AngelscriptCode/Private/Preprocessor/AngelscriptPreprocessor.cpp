@@ -204,6 +204,8 @@ void FAngelscriptPreprocessor::PerformAsynchronousLoads()
 
 bool FAngelscriptPreprocessor::Preprocess()
 {
+	ConfigSettings = FAngelscriptManager::Get().ConfigSettings;
+
 	FScopedSlowTask SlowTask(1.f, FText::FromString("Script Preprocessing"));
 	SlowTask.EnterProgressFrame(1.f);
 
@@ -825,12 +827,36 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		FString ClassVar = FString::Printf(TEXT("__StaticClass_%s"), *ClassDesc->ClassName);
 		ClassDesc->StaticClassGlobalVariableName = ClassVar;
 
-		FString ClassNamespace;
-		if (ClassDesc->Namespace.IsSet())
-			ClassNamespace = ClassDesc->Namespace.GetValue() + TEXT("::");
+		if (ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Disallowed)
+		{
+			if (ClassDesc->Namespace.IsSet())
+			{
+				File.GeneratedCode.Add(FString::Printf(TEXT("namespace %s { const TSubclassOf<%s> %s; }"),
+					*ClassDesc->Namespace.GetValue(), *ClassDesc->ClassName, *ClassVar));
+			}
+			else
+			{
+				File.GeneratedCode.Add(FString::Printf(TEXT("const TSubclassOf<%s> %s;"),
+					*ClassDesc->ClassName, *ClassVar));
+			}
+		}
+		else
+		{
+			FString FunctionSpecifiers;
+			if (ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated)
+				FunctionSpecifiers += TEXT(" deprecated");
 
-		File.GeneratedCode.Add(FString::Printf(TEXT("UClass %s; namespace %s%s { UClass StaticClass() { return %s; } }"),
-			*ClassVar, *ClassNamespace, *ClassDesc->ClassName, *ClassVar));
+			if (ClassDesc->Namespace.IsSet())
+			{
+				File.GeneratedCode.Add(FString::Printf(TEXT("namespace %s { const TSubclassOf<%s> %s; namespace %s { UClass StaticClass() __generated%s { return %s; } } }"),
+					*ClassDesc->Namespace.GetValue(), *ClassDesc->ClassName, *ClassVar, *ClassDesc->ClassName, *FunctionSpecifiers, *ClassVar));
+			}
+			else
+			{
+				File.GeneratedCode.Add(FString::Printf(TEXT("const TSubclassOf<%s> %s; namespace %s { UClass StaticClass() __generated%s { return %s; } }"),
+					*ClassDesc->ClassName, *ClassVar, *ClassDesc->ClassName, *FunctionSpecifiers, *ClassVar));
+			}
+		}
 	}
 }
 
@@ -3654,6 +3680,16 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 		// If the iterator type is a struct, we should always use a const ref here for performance reasons
 		StoreType = StoreType.Mid(0, StartOfName) + TEXT(" __auto_constref_type") + StoreType.Mid(StartOfName);
 
+		FString SuffixGroup;
+		if (!bSingleLine)
+		{
+			SuffixGroup = MatchFor.GetCaptureGroup(4);
+		}
+		else if (FinalGroup == TEXT(";"))
+		{
+			SuffixGroup = TEXT(";");
+		}
+
 		NewCode += FString::Printf(
 			TEXT("for%s(auto _Iterator = %s.Iterator();")
 			TEXT("_Iterator.CanProceed; )")
@@ -3661,7 +3697,7 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 
 			*MatchFor.GetCaptureGroup(1),
 			*MatchFor.GetCaptureGroup(3),
-			bSingleLine ? TEXT("") : *MatchFor.GetCaptureGroup(4),
+			*SuffixGroup,
 			*StoreType
 		);
 
@@ -3711,7 +3747,7 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 			TEXT("	if (__Asset_{Name} != nullptr)")
 			TEXT("		return __Asset_{Name};")
 			TEXT("")
-			TEXT("	__Asset_{Name} = Cast<{Type}>(__CreateLiteralAsset({Type}::StaticClass(), \"{Name}\"));")
+			TEXT("	__Asset_{Name} = Cast<{Type}>(__CreateLiteralAsset({Type}, \"{Name}\"));")
 			TEXT("	if (__Asset_{Name} == nullptr) return nullptr;")
 			TEXT("	__Init_{Name}(__Asset_{Name});")
 			TEXT("	__PostLiteralAssetSetup(__Asset_{Name}, \"{Name}\");")
