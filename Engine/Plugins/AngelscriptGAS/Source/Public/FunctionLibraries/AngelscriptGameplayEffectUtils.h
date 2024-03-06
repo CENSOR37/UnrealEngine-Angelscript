@@ -73,8 +73,11 @@ public:
 	{
 		if (ensureMsgf(AttributeSetType, TEXT("Struct from Angelscript should never be null!")))
 		{
-			FProperty* AttributeProperty = FindFieldChecked<FProperty>(AttributeSetType, AttributeName);
-			return FGameplayEffectAttributeCaptureDefinition(FGameplayAttribute(AttributeProperty), InSource, bIsSnapshot);
+			FProperty* AttributeProperty = FindFProperty<FProperty>(AttributeSetType, AttributeName);
+			if (ensureAlwaysMsgf(AttributeProperty, TEXT("Cannot find property %s on struct %s"), *AttributeName.ToString(), *AttributeSetType->GetName()))
+			{
+				return FGameplayEffectAttributeCaptureDefinition(FGameplayAttribute(AttributeProperty), InSource, bIsSnapshot);
+			}
 		}
 
 		return FGameplayEffectAttributeCaptureDefinition();
