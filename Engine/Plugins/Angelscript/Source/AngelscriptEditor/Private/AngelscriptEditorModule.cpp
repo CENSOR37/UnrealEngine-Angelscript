@@ -33,6 +33,7 @@
 #include "ContentBrowserDataSubsystem.h"
 
 #include "Editor.h"
+#include "SourceCodeNavigation.h"
 
 IMPLEMENT_MODULE(FAngelscriptEditorModule, AngelscriptEditor);
 
@@ -193,6 +194,9 @@ void FAngelscriptEditorModule::StartupModule()
 			FAngelscriptEditorModule::ShowCreateBlueprintPopup(ScriptClass);
 		}
 	);
+
+	// Register a callback that notifies us when the editor is ready for us to register UI extensions
+	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FAngelscriptEditorModule::RegisterToolsMenuEntries));
 }
 
 void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
@@ -454,9 +458,35 @@ void FAngelscriptEditorModule::ShowAssetListPopup(const TArray<FString>& AssetPa
 
 void FAngelscriptEditorModule::ShutdownModule()
 {
+	// Unregister the tool menu extension
+	UToolMenus::UnRegisterStartupCallback(this);
+	UToolMenus::UnregisterOwner(this);
 }
 
 void FAngelscriptEditorModule::ReloadTags()
 {
 	AngelscriptReloadGameplayTags();
+}
+
+void FAngelscriptEditorModule::RegisterToolsMenuEntries()
+{
+	FToolMenuOwnerScoped OwnerScoped(this);
+
+	// Extend the Tools -> Programming menu
+	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("MainFrame.MainMenu.Tools");
+	if (!Menu) return;
+	FToolMenuSection& Section = Menu->FindOrAddSection("Programming");
+	
+	FToolUIActionChoice Action(FExecuteAction::CreateLambda([]()
+	{
+		// Open VS Code to the <Project>/Script directory
+		const FString ScriptPath = FPaths::ProjectDir() / TEXT("Script");
+		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ScriptPath));
+	}));
+	
+	Section.AddMenuEntry("ASOpenCode",
+		NSLOCTEXT("Angelscript", "OpenCode.Label", "Open Angelscript workspace (VS Code)"),
+		NSLOCTEXT("Angelscript", "OpenCode.ToolTip", "Opens Visual Studio Code in this project's Angelscript workspace"),
+		FSourceCodeNavigation::GetOpenSourceCodeIDEIcon(),
+		Action);
 }

@@ -14,5 +14,5 @@ public:
 
 private:
 	void ReloadTags();
-
+	void RegisterToolsMenuEntries();
 };
