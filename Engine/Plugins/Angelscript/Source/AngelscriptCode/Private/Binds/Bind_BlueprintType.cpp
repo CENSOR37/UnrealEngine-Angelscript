@@ -418,7 +418,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 					FDebuggerValue VarValue;
 					if (!FoundProperties.Contains(VarName))
 					{
-						if (GetDebuggerValueFromFunction(ScriptFunction, Object, VarValue))
+						if (GetDebuggerValueFromFunction(ScriptFunction, Object, VarValue, ObjScriptType, ObjClass, VarName))
 						{
 							VarValue.Name = VarName;
 							VarValue.Name += TEXT("$");
@@ -501,7 +501,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			asIScriptFunction* ScriptFunction = ObjScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr)
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value, ObjScriptType, ObjClass, FunctionName.Mid(3)))
 				{
 					Value.Name = Member;
 					return true;
@@ -515,7 +515,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			asIScriptFunction* ScriptFunction = ObjScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr)
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value, ObjScriptType, ObjClass, FunctionName.Mid(3)))
 				{
 					Value.Name = Member;
 					return true;
@@ -550,7 +550,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*GetFunctionName));
 			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, Object, Value, ObjScriptType, ObjClass, Member))
 				{
 					Value.Name = Member;
 					return true;

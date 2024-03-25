@@ -10,7 +10,15 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 
-#define DEBUG_SERVER_VERSION 1
+#define DEBUG_SERVER_VERSION 2
+
+// Intended to be called from the debugger Immediate window, to exit a softlock due to a spamming data breakpoint
+void ClearAllAngelscriptDataBreakpointsFromHandler();
+
+namespace AngelscriptDebugServer
+{
+	extern int32 DebugAdapterVersion;
+}
 
 enum class EDebugMessageType : uint8
 {
@@ -62,6 +70,9 @@ enum class EDebugMessageType : uint8
 
 	DebugServerVersion,
 	CreateBlueprint,
+
+	SetDataBreakpoints,
+	ClearDataBreakpoints,
 };
 
 struct FDebugMessage
@@ -248,11 +259,87 @@ struct FAngelscriptClearBreakpoints : FDebugMessage
 	}
 };
 
+struct FAngelscriptClearDataBreakpoints : FDebugMessage
+{
+	TArray<int32> Ids;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptClearDataBreakpoints& Msg)
+	{
+		int32 IdCount = Msg.Ids.Num();
+		Ar << IdCount;
+		if (Ar.IsLoading())
+			Msg.Ids.SetNum(IdCount);
+
+		for (int32 i = 0; i < IdCount; ++i)
+			Ar << Msg.Ids[i];
+
+		return Ar;
+	}
+};
+
+enum class EAngelscriptDataBreakpoinStatus
+{
+	Keep,
+	Remove_OutOfScope,
+	Remove_ReachedHitCount
+};
+
+struct FAngelscriptDataBreakpoint
+{
+	int32 Id;
+	uint64 Address;
+	uint8 AddressSize;
+	int8 HitCount;
+	bool bCppBreakpoint = false;
+
+	// Name of the breakpoint, displayed when it triggers
+	FString Name;
+
+	// Context from when the breakpoint was triggered
+	class asCContext* Context = nullptr;
+
+	bool bTriggered = false;
+	EAngelscriptDataBreakpoinStatus Status = EAngelscriptDataBreakpoinStatus::Keep;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDataBreakpoint& Msg)
+	{
+		Ar << Msg.Id;
+		Ar << Msg.Address;
+		Ar << Msg.AddressSize;
+		Ar << Msg.HitCount;
+		Ar << Msg.bCppBreakpoint;
+		Ar << Msg.Name;
+
+		return Ar;
+	}
+};
+
+struct FAngelscriptDataBreakpoints : FDebugMessage
+{
+	TArray<FAngelscriptDataBreakpoint> Breakpoints;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDataBreakpoints& Msg)
+	{
+		uint8 BreakpointCount = Msg.Breakpoints.Num();
+		Ar << BreakpointCount;
+		if (Ar.IsLoading())
+			Msg.Breakpoints.SetNum(BreakpointCount);
+
+		for (int32 i = 0; i < BreakpointCount; ++i)
+			Ar << Msg.Breakpoints[i];
+
+		return Ar;
+	}
+};
+
 struct FAngelscriptVariable : FDebugMessage
 {
 	FString Name;
 	FString Value;
 	FString Type;
+	uint64 ValueAddress;
+	uint8 ValueSize;
+
 	bool bHasMembers = false;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptVariable& Msg)
@@ -261,6 +348,12 @@ struct FAngelscriptVariable : FDebugMessage
 		Ar << Msg.Value;
 		Ar << Msg.Type;
 		Ar << Msg.bHasMembers;
+
+		if (DEBUG_SERVER_VERSION > 1)
+		{
+			Ar << Msg.ValueAddress;
+			Ar << Msg.ValueSize;
+		}
 		return Ar;
 	}
 };
@@ -408,6 +501,7 @@ public:
 	bool bIsEvaluatingDebuggerWatch = false;
 	bool bIsDebugging = false;
 	int32 PokeSocketCounter = 0;
+	//TOptional<FAngelscriptCallFrame> CallstackLastFrameOverride;
 
 	TArray<FName> BreakOptions;
 	bool ShouldBreakOnActiveSide();
@@ -418,6 +512,7 @@ public:
 	}
 
 	void ProcessScriptLine(class asCContext* Context);
+	void ProcessScriptStackPop(class asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer);
 	void ProcessException(class asIScriptContext* Context);
 	void PauseExecution(FStoppedMessage* StopMessage = nullptr);
 	void SleepForCommunicate(float Duration);
@@ -523,12 +618,17 @@ public:
 
 	void TrySendingMessages(FSocket* Client);
 
+	static constexpr int DATA_BREAKPOINT_HARDWARE_LIMIT = 4;
+	TArray<FAngelscriptDataBreakpoint> DataBreakpoints;
+
 	int32 BreakpointCount = 0;
 	TMap<FString, TSharedPtr<FFileBreakpoints>> Breakpoints;
 	TMap<const char*, TSharedPtr<FFileBreakpoints>> SectionBreakpoints;
 	TArray<FSocket*> CallstackRequests;
 
 	void ClearAllBreakpoints();
+	void ClearAllDataBreakpoints();
+	void UpdateDataBreakpoints();
 
 	const char* IgnoreBreakSection = nullptr;
 	int32 IgnoreBreakLine = -1;
@@ -540,6 +640,4 @@ public:
 
 	bool bAssetRegistryBound = false;
 	void BindAssetRegistry();
-
-	int32 DebugAdapterVersion = 0;
 };

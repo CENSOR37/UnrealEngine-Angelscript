@@ -33,6 +33,256 @@ const TArray<FName> NAMES_InformedMeta = {
 };
 #endif
 
+#if PLATFORM_WINDOWS
+THIRD_PARTY_INCLUDES_START
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include "Windows/PreWindowsApi.h"
+#include "Windows/MinWindows.h"
+#include <DbgHelp.h>
+#include "Windows/PostWindowsApi.h"
+#include "Windows/HideWindowsPlatformTypes.h"
+THIRD_PARTY_INCLUDES_END
+#endif
+
+int AngelscriptDebugServer::DebugAdapterVersion = 0;
+
+namespace DataBreakpoint_Windows
+{
+#if PLATFORM_WINDOWS
+
+	static PVOID DegbugRegisterExceptionHandlerHandle;
+	static bool GClearDataBreakpoints = false;
+
+	struct FThreadContextGuard
+	{
+		HANDLE Thread;
+		FThreadContextGuard(HANDLE InThread)
+		{
+			Thread = InThread;
+			SuspendThread(Thread);
+		}
+
+		~FThreadContextGuard()
+		{
+			ResumeThread(Thread);
+		}
+	};
+
+	void ApplyBreakpointsToThreadContext(const TArray<FAngelscriptDataBreakpoint>& Breakpoints, CONTEXT& Context)
+	{
+		// Disable all registers initially
+		Context.Dr7 &= 0xFFFFFFFFFFFFFF00;
+
+		TArray<uint8> ModifiedRegisters;
+		for (uint8 RegisterToModify = 0; RegisterToModify < Breakpoints.Num(); RegisterToModify++)
+		{
+			if (Breakpoints[RegisterToModify].Status != EAngelscriptDataBreakpoinStatus::Keep)
+			{
+				continue;
+			}
+
+			switch (RegisterToModify)
+			{
+			case 0: Context.Dr0 = Breakpoints[RegisterToModify].Address; break;
+			case 1: Context.Dr1 = Breakpoints[RegisterToModify].Address; break;
+			case 2: Context.Dr2 = Breakpoints[RegisterToModify].Address; break;
+			case 3: Context.Dr3 = Breakpoints[RegisterToModify].Address; break;
+			}
+
+			Context.Dr7 |= static_cast<DWORD64>(0x1) << (RegisterToModify * 2); // Local enable
+			// For now we dont need global breakpoints
+			//Context.Dr7 |= static_cast<DWORD64>(0x1) << (RegisterToUse * 2 + 1); // Global enable
+
+			DWORD64 BreakpointSettings = 0x1; // Writes only
+			switch (Breakpoints[RegisterToModify].AddressSize)
+			{
+			case 1: break;
+			case 2: BreakpointSettings |= 0b0100; break;
+			case 4: BreakpointSettings |= 0b1100; break;
+			case 8: BreakpointSettings |= 0b1000; break;
+			}
+
+			Context.Dr7 |= static_cast<DWORD64>(BreakpointSettings) << (16 + RegisterToModify * 4);
+		}
+	}
+
+	static HANDLE GetThreadAgnosticCurrentThreadHandle()
+	{
+		// GetCurrentThread() returns a psuedo-handle that refers to the current thread wherever it is used, so we need a "real" 
+		// handle that actually refers to the current thread, even if used from another thread.
+		HANDLE RealHandle;
+		DuplicateHandle(GetCurrentProcess(),
+			GetCurrentThread(),
+			GetCurrentProcess(),
+			&RealHandle,
+			0,
+			1,
+			DUPLICATE_SAME_ACCESS);
+		return RealHandle;
+	}
+
+	struct FUpdateDebugRegisterThread : FRunnable
+	{
+		explicit FUpdateDebugRegisterThread(HANDLE InThreadToDebug, const TArray<FAngelscriptDataBreakpoint>& InBreakpoints)
+			: ThreadToDebug(InThreadToDebug), Breakpoints(InBreakpoints)
+		{
+			ThreadToDebug = InThreadToDebug;
+			Thread.Reset(FRunnableThread::Create(this, TEXT("Angelscript Update Debug Register Thread"), 0, TPri_Highest));
+		}
+		~FUpdateDebugRegisterThread()
+		{
+			Thread->WaitForCompletion();
+		}
+
+		virtual uint32 Run() override
+		{
+			CONTEXT Context;
+			memset(&Context, 0, sizeof(Context));
+			FThreadContextGuard ContextGuard(ThreadToDebug);
+
+			// Doesn't seem like the data returned here is the same as the one we set, which I find somewhat strange. But we overwrite it anyways here..
+			if (!GetThreadContext(ThreadToDebug, &Context))
+			{
+				UE_LOG(Angelscript, Error, TEXT("FUpdateDebugRegisterThread: Failed to get ThreadContext!"));
+				return INDEX_NONE;
+			}
+
+			Context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+			// Initialize Dr7 according to https://en.wikipedia.org/wiki/X86_debug_register
+			// I.e Bit 10 should be 1, Bit 14,15 and 32-63 should be 0, everything else are values we set, so we zero them as well
+			Context.Dr7 &= 0x0000000000003F00;
+			Context.Dr7 |= 0x001000000000;
+
+			ApplyBreakpointsToThreadContext(Breakpoints, Context);
+
+			// TODO: can we use __readdr and __writedr on the game thread instead?, without suspending?
+
+			if (!SetThreadContext(ThreadToDebug, &Context))
+			{
+				UE_LOG(Angelscript, Error, TEXT("FUpdateDebugRegisterThread: Failed to set ThreadContext!"));
+				return INDEX_NONE;
+			}
+
+			return 0;
+		}
+
+	private:
+		HANDLE ThreadToDebug;
+		TArray<FAngelscriptDataBreakpoint> Breakpoints;
+		TUniquePtr<FRunnableThread> Thread;
+	};
+
+	LONG WINAPI DebugRegisterExceptionHandler(EXCEPTION_POINTERS* ExceptionInfo)
+	{
+		// Good to know things about the context of this function call
+		// * Uses same stack as calling context
+		// * Don't do any form of heap allocation, as if the function is called from a malloc
+		// context we might "steal" memory they were about to use, resulting in a crash after returning program flow.
+
+		// TODO: This function should probably guard a bit better against multithreading, if we get exceptions from multiple threads
+		if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP && (ExceptionInfo->ContextRecord->Dr6 & 0xF) > 0)
+		{
+			auto DebugServer = FAngelscriptManager::Get().DebugServer;
+
+			bool bCppBreakpointTriggered = false;
+			bool bBreakpointTriggered = false;
+			for (uint8 i = 0; i < FAngelscriptDebugServer::DATA_BREAKPOINT_HARDWARE_LIMIT; i++)
+			{
+				if ((ExceptionInfo->ContextRecord->Dr6 & (static_cast<DWORD64>(0x1) << i)) == 0)
+				{
+					continue;
+				}
+
+				if (!DebugServer->DataBreakpoints.IsValidIndex(i))
+				{
+					continue;
+				}
+
+				auto& Breakpoint = DebugServer->DataBreakpoints[i];
+				if (Breakpoint.Status != EAngelscriptDataBreakpoinStatus::Keep)
+				{
+					continue;
+				}
+
+				if (Breakpoint.HitCount > 0)
+				{
+					Breakpoint.HitCount--;
+
+					// Breakpoints with a HitCount only trigger once they reach 0 hits left
+					if (Breakpoint.HitCount == 0)
+					{
+						Breakpoint.Status = EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount;
+						Breakpoint.bTriggered = true;
+					}
+				}
+				else
+				{
+					Breakpoint.bTriggered = true;
+				}
+
+				asCContext* Context = (asCContext*)asGetActiveContext();
+				Breakpoint.Context = Context;
+				bCppBreakpointTriggered |= (Breakpoint.bTriggered && Breakpoint.bCppBreakpoint);
+				bBreakpointTriggered |= Breakpoint.bTriggered;
+			}
+
+			// AS breakpoints are deferred to the next script line (hence why we cache line number here), since we need to use heap memory to properly handle it
+			if (bBreakpointTriggered)
+			{
+				DebugServer->bBreakNextScriptLine = true;
+
+				ApplyBreakpointsToThreadContext(DebugServer->DataBreakpoints, *ExceptionInfo->ContextRecord);
+			}
+
+			// Still unsure how the RF (Resume Flags) of the EFlags register works, I'm guessing it is handled by VS, or 
+			// automatically handled by the hardware (but I see posts that mention you should set it to avoid an infinite breakpoint
+			// loop, but I've yet to see that)
+
+			// Zero out breakpoint detection flags, if not we will get multiple triggers for each interrupt
+			ExceptionInfo->ContextRecord->Dr6 &= (~static_cast<DWORD>(0)) & 0x0;
+			ExceptionInfo->ContextRecord->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+
+			if (bCppBreakpointTriggered && FPlatformMisc::IsDebuggerPresent())
+			{
+				UE_DEBUG_BREAK();
+			}
+
+			// Call ClearAllAngelscriptDataBreakpointsFromHandler() from the debugger immediate window to exit a spamming data breakpoint
+			if (GClearDataBreakpoints)
+			{
+				for (int i = 0; i < DebugServer->DataBreakpoints.Num(); i++)
+				{
+					DebugServer->DataBreakpoints[i].bTriggered = false;
+					DebugServer->DataBreakpoints[i].Status = EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount;
+				}
+
+				GClearDataBreakpoints = false;
+				DebugServer->bBreakNextScriptLine = false;
+			}
+			else if (bBreakpointTriggered)
+			{
+				DebugServer->bBreakNextScriptLine = true;
+			}
+
+			FAngelscriptManager::Get().UpdateLineCallbackState();
+
+			// Prevent the exception from propagating further
+			return EXCEPTION_CONTINUE_EXECUTION;
+		}
+
+		// Let the OS deal with the exception as normal
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+#endif
+}
+
+void ClearAllAngelscriptDataBreakpointsFromHandler()
+{
+#if PLATFORM_WINDOWS
+	DataBreakpoint_Windows::GClearDataBreakpoints = true;
+#endif
+}
+
 bool FAngelscriptDebugServer::HandleConnectionAccepted(class FSocket* ClientSocket, const FIPv4Endpoint& ClientEndpoint)
 {
 	UE_LOG(Angelscript, Log, TEXT("Received angelscript debug connection from %s"), *ClientEndpoint.ToText().ToString());
@@ -46,10 +296,22 @@ FAngelscriptDebugServer::FAngelscriptDebugServer(int Port)
 	Listener->OnConnectionAccepted().BindRaw(this, &FAngelscriptDebugServer::HandleConnectionAccepted);
 
 	UE_LOG(Angelscript, Log, TEXT("Angelscript debug server listening on %s"), *Listener->GetLocalEndpoint().ToText().ToString());
+#if PLATFORM_WINDOWS
+	if (DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle)
+	{
+		::RemoveVectoredExceptionHandler(DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle);
+	}
+	DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle = ::AddVectoredExceptionHandler(0, DataBreakpoint_Windows::DebugRegisterExceptionHandler);
+#endif
 }
 
 FAngelscriptDebugServer::~FAngelscriptDebugServer()
 {
+#if PLATFORM_WINDOWS
+	::RemoveVectoredExceptionHandler(DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle);
+	DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle = nullptr;
+#endif
+
 	if (Listener)
 	{
 		Listener->Stop();
@@ -100,6 +362,73 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 	// Don't run the line callback if we're already in a breakpoint
 	if (bIsPaused)
 		return;
+
+	if (DataBreakpoints.Num() > 0 && bBreakNextScriptLine)
+	{
+		FAngelscriptClearDataBreakpoints ClearMessage;
+		TArray<FString> TriggeredBreakpoints;
+
+		for (int i = DataBreakpoints.Num() - 1; i >= 0; i--)
+		{
+			auto& Breakpoint = DataBreakpoints[i];
+
+			if (Breakpoint.bTriggered)
+			{
+				if (bBreakNextScriptLine)
+				{
+					bBreakNextScriptLine = false;
+					FAngelscriptManager::Get().UpdateLineCallbackState();
+				}
+
+				FString InfoText = "";
+				switch (Breakpoint.Status)
+				{
+					case EAngelscriptDataBreakpoinStatus::Keep:
+					{
+						InfoText = Breakpoint.Context == nullptr ?
+							FString::Printf(TEXT("Data breakpoint (%s) triggered in C++!"), *Breakpoint.Name) :
+							FString::Printf(TEXT("Data breakpoint (%s) triggered!"), *Breakpoint.Name);
+					}
+					break;
+					case EAngelscriptDataBreakpoinStatus::Remove_OutOfScope:
+					{
+						InfoText = FString::Printf(TEXT("Variable Out Of Scope (%s), Data Breakpoint disabled!"), *Breakpoint.Name);
+					}
+					break;
+					case EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount:
+					{
+						InfoText = Breakpoint.Context == nullptr ?
+							FString::Printf(TEXT("Data breakpoint (%s) triggered in C++! (HitCount reached, Data Breakpoint disabled!)"), *Breakpoint.Name) :
+							FString::Printf(TEXT("Data breakpoint (%s) triggered! (HitCount reached, Data Breakpoint disabled!)"), *Breakpoint.Name);
+					}
+					break;
+				}
+
+				TriggeredBreakpoints.Add(InfoText);
+				Breakpoint.bTriggered = false;
+			}
+
+			if (Breakpoint.Status != EAngelscriptDataBreakpoinStatus::Keep)
+			{
+				ClearMessage.Ids.Add(Breakpoint.Id);
+				DataBreakpoints.RemoveAtSwap(i);
+			}
+		}
+
+		for (const FString& InfoText : TriggeredBreakpoints)
+		{
+			FStoppedMessage Msg;
+			Msg.Text = InfoText;
+			Msg.Reason = TEXT("exception");
+			PauseExecution(&Msg);
+		}
+
+		if (ClearMessage.Ids.Num() > 0)
+		{
+			SendMessageToAll(EDebugMessageType::ClearDataBreakpoints, ClearMessage);
+			UpdateDataBreakpoints();
+		}
+	}
 
 	bool bWasStep = false;
 	bool bWasIgnored = false;
@@ -178,6 +507,20 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 		StopMsg.Reason = bWasStep ? TEXT("step") : TEXT("breakpoint");
 
 		PauseExecution(&StopMsg);
+	}
+}
+
+void FAngelscriptDebugServer::ProcessScriptStackPop(class asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer)
+{
+	for (auto& Breakpoint : DataBreakpoints)
+	{
+		void* BreakpointAddress = reinterpret_cast<void*>(Breakpoint.Address);
+		if (BreakpointAddress >= OldStackPointer && BreakpointAddress <= NewStackPointer)
+		{
+			Breakpoint.Status = EAngelscriptDataBreakpoinStatus::Remove_OutOfScope;
+			Breakpoint.bTriggered = true;
+			Breakpoint.Context = Context;
+		}
 	}
 }
 
@@ -429,7 +772,7 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		*Datagram << Msg;
 		
 		bIsDebugging = true;
-		DebugAdapterVersion = Msg.DebugAdapterVersion;
+		AngelscriptDebugServer::DebugAdapterVersion = Msg.DebugAdapterVersion;
 
 		FDebugServerVersionMessage DebugServerVersionMessage;
 		DebugServerVersionMessage.DebugServerVersion = DEBUG_SERVER_VERSION;
@@ -588,6 +931,18 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			}
 		}
 	}
+	else if (MessageType == EDebugMessageType::SetDataBreakpoints)
+	{
+		FAngelscriptDataBreakpoints BP;
+		*Datagram << BP;
+		DataBreakpoints = BP.Breakpoints;
+
+		UpdateDataBreakpoints();
+	}
+	else if (MessageType == EDebugMessageType::ClearDataBreakpoints)
+	{
+		ClearAllDataBreakpoints();
+	}
 	else if (MessageType == EDebugMessageType::EngineBreak)
 	{
 		if (bIsPaused)
@@ -612,6 +967,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 				Var.Name = Value.Name;
 				Var.Value = Value.Value;
 				Var.Type = Value.Type;
+				Var.ValueAddress = reinterpret_cast<uint64>(Value.GetMonitorableAddress());
+				Var.ValueSize = Value.Usage.IsValid() ? Value.Usage.GetValueSize() : 0;
 				Var.bHasMembers = Value.bHasMembers;
 
 				Vars.Variables.Add(Var);
@@ -636,6 +993,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			Var.Name = Value.Name;
 			Var.Value = Value.Value;
 			Var.Type = Value.Type;
+			Var.ValueAddress = reinterpret_cast<uint64>(Value.GetMonitorableAddress());
+			Var.ValueSize = Value.Usage.IsValid() ? Value.Usage.GetValueSize() : 0;
 			Var.bHasMembers = Value.bHasMembers;
 		}
 
@@ -747,6 +1106,24 @@ void FAngelscriptDebugServer::ClearAllBreakpoints()
 	Breakpoints.Empty();
 	SectionBreakpoints.Empty();
 	BreakpointCount = 0;
+
+	// Clear all Data Breakpoints as well
+	ClearAllDataBreakpoints();
+}
+
+void FAngelscriptDebugServer::ClearAllDataBreakpoints()
+{
+	DataBreakpoints.Reset();
+	UpdateDataBreakpoints();
+}
+
+void FAngelscriptDebugServer::UpdateDataBreakpoints()
+{
+#if PLATFORM_WINDOWS
+	{
+		DataBreakpoint_Windows::FUpdateDebugRegisterThread UpdateDebugRegisters(DataBreakpoint_Windows::GetThreadAgnosticCurrentThreadHandle(), DataBreakpoints);
+	}
+#endif
 }
 
 void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition GoTo)
@@ -887,7 +1264,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
 #endif
 				Frame.Source = FString::Printf(TEXT("::%s"), *Function->GetOuter()->GetName());
-				if (DebugAdapterVersion > 0)
+				if (AngelscriptDebugServer::DebugAdapterVersion > 0)
 					Frame.ModuleName = TEXT("");
 				Stack.Frames.Insert(Frame, 0);
 			}
@@ -911,7 +1288,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetObjectType()->GetName()));
 						else
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetNamespace()));
-						if (DebugAdapterVersion > 0)
+						if (AngelscriptDebugServer::DebugAdapterVersion > 0)
 							Frame.ModuleName = TEXT("");
 
 						Stack.Frames.Insert(Frame, 0);
@@ -925,7 +1302,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 					Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
 					Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
 
-					if (DebugAdapterVersion > 0)
+					if (AngelscriptDebugServer::DebugAdapterVersion > 0)
 						Frame.ModuleName = ScriptFunction->GetModuleName() ? ANSI_TO_TCHAR(ScriptFunction->GetModuleName()) : TEXT("");
 
 					Stack.Frames.Insert(Frame, 0);
@@ -2274,7 +2651,27 @@ bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerSco
 	}
 
 	// This was a regular variable scope, so perform its lookup
-	return CurrentValue.Usage.GetDebuggerScope(CurrentValue.Address, Scope);
+	const int32 CurrentScopeCount = Scope.Values.Num();
+	bool bSuccess = CurrentValue.Usage.GetDebuggerScope(CurrentValue.Address, Scope);
+	const int32 AddedScopeValues = Scope.Values.Num() - CurrentScopeCount;
+
+	// If our current value is a temporary, make sure we fetch the scope from the "real" address and propagate those child property addresses too
+	if (CurrentValue.bTemporaryValue)
+	{
+		FDebuggerScope MonitorableScope;
+		if (CurrentValue.MonitorableAddress != nullptr)
+			CurrentValue.Usage.GetDebuggerScope(CurrentValue.MonitorableAddress, MonitorableScope);
+
+		for (int i = 0; i < AddedScopeValues; i++)
+		{
+			auto& Value = Scope.Values[Scope.Values.Num() - AddedScopeValues + i];
+			if (i < MonitorableScope.Values.Num())
+				Value.MonitorableAddress = MonitorableScope.Values[i].GetMonitorableAddress();
+			Value.bTemporaryValue = CurrentValue.bTemporaryValue;
+		}
+	}
+
+	return bSuccess;
 }
 
 void FAngelscriptDebugServer::TrySendingMessages(FSocket* Client)
