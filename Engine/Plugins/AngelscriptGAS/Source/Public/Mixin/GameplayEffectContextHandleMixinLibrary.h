@@ -28,12 +28,18 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
-	static void SetAbility(FGameplayEffectContextHandle& Handle, UGameplayAbility* InGameplayAbility)
+	static void SetAbility(FGameplayEffectContextHandle& Handle, const UGameplayAbility* InGameplayAbility)
 	{
 		if (Handle.IsValid()) 
 		{ 
 			Handle.SetAbility(InGameplayAbility); 
 		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	static const UGameplayAbility* GetAbility(const FGameplayEffectContextHandle& Handle)
+	{
+		return (Handle.IsValid()) ? Handle.GetAbility() : nullptr;
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")

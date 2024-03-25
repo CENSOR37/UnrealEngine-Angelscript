@@ -233,6 +233,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint16>);
 		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint32>);
 		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint64>);
+		
+		FAngelscriptBinds::BindGlobalFunction("FText AsMemory(uint64 NumBytes) no_discard",
+			[](uint64 NumBytes) -> FText { return FText::AsMemory(NumBytes); });
 
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0) no_discard", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1) no_discard", &Generic_TextFormat);
