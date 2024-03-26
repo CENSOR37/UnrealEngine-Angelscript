@@ -811,6 +811,27 @@ void FAngelscriptManager::FindAllScriptFilenames(TArray<FFilenamePair>& OutFilen
 	}
 }
 
+bool FAngelscriptManager::HasAnyDebugServerClients()
+{
+#if WITH_AS_DEBUGSERVER
+	if (DebugServer == nullptr)
+		return false;
+	if (DebugServer->HasAnyClients())
+		return true;
+#endif
+	return false;
+}
+
+void FAngelscriptManager::ReplaceScriptAssetContent(FString AssetName, TArray<FString> AssetContent)
+{
+#if WITH_AS_DEBUGSERVER
+	FAngelscriptReplaceAssetDefinition Message;
+	Message.AssetName = AssetName;
+	Message.Lines = AssetContent;
+	DebugServer->SendMessageToAll(EDebugMessageType::ReplaceAssetDefinition, Message);
+#endif
+}
+
 void FAngelscriptManager::InitialCompile()
 {
 	bool bSuccess = true;

@@ -390,6 +390,9 @@ public:
 
 	void FindAllScriptFilenames(TArray<FFilenamePair>& OutFilenames);
 
+	bool HasAnyDebugServerClients();
+	void ReplaceScriptAssetContent(FString AssetName, TArray<FString> AssetContent);
+
 	friend struct FAngelscriptPrecompiledData;
 	struct FAngelscriptPrecompiledData* PrecompiledData = nullptr;
 	struct FAngelscriptStaticJIT* StaticJIT = nullptr;

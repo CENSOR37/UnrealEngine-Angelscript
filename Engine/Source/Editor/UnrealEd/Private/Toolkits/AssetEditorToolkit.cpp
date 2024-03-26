@@ -606,6 +606,10 @@ void FAssetEditorToolkit::RemoveEditingObject(UObject* Object)
 }
 
 
+// HAZE FIX(LV): Need an event for when assets are saved
+UNREALED_API TFunction<void(UObject*)> GAssetEditorToolkit_PreSaveObject;
+// END HAZE FIX
+
 void FAssetEditorToolkit::SaveAsset_Execute()
 {
 	if (EditingObjects.Num() == 0)
@@ -634,6 +638,11 @@ void FAssetEditorToolkit::SaveAsset_Execute()
 		{
 			PackagesToSave.Add(Object->GetOutermost());
 		}
+
+// HAZE FIX(LV): Need an event for when assets are saved
+		if (GAssetEditorToolkit_PreSaveObject)
+			GAssetEditorToolkit_PreSaveObject(Object);
+// END HAZE FIX
 	}
 
 	FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, bCheckDirtyOnAssetSave, /*bPromptToSave=*/ false);

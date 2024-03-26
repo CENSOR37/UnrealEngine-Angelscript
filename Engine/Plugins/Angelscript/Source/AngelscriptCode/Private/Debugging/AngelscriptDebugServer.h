@@ -62,6 +62,8 @@ enum class EDebugMessageType : uint8
 
 	DebugServerVersion,
 	CreateBlueprint,
+
+	ReplaceAssetDefinition,
 };
 
 struct FDebugMessage
@@ -387,6 +389,19 @@ struct FAngelscriptCreateBlueprint : FDebugMessage
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptCreateBlueprint& Msg)
 	{
 		Ar << Msg.ClassName;
+		return Ar;
+	}
+};
+
+struct FAngelscriptReplaceAssetDefinition : FDebugMessage
+{
+	FString AssetName;
+	TArray<FString> Lines;
+
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptReplaceAssetDefinition& Msg)
+	{
+		Ar << Msg.AssetName;
+		Ar << Msg.Lines;
 		return Ar;
 	}
 };
