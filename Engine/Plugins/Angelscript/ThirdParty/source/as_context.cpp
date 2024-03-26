@@ -49,6 +49,7 @@
 #include "as_scriptobject.h"
 
 #include "AngelscriptSettings.h"
+#include "AngelscriptManager.h"
 
 #ifdef _MSC_VER
 #pragma warning(disable:4702) // unreachable code
@@ -1013,6 +1014,7 @@ int asCContext::Execute()
 	while (m_status == asEXECUTION_ACTIVE)
 		ExecuteNext();
 
+#if WITH_AS_DEBUGSERVER
 	if( CanEverRunLineCallback && m_lineCallback )
 	{
 		if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
@@ -1022,6 +1024,7 @@ int asCContext::Execute()
 			m_lineCallback(this);
 		}
 	}
+#endif
 
 #if AS_REFERENCE_DEBUGGING
 	if (m_callStack.GetLength() == 0)

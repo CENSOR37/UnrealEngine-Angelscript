@@ -29,7 +29,7 @@ const FStaticJITCompiledInfo* FStaticJITCompiledInfo::Get()
 	return GetActiveCompiledInfo();
 }
 
-FStaticJITFunction::FStaticJITFunction(const FGuid& FunctionGuid, asJITFunction InVMEntry, asJITFunction_ParmsEntry InParmsEntry, asJITFunction_Raw InRawFunction)
+FStaticJITFunction::FStaticJITFunction(uint32 FunctionId, asJITFunction InVMEntry, asJITFunction_ParmsEntry InParmsEntry, asJITFunction_Raw InRawFunction)
 {
 	FJITDatabase::FJITFunctions Funcs;
 	Funcs.VMEntry = InVMEntry;
@@ -37,7 +37,7 @@ FStaticJITFunction::FStaticJITFunction(const FGuid& FunctionGuid, asJITFunction 
 	Funcs.RawFunction = InRawFunction;
 
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.Functions.Add(FunctionGuid, Funcs);
+	JITDatabase.Functions.Add(FunctionId, Funcs);
 }
 
 FJitRef_Function::FJitRef_Function(uint64 FunctionRef)
@@ -79,6 +79,21 @@ FJitRef_PropertyOffset::FJitRef_PropertyOffset(uint64 PropertyRef)
 	auto& JITDatabase = FJITDatabase::Get();
 	JITDatabase.PropertyOffsetLookups.Add(TPair<uint64,uint32*>(PropertyRef, &Offset));
 }
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+FJitVerifyPropertyOffset::FJitVerifyPropertyOffset(uint64 PropertyRef, SIZE_T ComputedOffset)
+{
+	auto& JITDatabase = FJITDatabase::Get();
+	JITDatabase.VerifyPropertyOffsets.Add(TPair<uint64,SIZE_T>(PropertyRef, ComputedOffset));
+}
+
+FJitVerifyTypeSize::FJitVerifyTypeSize(uint64 TypeRef, SIZE_T ComputedSize, SIZE_T ComputedAlignment)
+{
+	auto& JITDatabase = FJITDatabase::Get();
+	JITDatabase.VerifyTypeSizes.Add(TPair<uint64,SIZE_T>(TypeRef, ComputedSize));
+	JITDatabase.VerifyTypeAlignments.Add(TPair<uint64,SIZE_T>(TypeRef, ComputedAlignment));
+}
+#endif
 
 void FStaticJITFunction::SetException(FScriptExecution& Execution, EJITException Exception)
 {

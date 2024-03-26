@@ -1697,7 +1697,8 @@ void FAngelscriptClassGenerator::SetupModule(FModuleData& ModuleData)
 		{
 			for (auto OldClassDesc : ModuleData.OldModule->Classes)
 			{
-				if (OldClassDesc->ClassName == ClassDesc->ClassName)
+				if (OldClassDesc->ClassName == ClassDesc->ClassName
+					&& OldClassDesc->bIsStruct == ClassDesc->bIsStruct)
 				{
 					ClassData.OldClass = OldClassDesc;
 					break;

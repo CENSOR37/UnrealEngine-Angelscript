@@ -7,6 +7,7 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "AngelscriptManager.h"
 #include "StaticJIT/StaticJITHelperFunctions.h"
+#include "StaticJIT/StaticJITConfig.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"
@@ -75,7 +76,7 @@ struct ANGELSCRIPTCODE_API FStaticJITCompiledInfo
 
 struct ANGELSCRIPTCODE_API FStaticJITFunction
 {
-	FStaticJITFunction(const FGuid& FunctionGuid,
+	FStaticJITFunction(uint32 FunctionId,
 		asJITFunction VMEntry,
 		asJITFunction_ParmsEntry ParmsEntry,
 		asJITFunction_Raw RawFunction
@@ -135,6 +136,24 @@ struct FJitRef_PropertyOffset
 
 	FJitRef_PropertyOffset(uint64 PropertyRef);
 	FORCEINLINE uint32 Get() const { return Offset;  }
+};
+
+struct FJitVerifyPropertyOffset
+{
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+	FJitVerifyPropertyOffset(uint64 PropertyRef, SIZE_T ComputedOffset);
+#else
+	FJitVerifyPropertyOffset(uint64 PropertyRef, SIZE_T ComputedOffset) {}
+#endif
+};
+
+struct FJitVerifyTypeSize
+{
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+	FJitVerifyTypeSize(uint64 TypeRef, SIZE_T ComputedSize, SIZE_T ComputedAlignment);
+#else
+	FJitVerifyTypeSize(uint64 TypeRef, SIZE_T ComputedSize, SIZE_T ComputedAlignment) {}
+#endif
 };
 
 struct FUnknownValueType
@@ -299,6 +318,11 @@ template<int Alignment>
 struct alignas(Alignment) TScriptPODEmptyStruct
 {
 };
+
+constexpr SIZE_T AlignmentMax(SIZE_T A, SIZE_T B)
+{
+	return A >= B ? A : B;
+}
 
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 

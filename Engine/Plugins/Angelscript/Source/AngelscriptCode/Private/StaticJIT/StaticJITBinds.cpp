@@ -622,7 +622,7 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 			UScriptStruct* SubStruct = Cast<UScriptStruct>(SubType.GetUnrealStruct());
 			if (SubStruct != nullptr)
 			{
-				if (bNeedsCompare && ((SubStruct->StructFlags & STRUCT_IdenticalNative) == 0 || SubStruct->IsA<UASStruct>()))
+				if (bNeedsCompare && ((SubStruct->StructFlags & STRUCT_IdenticalNative) == 0 || SubStruct->IsA<UASStruct>() || !SubType.CanCompare()))
 				{
 					bSubtypesAllowed = false;
 				}

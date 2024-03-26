@@ -736,8 +736,6 @@ asCObjectProperty* asCObjectType::GetPropertyByOffset(int ByteOffset, asCObjectT
 		int BaseOffset = 0;
 		if (checkType->derivedFrom != nullptr)
 			BaseOffset = checkType->derivedFrom->size;
-		else if (checkType->shadowType != nullptr)
-			BaseOffset = ((asCObjectType*)checkType->shadowType)->size;
 
 		for (int i = 0, Count = checkType->properties.GetLength(); i < Count; ++i)
 		{

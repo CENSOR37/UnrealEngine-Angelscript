@@ -43,9 +43,12 @@ void FAngelscriptBinds::CallBinds()
 		Function.Function();
 }
 
-FAngelscriptBinds FAngelscriptBinds::ReferenceClass(FBindString Name)
+FAngelscriptBinds FAngelscriptBinds::ReferenceClass(FBindString Name, UClass* UnrealClass)
 {
-	return FAngelscriptBinds(Name, asOBJ_REF | asOBJ_NOCOUNT | asOBJ_IMPLICIT_HANDLE, 0);
+	auto Binds = FAngelscriptBinds(Name, asOBJ_REF | asOBJ_NOCOUNT | asOBJ_IMPLICIT_HANDLE, 0);
+	((asCObjectType*)Binds.ScriptType)->size = UnrealClass->GetStructureSize();
+	Binds.ScriptType->alignment = UnrealClass->GetMinAlignment();
+	return Binds;
 }
 
 FAngelscriptBinds FAngelscriptBinds::ExistingClass(FBindString Name)

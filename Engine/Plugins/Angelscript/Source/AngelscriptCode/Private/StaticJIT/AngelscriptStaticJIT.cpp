@@ -25,6 +25,12 @@ void FJITDatabase::Clear()
 	Database.GlobalVarLookups.Empty();
 	Database.TypeInfoLookups.Empty();
 	Database.PropertyOffsetLookups.Empty();
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+	Database.VerifyPropertyOffsets.Empty();
+	Database.VerifyTypeSizes.Empty();
+	Database.VerifyTypeAlignments.Empty();
+#endif
 }
 
 FJITDatabase& FJITDatabase::Get()
@@ -530,7 +536,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 						if (i != 0)
 							ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset = Align(ParmsOffset, %s->alignment);\n"), *ReferenceTypeInfo(ObjectType));
 						ParmsEntryHeader += FString::Printf(TEXT("\tconst SIZE_T %s = ParmsOffset;\n"), *ParmsEntryParamOffsetVar);
-						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += %s->size;\n"), *ReferenceTypeInfo(ObjectType));
+						ParmsEntryHeader += FString::Printf(TEXT("\tParmsOffset += %s;\n"), *ReferenceTypeSize(ObjectType));
 					}
 				}
 				else
@@ -1032,9 +1038,20 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 				bool bPotentiallyDifferent = JIT->IsTypePotentiallyDifferent((asCObjectType*)DataType.GetTypeInfo());
 				if (bPotentiallyDifferent)
 				{
-					// Don't need to do alignment here, Unreal Alloca is always aligned to 16 bytes already
-					FunctionHead += FString::Printf(TEXT("asDWORD* MEM_%s = (asDWORD*)FMemory_Alloca(%s->size);\n"),
-						*LocalVar.LocalName, *ReferenceTypeInfo(DataType.GetTypeInfo()));
+					auto ComputedOffsets = JIT->GetComputedOffsets((asCObjectType*)DataType.GetTypeInfo());
+					if (ComputedOffsets.IsValid() && (ComputedOffsets->bCanHardcodeSize || ComputedOffsets->bHasComputedSize))
+					{
+						FunctionHead += FString::Printf(TEXT("alignas(%s) asBYTE MEM_%s[%s];\n"),
+							*ReferenceTypeAlignment(DataType.GetTypeInfo()),
+							*LocalVar.LocalName,
+							*ReferenceTypeSize(DataType.GetTypeInfo()));
+					}
+					else
+					{
+						// Don't need to do alignment here, Unreal Alloca is always aligned to 16 bytes already
+						FunctionHead += FString::Printf(TEXT("asDWORD* MEM_%s = (asDWORD*)FMemory_Alloca(%s->size);\n"),
+							*LocalVar.LocalName, *ReferenceTypeInfo(DataType.GetTypeInfo()));
+					}
 				}
 				else
 				{
@@ -1176,12 +1193,9 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	}
 
 	// Make sure we're registering the function to the JIT
-	FunctionFoot += FString::Printf(TEXT("AS_FORCE_LINK static const FStaticJITFunction %s_Register(FGuid(%d, %d, %d, %d), &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
+	FunctionFoot += FString::Printf(TEXT("AS_FORCE_LINK static const FStaticJITFunction %s_Register(0x%xu, &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
 		*FunctionName,
-		FunctionGuid.A,
-		FunctionGuid.B,
-		FunctionGuid.C,
-		FunctionGuid.D,
+		FunctionId,
 		*FunctionName,
 		*ParmsFunc,
 		*FunctionName);
@@ -1691,6 +1705,110 @@ FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
 	}
 }
 
+FString FStaticJITContext::ReferenceTypeSize(asITypeInfo* TypeInfo)
+{
+	if (!JIT->IsTypePotentiallyDifferent(TypeInfo))
+		return FString::Printf(TEXT("%d"), TypeInfo->GetSize());
+
+	asCObjectType* ObjectType = CastToObjectType((asCTypeInfo*)TypeInfo);
+	if (ObjectType != nullptr)
+	{
+		auto ComputedOffsets = JIT->GetComputedOffsets(ObjectType);
+		if (ComputedOffsets.IsValid() && (ComputedOffsets->bCanHardcodeSize || ComputedOffsets->bHasComputedSize))
+		{
+			FString SizeExpr;
+			FString AlignmentExpr;
+
+			if (ComputedOffsets->bCanHardcodeSize)
+			{
+				SizeExpr = FString::Printf(TEXT("%d"), ComputedOffsets->HardcodedSize);
+				AlignmentExpr = FString::Printf(TEXT("%d"), ComputedOffsets->HardcodedAlignment);
+			}
+			else if (ComputedOffsets->bHasComputedSize)
+			{
+				SizeExpr = ComputedOffsets->ComputedSizeVariable;
+				AlignmentExpr = ComputedOffsets->ComputedAlignmentVariable;
+
+				if (!ComputedOffsets->ContainingSharedHeader.IsEmpty())
+					File->SharedHeaderDependencies.Add(ComputedOffsets->ContainingSharedHeader);
+				if (!ComputedOffsets->AdditionalHeader.IsEmpty())
+					File->Headers.Add(ComputedOffsets->AdditionalHeader);
+			}
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+			if (!JIT->VerifiedExternalReferences.Contains(ObjectType))
+			{
+				auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
+				File->Content.Add(
+					FString::Printf(
+						TEXT("AS_FORCE_LINK FJitVerifyTypeSize TSIZEVERIFY_%s(0x%llx, %s, %s);\n"),
+						*GetSymbolNameForObjectType(ObjectType),
+						Ref.OldReference, *SizeExpr, *AlignmentExpr
+					)
+				);
+				JIT->VerifiedExternalReferences.Add(ObjectType);
+			}
+#endif
+
+			return SizeExpr;
+		}
+	}
+
+	return FString::Printf(TEXT("%s->size"), *ReferenceTypeInfo(TypeInfo));
+}
+
+FString FStaticJITContext::ReferenceTypeAlignment(asITypeInfo* TypeInfo)
+{
+	if (!JIT->IsTypePotentiallyDifferent(TypeInfo))
+		return FString::Printf(TEXT("%d"), TypeInfo->alignment);
+
+	asCObjectType* ObjectType = CastToObjectType((asCTypeInfo*)TypeInfo);
+	if (ObjectType != nullptr)
+	{
+		auto ComputedOffsets = JIT->GetComputedOffsets(ObjectType);
+		if (ComputedOffsets.IsValid() && (ComputedOffsets->bCanHardcodeSize || ComputedOffsets->bHasComputedSize))
+		{
+			FString SizeExpr;
+			FString AlignmentExpr;
+
+			if (ComputedOffsets->bCanHardcodeSize)
+			{
+				SizeExpr = FString::Printf(TEXT("%d"), ComputedOffsets->HardcodedSize);
+				AlignmentExpr = FString::Printf(TEXT("%d"), ComputedOffsets->HardcodedAlignment);
+			}
+			else if (ComputedOffsets->bHasComputedSize)
+			{
+				SizeExpr = ComputedOffsets->ComputedSizeVariable;
+				AlignmentExpr = ComputedOffsets->ComputedAlignmentVariable;
+
+				if (!ComputedOffsets->ContainingSharedHeader.IsEmpty())
+					File->SharedHeaderDependencies.Add(ComputedOffsets->ContainingSharedHeader);
+				if (!ComputedOffsets->AdditionalHeader.IsEmpty())
+					File->Headers.Add(ComputedOffsets->AdditionalHeader);
+			}
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+			if (!JIT->VerifiedExternalReferences.Contains(ObjectType))
+			{
+				auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
+				File->Content.Add(
+					FString::Printf(
+						TEXT("AS_FORCE_LINK FJitVerifyTypeSize TSIZEVERIFY_%s(0x%llx, %s, %s);\n"),
+						*GetSymbolNameForObjectType(ObjectType),
+						Ref.OldReference, *SizeExpr, *AlignmentExpr
+					)
+				);
+				JIT->VerifiedExternalReferences.Add(ObjectType);
+			}
+#endif
+
+			return AlignmentExpr;
+		}
+	}
+
+	return FString::Printf(TEXT("%s->alignment"), *ReferenceTypeInfo(TypeInfo));
+}
+
 FString FStaticJITContext::ReferenceObjectType(asITypeInfo* TypeInfo)
 {
 	check((TypeInfo->GetFlags() & (asOBJ_VALUE | asOBJ_REF)) != 0);
@@ -1851,6 +1969,53 @@ FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 	bool bPotentiallyDifferent = JIT->IsTypePotentiallyDifferent(InType);
 	if (!bPotentiallyDifferent)
 		return FString::Printf(TEXT("(short)%d"), Offset);
+
+	// We might be able to use a computed offset instead of a stored one
+	TSharedPtr<FAngelscriptStaticJIT::FComputedTypeOffsets> ComputedOffsets = JIT->GetComputedOffsets(InType);
+	if (ComputedOffsets.IsValid())
+	{
+		FString PropertyName = ANSI_TO_TCHAR(ASProperty->name.AddressOf());
+		FAngelscriptStaticJIT::FComputedPropertyOffset* PropOffset = ComputedOffsets->Properties.Find(PropertyName);
+		if (PropOffset != nullptr)
+		{
+			FString OffsetExpr;
+			if (PropOffset->bCanHardcodeOffset)
+			{
+				OffsetExpr = FString::Printf(TEXT("%d"), PropOffset->HardcodedOffset);
+			}
+			else
+			{
+				check(!ComputedOffsets->ContainingSharedHeader.IsEmpty());
+				File->SharedHeaderDependencies.Add(ComputedOffsets->ContainingSharedHeader);
+
+				if (!ComputedOffsets->AdditionalHeader.IsEmpty())
+					File->Headers.Add(ComputedOffsets->AdditionalHeader);
+				OffsetExpr = PropOffset->ComputedOffsetVariable;
+			}
+
+			asCObjectProperty* Property = nullptr;
+			auto Ref = JIT->PrecompiledData->ReferenceProperty(Offset, TypeId, &Property, &InType);
+			void* PropertyId = (void*)Ref.OldReference;
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+			if (!JIT->VerifiedExternalReferences.Contains(PropertyId))
+			{
+				FString TypeName = ANSI_TO_TCHAR(InType->name.AddressOf());
+				File->Content.Add(
+					FString::Printf(
+						TEXT("AS_FORCE_LINK FJitVerifyPropertyOffset PVERIFY_%s_%s(0x%llx, %s);\n"),
+						*GetSymbolNameForObjectType(InType),
+						*PropertyName,
+						Ref.OldReference, *OffsetExpr
+					)
+				);
+				JIT->VerifiedExternalReferences.Add(PropertyId);
+			}
+#endif
+
+			return OffsetExpr;
+		}
+	}
 
 	asCObjectProperty* Property = nullptr;
 	auto Ref = JIT->PrecompiledData->ReferenceProperty(Offset, TypeId, &Property, &InType);
@@ -2517,6 +2682,16 @@ bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asITypeInfo* TypeInfo)
 
 	auto* ObjectType = (asCObjectType*)TypeInfo;
 	int32 Flags = ObjectType->GetFlags();
+
+	// Assumption that any template containers are never different
+	if ((Flags & asOBJ_TEMPLATE) != 0)
+	{
+		if ((ObjectType->templateBaseType->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) == 0)
+			return false;
+		else
+			return true;
+	}
+
 	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
 	{
 		if ((Flags & asOBJ_REF) != 0)
@@ -2606,6 +2781,423 @@ bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asITypeInfo* TypeInfo)
 	}
 }
 
+
+TSharedPtr<FAngelscriptStaticJIT::FSharedHeader> FAngelscriptStaticJIT::GetActiveSharedHeader()
+{
+	if (ActiveSharedHeader.IsValid())
+		return ActiveSharedHeader;
+	if (LatestUsedSharedHeaderName.IsEmpty())
+		LatestUsedSharedHeaderName = TEXT("GlobalDeclarations");
+	return GetSharedHeader(LatestUsedSharedHeaderName);
+}
+
+TSharedPtr<FAngelscriptStaticJIT::FSharedHeader> FAngelscriptStaticJIT::GetSharedHeader(const FString& ModuleName)
+{
+	LatestUsedSharedHeaderName = ModuleName;
+
+	FString HeaderFilename = ModuleName;
+	int32 DotIndex;
+	if (HeaderFilename.FindLastChar((TCHAR)'.', DotIndex))
+		HeaderFilename = HeaderFilename.Mid(DotIndex + 1);
+	SanitizeSymbolName(HeaderFilename);
+	HeaderFilename = FString::Printf(TEXT("SHARED_%s.as.jit.h"), *HeaderFilename);
+
+	TSharedPtr<FSharedHeader>* Existing = SharedHeaders.Find(HeaderFilename);
+	if (Existing != nullptr)
+		return *Existing;
+
+	TSharedPtr<FSharedHeader> NewHeader = MakeShared<FSharedHeader>();
+	SharedHeaders.Add(HeaderFilename, NewHeader);
+	NewHeader->Filename = HeaderFilename;
+	return NewHeader;
+}
+
+TSharedPtr<FAngelscriptStaticJIT::FComputedTypeOffsets> FAngelscriptStaticJIT::GetComputedOffsets(asCObjectType* ObjectType)
+{
+	if (ObjectType == nullptr)
+		return nullptr;
+
+	auto* Existing = ComputedOffsets.Find(ObjectType);
+	if (Existing != nullptr)
+		return *Existing;
+
+	TSharedPtr<FComputedTypeOffsets> Offsets = MakeShared<FComputedTypeOffsets>();
+	ComputedOffsets.Add(ObjectType, Offsets);
+
+	if ((ObjectType->flags & asOBJ_SCRIPT_OBJECT) == 0)
+	{
+		if (IsTypePotentiallyDifferent(ObjectType))
+		{
+			// If we have a native type available, we can still compute the size
+			FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(ObjectType->GetTypeId());
+			if (Usage.IsValid())
+			{
+				FAngelscriptType::FCppForm CppForm;
+				Usage.GetCppForm(CppForm);
+
+				FString CppType = CppForm.CppType;
+				if (CppType.IsEmpty() && !CppForm.CppGenericType.IsEmpty())
+					CppType = CppForm.CppGenericType;
+
+				if (!CppType.IsEmpty())
+				{
+					CppType.RemoveFromEnd(TEXT("*"));
+
+					Offsets->bHasComputedSize = true;
+					Offsets->ComputedSizeVariable = FString::Printf(TEXT("sizeof(%s)"), *CppType);
+					Offsets->ComputedAlignmentVariable = FString::Printf(TEXT("alignof(%s)"), *CppType);
+					Offsets->AdditionalHeader = CppForm.CppHeader;
+				}
+				else
+				{
+					if (ObjectType->templateBaseType != nullptr && (ObjectType->templateBaseType->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+					{
+						auto subType = ObjectType->templateSubTypes[0];
+						if (subType.IsPrimitive() || subType.IsEnumType())
+						{
+							Offsets->bCanHardcodeSize = true;
+							Offsets->HardcodedAlignment = FMath::Max(ObjectType->templateBaseType->alignment, subType.GetAlignment());
+							Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + subType.GetSizeInMemoryBytes(), Offsets->HardcodedAlignment);
+						}
+						else if (subType.IsReferenceType())
+						{
+							Offsets->bCanHardcodeSize = true;
+							Offsets->HardcodedAlignment = FMath::Max((SIZE_T)ObjectType->templateBaseType->alignment, alignof(void*));
+							Offsets->HardcodedSize = Align(ObjectType->size + sizeof(void*), Offsets->HardcodedAlignment);
+						}
+						else if (subType.IsObject())
+						{
+							asCObjectType* SubObjectType = (asCObjectType*)subType.GetTypeInfo();
+							if (IsTypePotentiallyDifferent(SubObjectType))
+							{
+								auto SubTypeOffsets = GetComputedOffsets(SubObjectType);
+								if (SubTypeOffsets.IsValid())
+								{
+									if (SubTypeOffsets->bCanHardcodeSize)
+									{
+										Offsets->bCanHardcodeSize = true;
+										Offsets->HardcodedAlignment = FMath::Max((SIZE_T)ObjectType->templateBaseType->alignment, SubTypeOffsets->HardcodedAlignment);
+										Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + SubTypeOffsets->HardcodedSize, Offsets->HardcodedAlignment);
+									}
+									else if (SubTypeOffsets->bHasComputedSize)
+									{
+										Offsets->bHasComputedSize = true;
+										Offsets->ComputedSizeVariable = FString::Printf(TEXT("Align(%s + %d, AlignmentMax(%d, %s))"),
+											*SubTypeOffsets->ComputedSizeVariable,
+											ObjectType->templateBaseType->size,
+											ObjectType->templateBaseType->alignment,
+											*SubTypeOffsets->ComputedAlignmentVariable
+										);
+										Offsets->ComputedAlignmentVariable = FString::Printf(TEXT("AlignmentMax(%d, %s)"),
+											ObjectType->templateBaseType->alignment,
+											*SubTypeOffsets->ComputedAlignmentVariable);
+										Offsets->AdditionalHeader = SubTypeOffsets->AdditionalHeader;
+										Offsets->ContainingSharedHeader = SubTypeOffsets->ContainingSharedHeader;
+									}
+								}
+							}
+							else
+							{
+								Offsets->bCanHardcodeSize = true;
+								Offsets->HardcodedAlignment = FMath::Max(ObjectType->templateBaseType->alignment, SubObjectType->alignment);
+								Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + SubObjectType->size, Offsets->HardcodedAlignment);
+							}
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			// We can hardcode the size and alignment of this C++ type
+			Offsets->bCanHardcodeSize = true;
+			Offsets->HardcodedSize = ObjectType->size;
+			Offsets->HardcodedAlignment = ObjectType->alignment;
+		}
+	}
+	else
+	{
+		FString TypeName = ANSI_TO_TCHAR(ObjectType->name.AddressOf());
+
+		TSharedPtr<FSharedHeader> Header = ActiveSharedHeader;
+		if (!Header.IsValid())
+			Header = GetSharedHeader(TypeName);
+
+		TGuardValue ScopeActivateHeader(ActiveSharedHeader, Header);
+		int PropertyBaseOffset = 0;
+
+		Offsets->ContainingSharedHeader = Header->Filename;
+
+		// Script objects should recursively classify their properties
+		TSharedPtr<FComputedTypeOffsets> ParentOffsets;
+		if (ObjectType->derivedFrom != nullptr)
+		{
+			ParentOffsets = GetComputedOffsets(ObjectType->derivedFrom);
+			PropertyBaseOffset = ObjectType->derivedFrom->size;
+			if (!ParentOffsets.IsValid())
+				return Offsets;
+		}
+		else if (ObjectType->shadowType != nullptr)
+		{
+			ParentOffsets = GetComputedOffsets((asCObjectType*)ObjectType->shadowType);
+			PropertyBaseOffset = ObjectType->basePropertyOffset;
+			if (!ParentOffsets.IsValid())
+				return Offsets;
+		}
+
+		// Go through all properties in this class to compute the offsets
+		bool bValidToHardcode = true;
+		SIZE_T HardcodedSize = 0;
+		SIZE_T HardcodedAlignment = 0;
+		FString PreviousSizeVariable;
+		FString PreviousAlignmentVariable;
+
+		// Script structs are always at least alignment 8
+		if ((ObjectType->flags & asOBJ_VALUE) != 0 || (ObjectType->flags & asOBJ_SCRIPT_OBJECT) != 0)
+		{
+			HardcodedAlignment = 8;
+		}
+
+		bool bPreviousPropertyAllowsHardcode = true;
+		SIZE_T PreviousPropertyHardcodedSize = 0;
+		FString PreviousPropertyAlignmentExpression;
+		FString PreviousPropertySizeExpression;
+
+		if (ParentOffsets.IsValid())
+		{
+			if (ParentOffsets->bCanHardcodeSize)
+			{
+				bValidToHardcode = true;
+				HardcodedSize = ParentOffsets->HardcodedSize;
+				HardcodedAlignment = ParentOffsets->HardcodedAlignment;
+			}
+			else if (ParentOffsets->bHasComputedSize)
+			{
+				bValidToHardcode = false;
+				PreviousSizeVariable = ParentOffsets->ComputedSizeVariable;
+				PreviousAlignmentVariable = ParentOffsets->ComputedAlignmentVariable;
+
+				if (!ParentOffsets->ContainingSharedHeader.IsEmpty() && ParentOffsets->ContainingSharedHeader != Header->Filename)
+				{
+					Header->SharedHeaderDependencies.Add(ParentOffsets->ContainingSharedHeader);
+
+					auto OtherHeader = SharedHeaders[ParentOffsets->ContainingSharedHeader];
+					OtherHeader->bHasDependentSharedHeaders = true;
+				}
+
+				if (!ParentOffsets->AdditionalHeader.IsEmpty())
+				{
+					Header->Includes.Add(ParentOffsets->AdditionalHeader);
+				}
+			}
+			else
+			{
+				return Offsets;
+			}
+		}
+
+		bool bHadUnknownProperty = false;
+		for (int i = 0, Count = ObjectType->properties.GetLength(); i < Count; ++i)
+		{
+			asCObjectProperty* Property = ObjectType->properties[i];
+			if (Property == nullptr)
+				continue;
+
+			// Skip inherited properties
+			if (Property->byteOffset < PropertyBaseOffset)
+				continue;
+
+			// Classify what information we have about this property
+			bool bCanHardcodeProperty = false;
+			SIZE_T PropertyHardcodedSize = 0;
+			SIZE_T PropertyHardcodedAlignment = 0;
+
+			bool bCanComputeProperty = false;
+			FString PropertyComputedAlignment;
+			FString PropertyComputedSize;
+
+			if (Property->type.IsPrimitive() || Property->type.IsEnumType())
+			{
+				bCanHardcodeProperty = true;
+				PropertyHardcodedSize = Property->type.GetSizeInMemoryBytes();
+				PropertyHardcodedAlignment = Property->type.GetAlignment();
+			}
+			else if (Property->type.IsReferenceType())
+			{
+				bCanHardcodeProperty = true;
+				PropertyHardcodedSize = sizeof(void*);
+				PropertyHardcodedAlignment = alignof(void*);
+			}
+			else if (auto* PropertyObjectType = CastToObjectType(Property->type.GetTypeInfo()))
+			{
+				if (IsTypePotentiallyDifferent(PropertyObjectType))
+				{
+					// If we have a native type available, we can still compute the size
+					FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromTypeId(PropertyObjectType->GetTypeId());
+					if (Usage.IsValid())
+					{
+						FAngelscriptType::FCppForm CppForm;
+						Usage.GetCppForm(CppForm);
+
+						FString CppType = CppForm.CppType;
+						if (CppType.IsEmpty() && !CppForm.CppGenericType.IsEmpty())
+							CppType = CppForm.CppGenericType;
+
+						if (!CppType.IsEmpty())
+						{
+							CppType.RemoveFromEnd(TEXT("*"));
+							if (!CppForm.CppHeader.IsEmpty())
+								Header->Includes.Add(CppForm.CppHeader);
+
+							bCanComputeProperty = true;
+							PropertyComputedSize = FString::Printf(TEXT("sizeof(%s)"), *CppType);
+							PropertyComputedAlignment = FString::Printf(TEXT("alignof(%s)"), *CppType);
+						}
+					}
+
+					if (!bCanComputeProperty)
+					{
+						// Try to recursively compute the size of script structs if we can
+						TSharedPtr<FComputedTypeOffsets> MemberOffsets = GetComputedOffsets(PropertyObjectType);
+						if (MemberOffsets.IsValid())
+						{
+							if (MemberOffsets->bCanHardcodeSize)
+							{
+								bCanHardcodeProperty = true;
+								PropertyHardcodedSize = MemberOffsets->HardcodedSize;
+								PropertyHardcodedAlignment = MemberOffsets->HardcodedAlignment;
+							}
+							else if (MemberOffsets->bHasComputedSize)
+							{
+								if (!MemberOffsets->ContainingSharedHeader.IsEmpty() && MemberOffsets->ContainingSharedHeader != Header->Filename)
+								{
+									Header->SharedHeaderDependencies.Add(MemberOffsets->ContainingSharedHeader);
+
+									auto OtherHeader = SharedHeaders[MemberOffsets->ContainingSharedHeader];
+									OtherHeader->bHasDependentSharedHeaders = true;
+								}
+
+								if (!MemberOffsets->AdditionalHeader.IsEmpty())
+									Header->Includes.Add(MemberOffsets->AdditionalHeader);
+
+								bCanComputeProperty = true;
+								PropertyComputedSize = MemberOffsets->ComputedSizeVariable;
+								PropertyComputedAlignment = MemberOffsets->ComputedAlignmentVariable;
+							}
+						}
+					}
+				}
+				else
+				{
+					bCanHardcodeProperty = true;
+					PropertyHardcodedSize = PropertyObjectType->size;
+					PropertyHardcodedAlignment = PropertyObjectType->alignment;
+				}
+			}
+
+			if (!bCanHardcodeProperty && !bCanComputeProperty)
+			{
+				bHadUnknownProperty = true;
+				break;
+			}
+
+			FString PropertyName = ANSI_TO_TCHAR(Property->name.AddressOf());
+			FComputedPropertyOffset& PropertyOffset = Offsets->Properties.Emplace(PropertyName);
+			if (bValidToHardcode && bCanHardcodeProperty)
+			{
+				HardcodedSize = Align(HardcodedSize + PreviousPropertyHardcodedSize, PropertyHardcodedAlignment);
+				HardcodedAlignment = FMath::Max(HardcodedAlignment, PropertyHardcodedAlignment);
+
+				check(HardcodedSize == Property->byteOffset);
+
+				PropertyOffset.bCanHardcodeOffset = true;
+				PropertyOffset.HardcodedOffset = HardcodedSize;
+				PropertyOffset.HardcodedAlignment = HardcodedAlignment;
+
+				bPreviousPropertyAllowsHardcode = true;
+				PreviousPropertyHardcodedSize = PropertyHardcodedSize;
+			}
+			else
+			{
+				FString OffsetName = GetUniqueSymbolName(FString::Printf(TEXT("POFFSET_%s_%s"), *TypeName, *PropertyName));
+				FString AlignmentName = GetUniqueSymbolName(FString::Printf(TEXT("PALIGN_%s_%s"), *TypeName, *PropertyName));
+
+				if (bValidToHardcode)
+				{
+					check(!PropertyComputedSize.IsEmpty() && !PropertyComputedAlignment.IsEmpty());
+					check(bPreviousPropertyAllowsHardcode);
+
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%d + %d, %s);\n"), *OffsetName, HardcodedSize, PreviousPropertyHardcodedSize, *PropertyComputedAlignment));
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = AlignmentMax(%d, %s);\n"), *AlignmentName, HardcodedAlignment, *PropertyComputedAlignment));
+				}
+				else if (bCanHardcodeProperty)
+				{
+					if (bPreviousPropertyAllowsHardcode)
+						Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %d, %d);\n"), *OffsetName, *PreviousSizeVariable, PreviousPropertyHardcodedSize, PropertyHardcodedAlignment));
+					else
+						Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %s, %d);\n"), *OffsetName, *PreviousSizeVariable, *PreviousPropertySizeExpression, PropertyHardcodedAlignment));
+
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = AlignmentMax(%s, %d);\n"), *AlignmentName, *PreviousAlignmentVariable, PropertyHardcodedAlignment));
+				}
+				else
+				{
+					if (bPreviousPropertyAllowsHardcode)
+						Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %d, %s);\n"), *OffsetName, *PreviousSizeVariable, PreviousPropertyHardcodedSize, *PropertyComputedAlignment));
+					else
+						Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %s, %s);\n"), *OffsetName, *PreviousSizeVariable, *PreviousPropertySizeExpression, *PropertyComputedAlignment));
+
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = AlignmentMax(%s, %s);\n"), *AlignmentName, *PreviousAlignmentVariable, *PropertyComputedAlignment));
+				}
+
+				PropertyOffset.bCanHardcodeOffset = false;
+				PropertyOffset.ComputedOffsetVariable = OffsetName;
+				PropertyOffset.ComputedAlignmentVariable = AlignmentName;
+
+				PreviousSizeVariable = OffsetName;
+				PreviousAlignmentVariable = AlignmentName;
+
+				bPreviousPropertyAllowsHardcode = bCanHardcodeProperty;
+				PreviousPropertyAlignmentExpression = PropertyComputedAlignment;
+				PreviousPropertySizeExpression = PropertyComputedSize;
+				PreviousPropertyHardcodedSize = PropertyHardcodedSize;
+
+				bValidToHardcode = false;
+			}
+		}
+
+		if (!bHadUnknownProperty)
+		{
+			if (bValidToHardcode)
+			{
+				Offsets->bCanHardcodeSize = true;
+				Offsets->HardcodedSize = Align(HardcodedSize, HardcodedAlignment);
+				Offsets->HardcodedAlignment = HardcodedAlignment;
+
+				check(Offsets->HardcodedSize == ObjectType->size);
+				check(Offsets->HardcodedAlignment == ObjectType->alignment);
+			}
+			else
+			{
+				FString SizeName = GetUniqueSymbolName(FString::Printf(TEXT("TSIZE_%s"), *TypeName));
+				FString AlignmentName = GetUniqueSymbolName(FString::Printf(TEXT("TALIGN_%s"), *TypeName));
+
+				Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = %s;\n"), *AlignmentName, *PreviousAlignmentVariable));
+
+				if (bPreviousPropertyAllowsHardcode)
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %d, %s);\n"), *SizeName, *PreviousSizeVariable, PreviousPropertyHardcodedSize, *AlignmentName));
+				else
+					Header->Content.Add(FString::Printf(TEXT("constexpr SIZE_T %s = Align(%s + %s, %s);\n"), *SizeName, *PreviousSizeVariable, *PreviousPropertySizeExpression, *AlignmentName));
+
+				Offsets->bHasComputedSize = true;
+				Offsets->ComputedSizeVariable = SizeName;
+				Offsets->ComputedAlignmentVariable = AlignmentName;
+			}
+		}
+	}
+
+	return Offsets;
+}
+
 void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, FGenerateFunction& Generate)
 {
 	if (PrecompiledData == nullptr)
@@ -2614,7 +3206,7 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 		return;
 	}
 
-	FGuid Guid = PrecompiledData->CreateFunctionGuid(ScriptFunction);
+	uint32 FunctionId = PrecompiledData->CreateFunctionId(ScriptFunction);
 	FJITFile& File = GetFile(ScriptFunction->GetModule());
 
 	FString Code;
@@ -2622,7 +3214,7 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 	asUINT BytecodeLength;
 
 	FStaticJITContext Context;
-	Context.FunctionGuid = Guid;
+	Context.FunctionId = FunctionId;
 	Context.ScriptFunction = (asCScriptFunction*)ScriptFunction;
 	Context.File = &File;
 	Context.FunctionName = Generate.FunctionSymbolName;
@@ -2917,6 +3509,73 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 
 	TArray<FString> FilesToCombine;
 
+	// Mark which shader headers are used by more than one module
+	for(auto ModuleElem : JITFiles)
+	{
+		for (const FString& HeaderName : ModuleElem.Value->SharedHeaderDependencies)
+		{
+			auto Header = SharedHeaders[HeaderName];
+			Header->DependentModules.Add(ModuleElem.Key);
+		}
+	}
+
+	// Write the shared header files to disk
+	for (auto& HeaderElem : SharedHeaders)
+	{
+		FSharedHeader& Header = *HeaderElem.Value.Get();
+		if (Header.Content.IsEmpty())
+			continue;
+		if (Header.DependentModules.Num() == 0)
+			continue;
+
+		// If there's only one dependency, we can add the header straight into the module's code file
+		if (Header.DependentModules.Num() == 1 && !Header.bHasDependentSharedHeaders)
+		{
+			for (asIScriptModule* Dependent : Header.DependentModules)
+			{
+				TSharedPtr<FJITFile> DependentFile = JITFiles[Dependent];
+				for (auto& Include : Header.Includes)
+					DependentFile->Headers.Add(Include);
+				for (auto& SharedHeaderDependency : Header.SharedHeaderDependencies)
+					DependentFile->SharedHeaderDependencies.Add(SharedHeaderDependency);
+
+				DependentFile->Content.Insert(Header.Content, 0);
+				DependentFile->SharedHeaderDependencies.Remove(HeaderElem.Key);
+			}
+
+			continue;
+		}
+
+		FString FullFilename = GenDir / Header.Filename;
+
+		FString FullContent = TEXT("#pragma once\n\n");
+		for (const FString& Content : Header.Includes)
+			FullContent.Append(Content+TEXT("\n"));
+		for (const FString& Content : Header.SharedHeaderDependencies)
+			FullContent.Append(FString::Printf(TEXT("#include \"%s\"\n"), *Content));
+		FullContent += TEXT("\n");
+		for (const FString& Content : Header.Content)
+			FullContent.Append(Content);
+		FullContent.Append(TEXT("\n\n"));
+
+		{
+			// Don't write the file if nothing in it has changed,
+			// helps to improve iteration times
+			bool bWriteOutFile = true;
+			CurrentFiles.Add(Header.Filename);
+
+			FString ExistingFile;
+			if (FFileHelper::LoadFileToString(ExistingFile, *FullFilename))
+			{
+				if (ExistingFile == FullContent)
+					bWriteOutFile = false;
+			}
+
+			if (bWriteOutFile)
+				FFileHelper::SaveStringToFile(FullContent, *FullFilename);
+		}
+	}
+
 	// Write each file we have generate code for
 	int32 FileCount = JITFiles.Num();
 	int32 FileIndex = 0;
@@ -2930,6 +3589,9 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 			FullContent.Append(Content+"\n");
 		FullContent += TEXT("\n");
 		FullContent += STANDARD_INCLUDES;
+		FullContent += TEXT("\n");
+		for (const FString& Content : File.SharedHeaderDependencies)
+			FullContent.Append(FString::Printf(TEXT("#include \"%s\"\n"), *Content));
 		FullContent += TEXT("\n");
 		for (auto& Elem : File.ExternalDeclarations)
 		{

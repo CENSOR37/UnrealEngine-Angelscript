@@ -347,8 +347,8 @@ public:
 	{
 		if ((flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
 		{
-			size = Align(size + templateSubTypes[0].GetSizeOfVariableBytes(), templateSubTypes[0].GetAlignment());
 			alignment = FMath::Max(alignment, templateSubTypes[0].GetAlignment());
+			size = Align(size + templateSubTypes[0].GetSizeOfVariableBytes(), alignment);
 			flags &= ~asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE;
 		}
 	}

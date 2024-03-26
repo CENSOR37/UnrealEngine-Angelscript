@@ -351,6 +351,12 @@ int asCModule::CallInit(asIScriptContext *myCtx)
 	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
 		asCGlobalProperty *desc = scriptGlobalsList[n];
+
+		// Don't need to initialize pure constant globals, they already got the right value
+		// when they were compiled.
+		if (desc->isPureConstant)
+			continue;
+
 		memset(desc->GetAddressOfValue(), 0, sizeof(asDWORD)*desc->type.GetSizeOnStackDWords());
 	}
 
@@ -360,6 +366,25 @@ int asCModule::CallInit(asIScriptContext *myCtx)
 	for (asUINT n = 0; n < scriptGlobalsList.GetLength(); ++n)
 	{
 		asCGlobalProperty *desc = scriptGlobalsList[n];
+
+		// Don't need to initialize pure constant globals, they already got the right value
+		// when they were compiled.
+		if (desc->isPureConstant)
+			continue;
+
+		// If the variable is default initialized, just call the default constructor
+		if (desc->isDefaultInit)
+		{
+			if (desc->type.IsObject())
+			{
+				void** Address = (void**)desc->GetAddressOfValue();
+				*Address = engine->CallAlloc((asCObjectType*)desc->type.GetTypeInfo());
+				ScriptObjectDefaultConstructor((asCObjectType*)desc->type.GetTypeInfo(), engine, *Address);
+			}
+
+			continue;
+		}
+
 		if( desc->GetInitFunc() )
 		{
 			if( ctx == 0 )
@@ -1782,6 +1807,8 @@ void asCModule::CollectUpdatedTypeReferences(asCModule* OldModule, asModuleRefer
 			[&](asCTypeInfo* Type) -> bool
 			{
 				if ((Type->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0)
+					return false;
+				if ((Type->GetFlags() & asOBJ_VALUE) != (OldClass->GetFlags() & asOBJ_VALUE))
 					return false;
 
 				if (Type->nameSpace == OldClass->nameSpace)

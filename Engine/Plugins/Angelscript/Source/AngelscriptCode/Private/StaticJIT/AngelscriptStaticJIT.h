@@ -7,6 +7,7 @@
 #include "AngelscriptInclude.h"
 #include "as_string.h"
 #include "as_scriptfunction.h"
+#include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
 #include "StaticJIT/StaticJITConfig.h"
@@ -20,12 +21,18 @@ struct FJITDatabase
 		asJITFunction_Raw RawFunction;
 	};
 
-	TMap<FGuid, FJITFunctions> Functions;
+	TMap<uint32, FJITFunctions> Functions;
 	TArray<void**> FunctionLookups;
 	TArray<void*> SystemFunctionPointerLookups;
 	TArray<void**> GlobalVarLookups;
 	TArray<void**> TypeInfoLookups;
 	TArray<TPair<uint64, uint32*>> PropertyOffsetLookups;
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+	TArray<TPair<uint64, SIZE_T>> VerifyPropertyOffsets;
+	TArray<TPair<uint64, SIZE_T>> VerifyTypeSizes;
+	TArray<TPair<uint64, SIZE_T>> VerifyTypeAlignments;
+#endif
 
 	static void Clear();
 	static FJITDatabase& Get();
@@ -39,13 +46,14 @@ struct FJITFile
 	FString ModuleName;
 	TArray<FString> Content;
 	TSet<FString> Headers;
+	TSet<FString> SharedHeaderDependencies;
 	TMap<void*, FString> ExternalDeclarations;
 	TSet<asCScriptFunction*> ExternFunctions;
 };
 
 struct FStaticJITContext
 {
-	FGuid FunctionGuid;
+	uint32 FunctionId;
 	FString FunctionName;
 	FString FunctionDecl;
 	asCScriptFunction* ScriptFunction = nullptr;
@@ -183,6 +191,8 @@ struct FStaticJITContext
 	FString ReferenceFunction(asCScriptFunction* Function);
 	FString ReferenceSystemFunctionPointer(asCScriptFunction* Function);
 	FString ReferenceTypeInfo(asITypeInfo* TypeInfo);
+	FString ReferenceTypeSize(asITypeInfo* TypeInfo);
+	FString ReferenceTypeAlignment(asITypeInfo* TypeInfo);
 	FString ReferenceObjectType(asITypeInfo* TypeInfo);
 	FString ReferenceTypeId(asDWORD TypeId);
 	FString ReferenceGlobalVariable(void* GlobalPtr);
@@ -407,12 +417,62 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 	bool IsFunctionAlwaysJIT(asCScriptFunction* VirtualFunction);
 
 	TMap<void*, FString> ExternalReferenceNames;
+	TSet<void*> VerifiedExternalReferences;
 
 	FJITFile& GetFile(asIScriptModule* Module);
 	FString GetUniqueFunctionName(FJITFile& File, asIScriptFunction* Function, int32 EntryCount);
 	FString GetUniqueLabelName(FJITFile& File, asIScriptFunction* Function, FStringView LabelSuffix);
 	FString GetUniqueModuleName(FJITFile& File, asIScriptModule* Module);
 	FString GetUniqueSymbolName(const FString& SymbolName);
+
+	struct FComputedPropertyOffset
+	{
+		bool bCanHardcodeOffset = false;
+		SIZE_T HardcodedOffset = 0;
+		SIZE_T HardcodedAlignment = 0;
+
+		FString ComputedOffsetVariable;
+		FString ComputedAlignmentVariable;
+	};
+
+	struct FComputedTypeOffsets
+	{
+		bool bCanHardcodeSize = false;
+		SIZE_T HardcodedSize = 0;
+		SIZE_T HardcodedAlignment = 0;
+
+		bool bHasComputedSize = false;
+
+		FString ContainingSharedHeader;
+		FString AdditionalHeader;
+
+		FString ComputedSizeVariable;
+		FString ComputedAlignmentVariable;
+
+		TMap<FString, FComputedPropertyOffset> Properties;
+	};
+
+	TMap<asCObjectType*, TSharedPtr<FComputedTypeOffsets>> ComputedOffsets;
+	TSharedPtr<FComputedTypeOffsets> GetComputedOffsets(asCObjectType* ObjectType);
+
+	struct FSharedHeader
+	{
+		FString Filename;
+		TSet<FString> Includes;
+		TSet<FString> SharedHeaderDependencies;
+		TArray<FString> Content;
+
+		TSet<asIScriptModule*> DependentModules;
+		bool bHasDependentSharedHeaders = false;
+	};
+
+	TMap<FString, TSharedPtr<FSharedHeader>> SharedHeaders;
+
+	FString LatestUsedSharedHeaderName;
+	TSharedPtr<FSharedHeader> ActiveSharedHeader;
+
+	TSharedPtr<FSharedHeader> GetActiveSharedHeader();
+	TSharedPtr<FSharedHeader> GetSharedHeader(const FString& ModuleName);
 
 	TMap<asCObjectType*, bool> CachedPotentiallyDifferent;
 	bool IsTypePotentiallyDifferent(asITypeInfo* ObjectType);

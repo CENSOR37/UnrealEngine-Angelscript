@@ -1840,6 +1840,15 @@ int asCCompiler::CompileGlobalVariable(asCBuilder *in_builder, asCScriptCode *in
 		}
 	}
 
+	// Value types that haven't received any value should be default initialized
+	if (!in_gvar->isPureConstant && in_gvar->datatype.IsNonPrimitiveValueType())
+	{
+		if (in_node == nullptr)
+		{
+			in_gvar->property->isDefaultInit = true;
+		}
+	}
+
 	// Concatenate the bytecode
 	int varSize = GetVariableOffset((int)variableAllocations.GetLength()) - 1;
 

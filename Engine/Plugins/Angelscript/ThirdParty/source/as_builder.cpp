@@ -1601,7 +1601,7 @@ int asCBuilder::CheckNameConflict(const char *name, asCScriptNode *node, asCScri
 	// Check against registered object types
 	// TODO: Must check against registered funcdefs too
 	asCTypeInfo *ti = nullptr;
-	engine->allRegisteredTypesByName.FindAllUntil(name, [&](asCTypeInfo* checkType)
+	engine->allRegisteredTypesByName.FindAllUntil_CaseInsensitive(name, [&](asCTypeInfo* checkType)
 	{
 		if (checkType->nameSpace == ns)
 		{
@@ -1643,7 +1643,7 @@ int asCBuilder::CheckNameConflict(const char *name, asCScriptNode *node, asCScri
 	asUINT n;
 	for( n = 0; n < classDeclarations.GetLength(); n++ )
 	{
-		if( classDeclarations[n]->name == name &&
+		if( classDeclarations[n]->name.Equals_CaseInsensitive(name) &&
 			classDeclarations[n]->typeInfo->nameSpace == ns )
 		{
 			if( code )
@@ -1660,7 +1660,7 @@ int asCBuilder::CheckNameConflict(const char *name, asCScriptNode *node, asCScri
 	// Check against named types
 	for( n = 0; n < namedTypeDeclarations.GetLength(); n++ )
 	{
-		if( namedTypeDeclarations[n]->name == name &&
+		if( namedTypeDeclarations[n]->name.Equals_CaseInsensitive(name) &&
 			namedTypeDeclarations[n]->typeInfo->nameSpace == ns )
 		{
 			if( code )
@@ -2251,6 +2251,9 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 			st->basePropertyOffset = (int)classData->PropertyOffset;
 			st->shadowType = classData->ShadowType;
 			st->plainUserData = (asPWORD)classData->InitialUserData;
+
+			if (st->shadowType != nullptr && st->shadowType->alignment > st->alignment)
+				st->alignment = st->shadowType->alignment;
 		}
 		else
 		{
@@ -2562,7 +2565,7 @@ void asCBuilder::RegisterGlobalVariables()
 				prop->isEditorOnly = true;
 #endif
 
-			if (prop->nameSpace != module->defaultNamespace || prop->name.StartsWith("__StaticClass_"))
+			if (prop->nameSpace != module->defaultNamespace || prop->name.StartsWith("__StaticType_"))
 				engine->allScriptGlobalVariables.Add(prop);
 
 			module->scriptGlobals.Add(prop);
@@ -3476,9 +3479,15 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 
 	// Layout all the properties now that we know the size of the derived class
 	if (ot->derivedFrom != nullptr)
+	{
 		ot->size = ot->derivedFrom->size;
+		ot->alignment = FMath::Max(ot->alignment, ot->derivedFrom->alignment);
+	}
 	else if (ot->shadowType != nullptr)
+	{
 		ot->size = ot->basePropertyOffset;
+		ot->alignment = FMath::Max(ot->alignment, ot->shadowType->alignment);
+	}
 	else
 		ot->size = 0;
 
@@ -6842,7 +6851,7 @@ void asCBuilder::MarkDependency(asCTypeInfo* TypeInfo, asCScriptNode* node, asCS
 
 void asCBuilder::MarkDependency(asCGlobalProperty* Variable, asCScriptNode* node, asCScriptCode* script)
 {
-	if (bValueDependenciesAreHard && !Variable->name.StartsWith("__StaticClass_"))
+	if (bValueDependenciesAreHard && !Variable->name.StartsWith("__StaticType_"))
 		MarkHardValueDependency(Variable->module, node, script);
 	else
 		MarkDependency(Variable->module, node, script);

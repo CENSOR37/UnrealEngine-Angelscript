@@ -6,6 +6,7 @@
 #include "Serialization/MemoryReader.h"
 
 #include "AngelscriptManager.h"
+#include "StaticJIT/StaticJITConfig.h"
 #include "StaticJIT/StaticJITHeader.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -364,7 +365,7 @@ struct FAngelscriptBytecodeReferencer
 
 void FAngelscriptPrecompiledFunction::InitFrom(FAngelscriptPrecompiledData& Context, asCModule* Module, asCScriptFunction* Function)
 {
-	Guid = Context.CreateFunctionGuid(Function);
+	Id = Context.CreateFunctionId(Function);
 	FunctionName = Function->GetName();
 	Namespace = Function->GetNamespace();
 
@@ -483,7 +484,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 	asCScriptFunction* Function = asNEW(asCScriptFunction)(Context.Engine, Module, asFUNC_DUMMY);
 	Function->funcType = asFUNC_SCRIPT;
 
-	Context.MapFunctionGuid(Function, Guid);
+	Context.MapFunctionId(Function, Id);
 
 	Function->name = *FunctionName;
 	Function->nameSpace = Context.GetNamespace(Namespace);
@@ -520,7 +521,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 
 	bool bHasJITFunctions = false;
 	auto& JITDatabase = FJITDatabase::Get();
-	auto* JITFunctions = JITDatabase.Functions.Find(Guid);
+	auto* JITFunctions = JITDatabase.Functions.Find(Id);
 	if (JITFunctions != nullptr && !FAngelscriptManager::bScriptDevelopmentMode)
 	{
 		Function->jitFunction = JITFunctions->VMEntry;
@@ -694,7 +695,6 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 {
 	ClassName = Type->GetName();
 	Namespace = Type->GetNamespace();
-	Alignment = Type->alignment;
 	Flags = (int32)Type->flags;
 
 	int32 PropCount = Type->properties.GetLength();
@@ -792,12 +792,9 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 	}
 
 	int32 FactoryCount = beh.factories.GetLength();
-	Factories.SetNum(FactoryCount);
+	FactoryRefs.Reset();
 	for (int32 i = 0; i < FactoryCount; ++i)
-	{
-		auto* Function = Context.Engine->GetScriptFunction(beh.factories[i]);
-		Factories[i].InitFrom(Context, Module, Function);
-	}
+		FactoryRefs.Add(Context.ReferenceFunctionId(beh.factories[i]));
 
 	if (beh.destruct != 0)
 	{
@@ -882,7 +879,6 @@ asCObjectType* FAngelscriptPrecompiledClass::Create(FAngelscriptPrecompiledData&
 	Type->name = *ClassName;
 	Type->nameSpace = Context.GetNamespace(Namespace);
 
-	Type->alignment = Alignment;
 	Type->flags = (asDWORD)Flags;
 	Type->size = -1;
 
@@ -913,16 +909,19 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	{
 		Context.ProcessProperties(Type->derivedFrom);
 		Type->size = Type->derivedFrom->size;
+		Type->alignment = Type->derivedFrom->alignment;
 	}
 	else if (Type->shadowType != nullptr)
 	{
 		UClass* UnrealClass = (UClass*)Type->shadowType->GetUserData();
 		check(UnrealClass != nullptr);
-		Type->size = UnrealClass->GetPropertiesSize();
+		Type->size = UnrealClass->GetStructureSize();
+		Type->alignment = Type->shadowType->alignment;
 	}
 	else
 	{
 		Type->size = 0;
+		Type->alignment = 8;
 	}
 
 	int32 PropCount = Properties.Num();
@@ -940,23 +939,22 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 		Type->propertyTable.Add(Property);
 
 		if (auto* TypeInfo = Property->type.GetTypeInfo())
+		{
 			TypeInfo->AddRefInternal();
+			if (Property->type.IsObject() && (Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0)
+				Context.ProcessProperties(TypeInfo);
+		}
 
 		Type->size = Align(Type->size, Property->type.GetAlignment());
+		Type->alignment = FMath::Max(Type->alignment, Property->type.GetAlignment());
 		Property->byteOffset = Type->size;
 
 		if( Property->type.IsObject() )
 		{
 			if ((Property->type.GetTypeInfo()->flags & asOBJ_VALUE) != 0)
-			{
-				if (auto* TypeInfo = Property->type.GetTypeInfo())
-					Context.ProcessProperties(TypeInfo);
 				Type->size += Property->type.GetSizeInMemoryBytes();
-			}
 			else
-			{
 				Type->size += Property->type.GetSizeOnStackDWords() * 4;
-			}
 		}
 		else if (Property->type.IsFuncdef())
 		{
@@ -1061,22 +1059,9 @@ void FAngelscriptPrecompiledClass::CreateFunctions(FAngelscriptPrecompiledData& 
 	}
 
 	// Create factories
-	int32 FactoryCount = Factories.Num();
+	int32 FactoryCount = FactoryRefs.Num();
 	for (int32 i = 0; i < FactoryCount; ++i)
-	{
-		auto* Function = Factories[i].Create(Context, Module);
-		Function->objectType = Type;
-		Function->objectType->AddRefInternal();
-
-		Function->id = Context.Engine->GetNextScriptFunctionId();
-
-		Function->CalculateParameterOffsets();
-		Module->AddScriptFunction(Function);
-
-		Function->AddRefInternal();
-		Type->beh.factories.PushLast(Function->GetId());
-		Function->isInUse = true;
-	}
+		Type->beh.factories.PushLast(Context.GetFunctionId(FactoryRefs[i], true, true));
 
 	// Create other behavior functions
 	int32 BehaviorCount = BehaviorFunctions.Num();
@@ -1231,14 +1216,6 @@ void FAngelscriptPrecompiledClass::ProcessFunctions(FAngelscriptPrecompiledData&
 		Constructors[i].Process(Context, Function);
 	}
 
-	// Process factories
-	int32 FactoryCount = Factories.Num();
-	for (int32 i = 0; i < FactoryCount; ++i)
-	{
-		auto* Function = Context.Engine->GetScriptFunction(beh.factories[i]);
-		Factories[i].Process(Context, Function);
-	}
-
 	// Process other behaviors
 	int32 BehaviorCount = BehaviorFunctions.Num();
 	for (int32 i = 0; i < BehaviorCount; ++i)
@@ -1335,17 +1312,29 @@ void FAngelscriptPrecompiledGlobalVariable::InitFrom(FAngelscriptPrecompiledData
 
 	Type.InitFrom(Context, Property->type);
 
-	if (Property->initFunc != nullptr)
+	if (Property->isPureConstant)
 	{
-		bHasInitFunction = true;
-		InitFunc.InitFrom(Context, Module, Property->initFunc);
-
-		// Init functions should never be in the module itself, they are managed by the property
-		check(Module->scriptFunctions.IndexOf(Property->initFunc) == -1);
+		bIsPureConstant = true;
+		PureConstantValue = (uint64)Property->storage;
+	}
+	else if (Property->isDefaultInit)
+	{
+		bIsDefaultInit = true;
 	}
 	else
 	{
-		bHasInitFunction = false;
+		if (Property->initFunc != nullptr)
+		{
+			bHasInitFunction = true;
+			InitFunc.InitFrom(Context, Module, Property->initFunc);
+
+			// Init functions should never be in the module itself, they are managed by the property
+			check(Module->scriptFunctions.IndexOf(Property->initFunc) == -1);
+		}
+		else
+		{
+			bHasInitFunction = false;
+		}
 	}
 }
 
@@ -1361,7 +1350,16 @@ asCGlobalProperty* FAngelscriptPrecompiledGlobalVariable::Create(FAngelscriptPre
 		Context.GetNamespace(Namespace)
 	);
 
-	if (bHasInitFunction)
+	if (bIsPureConstant)
+	{
+		Property->isPureConstant = true;
+		Property->storage = (asQWORD)PureConstantValue;
+	}
+	else if (bIsDefaultInit)
+	{
+		Property->isDefaultInit = true;
+	}
+	else if (bHasInitFunction)
 	{
 		asCScriptFunction* Function = InitFunc.Create(Context, Module);
 
@@ -2436,6 +2434,43 @@ void FAngelscriptPrecompiledData::PrepareToFinalizePrecompiledModules()
 	{
 		FAngelscriptManager::StaticNames.Add(FName(*StaticName.UnrealString()));
 	}
+
+#if AS_JIT_VERIFY_PROPERTY_OFFSETS
+	for (TPair<uint64,SIZE_T> Element : Database.VerifyPropertyOffsets)
+	{
+		FAngelscriptPropertyReference* Ref = PropertyReferences.Find(Element.Key);
+		if (!ensure(Ref != nullptr))
+			continue;
+
+		int32 TypeId = GetTypeId(FAngelscriptPrecompiledReference{ Ref->OldTypeId });
+		auto* TypeInfo = (asCObjectType*)Engine->GetTypeInfoById(TypeId);
+		check(TypeInfo != nullptr);
+
+		asCObjectProperty* Property = TypeInfo->GetFirstProperty(*Ref->Name);
+		check(Property != nullptr);
+
+		checkf(Property->byteOffset == Element.Value, TEXT("Property offset for %s::%s differs between compile time and runtime"),
+			StringCast<TCHAR>(TypeInfo->GetName()).Get(), StringCast<TCHAR>(Property->GetName()).Get());
+	}
+
+	for (TPair<uint64,SIZE_T> Element : Database.VerifyTypeSizes)
+	{
+		asCTypeInfo* TypeInfo = GetTypeInfo(FAngelscriptPrecompiledReference{ (int64)Element.Key }, false);
+		check(TypeInfo != nullptr);
+
+		checkf(TypeInfo->size == Element.Value, TEXT("Type size for %s differs between compile time and runtime"),
+			StringCast<TCHAR>(TypeInfo->GetName()).Get());
+	}
+
+	for (TPair<uint64,SIZE_T> Element : Database.VerifyTypeAlignments)
+	{
+		asCTypeInfo* TypeInfo = GetTypeInfo(FAngelscriptPrecompiledReference{ (int64)Element.Key }, false);
+		check(TypeInfo != nullptr);
+
+		checkf(TypeInfo->alignment == Element.Value, TEXT("Type size for %s differs between compile time and runtime"),
+			StringCast<TCHAR>(TypeInfo->GetName()).Get());
+	}
+#endif
 }
 
 void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
@@ -2540,6 +2575,7 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 		Module->enumTypes.AllocateNoConstruct(0, false);
 		Module->scriptFunctions.AllocateNoConstruct(0, false);
 		Module->bindInformations.AllocateNoConstruct(0, false);
+		Module->PreClassData.Empty();
 	}
 
 	Engine->nameSpacesByName.EraseAll();
@@ -2637,7 +2673,7 @@ void FAngelscriptPrecompiledData::Save(const FString& Filename)
 void FAngelscriptPrecompiledData::Load(const FString& Filename)
 {
 	CachedPointerReferences.Reserve(32000);
-	ProcessedFunctionToGuid.Reserve(16000);
+	ProcessedFunctionToId.Reserve(16000);
 
 	FFileHelper::LoadFileToArray(LoadedData, *Filename);
 
@@ -2648,18 +2684,19 @@ void FAngelscriptPrecompiledData::Load(const FString& Filename)
 	Reader << *this;
 }
 
-FGuid FAngelscriptPrecompiledData::CreateFunctionGuid(asIScriptFunction* Function)
+uint32 FAngelscriptPrecompiledData::CreateFunctionId(asIScriptFunction* Function)
 {
-	FGuid* Found = ProcessedFunctionToGuid.Find(Function);
+	uint32* Found = ProcessedFunctionToId.Find(Function);
 	if (Found != nullptr)
 		return *Found;
 
-	FGuid Guid(0, 0, 0, 0);
+	uint32 Id = 0;
 	if (Function->GetName()[0] == '\0')
 	{
-		// Functions with an empty name are global property init functions
-		// we don't need to be consistent with Guids for these
-		Guid = FGuid::NewGuid();
+		// Functions with an empty name are global property init functions,
+		// we don't need to be consistent with Ids for these
+		// Rand() only has 15 bits of precision (???), so we do it twice
+		Id = ((uint32)FMath::Rand() << 16) | ((uint32)FMath::Rand() & 0xffff);
 	}
 	else
 	{
@@ -2667,40 +2704,44 @@ FGuid FAngelscriptPrecompiledData::CreateFunctionGuid(asIScriptFunction* Functio
 		auto* ScriptModule = Function->GetModule();
 		if (ScriptModule != nullptr)
 		{
-			Guid.A = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ScriptModule->GetName());
-			Guid.B = (int32)(size_t)ScriptModule->GetUserData();
+			Id = HashCombine(Id, FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ScriptModule->GetName()));
+			Id = HashCombine(Id, (uint32)(size_t)ScriptModule->GetUserData());
 		}
 
 		auto* ObjectType = Function->GetObjectType();
 		if (ObjectType != nullptr)
-			Guid.C = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ObjectType->GetEngine()->GetTypeDeclaration(ObjectType->GetTypeId(), true));
+			Id = HashCombine(Id, FCrc::StrCrc_DEPRECATED((const ANSICHAR*)ObjectType->GetEngine()->GetTypeDeclaration(ObjectType->GetTypeId(), true)));
 
-		Guid.D = FCrc::StrCrc_DEPRECATED((const ANSICHAR*)Function->GetDeclaration(true, true));
+		Id = HashCombine(Id, FCrc::StrCrc_DEPRECATED((const ANSICHAR*)Function->GetDeclaration(true, true)));
 	}
 
-#if DO_CHECK
-	static TSet<FGuid> PreviouslyGeneratedFunctionGuids;
-	check(!PreviouslyGeneratedFunctionGuids.Contains(Guid));
-	PreviouslyGeneratedFunctionGuids.Add(Guid);
-#endif
+	// Make sure the ID is actually unique
+	while (ProcessedIdToFunction.Contains(Id))
+		++Id;
 
-	ProcessedFunctionToGuid.Add(Function, Guid);
-	return Guid;
+	ProcessedFunctionToId.Add(Function, Id);
+	ProcessedIdToFunction.Add(Id, Function);
+	return Id;
 }
 
-bool FAngelscriptPrecompiledData::GetGuidForFunction(asIScriptFunction* Function, FGuid& OutGuid)
+bool FAngelscriptPrecompiledData::GetIdForFunction(asIScriptFunction* Function, uint32& OutId)
 {
-	FGuid* Found = ProcessedFunctionToGuid.Find(Function);
+	uint32* Found = ProcessedFunctionToId.Find(Function);
 	if (Found == nullptr)
 		return false;
 
-	OutGuid = *Found;
+	OutId = *Found;
 	return true;
 }
 
-void FAngelscriptPrecompiledData::MapFunctionGuid(asIScriptFunction* Function, const FGuid& Guid)
+void FAngelscriptPrecompiledData::MapFunctionId(asIScriptFunction* Function, uint32 Id)
 {
-	ProcessedFunctionToGuid.Add(Function, Guid);
+	ProcessedFunctionToId.Add(Function, Id);
+
+	asIScriptFunction* PreviousFunction = ProcessedIdToFunction.FindRef(Id);
+	check(PreviousFunction == nullptr);
+
+	ProcessedIdToFunction.Add(Id, Function);
 }
 
 TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModulesToCompile()

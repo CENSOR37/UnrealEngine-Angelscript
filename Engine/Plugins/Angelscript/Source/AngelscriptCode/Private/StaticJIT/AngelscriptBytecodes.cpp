@@ -3400,10 +3400,7 @@ IMPL_BYTECODE_BEGIN(asBC_COPY)
 		int32 TypeId = asBC_DWORDARG(Context.BC);
 		auto* TypeInfo = Context.GetEngine()->GetTypeInfoById(TypeId);
 
-		if (TypeInfo == nullptr || !Context.JIT->IsTypePotentiallyDifferent(TypeInfo))
-			Context.Line("  FMemory::Memcpy(d, s, {0});", asBC_WORDARG0(Context.BC));
-		else
-			Context.Line("  FMemory::Memcpy(d, s, {0}->size);", Context.ReferenceTypeInfo(TypeInfo));
+		Context.Line("  FMemory::Memcpy(d, s, {0});", Context.ReferenceTypeSize(TypeInfo));
 
 		Context.PushPtr("d");
 		Context.Line("}");

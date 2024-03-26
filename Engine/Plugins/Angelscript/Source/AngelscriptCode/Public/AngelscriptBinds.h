@@ -117,7 +117,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	/* 
 	* Class-specific binding.
 	*/
-	static FAngelscriptBinds ReferenceClass(FBindString Name);
+	static FAngelscriptBinds ReferenceClass(FBindString Name, UClass* UnrealClass);
 	static FAngelscriptBinds ExistingClass(FBindString Name);
 
 	template<typename T>

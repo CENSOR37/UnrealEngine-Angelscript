@@ -9,7 +9,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlane(FAngelscriptBinds::EOrd
 
 	FPlane_.Constructor("void f(const FVector& InLocation, const FVector& InNormal)", [](FPlane* Address, const FVector& InLocation, const FVector& InNormal)
 	{
-		new(Address) FPlane(InLocation, InNormal);
+		new(Address) FPlane(InLocation, InNormal.GetSafeNormal());
 	});
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 

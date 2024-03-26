@@ -121,6 +121,95 @@ asIScriptObject *ScriptObjectFactory(const asCObjectType *objType, asCScriptEngi
 	return ptr;
 }
 
+void ScriptObjectDefaultConstructor(const asCObjectType *objType, asCScriptEngine *engine, void* ObjectPtr)
+{
+	if (objType->beh.construct == 0)
+		return;
+
+	asCScriptFunction* func = engine->scriptFunctions[objType->beh.construct];
+	if (func->funcType == asEFuncType::asFUNC_SYSTEM)
+	{
+		engine->CallObjectMethod(ObjectPtr, objType->beh.construct);
+		return;
+	}
+
+	asIScriptContext *ctx = 0;
+	int r = 0;
+	bool isNested = false;
+
+	// Use nested call in the context if there is an active context
+	ctx = asGetUsableContext();
+	if( ctx )
+	{
+		// It may not always be possible to reuse the current context, 
+		// in which case we'll have to create a new one any way.
+		if( ctx->GetEngine() == objType->GetEngine() && ctx->PushState() == asSUCCESS )
+			isNested = true;
+		else
+			ctx = 0;
+	}
+	
+	if( ctx == 0 )
+	{
+		// Request a context from the engine
+		ctx = engine->RequestContext();
+		if( ctx == 0 )
+		{
+			// TODO: How to best report this failure?
+			return;
+		}
+	}
+
+	r = ctx->Prepare(func);
+	if( r < 0 )
+	{
+		if( isNested )
+			ctx->PopState();
+		else
+			engine->ReturnContext(ctx);
+		return;
+	}
+
+	ctx->SetObject(ObjectPtr);
+
+	for(;;)
+	{
+		r = ctx->Execute();
+
+		// We can't allow this execution to be suspended 
+		// so resume the execution immediately
+		if( r != asEXECUTION_SUSPENDED )
+			break;
+	}
+
+	if( r != asEXECUTION_FINISHED )
+	{
+		if( isNested )
+		{
+			ctx->PopState();
+
+			// If the execution was aborted or an exception occurred,
+			// then we should forward that to the outer execution.
+			if( r == asEXECUTION_EXCEPTION )
+			{
+				// TODO: How to improve this exception
+				ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
+			}
+			else if( r == asEXECUTION_ABORTED )
+				ctx->Abort();
+		}
+		else
+			engine->ReturnContext(ctx);
+
+		return;
+	}
+
+	if( isNested )
+		ctx->PopState();
+	else
+		engine->ReturnContext(ctx);
+}
+
 #ifdef AS_MAX_PORTABILITY
 
 static void ScriptObject_AddRef_Generic(asIScriptGeneric *gen)

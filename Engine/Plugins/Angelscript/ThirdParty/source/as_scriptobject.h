@@ -85,6 +85,7 @@ void ScriptObject_ConstructUnitialized(asCObjectType *objType, asCScriptObject *
 void RegisterScriptObject(asCScriptEngine *engine);
 
 asIScriptObject *ScriptObjectFactory(const asCObjectType *objType, asCScriptEngine *engine);
+void ScriptObjectDefaultConstructor(const asCObjectType *objType, asCScriptEngine *engine, void* ObjectPtr);
 
 END_AS_NAMESPACE
 

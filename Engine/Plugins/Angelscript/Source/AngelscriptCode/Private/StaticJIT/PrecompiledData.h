@@ -97,7 +97,7 @@ struct FAngelscriptPrecompiledFunction
 	TArray<int32, TPrecompiledAllocator<>> VariableInfoOffset;
 	TArray<int32, TPrecompiledAllocator<>> VariableInfoOption;
 	int32 StackNeeded = -1;
-	FGuid Guid;
+	uint32 Id;
 	int32 DeclaredAt = 0;
 	TArray<int32, TPrecompiledAllocator<>> LineNumbers;
 
@@ -145,7 +145,7 @@ struct FAngelscriptPrecompiledFunction
 		Ar << Data.VariableInfoOffset;
 		Ar << Data.VariableInfoOption;
 		Ar << Data.StackNeeded;
-		Ar << Data.Guid;
+		Ar << Data.Id;
 		Ar << Data.DeclaredAt;
 		Ar << Data.LineNumbers;
 
@@ -262,7 +262,6 @@ struct FAngelscriptPrecompiledClass
 	// Angelscript data
 	FStringInArchive ClassName;
 	FStringInArchive Namespace;
-	int32 Alignment;
 	int32 Flags;
 	TArray<FAngelscriptPrecompiledProperty, TPrecompiledAllocator<>> Properties;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Methods;
@@ -270,7 +269,7 @@ struct FAngelscriptPrecompiledClass
 	FAngelscriptPrecompiledReference DerivedFrom;
 	FAngelscriptPrecompiledReference ShadowType;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Constructors;
-	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> Factories;
+	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> FactoryRefs;
 	TArray<FAngelscriptPrecompiledReference, TPrecompiledAllocator<>> BehaviorRefs;
 	TArray<FAngelscriptPrecompiledFunction, TPrecompiledAllocator<>> BehaviorFunctions;
 	TArray<int32, TPrecompiledAllocator<>> BehaviorFunctionTypes;
@@ -302,7 +301,6 @@ struct FAngelscriptPrecompiledClass
 	{
 		Ar << Data.ClassName;
 		Ar << Data.Namespace;
-		Ar << Data.Alignment;
 		Ar << Data.Flags;
 		Ar << Data.Properties;
 		Ar << Data.Methods;
@@ -310,7 +308,7 @@ struct FAngelscriptPrecompiledClass
 		Ar << Data.DerivedFrom;
 		Ar << Data.ShadowType;
 		Ar << Data.Constructors;
-		Ar << Data.Factories;
+		Ar << Data.FactoryRefs;
 		Ar << Data.BehaviorRefs;
 		Ar << Data.BehaviorFunctions;
 		Ar << Data.BehaviorFunctionTypes;
@@ -371,6 +369,9 @@ struct FAngelscriptPrecompiledGlobalVariable
 	FStringInArchive Name;
 	FStringInArchive Namespace;
 	FAngelscriptPrecompiledDataType Type;
+	bool bIsPureConstant = false;
+	uint64 PureConstantValue;
+	bool bIsDefaultInit = false;
 	bool bHasInitFunction = false;
 	FAngelscriptPrecompiledFunction InitFunc;
 
@@ -379,8 +380,22 @@ struct FAngelscriptPrecompiledGlobalVariable
 		Ar << Data.Name;
 		Ar << Data.Namespace;
 		Ar << Data.Type;
-		Ar << Data.bHasInitFunction;
-		Ar << Data.InitFunc;
+
+		Ar << Data.bIsDefaultInit;
+		if (!Data.bIsDefaultInit)
+		{
+			Ar << Data.bIsPureConstant;
+			if (Data.bIsPureConstant)
+			{
+				Ar << Data.PureConstantValue;
+			}
+			else
+			{
+				Ar << Data.bHasInitFunction;
+				Ar << Data.InitFunc;
+			}
+		}
+
 		return Ar;
 	}
 
@@ -605,16 +620,17 @@ struct FAngelscriptPrecompiledData
 	// Serve loaded data that would normally come from preprocessor
 	TArray<TSharedRef<FAngelscriptModuleDesc>> GetModulesToCompile();
 
-	// Processed function guid maps
-	TMap<asIScriptFunction*, FGuid> ProcessedFunctionToGuid;
+	// Processed function id maps
+	TMap<asIScriptFunction*, uint32> ProcessedFunctionToId;
+	TMap<uint32, asIScriptFunction*> ProcessedIdToFunction;
 
 	TMap<void*, const FAngelscriptPrecompiledClass*> ClassesLoadedFromPrecompiledData;
 	void ProcessProperties(asITypeInfo* TypeInfo);
 
-	FGuid CreateFunctionGuid(asIScriptFunction* Function);
-	void MapFunctionGuid(asIScriptFunction* Function, const FGuid& Guid);
+	uint32 CreateFunctionId(asIScriptFunction* Function);
+	void MapFunctionId(asIScriptFunction* Function, uint32 Id);
 
-	bool GetGuidForFunction(asIScriptFunction* Function, FGuid& OutGuid);
+	bool GetIdForFunction(asIScriptFunction* Function, uint32& OutId);
 
 	// Context state and reference maps
 	asCScriptEngine* Engine = nullptr;

@@ -161,6 +161,7 @@ public:
 	asCAtomic refCount;
 	bool        memoryAllocated;
 	bool        isPureConstant = false;
+	bool        isDefaultInit = false;
 #if WITH_EDITOR
 	bool isEditorOnly = false;
 #endif
