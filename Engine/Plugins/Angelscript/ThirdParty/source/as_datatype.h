@@ -66,7 +66,7 @@ public:
 
 	bool IsValid() const;
 
-	asCString Format(asSNameSpace *currNs, bool includeNamespace = false) const;
+	asCString Format(asSNameSpace *currNs, bool includeNamespace = false, bool forDisplay = false) const;
 
 	static asCDataType CreatePrimitive(eTokenType tt, bool isConst);
 	static asCDataType CreateType(asCTypeInfo *ti, bool isConst);

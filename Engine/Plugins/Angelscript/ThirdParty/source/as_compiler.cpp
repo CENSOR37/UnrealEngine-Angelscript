@@ -2817,7 +2817,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 				str += "{...}";
 			}
 			else
-				str += args[n]->type.dataType.Format(outFunc->nameSpace);
+				str += args[n]->type.dataType.Format(outFunc->nameSpace, false, true);
 		}
 		if( namedArgs != 0 )
 		{
@@ -2828,11 +2828,11 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 				asSNamedArgument &named = (*namedArgs)[n];
 				str += named.name;
-				str += ": ";
+				str += " = ";
 				if( named.ctx->methodName != "" )
 					str += named.ctx->methodName;
 				else
-					str += named.ctx->type.dataType.Format(outFunc->nameSpace);
+					str += named.ctx->type.dataType.Format(outFunc->nameSpace, false, true);
 			}
 		}
 		str += ")";
@@ -2889,14 +2889,160 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 			}
 			else
 			{
+				int r = 0, c = 0;
+				asASSERT( node );
+				if( node ) script->ConvertPosToRowCol(node->tokenPos, &r, &c);
+
 				// Print the list of candidates
-				if( origFuncs.GetLength() > 0 )
+				if (origFuncs.GetLength() == 1)
 				{
-					int r = 0, c = 0;
-					asASSERT( node );
-					if( node ) script->ConvertPosToRowCol(node->tokenPos, &r, &c);
+					// Show which parameter(s) are of an unexpected type
+					asCScriptFunction *func = builder->GetFunctionDescription(origFuncs[0]);
+
+					for( n = 0; n < args.GetLength(); ++n )
+					{
+						asCArray<asSOverloadCandidate> tempFuncs;
+						MatchArgument(origFuncs, tempFuncs, args[n], n, allowObjectConstruct);
+						 
+						if (tempFuncs.GetLength() == 0 && n < func->parameterTypes.GetLength())
+						{
+							asCString msg;
+							msg.Format("Parameter '%s' expected %s, but got %s",
+								func->parameterNames[n].AddressOf(),
+								func->parameterTypes[n].Format(func->nameSpace, false, true).AddressOf(),
+								args[n]->type.dataType.Format(func->nameSpace, false, true).AddressOf()
+							);
+							builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+						}
+					}
+
+					// Match named arguments
+					if( namedArgs != nullptr )
+					{
+						for( n = 0; n < namedArgs->GetLength(); ++n )
+						{
+							asSNamedArgument &namedArg = (*namedArgs)[n];
+
+							asUINT match = asUINT(-1);
+							for( asUINT j = 0; j < func->parameterTypes.GetLength(); ++j )
+							{
+								if( func->parameterNames[j] == namedArg.name )
+								{
+									match = j;
+									break;
+								}
+							}
+
+							if (match < func->parameterTypes.GetLength())
+							{
+								asCArray<asSOverloadCandidate> tempFuncs;
+								MatchArgument(origFuncs, tempFuncs, namedArg.ctx, n, allowObjectConstruct, true);
+								 
+								if (tempFuncs.GetLength() == 0)
+								{
+									asCString msg;
+									msg.Format("Parameter '%s' expected %s, but got %s",
+										func->parameterNames[match].AddressOf(),
+										func->parameterTypes[match].Format(func->nameSpace, false, true).AddressOf(),
+										namedArg.ctx->type.dataType.Format(func->nameSpace, false, true).AddressOf()
+									);
+									builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+								}
+							}
+							else
+							{
+								asCString msg;
+								msg.Format("Unknown parameter '%s'", namedArg.name.AddressOf());
+								builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+							}
+						}
+					}
+
+					builder->WriteInfo(script->name.AddressOf(), "Calling function:", r, c, false);
+					PrintMatchingFuncs(origFuncs, node, objectType);
+				}
+				else if( origFuncs.GetLength() > 0 )
+				{
 					builder->WriteInfo(script->name.AddressOf(), TXT_CANDIDATES_ARE, r, c, false);
 					PrintMatchingFuncs(origFuncs, node, objectType);
+				}
+				else
+				{
+					asCScriptFunction* typoCandidate = nullptr;
+					int BestDistance = MAX_int32;
+
+					asCString funcName = name;
+					asCObjectType* lookInObjectType = objectType;
+
+					if (lookInObjectType == nullptr && scope.GetLength() == 0)
+						lookInObjectType = outFunc->objectType;
+
+					asSNameSpace* lookInNameSpace = nullptr;
+					if (objectType == nullptr)
+					{
+						if (scope.GetLength() == 0)
+							lookInNameSpace = outFunc->nameSpace;
+						else
+							lookInNameSpace = engine->FindNameSpace(scope.AddressOf());
+					}
+
+					if (lookInObjectType != nullptr)
+					{
+						// Try to find if there's any function in the same object
+						for (asUINT methodIdx = 0; methodIdx < lookInObjectType->methods.GetLength(); ++methodIdx)
+						{
+							asCScriptFunction* otherFunc = builder->GetFunctionDescription(lookInObjectType->methods[methodIdx]);
+							int32 Distance = otherFunc->name.LevenshteinDistance(funcName);
+							if (Distance < BestDistance)
+							{
+								BestDistance = Distance;
+								typoCandidate = otherFunc;
+							}
+						}
+					}
+
+					if (lookInNameSpace != nullptr)
+					{
+						// Or within the same namespace
+						for (asUINT funcIdx = 0; funcIdx < engine->registeredGlobalFuncs.GetLength(); ++funcIdx)
+						{
+							asCScriptFunction* otherFunc = engine->registeredGlobalFuncs[funcIdx];
+							if (otherFunc == nullptr)
+								continue;
+							if (otherFunc->nameSpace != lookInNameSpace)
+								continue;
+
+							int32 Distance = otherFunc->name.LevenshteinDistance(funcName);
+							if (Distance < BestDistance)
+							{
+								BestDistance = Distance;
+								typoCandidate = otherFunc;
+							}
+						}
+
+						engine->allScriptGlobalFunctions.IterateNamespace(lookInNameSpace, [&](asCScriptFunction* otherFunc)
+						{
+							int32 Distance = otherFunc->name.LevenshteinDistance(funcName);
+							if (Distance < BestDistance)
+							{
+								BestDistance = Distance;
+								typoCandidate = otherFunc;
+							}
+						});
+					}
+
+					int MinimumDistance = 0;
+					if (funcName.GetLength() >= 10)
+						MinimumDistance = 2;
+					else if (funcName.GetLength() >= 2)
+						MinimumDistance = 2;
+
+					if (typoCandidate != nullptr && BestDistance <= MinimumDistance)
+					{
+						asCString msg;
+						msg.Format("Did you mean '%s'?", typoCandidate->name.AddressOf());
+						builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+					}
 				}
 			}
 		}
@@ -11238,6 +11384,11 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 			str.Format(TXT_s_NOT_DECLARED, ename.AddressOf());
 			Error(str, errNode);
 
+			if (scope.GetLength() == 0)
+				ShowTypoSuggestionForVariableAccess(errNode, name, outFunc->objectType, nullptr, true);
+			else
+				ShowTypoSuggestionForVariableAccess(errNode, name, nullptr, DetermineNameSpace(scope), false);
+
 			// Declare the variable now so that it will not be reported again
 			auto dummyType = asCDataType::CreatePrimitive(ttInt, false);
 			dummyType.SetIsErrorDataType(true);
@@ -11258,6 +11409,150 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 
 	ctx->noDiscardExpression = true;
 	return 0;
+}
+
+void asCCompiler::ShowTypoSuggestionForVariableAccess(asCScriptNode* node, const asCString& name, asCObjectType* suggestObjectType, asSNameSpace* suggestNameSpace, bool bSuggestLocals)
+{
+	asCString SuggestionName;
+	asCString GetterName = "Get" + name;
+	int BestDistance = MAX_int32;
+
+	if (suggestObjectType != nullptr)
+	{
+		// Try to find if there's any function in the same object
+		suggestObjectType->IterateAllProperties([&](asCObjectProperty* Property)
+		{
+			int32 Distance = Property->name.LevenshteinDistance(name);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = Property->name;
+			}
+		});
+
+		// Try to find if there's any get accessor in the same object
+		for (asUINT methodIdx = 0; methodIdx < suggestObjectType->methods.GetLength(); ++methodIdx)
+		{
+			asCScriptFunction* otherFunc = builder->GetFunctionDescription(suggestObjectType->methods[methodIdx]);
+			if (!otherFunc->traits.GetTrait(asTRAIT_PROPERTY))
+				continue;
+
+			int32 Distance = otherFunc->name.LevenshteinDistance(GetterName);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = otherFunc->name.SubString(3);
+			}
+		}
+	}
+
+	if (suggestNameSpace != nullptr)
+	{
+		// Or within the same namespace
+		for (asUINT i = 0; i < engine->registeredGlobalProps.GetLength(); ++i)
+		{
+			asCGlobalProperty* Property = engine->registeredGlobalProps[i];
+			if (Property == nullptr)
+				continue;
+			if (Property->nameSpace != suggestNameSpace)
+				continue;
+
+			int32 Distance = Property->name.LevenshteinDistance(name);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = Property->name;
+
+				if (suggestNameSpace->name.GetLength() != 0)
+					SuggestionName = suggestNameSpace->name + "::" + SuggestionName;
+			}
+		}
+
+		engine->allScriptGlobalVariables.IterateNamespace(suggestNameSpace, [&](asCGlobalProperty* Property)
+		{
+			int32 Distance = Property->name.LevenshteinDistance(name);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = Property->name;
+
+				if (suggestNameSpace->name.GetLength() != 0)
+					SuggestionName = suggestNameSpace->name + "::" + SuggestionName;
+			}
+		});
+
+		for (asUINT funcIdx = 0; funcIdx < engine->registeredGlobalFuncs.GetLength(); ++funcIdx)
+		{
+			asCScriptFunction* otherFunc = engine->registeredGlobalFuncs[funcIdx];
+			if (otherFunc == nullptr)
+				continue;
+			if (otherFunc->nameSpace != suggestNameSpace)
+				continue;
+			if (!otherFunc->traits.GetTrait(asTRAIT_PROPERTY))
+				continue;
+
+			int32 Distance = otherFunc->name.LevenshteinDistance(GetterName);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = otherFunc->name.SubString(3);
+
+				if (suggestNameSpace->name.GetLength() != 0)
+					SuggestionName = suggestNameSpace->name + "::" + SuggestionName;
+			}
+		}
+
+		engine->allScriptGlobalFunctions.IterateNamespace(suggestNameSpace, [&](asCScriptFunction* otherFunc)
+		{
+			if (!otherFunc->traits.GetTrait(asTRAIT_PROPERTY))
+				return;
+			int32 Distance = otherFunc->name.LevenshteinDistance(GetterName);
+			if (Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				SuggestionName = otherFunc->name.SubString(3);
+
+				if (suggestNameSpace->name.GetLength() != 0)
+					SuggestionName = suggestNameSpace->name + "::" + SuggestionName;
+			}
+		});
+	}
+	
+	if (bSuggestLocals)
+	{
+		auto* scope = variables;
+		while (scope != nullptr)
+		{
+			for (asUINT i = 0; i < scope->variables.GetLength(); ++i)
+			{
+				sVariable* Variable = scope->variables[i];
+				if (Variable == nullptr)
+					continue;
+
+				int32 Distance = Variable->name.LevenshteinDistance(name);
+				if (Distance < BestDistance)
+				{
+					BestDistance = Distance;
+					SuggestionName = Variable->name;
+				}
+			}
+
+			scope = scope->parent;
+		}
+	}
+
+	int MinimumDistance = 0;
+	if (name.GetLength() >= 10)
+		MinimumDistance = 2;
+	else if (name.GetLength() >= 2)
+		MinimumDistance = 2;
+
+	if (SuggestionName.GetLength() != 0 && BestDistance <= MinimumDistance)
+	{
+		asCString msg;
+		msg.Format("Did you mean '%s'?", SuggestionName.AddressOf());
+		Information(msg, node);
+	}
 }
 
 int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx)
@@ -14615,6 +14910,8 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 					asCString str;
 					str.Format(TXT_s_NOT_MEMBER_OF_s, name.AddressOf(), ctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
 					Error(str, node);
+
+					ShowTypoSuggestionForVariableAccess(node, name, inType, nullptr, false);
 					return -1;
 				}
 			}
@@ -14623,6 +14920,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				asCString str;
 				str.Format(TXT_s_NOT_MEMBER_OF_s, name.AddressOf(), ctx->type.dataType.Format(outFunc->nameSpace).AddressOf());
 				Error(str, node);
+
 				return -1;
 			}
 		}

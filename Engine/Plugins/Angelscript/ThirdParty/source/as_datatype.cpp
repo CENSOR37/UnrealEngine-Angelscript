@@ -164,16 +164,27 @@ bool asCDataType::IsNullHandle() const
 }
 
 bool asCDataType::floatIsFloat64 = true;
-asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
+asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace, bool forDisplay) const
 {
 	if( IsNullHandle() )
 		return "<null handle>";
 	if (isErrorDataType)
 		return "Unknown";
 
+	bool bRemoveConstForDisplay = false;
+	bool bRemoveRefForDisplay = false;
+	if (forDisplay)
+	{
+		if (IsNonPrimitiveValueType() && IsReference() && IsReadOnly())
+		{
+			bRemoveConstForDisplay = true;
+			bRemoveRefForDisplay = true;
+		}
+	}
+
 	asCString str;
 
-	if( isReadOnly )
+	if( isReadOnly && !bRemoveConstForDisplay )
 		str = "const ";
 
 	// If the type is not declared in the current namespace, then the namespace 
@@ -258,7 +269,7 @@ asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace) const
 			str += " const";
 	}
 
-	if( isReference )
+	if( isReference && !bRemoveRefForDisplay )
 		str += "&";
 
 	return str;

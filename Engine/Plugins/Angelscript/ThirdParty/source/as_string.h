@@ -82,6 +82,7 @@ public:
 	bool Equals(const char* str) const;
 	bool Equals(const char* str, size_t length) const;
 	bool Equals(const asCString &str) const;
+	bool Equals_CaseInsensitive(const asCString &str) const;
 
 	int Compare(const char *str) const;
 	int Compare(const asCString &str) const;
@@ -92,6 +93,13 @@ public:
 	char &operator [](size_t index);
 	const char &operator[](size_t index) const;
 	size_t RecalculateLength();
+
+	int32 LevenshteinDistance(const asCString& other);
+
+	static char RemoveCase(char Char)
+	{
+		return (char)((unsigned char)(Char) - (((unsigned int)(Char) - 'a' < 26u) << 5));
+	}
 
 	friend uint32 GetTypeHash(const asCString& S)
 	{

@@ -384,6 +384,27 @@ bool asCString::Equals(const asCString& str) const
 	return memcmp(AddressOf(), str.AddressOf(), length) == 0;
 }
 
+bool asCString::Equals_CaseInsensitive(const asCString& str) const
+{
+	if (length != str.GetLength())
+		return false;
+	if (length == 0)
+		return true;
+
+	const char* A = AddressOf();
+	const char* B = str.AddressOf();
+	while (*A != '\0')
+	{
+		if (RemoveCase(*A) != RemoveCase(*B))
+			return false;
+		++A;
+		++B;
+	}
+	if (*B != '\0')
+		return false;
+	return true;
+}
+
 int asCString::Compare(const char *str) const
 {
 	return asCompareStrings(AddressOf(), length, str, strlen(str));
@@ -439,6 +460,49 @@ bool asCString::EndsWith(const char* str) const
 {
 	unsigned int len = strlen(str);
 	return len > length ? false : memcmp(AddressOf() + (length - len), str, len) == 0;
+}
+
+int32 asCString::LevenshteinDistance(const asCString& other)
+{
+	const int32 LenA = GetLength();
+	const int32 LenB = other.GetLength();
+	//Early return for empty string
+	if (LenA == 0)
+	{
+		return LenB;
+	}
+	else if (LenB == 0)
+	{
+		return LenA;
+	}
+
+	auto DataA = AddressOf();
+	auto DataB = other.AddressOf();
+
+	TArray<int32> OperationCount;
+	//Initialize data
+	OperationCount.AddUninitialized(LenB + 1);
+	for (int32 IndexB = 0; IndexB <= LenB; ++IndexB)
+	{
+		OperationCount[IndexB] = IndexB;
+	}
+	//find the operation count
+	for (int32 IndexA = 0; IndexA < LenA; ++IndexA)
+	{
+		int32 LastCount = IndexA + 1;
+		for (int32 IndexB = 0; IndexB < LenB; ++IndexB)
+		{
+			int32 NewCount = OperationCount[IndexB];
+			if (asCString::RemoveCase(DataA[IndexA]) != asCString::RemoveCase(DataB[IndexB]))
+			{
+				NewCount = FMath::Min3(NewCount, LastCount, OperationCount[IndexB+1]) + 1;
+			}
+			OperationCount[IndexB] = LastCount;
+			LastCount = NewCount;
+		}
+		OperationCount[LenB] = LastCount;
+	}
+	return OperationCount[LenB];
 }
 
 //-----------------------------------------------------------------------------

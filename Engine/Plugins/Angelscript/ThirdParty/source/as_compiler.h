@@ -370,7 +370,8 @@ protected:
 	int  SetupParametersAndReturnVariable(asCArray<asCString> &parameterNames, asCScriptNode *func);
 	bool AreAllTemplateSubtypesCovariant(const asCDataType &to, const asCDataType &from) const;
 	bool AreTemplateTypesWithFailedCovariance(const asCDataType &to, const asCDataType &from) const;
-	asCDataType ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy) const;
+	asCDataType ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy, bool bDoTypeCheck = true) const;
+	void ShowTypoSuggestionForVariableAccess(asCScriptNode* node, const asCString& name, asCObjectType* suggestObjectType = nullptr, asSNameSpace* suggestNameSpace = nullptr, bool bSuggestLocals = false);
 
 	void DetermineSingleFunc(asCExprContext *ctx, asCScriptNode *node);
 

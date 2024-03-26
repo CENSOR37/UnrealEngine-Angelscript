@@ -102,11 +102,6 @@ private:
 
 	TMultiMap<TKey, OBJ> InnerMap;
 
-	inline char RemoveCase(char Char) const
-	{
-		return (char)((unsigned char)(Char) - (((unsigned int)(Char) - 'a' < 26u) << 5));
-	}
-
 	inline bool Matches(OBJ value, const char* name) const
 	{
 		return value->name == name;
@@ -123,7 +118,7 @@ private:
 		const char* B = name;
 		while (*A != '\0')
 		{
-			if (RemoveCase(*A) != RemoveCase(*B))
+			if (asCString::RemoveCase(*A) != asCString::RemoveCase(*B))
 				return false;
 			++A;
 			++B;
@@ -140,7 +135,7 @@ private:
 
 		for (size_t i = 0; i < len; ++i)
 		{
-			if (RemoveCase(*A) != RemoveCase(*B))
+			if (asCString::RemoveCase(*A) != asCString::RemoveCase(*B))
 				return false;
 			++A;
 			++B;
@@ -163,7 +158,7 @@ public:
 		uint32 hash = 0x811c9dc5;
 		for (const char* ptr = name; *ptr != '\0'; ++ptr)
 		{
-			hash ^= (uint32)(RemoveCase(*ptr));
+			hash ^= (uint32)(asCString::RemoveCase(*ptr));
 			hash *= 16777619;
 		}
 		return hash;
@@ -175,7 +170,7 @@ public:
 		size_t i = 0;
 		for (const char* ptr = name; i < len; ++ptr, ++i)
 		{
-			hash ^= (uint32)(RemoveCase(*ptr));
+			hash ^= (uint32)(asCString::RemoveCase(*ptr));
 			hash *= 16777619;
 		}
 		return hash;
@@ -223,6 +218,11 @@ public:
 		return FindFirst(Key, name, strlen(name));
 	}
 
+	inline OBJ FindFirst_CaseInsensitive(const char* name) const
+	{
+		return FindFirst_CaseInsensitive(GetKey(name), name);
+	}
+
 	inline OBJ FindFirst_CaseInsensitive(TKey Key, const char* name) const
 	{
 		int32 length = strlen(name);
@@ -268,12 +268,33 @@ public:
 	}
 
 	template<typename Functor>
+	inline bool FindAllUntil_CaseInsensitive(const char* name, Functor callback) const
+	{
+		return FindAllUntil_CaseInsensitive(GetKey(name), name, callback);
+	}
+
+	template<typename Functor>
 	inline bool FindAllUntil(TKey Key, const char* name, Functor callback) const
 	{
 		int32 length = strlen(name);
 		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
 		{
 			if (Matches(Iterator.Value(), name, length))
+			{
+				if (callback(Iterator.Value()))
+					return true;
+			}
+		}
+		return false;
+	}
+
+	template<typename Functor>
+	inline bool FindAllUntil_CaseInsensitive(TKey Key, const char* name, Functor callback) const
+	{
+		int32 length = strlen(name);
+		for (auto Iterator = InnerMap.CreateConstKeyIterator(Key); Iterator; ++Iterator)
+		{
+			if (Matches_CaseInsensitive(Iterator.Value(), name, length))
 			{
 				if (callback(Iterator.Value()))
 					return true;
@@ -313,11 +334,6 @@ private:
 
 	TMultiMap<TKey, OBJ> InnerMap;
 
-	inline char RemoveCase(char Char) const
-	{
-		return (char)((unsigned char)(Char) - (((unsigned int)(Char) - 'a' < 26u) << 5));
-	}
-
 	inline bool Matches(OBJ value, const char* name, const asSNameSpace* ns) const
 	{
 		return value->nameSpace == ns && value->name == name;
@@ -336,7 +352,7 @@ private:
 		const char* B = name;
 		while (*A != '\0')
 		{
-			if (RemoveCase(*A) != RemoveCase(*B))
+			if (asCString::RemoveCase(*A) != asCString::RemoveCase(*B))
 				return false;
 			++A;
 			++B;
@@ -355,7 +371,7 @@ private:
 
 		for (size_t i = 0; i < len; ++i)
 		{
-			if (RemoveCase(*A) != RemoveCase(*B))
+			if (asCString::RemoveCase(*A) != asCString::RemoveCase(*B))
 				return false;
 			++A;
 			++B;
@@ -371,7 +387,7 @@ private:
 		uint32 hash = 0x811c9dc5;
 		for (const char* ptr = name; *ptr != '\0'; ++ptr)
 		{
-			hash ^= (uint32)(RemoveCase(*ptr));
+			hash ^= (uint32)(asCString::RemoveCase(*ptr));
 			hash *= 16777619;
 		}
 		return hash;
@@ -383,7 +399,7 @@ private:
 		size_t i = 0;
 		for (const char* ptr = name; i < len; ++ptr, ++i)
 		{
-			hash ^= (uint32)(RemoveCase(*ptr));
+			hash ^= (uint32)(asCString::RemoveCase(*ptr));
 			hash *= 16777619;
 		}
 		return hash;
@@ -519,6 +535,17 @@ public:
 		}
 
 		return false;
+	}
+
+	template<typename Functor>
+	inline void IterateNamespace(const asSNameSpace* ns, Functor callback) const
+	{
+		for (auto& Elem : InnerMap)
+		{
+			if (Elem.Value->nameSpace != ns)
+				continue;
+			callback(Elem.Value);
+		}
 	}
 
 	template<typename Functor>
