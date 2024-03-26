@@ -886,15 +886,21 @@ bool IsEditorOnlyClass(UClass* Class)
 
 	bool bIsEditor = false;
 
+	// Check if the class lives in an editor-only module package
+	if (Class->GetOutermost()->HasAnyPackageFlags(PKG_EditorOnly | PKG_UncookedOnly))
+	{
+		bIsEditor = true;
+	}
+
 	// Check if the class is in a package that's specifically marked editor only by the game
-	if (FAngelscriptManager::Get().ConfigSettings->AdditionalEditorOnlyScriptPackageNames.Contains(Class->GetOutermost()->GetFName()))
+	if (!bIsEditor && FAngelscriptManager::Get().ConfigSettings->AdditionalEditorOnlyScriptPackageNames.Contains(Class->GetOutermost()->GetFName()))
 	{
 		bIsEditor = true;
 	}
 
 	// See if we can find the module that this class is in
 	FString ClassHeaderPath;
-	if (FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath))
+	if (!bIsEditor && FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath))
 	{
 		if (ClassHeaderPath.Contains(TEXT("/Source/Editor/"))
 			|| ClassHeaderPath.Contains(TEXT("\\Source\\Editor\\"))
