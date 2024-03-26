@@ -4197,6 +4197,8 @@ void FAngelscriptManager::UpdateLineCallbackState()
 	{
 		if (DebugServer->bIsDebugging)
 			bEverRunLineCallback = true;
+		if (DebugServer->DataBreakpoints.Num() != 0)
+			bEverRunLineCallback = true;
 		if (DebugServer->bBreakNextScriptLine)
 			bAlwaysRunLineCallback = true;
 	}
@@ -4315,9 +4317,8 @@ void AngelscriptLineCallback(asCContext* Context)
 
 void AngelscriptStackPopCallback(asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer)
 {
-	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
-
 #if WITH_AS_DEBUGSERVER
+	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 	if (auto* DebugServer = AngelscriptManager.DebugServer)
 		DebugServer->ProcessScriptStackPop(Context, StackStart, OldStackPointer, NewStackPointer);
 #endif

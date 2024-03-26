@@ -1016,13 +1016,19 @@ int asCContext::Execute()
 		ExecuteNext();
 
 #if WITH_AS_DEBUGSERVER
-	if( CanEverRunLineCallback && m_lineCallback )
+	if( CanEverRunLineCallback )
 	{
 		if (ShouldAlwaysRunLineCallback || (m_currentFunction->module && m_currentFunction->module->hasBreakPoints))
 		{
 			// Call the line callback one last time before leaving
 			// so anyone listening can catch the state change
-			m_lineCallback(this);
+			if (m_lineCallback)
+				m_lineCallback(this);
+		}
+
+		if (m_stackPopCallback)
+		{
+			m_stackPopCallback(this, m_stackBlocks[0], m_regs.stackPointer, m_stackBlocks[0] + m_stackBlockSize);
 		}
 	}
 #endif
@@ -1215,7 +1221,7 @@ void asCContext::PopCallState()
 	m_blueprintStackFrameIndex = (asUINT)s[5];
 
 #if WITH_AS_DEBUGSERVER
-	if (m_stackPopCallback)
+	if (CanEverRunLineCallback && m_stackPopCallback)
 	{
 		m_stackPopCallback(this, m_stackBlocks[0], oldStackPointer, m_regs.stackPointer);
 	}

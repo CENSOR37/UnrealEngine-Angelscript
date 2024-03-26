@@ -351,7 +351,7 @@ struct FAngelscriptVariable : FDebugMessage
 		Ar << Msg.Type;
 		Ar << Msg.bHasMembers;
 
-		if (DEBUG_SERVER_VERSION > 1)
+		if (AngelscriptDebugServer::DebugAdapterVersion >= 2)
 		{
 			Ar << Msg.ValueAddress;
 			Ar << Msg.ValueSize;

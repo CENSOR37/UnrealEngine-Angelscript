@@ -520,6 +520,9 @@ void FAngelscriptDebugServer::ProcessScriptStackPop(class asCContext* Context, v
 			Breakpoint.Status = EAngelscriptDataBreakpoinStatus::Remove_OutOfScope;
 			Breakpoint.bTriggered = true;
 			Breakpoint.Context = Context;
+
+			bBreakNextScriptLine = true;
+			FAngelscriptManager::Get().UpdateLineCallbackState();
 		}
 	}
 }
@@ -1124,6 +1127,8 @@ void FAngelscriptDebugServer::UpdateDataBreakpoints()
 		DataBreakpoint_Windows::FUpdateDebugRegisterThread UpdateDebugRegisters(DataBreakpoint_Windows::GetThreadAgnosticCurrentThreadHandle(), DataBreakpoints);
 	}
 #endif
+
+	FAngelscriptManager::Get().UpdateLineCallbackState();
 }
 
 void FAngelscriptDebugServer::GoToDefinition(const FAngelscriptGoToDefinition GoTo)
@@ -1264,7 +1269,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
 #endif
 				Frame.Source = FString::Printf(TEXT("::%s"), *Function->GetOuter()->GetName());
-				if (AngelscriptDebugServer::DebugAdapterVersion > 0)
+				if (AngelscriptDebugServer::DebugAdapterVersion >= 1)
 					Frame.ModuleName = TEXT("");
 				Stack.Frames.Insert(Frame, 0);
 			}
@@ -1288,7 +1293,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetObjectType()->GetName()));
 						else
 							Frame.Source = FString::Printf(TEXT("::%s"), ANSI_TO_TCHAR(ScriptFunction->GetNamespace()));
-						if (AngelscriptDebugServer::DebugAdapterVersion > 0)
+						if (AngelscriptDebugServer::DebugAdapterVersion >= 1)
 							Frame.ModuleName = TEXT("");
 
 						Stack.Frames.Insert(Frame, 0);
@@ -1302,7 +1307,7 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 					Frame.LineNumber = Context->GetLineNumber(i, nullptr, &SectionName);
 					Frame.Source = SectionName ? ANSI_TO_TCHAR(SectionName) : TEXT("");
 
-					if (AngelscriptDebugServer::DebugAdapterVersion > 0)
+					if (AngelscriptDebugServer::DebugAdapterVersion >= 1)
 						Frame.ModuleName = ScriptFunction->GetModuleName() ? ANSI_TO_TCHAR(ScriptFunction->GetModuleName()) : TEXT("");
 
 					Stack.Frames.Insert(Frame, 0);
