@@ -839,6 +839,11 @@ bool FArrayOperations::AddUnique(FScriptArray& Arr, asCObjectType* Meta, void* V
 				return false;
 		}
 	}
+	else
+	{
+		FAngelscriptManager::Throw("Cannot AddUnique, array element type cannot be compared for equality");
+		return false;
+	}
 
 	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 	void* DestinationAddr = Ops->Get(Arr, AddIndex);
@@ -1053,7 +1058,10 @@ int32 FArrayOperations::RemoveSingle(FScriptArray& Arr, asCObjectType* Meta, voi
 #endif
 
 	if (!Ops->Type.CanCompare())
+	{
+		FAngelscriptManager::Throw("Cannot RemoveSingle, array element type cannot be compared for equality");
 		return 0;
+	}
 
 	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 	{
@@ -1081,7 +1089,10 @@ int32 FArrayOperations::Remove(FScriptArray& Arr, asCObjectType* Meta, void* Val
 #endif
 
 	if (!Ops->Type.CanCompare())
+	{
+		FAngelscriptManager::Throw("Cannot Remove, array element type cannot be compared for equality");
 		return 0;
+	}
 
 	int NumRemoved = 0;
 	for (int32 i = Arr.Num() - 1; i >= 0; --i)
@@ -1110,7 +1121,10 @@ int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta,
 #endif
 
 	if (!Ops->Type.CanCompare())
+	{
+		FAngelscriptManager::Throw("Cannot RemoveSingleSwap, array element type cannot be compared for equality");
 		return 0;
+	}
 
 	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 	{
@@ -1142,7 +1156,10 @@ int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void*
 #endif
 
 	if (!Ops->Type.CanCompare())
+	{
+		FAngelscriptManager::Throw("Cannot RemoveSwap, array element type cannot be compared for equality");
 		return 0;
+	}
 
 	int32 NumRemoved = 0;
 	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
