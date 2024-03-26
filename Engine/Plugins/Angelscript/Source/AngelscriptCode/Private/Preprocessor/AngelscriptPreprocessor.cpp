@@ -742,7 +742,7 @@ bool FAngelscriptPreprocessor::IsPreprocessingModule(const FString& ModuleName)
 static FName PP_NAME_ToolTip("ToolTip");
 void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 {
-	static const FRegexPattern ClassPattern(TEXT("(class|struct)\\s+([A-Za-z0-9_]+)(\\s*:\\s*[A-Za-z0-9_]+)?"));
+	static const FRegexPattern ClassPattern(TEXT("(class|struct)\\s+([A-Za-z0-9_]+)(\\s*:\\s*([A-Za-z0-9_]+\\s*::\\s*)*([A-Za-z0-9_]+))?"));
 
 	FRegexMatcher MatchClass(ClassPattern, Chunk.Content);
 	if (!ensureMsgf(MatchClass.FindNext(), TEXT("Class code chunk did not include a valid class declaration???")))
@@ -765,7 +765,7 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		ClassDesc->bIsStruct = true;
 
 	// Determine the direct superclass of this type
-	ClassDesc->SuperClass = MatchClass.GetCaptureGroup(3);
+	ClassDesc->SuperClass = MatchClass.GetCaptureGroup(5);
 	if (ClassDesc->SuperClass.Len() == 0)
 	{
 		if (!ClassDesc->bIsStruct)
@@ -773,13 +773,6 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 			// No superclass specified on a non-struct means this is a type of UObject
 			ClassDesc->SuperClass = TEXT("UObject");
 		}
-	}
-	else
-	{
-		// Remove the colon from the superclass definition
-		ClassDesc->SuperClass = ClassDesc->SuperClass.TrimStartAndEnd();
-		ClassDesc->SuperClass.RemoveFromStart(TEXT(":"));
-		ClassDesc->SuperClass = ClassDesc->SuperClass.TrimStart();
 	}
 
 	Chunk.ClassDesc = ClassDesc;
