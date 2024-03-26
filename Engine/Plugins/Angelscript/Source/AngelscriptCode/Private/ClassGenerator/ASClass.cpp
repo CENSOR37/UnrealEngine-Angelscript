@@ -44,12 +44,12 @@ UASClass::UASClass(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-FORCEINLINE void CheckGameThreadExecution(UASFunction* Function)
+FORCEINLINE bool CheckGameThreadExecution(UASFunction* Function)
 {
 #if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
 	// During initial compile we are allowed to do gamethread stuff in other threads
 	if (!FAngelscriptManager::bIsInitialCompileFinished)
-		return;
+		return true;
 
 #if WITH_EDITOR
 	auto* ConstructingObject = UASClass::GetConstructingASObject();
@@ -59,11 +59,14 @@ FORCEINLINE void CheckGameThreadExecution(UASFunction* Function)
 #endif
 	{
 		AS_ENSURE(false,
-			TEXT("BlueprintEvent/BlueprintOverride %s is being called from a `default` statement or a different thread.\n")
+			TEXT("BlueprintEvent/BlueprintOverride %s is being called from a `default` statement or on a different thread.\n")
 			TEXT("This is not allowed unless declared as thread safe. (default statements can run in the async loading thread)"),
 			*Function->GetPathName());
+		return false;
 	}
 #endif
+
+	return true;
 }
 
 FORCEINLINE static void VerifyScriptVirtualResolved(UASFunction* Function, UObject* Object)
@@ -109,7 +112,10 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 #endif
 
 	if constexpr (!TThreadSafe)
-		CheckGameThreadExecution(ASFunction);
+	{
+		if (!CheckGameThreadExecution(ASFunction))
+			return;
+	}
 
 	asCScriptFunction* ScriptFunction = (asCScriptFunction*)ASFunction->ScriptFunction;
 	asJITFunction JitFunction = nullptr;
@@ -428,7 +434,10 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 #endif
 
 	if constexpr (!TThreadSafe)
-		CheckGameThreadExecution(ASFunction);
+	{
+		if (!CheckGameThreadExecution(ASFunction))
+			return;
+	}
 
 	asCScriptFunction* ScriptFunction = (asCScriptFunction*)ASFunction->ScriptFunction;
 	asJITFunction_ParmsEntry JitFunction;
@@ -1309,7 +1318,7 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 		ExecuteConstructFunction(Object, Class);
 
 	// Apply any default statements to the object
-	if (bApplyDefaults)
+	if (bApplyDefaults && !bIsScriptAllocation)
 		ExecuteDefaultsFunctions(Object, Class);
 }
 
@@ -1348,7 +1357,7 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 		ExecuteConstructFunction(Object, Class);
 
 	// Apply any default statements to the object
-	if (bApplyDefaults)
+	if (bApplyDefaults && !bIsScriptAllocation)
 		ExecuteDefaultsFunctions(Object, Class);
 }
 
@@ -1384,7 +1393,7 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 		ExecuteConstructFunction(Object, Class);
 
 	// Apply any default statements to the object
-	if (bApplyDefaults)
+	if (bApplyDefaults && !bIsScriptAllocation)
 		ExecuteDefaultsFunctions(Object, Class);
 }
 
@@ -1862,7 +1871,8 @@ void UASFunction_NoParams::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -1890,7 +1900,8 @@ void UASFunction_NoParams::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -1914,7 +1925,8 @@ void UASFunction_DWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -1951,7 +1963,8 @@ void UASFunction_DWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -1983,7 +1996,8 @@ void UASFunction_FloatArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2020,7 +2034,8 @@ void UASFunction_FloatArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2052,7 +2067,8 @@ void UASFunction_DoubleArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, 
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2089,7 +2105,8 @@ void UASFunction_DoubleArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2121,7 +2138,8 @@ void UASFunction_FloatExtendedToDoubleArg::RuntimeCallFunction(UObject* Object, 
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2158,7 +2176,8 @@ void UASFunction_FloatExtendedToDoubleArg::RuntimeCallEvent(UObject* Object, voi
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2190,7 +2209,8 @@ void UASFunction_QWordArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, R
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2227,7 +2247,8 @@ void UASFunction_QWordArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2259,7 +2280,8 @@ void UASFunction_ByteArg::RuntimeCallFunction(UObject* Object, FFrame& Stack, RE
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2296,7 +2318,8 @@ void UASFunction_ByteArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2332,7 +2355,8 @@ void UASFunction_ReferenceArg::RuntimeCallEvent(UObject* Object, void* Parms)
 		return;
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2364,7 +2388,8 @@ void UASFunction_ObjectReturn::RuntimeCallFunction(UObject* Object, FFrame& Stac
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2400,7 +2425,8 @@ void UASFunction_ObjectReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2438,7 +2464,8 @@ void UASFunction_DWordReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2475,7 +2502,8 @@ void UASFunction_DWordReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2513,7 +2541,8 @@ void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallFunction(UObject* Objec
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2550,7 +2579,8 @@ void UASFunction_FloatExtendedToDoubleReturn::RuntimeCallEvent(UObject* Object, 
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2588,7 +2618,8 @@ void UASFunction_FloatReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2624,7 +2655,8 @@ void UASFunction_FloatReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2662,7 +2694,8 @@ void UASFunction_DoubleReturn::RuntimeCallFunction(UObject* Object, FFrame& Stac
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2698,7 +2731,8 @@ void UASFunction_DoubleReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2736,7 +2770,8 @@ void UASFunction_ByteReturn::RuntimeCallFunction(UObject* Object, FFrame& Stack,
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2772,7 +2807,8 @@ void UASFunction_ByteReturn::RuntimeCallEvent(UObject* Object, void* Parms)
 	}
 #endif
 
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 
 	asCScriptFunction* RealFunction = ResolveScriptVirtual(this, Object);
 	if (auto* JitFunc = RealFunction->jitFunction_Raw)
@@ -2822,7 +2858,8 @@ void UASFunction_NotThreadSafe_JIT::RuntimeCallEvent(UObject* Object, void* Parm
 
 void UASFunction_NoParams_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -2831,7 +2868,8 @@ void UASFunction_NoParams_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stac
 
 void UASFunction_NoParams_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	MakeRawJITCall_NoParam(Object, JitFunction_Raw);
@@ -2839,7 +2877,8 @@ void UASFunction_NoParams_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_DWordArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	asDWORD ArgumentValue;
@@ -2852,7 +2891,8 @@ void UASFunction_DWordArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stac
 
 void UASFunction_DWordArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	asDWORD ArgumentValue = *(asDWORD*)Parms;
@@ -2861,7 +2901,8 @@ void UASFunction_DWordArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_FloatArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	float ArgumentValue;
@@ -2874,7 +2915,8 @@ void UASFunction_FloatArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stac
 
 void UASFunction_FloatArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	float ArgumentValue = *(float*)Parms;
@@ -2883,7 +2925,8 @@ void UASFunction_FloatArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_DoubleArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	double ArgumentValue;
@@ -2896,7 +2939,8 @@ void UASFunction_DoubleArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Sta
 
 void UASFunction_DoubleArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	double ArgumentValue = *(double*)Parms;
@@ -2905,7 +2949,8 @@ void UASFunction_DoubleArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_FloatExtendedToDoubleArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	float ArgumentValue;
@@ -2918,7 +2963,8 @@ void UASFunction_FloatExtendedToDoubleArg_JIT::RuntimeCallFunction(UObject* Obje
 
 void UASFunction_FloatExtendedToDoubleArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	float ArgumentValue = *(float*)Parms;
@@ -2927,7 +2973,8 @@ void UASFunction_FloatExtendedToDoubleArg_JIT::RuntimeCallEvent(UObject* Object,
 
 void UASFunction_QWordArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	asQWORD ArgumentValue;
@@ -2940,7 +2987,8 @@ void UASFunction_QWordArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stac
 
 void UASFunction_QWordArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	asQWORD ArgumentValue = *(asQWORD*)Parms;
@@ -2949,7 +2997,8 @@ void UASFunction_QWordArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_ByteArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	asDWORD ArgumentValue;
@@ -2962,7 +3011,8 @@ void UASFunction_ByteArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack
 
 void UASFunction_ByteArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	MakeRawJITCall_Arg<asBYTE>(Object, JitFunction_Raw, *(asBYTE*)Parms);
@@ -2975,7 +3025,8 @@ void UASFunction_ReferenceArg_JIT::RuntimeCallFunction(UObject* Object, FFrame& 
 
 void UASFunction_ReferenceArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	MakeRawJITCall_Arg<void*>(Object, JitFunction_Raw, Parms);
@@ -2983,7 +3034,8 @@ void UASFunction_ReferenceArg_JIT::RuntimeCallEvent(UObject* Object, void* Parms
 
 void UASFunction_ObjectReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -2993,7 +3045,8 @@ void UASFunction_ObjectReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& 
 
 void UASFunction_ObjectReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
@@ -3004,7 +3057,8 @@ void UASFunction_ObjectReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms
 
 void UASFunction_DWordReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -3014,7 +3068,8 @@ void UASFunction_DWordReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& S
 
 void UASFunction_DWordReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
@@ -3025,7 +3080,8 @@ void UASFunction_DWordReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_FloatExtendedToDoubleReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -3035,7 +3091,8 @@ void UASFunction_FloatExtendedToDoubleReturn_JIT::RuntimeCallFunction(UObject* O
 
 void UASFunction_FloatExtendedToDoubleReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
@@ -3046,7 +3103,8 @@ void UASFunction_FloatExtendedToDoubleReturn_JIT::RuntimeCallEvent(UObject* Obje
 
 void UASFunction_FloatReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -3056,7 +3114,8 @@ void UASFunction_FloatReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& S
 
 void UASFunction_FloatReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
@@ -3067,7 +3126,8 @@ void UASFunction_FloatReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 
 void UASFunction_DoubleReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -3077,7 +3137,8 @@ void UASFunction_DoubleReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& 
 
 void UASFunction_DoubleReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
@@ -3088,7 +3149,8 @@ void UASFunction_DoubleReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms
 
 void UASFunction_ByteReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& Stack, RESULT_DECL)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	P_FINISH;
@@ -3098,7 +3160,8 @@ void UASFunction_ByteReturn_JIT::RuntimeCallFunction(UObject* Object, FFrame& St
 
 void UASFunction_ByteReturn_JIT::RuntimeCallEvent(UObject* Object, void* Parms)
 {
-	CheckGameThreadExecution(this);
+	if (!CheckGameThreadExecution(this))
+		return;
 	VerifyScriptVirtualResolved(this, Object);
 
 	checkSlow(ReturnArgument.PosInParmStruct == 0);
