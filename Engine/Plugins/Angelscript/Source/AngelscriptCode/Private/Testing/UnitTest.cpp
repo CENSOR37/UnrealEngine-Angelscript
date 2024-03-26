@@ -532,7 +532,7 @@ void FHotReloadTestRunner::PrepareTests(
 	}
 
 	// Store modules with unit test to execute them after hot reload is done
-	int NModulesLimit = GetDefault<UAngelscriptTestSettings>()->LimitNModulesToTestOnHotReload;
+	int NModulesLimit = GetDefault<UAngelscriptTestUserSettings>()->LimitNModulesToTestOnHotReload;
 	if (!AutomaticImport && NModulesLimit > 0)
 	{
 		// Since we won't run all tests, prefer tests that are close in the dependency tree (walk dependency tree breadth first).
@@ -634,7 +634,7 @@ bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 
 bool FHotReloadTestRunner::ShouldRunUnitTestsOnHotReload() const
 {
-	return GetDefault<UAngelscriptTestSettings>()->bRunUnitTestsOnHotReload;
+	return GetDefault<UAngelscriptTestUserSettings>()->bRunUnitTestsOnHotReload;
 }
 
 
