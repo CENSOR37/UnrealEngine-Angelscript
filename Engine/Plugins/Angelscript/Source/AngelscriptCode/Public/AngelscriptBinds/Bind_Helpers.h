@@ -103,6 +103,24 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), NewValue.GetPointer(), 8);
 	}
 
+	static void SetValueFromProperty_ByteExtendToDWord(void* Container, asCScriptFunction* Function, void* NewValue)
+	{
+		uint32 ExtendedValue = 0;
+		FMemory::Memcpy(&ExtendedValue, NewValue, 1);
+
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), &ExtendedValue, 4);
+	}
+
+	static void SetValueFromProperty_NativeByteExtendToDWord(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		uint32 ExtendedValue = 0;
+		FMemory::Memcpy(&ExtendedValue, NewValue.GetPointer(), 1);
+
+		SIZE_T Offset = (SIZE_T)Function->userData;
+		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), &ExtendedValue, 4);
+	}
+
 	static UClass* GetStaticClassFromClass(asCScriptFunction* Function)
 	{
 		return (UClass*)Function->userData;
