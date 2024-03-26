@@ -3066,7 +3066,11 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 
 		asPreClassData Data;
 		Data.PropertyOffset = ClassDesc->CodeSuperClass->GetPropertiesSize();
-		Data.ShadowType = Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*FAngelscriptType::GetBoundClassName(ClassDesc->CodeSuperClass)));
+
+		FString SuperClassName = FAngelscriptType::GetBoundClassName(ClassDesc->CodeSuperClass);
+		Data.ShadowType = Engine->allRegisteredTypesByName.FindFirst_CaseInsensitive(TCHAR_TO_ANSI(*SuperClassName));
+
+		checkf(Data.ShadowType != nullptr, TEXT("Unable to find C++ class %s to inherit from"), *SuperClassName);
 
 		ScriptModule->AddPreClassData(TCHAR_TO_ANSI(*ClassDesc->ClassName), Data);
 	}
