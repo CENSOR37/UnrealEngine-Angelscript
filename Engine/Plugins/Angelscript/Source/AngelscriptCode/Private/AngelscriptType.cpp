@@ -634,7 +634,7 @@ FString FAngelscriptType::BuildFunctionDeclaration(const FAngelscriptTypeUsage& 
 	return Declaration;
 }
 
-bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptFunction, void* Object, FDebuggerValue& OutValue)
+bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptFunction, void* Object, FDebuggerValue& OutValue, class asITypeInfo* ContainerScriptType, UStruct* ContainerClass, const FString& PropertyAddrToSearchFor)
 {
 	asCScriptFunction* ScriptFunction = (asCScriptFunction*)InScriptFunction;
 
@@ -668,6 +668,7 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 	{
 		FDebuggerValue TempValue;
 		void* ValueAddress = TempValue.AllocateLiteral(ReturnValue);
+		void* ValueRef = nullptr;
 
 		if (ReturnValue.NeedConstruct())
 			ReturnValue.ConstructValue(ValueAddress);
@@ -685,10 +686,10 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 
 			if (ReturnValue.bIsReference)
 			{
-				void* ValueRef;
 				ReturnValue.GetReturnValue(Context, &ValueRef);
 				ReturnValue.CopyValue(ValueRef, ValueAddress);
 
+				// TODO: Question to Lucas, why is this value changed?
 				ReturnValue.bIsReference = false;
 			}
 			else
@@ -704,7 +705,83 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 		}
 
 		if (bHadValue)
+		{
+			auto GetValueAddress = [&]() -> void* {
+
+				if (ValueRef != nullptr)
+				{
+					return ValueRef;
+				}
+
+				if (PropertyAddrToSearchFor.IsEmpty())
+				{
+					return nullptr;
+				}
+
+				auto* ScriptType = ContainerScriptType;
+				FDebuggerValue Value;
+				while (ScriptType != nullptr)
+				{
+					int32 PropCount = ScriptType->GetPropertyCount();
+					for (int32 i = 0; i < PropCount; ++i)
+					{
+						const char* PropName;
+						int32 Offset;
+						ScriptType->GetProperty(i, &PropName, nullptr, nullptr, nullptr, &Offset);
+
+						FString Name = ANSI_TO_TCHAR(PropName);
+						if (Name != PropertyAddrToSearchFor)
+							continue;
+
+						FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
+						if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), Value))
+						{
+							return Value.Address;
+						}
+					}
+
+					if (((asCObjectType*)ScriptType)->derivedFrom != nullptr)
+						ScriptType = ((asCObjectType*)ScriptType)->derivedFrom;
+					else if (((asCObjectType*)ScriptType)->shadowType != nullptr)
+						ScriptType = ((asCObjectType*)ScriptType)->shadowType;
+					else
+						break;
+				}
+
+				if (ContainerClass == nullptr)
+				{
+					return nullptr;
+				}
+
+				for (TFieldIterator<FProperty> It(ContainerClass); It; ++It)
+				{
+					FProperty* Property = *It;
+					if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
+						continue;
+
+					if (Property->GetName() != PropertyAddrToSearchFor)
+						continue;
+
+					// Can't bind static arrays. SAD!
+					if (Property->ArrayDim != 1)
+						continue;
+
+					FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(Property);
+					if (!PropUsage.IsValid())
+						continue;
+
+					if (PropUsage.GetDebuggerValue(Property->ContainerPtrToValuePtr<void>(Object), Value, Property))
+					{
+						return Value.Address;
+					}
+				}
+				return nullptr;
+			};
+
 			OutValue = MoveTemp(TempValue);
+			OutValue.bTemporaryValue = true;
+			OutValue.MonitorableAddress = GetValueAddress();
+		}
 		return bHadValue;
 	}
 

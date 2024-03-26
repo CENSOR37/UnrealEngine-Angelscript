@@ -84,6 +84,7 @@ thread_local FAngelscriptContextPool GAngelscriptContextPool;
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
 void LogAngelscriptException(asIScriptContext* Context);
 void AngelscriptLineCallback(asCContext* Context);
+void AngelscriptStackPopCallback(asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer);
 void AngelscriptLoopDetectionCallback(asCContext* Context);
 
 bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
@@ -574,6 +575,7 @@ asCContext* FAngelscriptManager::CreateContext()
 	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
 #if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
 	Context->SetLineCallback(AngelscriptLineCallback);
+	Context->SetStackPopCallback(AngelscriptStackPopCallback);
 #endif
 #if WITH_EDITOR
 	if (!IsRunningCommandlet())
@@ -4309,6 +4311,16 @@ void AngelscriptLineCallback(asCContext* Context)
 #endif
 
 	GAngelscriptLineReentry = false;
+}
+
+void AngelscriptStackPopCallback(asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer)
+{
+	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
+
+#if WITH_AS_DEBUGSERVER
+	if (auto* DebugServer = AngelscriptManager.DebugServer)
+		DebugServer->ProcessScriptStackPop(Context, StackStart, OldStackPointer, NewStackPointer);
+#endif
 }
 
 void AngelscriptLoopDetectionCallback(asCContext* Context)

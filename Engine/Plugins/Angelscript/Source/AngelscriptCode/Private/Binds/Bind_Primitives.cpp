@@ -96,6 +96,7 @@ struct TPrimitiveAngelscriptType : public TAngelscriptPODType<NativeType>
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Value = LexToString(Usage.ResolvePrimitive<NativeType>(Address));
+		Value.Address = Address;
 		Value.bHasMembers = false;
 		return true;
 	}
@@ -287,6 +288,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Value = LexToString(Usage.ResolvePrimitive<bool>(Address));
+		Value.Address = Address;
 		Value.bHasMembers = false;
 		return true;
 	}
@@ -305,6 +307,7 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Value = LexToString(BoolValue);
+		Value.Address = Address;
 		Value.bHasMembers = false;
 		return true;
 	}
@@ -455,6 +458,7 @@ struct FUnrealFloatParamExtendedToDoubleType : TNumericAngelscriptType<float, FF
 		Value.Usage = FAngelscriptType::ScriptDoubleType();
 		Value.Type = Value.Usage.GetAngelscriptDeclaration();
 		Value.Value = LexToString(Usage.ResolvePrimitive<double>(Address));
+		Value.Address = Address;
 		Value.bHasMembers = false;
 		return true;
 	}

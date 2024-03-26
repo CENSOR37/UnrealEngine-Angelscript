@@ -487,7 +487,7 @@ struct FUStructType : FAngelscriptType
 					FDebuggerValue VarValue;
 					if (!FoundProperties.Contains(VarName))
 					{
-						if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, VarValue))
+						if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, VarValue, GetScriptType(Usage), UsedStruct, VarName))
 						{
 							VarValue.Name = VarName;
 							VarValue.Name += TEXT("$");
@@ -515,7 +515,7 @@ struct FUStructType : FAngelscriptType
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr)
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value, ScriptType, UsedStruct, FunctionName.Mid(3)))
 				{
 					Value.Name = Member;
 					return true;
@@ -529,7 +529,7 @@ struct FUStructType : FAngelscriptType
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr)
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value, ScriptType, UsedStruct, FunctionName.Mid(3)))
 				{
 					Value.Name = Member;
 					return true;
@@ -602,7 +602,7 @@ struct FUStructType : FAngelscriptType
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
 			{
-				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value))
+				if (GetDebuggerValueFromFunction(ScriptFunction, NativeValue, Value, ScriptType, UsedStruct, FunctionName.Mid(3)))
 				{
 					Value.Name = Member;
 					return true;

@@ -163,7 +163,7 @@ struct TAngelscriptCoreStructType : public TAngelscriptCppType<NativeType>
 			asIScriptFunction* ScriptFunction = ScriptType->GetMethodByName(TCHAR_TO_ANSI(*FunctionName));
 			if (ScriptFunction != nullptr && ScriptFunction->IsReadOnly())
 			{
-				if (this->GetDebuggerValueFromFunction(ScriptFunction, &NativeValue, Value))
+				if (this->GetDebuggerValueFromFunction(ScriptFunction, &NativeValue, Value, ScriptType, Struct, Member))
 				{
 					Value.Name = Member;
 					return true;

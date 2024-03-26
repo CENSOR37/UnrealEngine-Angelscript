@@ -54,6 +54,7 @@ class asCScriptFunction;
 class asCScriptEngine;
 
 using asLineCallback = void(*)(asCContext*);
+using asStackPopCallback = void(*)(asCContext*, void* stackStart, void* oldStackPointer, void* newStackPointer);
 
 class ANGELSCRIPTCODE_API asCContext final : public asIScriptContext
 {
@@ -116,7 +117,9 @@ public:
 	// Debugging
 	int                SetLineCallback(asLineCallback Callback);
 	int                SetLoopDetectionCallback(asLineCallback Callback);
+	int                SetStackPopCallback(asStackPopCallback Callback);
 	void               ClearLineCallback();
+	void               ClearStackPopCallback();
 	asUINT             GetCallstackSize() const;
 	asIScriptFunction *GetFunction(asUINT stackLevel);
 	asUINT             GetBlueprintCallstackFrame(asUINT stackLevel);
@@ -218,6 +221,7 @@ public:
 	// callbacks
 	asLineCallback m_lineCallback = nullptr;
 	asLineCallback m_loopDetectionCallback = nullptr;
+	asStackPopCallback m_stackPopCallback = nullptr;
 	double m_loopDetectionTimer = -1.0;
 	int m_loopDetectionCounter = 0;
 	int m_loopDetectionExclusionCounter = 0;

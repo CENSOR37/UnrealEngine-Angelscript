@@ -310,7 +310,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	virtual bool DescribesCompleteType(const FAngelscriptTypeUsage& Usage) const { return true; }
 
 	// Helper function for retrieving return values from simple methods
-	static bool GetDebuggerValueFromFunction(class asIScriptFunction* ScriptFunction, void* Object, struct FDebuggerValue& OutValue);
+	static bool GetDebuggerValueFromFunction(class asIScriptFunction* ScriptFunction, void* Object, struct FDebuggerValue& OutValue, class asITypeInfo* ContainerScriptType = nullptr, UStruct* ContainerClass = nullptr, const FString & PropertyAddrToSearchFor = "");
 
 	struct FCppForm
 	{
@@ -592,9 +592,15 @@ struct FDebuggerValue
 	FAngelscriptTypeUsage Usage;
 	void* Address = nullptr;
 	bool bHasMembers = false;
-
+	
 	TArray<uint8> LiteralValue;
 	FAngelscriptTypeUsage LiteralType;
+
+	// If this value, or if the object this value is on is temporary
+	bool bTemporaryValue = false;
+	
+	// For temporary values, this will point to the non-temporary address of the value (if found)
+	void* MonitorableAddress = nullptr;
 
 	FDebuggerValue()
 	{
@@ -620,6 +626,8 @@ struct FDebuggerValue
 		Usage = Other.Usage;
 		Address = Other.Address;
 		bHasMembers = Other.bHasMembers;
+		MonitorableAddress = Other.MonitorableAddress;
+		bTemporaryValue = Other.bTemporaryValue;
 
 		LiteralType = Other.LiteralType;
 
@@ -668,6 +676,16 @@ struct FDebuggerValue
 
 		LiteralValue.Empty();
 		LiteralType.Reset();
+	}
+
+	void* GetMonitorableAddress() const
+	{
+		if (bTemporaryValue)
+		{
+			return MonitorableAddress;
+		}
+
+		return Address;
 	}
 };
 

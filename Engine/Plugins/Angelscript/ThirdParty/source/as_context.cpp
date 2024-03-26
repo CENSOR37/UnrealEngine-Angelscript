@@ -203,6 +203,7 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_regs.objectRegister       = 0;
 	m_initialFunction           = 0;
 	m_lineCallback              = nullptr;
+	m_stackPopCallback			= nullptr;
 	m_exceptionCallback         = false;
 	m_userData                  = 0;
 	m_regs.ctx                  = this;
@@ -1195,6 +1196,7 @@ void asCContext::PopCallState()
 	// See comments in PushCallState about pointer aliasing and data cache trashing
 	asUINT newLength = m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
 	asPWORD *tmp = m_callStack.AddressOf() + newLength;
+
 	asPWORD s[6];
 	s[0] = tmp[0];
 	s[1] = tmp[1];
@@ -1203,12 +1205,21 @@ void asCContext::PopCallState()
 	s[4] = tmp[4];
 	s[5] = tmp[10];
 
+	asDWORD* oldStackPointer = m_regs.stackPointer;
+
 	m_regs.stackFramePointer = (asDWORD*)s[0];
 	m_currentFunction        = (asCScriptFunction*)s[1];
 	m_regs.programPointer    = (asDWORD*)s[2];
 	m_regs.stackPointer      = (asDWORD*)s[3];
 	m_stackIndex             = (int)s[4];
 	m_blueprintStackFrameIndex = (asUINT)s[5];
+
+#if WITH_AS_DEBUGSERVER
+	if (m_stackPopCallback)
+	{
+		m_stackPopCallback(this, m_stackBlocks[0], oldStackPointer, m_regs.stackPointer);
+	}
+#endif
 
 	m_callStack.SetLengthNoAllocate(newLength);
 }
@@ -4862,6 +4873,12 @@ int asCContext::SetLoopDetectionCallback(asLineCallback Callback)
 	return 0;
 }
 
+int asCContext::SetStackPopCallback(asStackPopCallback StackPopCallback)
+{
+	m_stackPopCallback = StackPopCallback;
+	return 0;
+}
+
 // interface
 int asCContext::SetExceptionCallback(asSFuncPtr callback, void *obj, int callConv)
 {
@@ -4916,6 +4933,12 @@ void asCContext::HandleAppException()
 void asCContext::ClearLineCallback()
 {
 	m_lineCallback = nullptr;
+}
+
+// interface
+void asCContext::ClearStackPopCallback()
+{
+	 m_stackPopCallback = nullptr;
 }
 
 // interface
@@ -5721,6 +5744,4 @@ void asCContext::InvalidateReferencesToMemoryBlock(void* Address, SIZE_T Size)
 #endif
 
 END_AS_NAMESPACE
-
-
 
