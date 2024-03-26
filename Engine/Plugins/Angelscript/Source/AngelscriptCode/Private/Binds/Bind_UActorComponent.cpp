@@ -383,8 +383,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 		}
 	}
 
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetComponentByClass(const AActor Actor, UClass Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetComponentGeneric));
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetOrCreateComponentByClass(AActor Actor, UClass Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetOrCreateComponentGeneric));
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllComponentsByClass(const AActor Actor, UClass Class, ?& OutComponents)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetAllComponentsGeneric));
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_CreateComponentByClass(AActor Actor, UClass Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::CreateComponentGeneric));
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetComponentByClass(const AActor Actor, const TSubclassOf<UObject>& Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetComponentGeneric));
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetOrCreateComponentByClass(AActor Actor, const TSubclassOf<UObject>& Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetOrCreateComponentGeneric));
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllComponentsByClass(const AActor Actor, const TSubclassOf<UObject>& Class, ?& OutComponents)", FUNC_TRIVIAL(FAngelscriptActorBinds::GetAllComponentsGeneric));
+	FAngelscriptBinds::BindGlobalFunction("void __Actor_CreateComponentByClass(AActor Actor, const TSubclassOf<UObject>& Class, ?& OutComponent, const FName& WithName)", FUNC_TRIVIAL(FAngelscriptActorBinds::CreateComponentGeneric));
 });

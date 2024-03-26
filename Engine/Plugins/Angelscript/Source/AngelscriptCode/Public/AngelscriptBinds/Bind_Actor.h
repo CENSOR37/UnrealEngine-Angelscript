@@ -14,24 +14,24 @@ struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
 	static UActorComponent* GetOrCreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
 	static UActorComponent* CreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
 
-	static void GetComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	static void GetComponentGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
 	{
-		*(UActorComponent**)OutComponent = GetComponent(Actor, ComponentClass, WithName);
+		*(UActorComponent**)OutComponent = GetComponent(Actor, ComponentClass.Get(), WithName);
 	}
 
-	static void GetOrCreateComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	static void GetOrCreateComponentGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
 	{
-		*(UActorComponent**)OutComponent = GetOrCreateComponent(Actor, ComponentClass, WithName);
+		*(UActorComponent**)OutComponent = GetOrCreateComponent(Actor, ComponentClass.Get(), WithName);
 	}
 
-	static void CreateComponentGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	static void CreateComponentGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
 	{
-		*(UActorComponent**)OutComponent = CreateComponent(Actor, ComponentClass, WithName);
+		*(UActorComponent**)OutComponent = CreateComponent(Actor, ComponentClass.Get(), WithName);
 	}
 
-	static void GetAllComponentsGeneric(AActor* Actor, UClass* ComponentClass, void* OutComponentsArray, int TypeId, const FName& WithName)
+	static void GetAllComponentsGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponentsArray, int TypeId, const FName& WithName)
 	{
-		GetAllComponents(Actor, ComponentClass, *(TArray<UActorComponent*>*)OutComponentsArray);
+		GetAllComponents(Actor, ComponentClass.Get(), *(TArray<UActorComponent*>*)OutComponentsArray);
 	}
 
 	static AActor* SpawnActorFromMeta(class asCScriptFunction* Meta, const FVector& Location, const FRotator& Rotation, const FName& Name, ULevel* Level);

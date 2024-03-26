@@ -634,7 +634,7 @@ ANGELSCRIPTCODE_API bool ShouldDisallowInstantiation(UClass* Class);
 static void BindUClass(UClass* Class, const FString& TypeName)
 {
 	// Bind into angelscript engine
-	auto Class_ = FAngelscriptBinds::ReferenceClass(TypeName);
+	auto Class_ = FAngelscriptBinds::ReferenceClass(TypeName, Class);
 
 	// Register angelscript type
 	auto Type = MakeShared<FUObjectType>(Class, TypeName, Class_.GetTypeInfo());
@@ -675,7 +675,7 @@ static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, U
 
 	// Bind the static class global variable used for direct type access
 	{
-		FString Decl = FString::Printf(TEXT("const TSubclassOf<%s> __StaticClass_%s"), *TypeName, *TypeName);
+		FString Decl = FString::Printf(TEXT("const TSubclassOf<UObject> __StaticType_%s"), *TypeName, *TypeName);
 		TSubclassOf<UObject>* ClassValue = new TSubclassOf<UObject>(Class);
 		FAngelscriptBinds::BindGlobalVariable(Decl, ClassValue);
 	}

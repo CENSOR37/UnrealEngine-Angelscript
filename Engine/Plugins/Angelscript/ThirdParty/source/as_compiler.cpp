@@ -709,7 +709,7 @@ bool asCCompiler::AreTemplateTypesWithFailedCovariance(const asCDataType& to, co
 	return false;
 }
 
-asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy) const
+asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy, bool bDoTypeCheck) const
 {
 	// Find which object type to apply
 	asCObjectType* DetermineObjectType = CastToObjectType(determinedBy.GetTypeInfo());
@@ -763,7 +763,7 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 			if (DetermineObjectType == ObjectSubType)
 				return original;
 
-			if (DetermineObjectType->DerivesOrShadows(ObjectSubType))
+			if (!bDoTypeCheck || DetermineObjectType->DerivesOrShadows(ObjectSubType))
 			{
 				asCArray<asCDataType> NewSubTypes = OriginalObjectType->templateSubTypes;
 				NewSubTypes[i].SetTypeInfo(DetermineObjectType);
@@ -786,7 +786,7 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 		return original;
 
 	// Need to make sure the new type is a subclass of the original type, otherwise this is invalid
-	if (!DetermineObjectType->DerivesOrShadows(OriginalObjectType))
+	if (bDoTypeCheck && !DetermineObjectType->DerivesOrShadows(OriginalObjectType))
 		return original;
 
 	if (DetermineObjectType == OriginalObjectType)
@@ -10979,14 +10979,19 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 				bool isAppProp = false;
 				asQWORD constantValue = 0;
 				asCGlobalProperty *prop = builder->GetGlobalProperty(name.AddressOf(), ns, &isCompiled, &isPureConstant, &constantValue, &isAppProp);
+				asCTypeInfo* ReferencedStaticType = nullptr;
 
 				// If a global property with this name doesn't exist, see if we are referencing a class type instead, and
 				// use the property that contains that class' reflection data
 				if (!prop && !noFunction)
 				{
-					asCString StaticClassName = "__StaticClass_";
-					StaticClassName += name;
-					prop = builder->GetGlobalProperty(StaticClassName.AddressOf(), ns, &isCompiled, &isPureConstant, &constantValue, &isAppProp, true);
+					ReferencedStaticType = builder->GetType(name.AddressOf(), ns, nullptr);
+					if (ReferencedStaticType != nullptr)
+					{
+						asCString StaticTypeName = "__StaticType_";
+						StaticTypeName += name;
+						prop = builder->GetGlobalProperty(StaticTypeName.AddressOf(), ns, &isCompiled, &isPureConstant, &constantValue, &isAppProp, true);
+					}
 				}
 
 				if( prop )
@@ -11082,6 +11087,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 									// It's necessary to dereference the pointer so the pointer on the stack will point to the actual object
 									ctx->bc.Instr(asBC_RDSPtr);
 								}
+
+								if (ReferencedStaticType != nullptr)
+									ctx->type.dataType = ApplyDeterminesOutputType(ctx->type.dataType, asCDataType::CreateObjectHandle(ReferencedStaticType, false), false);
 							}
 						}
 					}
