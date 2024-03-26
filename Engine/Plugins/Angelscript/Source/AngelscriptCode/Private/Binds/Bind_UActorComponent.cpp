@@ -109,6 +109,8 @@ UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, const 
 		{
 			// Attach to actor root component by default if the actor has a root component
 			FAttachmentTransformRules AttachmentRules(EAttachmentRule::KeepRelative, false);
+			if (SceneComponent->Mobility == EComponentMobility::Static && InActor->GetRootComponent()->Mobility != EComponentMobility::Static)
+				SceneComponent->Mobility = InActor->GetRootComponent()->Mobility;
 			SceneComponent->AttachToComponent(InActor->GetRootComponent(), AttachmentRules);
 		}
 	}
