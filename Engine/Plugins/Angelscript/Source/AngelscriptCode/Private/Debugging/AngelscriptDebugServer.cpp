@@ -33,7 +33,7 @@ const TArray<FName> NAMES_InformedMeta = {
 };
 #endif
 
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 THIRD_PARTY_INCLUDES_START
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include "Windows/PreWindowsApi.h"
@@ -48,7 +48,7 @@ int AngelscriptDebugServer::DebugAdapterVersion = 0;
 
 namespace DataBreakpoint_Windows
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 
 	static PVOID DegbugRegisterExceptionHandlerHandle;
 	static bool GClearDataBreakpoints = false;
@@ -278,7 +278,7 @@ namespace DataBreakpoint_Windows
 
 void ClearAllAngelscriptDataBreakpointsFromHandler()
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 	DataBreakpoint_Windows::GClearDataBreakpoints = true;
 #endif
 }
@@ -296,7 +296,7 @@ FAngelscriptDebugServer::FAngelscriptDebugServer(int Port)
 	Listener->OnConnectionAccepted().BindRaw(this, &FAngelscriptDebugServer::HandleConnectionAccepted);
 
 	UE_LOG(Angelscript, Log, TEXT("Angelscript debug server listening on %s"), *Listener->GetLocalEndpoint().ToText().ToString());
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 	if (DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle)
 	{
 		::RemoveVectoredExceptionHandler(DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle);
@@ -307,7 +307,7 @@ FAngelscriptDebugServer::FAngelscriptDebugServer(int Port)
 
 FAngelscriptDebugServer::~FAngelscriptDebugServer()
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 	::RemoveVectoredExceptionHandler(DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle);
 	DataBreakpoint_Windows::DegbugRegisterExceptionHandlerHandle = nullptr;
 #endif
@@ -1122,7 +1122,7 @@ void FAngelscriptDebugServer::ClearAllDataBreakpoints()
 
 void FAngelscriptDebugServer::UpdateDataBreakpoints()
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 	{
 		DataBreakpoint_Windows::FUpdateDebugRegisterThread UpdateDebugRegisters(DataBreakpoint_Windows::GetThreadAgnosticCurrentThreadHandle(), DataBreakpoints);
 	}
