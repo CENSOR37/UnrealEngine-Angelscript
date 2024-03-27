@@ -1026,7 +1026,7 @@ int asCContext::Execute()
 				m_lineCallback(this);
 		}
 
-		if (m_stackPopCallback)
+		if (m_stackPopCallback && m_callStack.GetLength() == 0)
 		{
 			m_stackPopCallback(this, m_stackBlocks[0], m_regs.stackPointer, m_stackBlocks[0] + m_stackBlockSize);
 		}
