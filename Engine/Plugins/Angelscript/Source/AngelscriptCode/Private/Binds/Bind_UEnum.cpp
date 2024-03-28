@@ -477,7 +477,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UEnum((int32)FAngelscriptBinds
 	auto UEnum_ = FAngelscriptBinds::ExistingClass("UEnum");
 	UEnum_.Method("FName GetNameByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetNameByIndex));
 	UEnum_.Method("int32 GetIndexByName(FName InName, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetIndexByName));
-	UEnum_.Method("FName GetNameByValue(int32 InValue) const", METHOD_TRIVIAL(UEnum, GetNameByValue));
+	UEnum_.Method("FName GetNameByValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, GetNameByValue));
 	UEnum_.Method("int64 GetValueByName(FName InName, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetValueByName));
 	UEnum_.Method("FString GetNameStringByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetNameStringByIndex));
 	UEnum_.Method("int32 GetIndexByNameString(const FString& SearchString, EGetByNameFlags Flags = EGetByNameFlags::None) const", METHOD_TRIVIAL(UEnum, GetIndexByNameString));
