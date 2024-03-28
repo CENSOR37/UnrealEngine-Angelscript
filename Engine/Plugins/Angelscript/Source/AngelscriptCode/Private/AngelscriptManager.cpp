@@ -84,7 +84,7 @@ thread_local FAngelscriptContextPool GAngelscriptContextPool;
 void LogAngelscriptError(asSMessageInfo* Message, void* DataPtr);
 void LogAngelscriptException(asIScriptContext* Context);
 void AngelscriptLineCallback(asCContext* Context);
-void AngelscriptStackPopCallback(asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer);
+void AngelscriptStackPopCallback(asCContext* Context, void* OldStackFrameStart, void* OldStackFrameEnd);
 void AngelscriptLoopDetectionCallback(asCContext* Context);
 
 bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
@@ -4315,12 +4315,12 @@ void AngelscriptLineCallback(asCContext* Context)
 	GAngelscriptLineReentry = false;
 }
 
-void AngelscriptStackPopCallback(asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer)
+void AngelscriptStackPopCallback(asCContext* Context, void* OldStackFrameStart, void* OldStackFrameEnd)
 {
 #if WITH_AS_DEBUGSERVER
 	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 	if (auto* DebugServer = AngelscriptManager.DebugServer)
-		DebugServer->ProcessScriptStackPop(Context, StackStart, OldStackPointer, NewStackPointer);
+		DebugServer->ProcessScriptStackPop(Context, OldStackFrameStart, OldStackFrameEnd);
 #endif
 }
 

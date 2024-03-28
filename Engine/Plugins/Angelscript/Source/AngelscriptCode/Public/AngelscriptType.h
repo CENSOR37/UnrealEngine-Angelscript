@@ -598,9 +598,13 @@ struct FDebuggerValue
 
 	// If this value, or if the object this value is on is temporary
 	bool bTemporaryValue = false;
-	
+
 	// For temporary values, this will point to the non-temporary address of the value (if found)
-	void* MonitorableAddress = nullptr;
+	void* NonTemporaryAddress = nullptr;
+	// If set, monitor this address instead of the address given by GetNonTemporaryAddress()
+	void* AddressToMonitor = nullptr;
+	int AddressToMonitorValueSize = 0;
+	
 
 	FDebuggerValue()
 	{
@@ -626,8 +630,10 @@ struct FDebuggerValue
 		Usage = Other.Usage;
 		Address = Other.Address;
 		bHasMembers = Other.bHasMembers;
-		MonitorableAddress = Other.MonitorableAddress;
 		bTemporaryValue = Other.bTemporaryValue;
+		NonTemporaryAddress = Other.NonTemporaryAddress;
+		AddressToMonitor = Other.AddressToMonitor;
+		AddressToMonitorValueSize = Other.AddressToMonitorValueSize;
 
 		LiteralType = Other.LiteralType;
 
@@ -678,14 +684,40 @@ struct FDebuggerValue
 		LiteralType.Reset();
 	}
 
-	void* GetMonitorableAddress() const
+	void SetAddressToMonitor(void* InAddressToMonitor, int InAddressValueSize)
+	{
+		AddressToMonitor = InAddressToMonitor;
+		AddressToMonitorValueSize = InAddressValueSize;
+	}
+
+	void* GetNonTemporaryAddress() const
 	{
 		if (bTemporaryValue)
 		{
-			return MonitorableAddress;
+			return NonTemporaryAddress;
 		}
 
 		return Address;
+	}
+
+	void* GetAddressToMonitor() const
+	{
+		if (AddressToMonitor != nullptr)
+		{
+			return AddressToMonitor;
+		}
+
+		return GetNonTemporaryAddress();
+	}
+
+	int GetAddressToMonitorValueSize() const
+	{
+		if (AddressToMonitor != nullptr)
+		{
+			return AddressToMonitorValueSize;
+		}
+
+		return Usage.IsValid() ? Usage.GetValueSize() : 0;
 	}
 };
 

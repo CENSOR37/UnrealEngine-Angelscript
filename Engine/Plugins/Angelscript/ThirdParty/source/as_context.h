@@ -54,7 +54,7 @@ class asCScriptFunction;
 class asCScriptEngine;
 
 using asLineCallback = void(*)(asCContext*);
-using asStackPopCallback = void(*)(asCContext*, void* stackStart, void* oldStackPointer, void* newStackPointer);
+using asStackPopCallback = void(*)(asCContext*, void* oldStackFrameStart, void* oldStackFrameEnd);
 
 class ANGELSCRIPTCODE_API asCContext final : public asIScriptContext
 {
@@ -133,6 +133,7 @@ public:
 	int                GetThisTypeId(asUINT stackLevel);
     void              *GetThisPointer(asUINT stackLevel);
     void              *GetStackFrame(asUINT stackLevel);
+	int                GetStackFrameSize(asUINT stackLevel) const;
 
 	// User data
 	void *SetUserData(void *data, asPWORD type);

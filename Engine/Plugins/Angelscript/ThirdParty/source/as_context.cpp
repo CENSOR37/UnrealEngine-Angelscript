@@ -1028,7 +1028,7 @@ int asCContext::Execute()
 
 		if (m_stackPopCallback && m_callStack.GetLength() == 0)
 		{
-			m_stackPopCallback(this, m_stackBlocks[0], m_regs.stackPointer, m_stackBlocks[0] + m_stackBlockSize);
+			m_stackPopCallback(this, m_stackBlocks[0] + GetStackFrameSize(0), m_stackBlocks[0]);
 		}
 	}
 #endif
@@ -1212,6 +1212,7 @@ void asCContext::PopCallState()
 	s[5] = tmp[10];
 
 	asDWORD* oldStackPointer = m_regs.stackPointer;
+	const int oldStackIndex = m_stackIndex;
 
 	m_regs.stackFramePointer = (asDWORD*)s[0];
 	m_currentFunction        = (asCScriptFunction*)s[1];
@@ -1223,7 +1224,16 @@ void asCContext::PopCallState()
 #if WITH_AS_DEBUGSERVER
 	if (CanEverRunLineCallback && m_stackPopCallback)
 	{
-		m_stackPopCallback(this, m_stackBlocks[0], oldStackPointer, m_regs.stackPointer);
+		// Entire stack frame becomes invalidated
+		if (oldStackIndex != m_stackIndex)
+		{
+			m_stackPopCallback(this, m_stackBlocks[oldStackIndex] + GetStackFrameSize(oldStackIndex), m_stackBlocks[oldStackIndex]);
+		}
+		// Part of current stack becomes invalidated
+		else
+		{
+			m_stackPopCallback(this, m_regs.stackPointer, oldStackPointer);
+		}
 	}
 #endif
 
@@ -1378,10 +1388,11 @@ bool asCContext::ReserveStackSpace(asUINT size)
 		if( m_stackBlocks.GetLength() == m_stackIndex )
 		{
 			// Allocate the new stack block, with twice the size of the previous
+			int newStackFrameSize = GetStackFrameSize(m_stackIndex);
 #ifndef WIP_16BYTE_ALIGN
-			asDWORD *stack = asNEWARRAY(asDWORD, (m_stackBlockSize << m_stackIndex));
+			asDWORD *stack = asNEWARRAY(asDWORD, newStackFrameSize);
 #else
-			asDWORD *stack = asNEWARRAYALIGNED(asDWORD, (m_stackBlockSize << m_stackIndex), MAX_TYPE_ALIGNMENT);
+			asDWORD *stack = asNEWARRAYALIGNED(asDWORD, newStackFrameSize, MAX_TYPE_ALIGNMENT);
 #endif
 			if( stack == 0 )
 			{
@@ -1405,7 +1416,7 @@ bool asCContext::ReserveStackSpace(asUINT size)
 		// Update the stack pointer to point to the new block.
 		// Leave enough room above the stackpointer to copy the arguments from the previous stackblock
 		m_regs.stackPointer = m_stackBlocks[m_stackIndex] +
-			(m_stackBlockSize << m_stackIndex) -
+			GetStackFrameSize(m_stackIndex) -
 			m_currentFunction->totalSpaceBeforeFunction - 16;
 
 #ifdef WIP_16BYTE_ALIGN
@@ -5363,7 +5374,10 @@ void *asCContext::GetStackFrame(asUINT stackLevel)
 	return sf;
 }
 
-
+int asCContext::GetStackFrameSize(asUINT stackLevel) const
+{
+	return m_stackBlockSize << stackLevel;
+}
 
 
 

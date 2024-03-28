@@ -230,6 +230,7 @@ struct FScriptDelegateType : TAngelscriptCppType<FScriptDelegate>
 
 		Value.Usage = Usage;
 		Value.Address = Address;
+		Value.SetAddressToMonitor(&Delegate.GetUObjectRef(), sizeof(Delegate.GetUObjectRef()));
 
 		if (Delegate.IsBound())
 		{

@@ -80,6 +80,8 @@ struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 		Value.Type = Usage.GetAngelscriptDeclaration();
 		Value.Usage = Usage;
 		Value.Address = Address;
+		// Ugly hack since we don't have access to the ComparisonIndex directly, but it should be stored at the start of the struct
+		Value.SetAddressToMonitor(&NativeValue, sizeof(FNameEntryId));
 		Value.Value = TEXT("n\"") + NativeValue.ToString() + TEXT("\"");
 
 		return true;

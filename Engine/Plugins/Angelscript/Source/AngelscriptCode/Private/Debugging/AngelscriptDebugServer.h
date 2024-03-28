@@ -279,7 +279,7 @@ struct FAngelscriptClearDataBreakpoints : FDebugMessage
 	}
 };
 
-enum class EAngelscriptDataBreakpoinStatus
+enum class EAngelscriptDataBreakpointStatus
 {
 	Keep,
 	Remove_OutOfScope,
@@ -301,7 +301,7 @@ struct FAngelscriptDataBreakpoint
 	class asCContext* Context = nullptr;
 
 	bool bTriggered = false;
-	EAngelscriptDataBreakpoinStatus Status = EAngelscriptDataBreakpoinStatus::Keep;
+	EAngelscriptDataBreakpointStatus Status = EAngelscriptDataBreakpointStatus::Keep;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDataBreakpoint& Msg)
 	{
@@ -516,7 +516,6 @@ public:
 	bool bIsEvaluatingDebuggerWatch = false;
 	bool bIsDebugging = false;
 	int32 PokeSocketCounter = 0;
-	//TOptional<FAngelscriptCallFrame> CallstackLastFrameOverride;
 
 	TArray<FName> BreakOptions;
 	bool ShouldBreakOnActiveSide();
@@ -527,7 +526,7 @@ public:
 	}
 
 	void ProcessScriptLine(class asCContext* Context);
-	void ProcessScriptStackPop(class asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer);
+	void ProcessScriptStackPop(class asCContext* Context, void* OldStackFrameStart, void* OldStackFrameEnd);
 	void ProcessException(class asIScriptContext* Context);
 	void PauseExecution(FStoppedMessage* StopMessage = nullptr);
 	void SleepForCommunicate(float Duration);

@@ -1677,12 +1677,14 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
 	{
-		UObject* Object = Usage.ResolvePrimitive<TSubclassOf<UObject>>(Address).Get();
+		TSubclassOf<UObject>& SubclassOf = Usage.ResolvePrimitive<TSubclassOf<UObject>>(Address);
+		UObject* Object = SubclassOf.Get();
 		if (Usage.ScriptClass != nullptr)
 			Value.Type = Usage.ScriptClass->GetName();
 
 		Value.Usage = Usage;
 		Value.Address = Address;
+		Value.SetAddressToMonitor(&SubclassOf, sizeof(TSubclassOf<UObject>));
 
 		if (Object == nullptr || Object->GetClass() == nullptr)
 		{
@@ -1933,11 +1935,13 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
 	{
-		UObject* Object = Usage.ResolvePrimitive<TObjectPtr<UObject>>(Address).Get();
+		TObjectPtr<UObject>& ObjectPtr = Usage.ResolvePrimitive<TObjectPtr<UObject>>(Address);
+		UObject* Object = ObjectPtr.Get();
 		if (Usage.ScriptClass != nullptr)
 			Value.Type = Usage.ScriptClass->GetName();
 		Value.Usage = Usage;
 		Value.Address = Address;
+		Value.SetAddressToMonitor(&ObjectPtr, sizeof(FObjectHandle));
 
 		FUObjectType::FillObjectDebuggerValue(Object, Value);
 		return true;
@@ -2227,11 +2231,13 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
 	{
-		UObject* Object = Usage.ResolvePrimitive<TWeakObjectPtr<UObject>>(Address).Get();
+		TWeakObjectPtr<UObject>& ObjectPtr = Usage.ResolvePrimitive<TWeakObjectPtr<UObject>>(Address);
+		UObject* Object = ObjectPtr.Get();
 		if (Usage.ScriptClass != nullptr)
 			Value.Type = Usage.ScriptClass->GetName();
 		Value.Usage = Usage;
 		Value.Address = Address;
+		Value.SetAddressToMonitor(&ObjectPtr, sizeof(TWeakObjectPtr<UObject>));
 
 		FUObjectType::FillObjectDebuggerValue(Object, Value);
 		return true;

@@ -76,7 +76,7 @@ namespace DataBreakpoint_Windows
 		TArray<uint8> ModifiedRegisters;
 		for (uint8 RegisterToModify = 0; RegisterToModify < Breakpoints.Num(); RegisterToModify++)
 		{
-			if (Breakpoints[RegisterToModify].Status != EAngelscriptDataBreakpoinStatus::Keep)
+			if (Breakpoints[RegisterToModify].Status != EAngelscriptDataBreakpointStatus::Keep)
 			{
 				continue;
 			}
@@ -199,7 +199,7 @@ namespace DataBreakpoint_Windows
 				}
 
 				auto& Breakpoint = DebugServer->DataBreakpoints[i];
-				if (Breakpoint.Status != EAngelscriptDataBreakpoinStatus::Keep)
+				if (Breakpoint.Status != EAngelscriptDataBreakpointStatus::Keep)
 				{
 					continue;
 				}
@@ -211,7 +211,7 @@ namespace DataBreakpoint_Windows
 					// Breakpoints with a HitCount only trigger once they reach 0 hits left
 					if (Breakpoint.HitCount == 0)
 					{
-						Breakpoint.Status = EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount;
+						Breakpoint.Status = EAngelscriptDataBreakpointStatus::Remove_ReachedHitCount;
 						Breakpoint.bTriggered = true;
 					}
 				}
@@ -253,7 +253,7 @@ namespace DataBreakpoint_Windows
 				for (int i = 0; i < DebugServer->DataBreakpoints.Num(); i++)
 				{
 					DebugServer->DataBreakpoints[i].bTriggered = false;
-					DebugServer->DataBreakpoints[i].Status = EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount;
+					DebugServer->DataBreakpoints[i].Status = EAngelscriptDataBreakpointStatus::Remove_ReachedHitCount;
 				}
 
 				GClearDataBreakpoints = false;
@@ -383,19 +383,19 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 				FString InfoText = "";
 				switch (Breakpoint.Status)
 				{
-					case EAngelscriptDataBreakpoinStatus::Keep:
+					case EAngelscriptDataBreakpointStatus::Keep:
 					{
 						InfoText = Breakpoint.Context == nullptr ?
 							FString::Printf(TEXT("Data breakpoint (%s) triggered in C++!"), *Breakpoint.Name) :
 							FString::Printf(TEXT("Data breakpoint (%s) triggered!"), *Breakpoint.Name);
 					}
 					break;
-					case EAngelscriptDataBreakpoinStatus::Remove_OutOfScope:
+					case EAngelscriptDataBreakpointStatus::Remove_OutOfScope:
 					{
 						InfoText = FString::Printf(TEXT("Variable Out Of Scope (%s), Data Breakpoint disabled!"), *Breakpoint.Name);
 					}
 					break;
-					case EAngelscriptDataBreakpoinStatus::Remove_ReachedHitCount:
+					case EAngelscriptDataBreakpointStatus::Remove_ReachedHitCount:
 					{
 						InfoText = Breakpoint.Context == nullptr ?
 							FString::Printf(TEXT("Data breakpoint (%s) triggered in C++! (HitCount reached, Data Breakpoint disabled!)"), *Breakpoint.Name) :
@@ -408,7 +408,7 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 				Breakpoint.bTriggered = false;
 			}
 
-			if (Breakpoint.Status != EAngelscriptDataBreakpoinStatus::Keep)
+			if (Breakpoint.Status != EAngelscriptDataBreakpointStatus::Keep)
 			{
 				ClearMessage.Ids.Add(Breakpoint.Id);
 				DataBreakpoints.RemoveAtSwap(i);
@@ -510,14 +510,15 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 	}
 }
 
-void FAngelscriptDebugServer::ProcessScriptStackPop(class asCContext* Context, void* StackStart, void* OldStackPointer, void* NewStackPointer)
+void FAngelscriptDebugServer::ProcessScriptStackPop(class asCContext* Context, void* OldStackFrameStart, void* OldStackFrameEnd)
 {
 	for (auto& Breakpoint : DataBreakpoints)
 	{
 		void* BreakpointAddress = reinterpret_cast<void*>(Breakpoint.Address);
-		if (BreakpointAddress >= OldStackPointer && BreakpointAddress <= NewStackPointer)
+		// Stack grows downwards, so start is a higher address and end is a lower address
+		if (BreakpointAddress <= OldStackFrameStart && BreakpointAddress >= OldStackFrameEnd)
 		{
-			Breakpoint.Status = EAngelscriptDataBreakpoinStatus::Remove_OutOfScope;
+			Breakpoint.Status = EAngelscriptDataBreakpointStatus::Remove_OutOfScope;
 			Breakpoint.bTriggered = true;
 			Breakpoint.Context = Context;
 
@@ -970,8 +971,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 				Var.Name = Value.Name;
 				Var.Value = Value.Value;
 				Var.Type = Value.Type;
-				Var.ValueAddress = reinterpret_cast<uint64>(Value.GetMonitorableAddress());
-				Var.ValueSize = Value.Usage.IsValid() ? Value.Usage.GetValueSize() : 0;
+				Var.ValueAddress = reinterpret_cast<uint64>(Value.GetAddressToMonitor());
+				Var.ValueSize = Value.GetAddressToMonitorValueSize();
 				Var.bHasMembers = Value.bHasMembers;
 
 				Vars.Variables.Add(Var);
@@ -996,8 +997,8 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 			Var.Name = Value.Name;
 			Var.Value = Value.Value;
 			Var.Type = Value.Type;
-			Var.ValueAddress = reinterpret_cast<uint64>(Value.GetMonitorableAddress());
-			Var.ValueSize = Value.Usage.IsValid() ? Value.Usage.GetValueSize() : 0;
+			Var.ValueAddress = reinterpret_cast<uint64>(Value.GetAddressToMonitor());
+			Var.ValueSize = Value.GetAddressToMonitorValueSize();
 			Var.bHasMembers = Value.bHasMembers;
 		}
 
@@ -2664,14 +2665,14 @@ bool FAngelscriptDebugServer::GetDebuggerScope(const FString& Path, FDebuggerSco
 	if (CurrentValue.bTemporaryValue)
 	{
 		FDebuggerScope MonitorableScope;
-		if (CurrentValue.MonitorableAddress != nullptr)
-			CurrentValue.Usage.GetDebuggerScope(CurrentValue.MonitorableAddress, MonitorableScope);
+		if (CurrentValue.NonTemporaryAddress != nullptr)
+			CurrentValue.Usage.GetDebuggerScope(CurrentValue.NonTemporaryAddress, MonitorableScope);
 
 		for (int i = 0; i < AddedScopeValues; i++)
 		{
 			auto& Value = Scope.Values[Scope.Values.Num() - AddedScopeValues + i];
 			if (i < MonitorableScope.Values.Num())
-				Value.MonitorableAddress = MonitorableScope.Values[i].GetMonitorableAddress();
+				Value.NonTemporaryAddress = MonitorableScope.Values[i].GetNonTemporaryAddress();
 			Value.bTemporaryValue = CurrentValue.bTemporaryValue;
 		}
 	}

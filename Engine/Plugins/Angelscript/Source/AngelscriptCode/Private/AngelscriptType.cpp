@@ -706,16 +706,17 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 
 		if (bHadValue)
 		{
-			auto GetValueAddress = [&]() -> void* {
+			auto FetchAddressForMonitoring = [&]() -> void {
 
 				if (ValueRef != nullptr)
 				{
-					return ValueRef;
+					OutValue.NonTemporaryAddress = ValueRef;
+					return;
 				}
 
 				if (PropertyAddrToSearchFor.IsEmpty())
 				{
-					return nullptr;
+					return;
 				}
 
 				auto* ScriptType = ContainerScriptType;
@@ -736,7 +737,12 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 						FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
 						if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), Value))
 						{
-							return Value.Address;
+							OutValue.NonTemporaryAddress = Value.Address;
+							if (Value.AddressToMonitor != nullptr)
+							{
+								OutValue.SetAddressToMonitor(Value.AddressToMonitor, Value.AddressToMonitorValueSize);
+							}
+							return;
 						}
 					}
 
@@ -750,15 +756,12 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 
 				if (ContainerClass == nullptr)
 				{
-					return nullptr;
+					return;
 				}
 
 				for (TFieldIterator<FProperty> It(ContainerClass); It; ++It)
 				{
 					FProperty* Property = *It;
-					if (!Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
-						continue;
-
 					if (Property->GetName() != PropertyAddrToSearchFor)
 						continue;
 
@@ -772,15 +775,19 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 
 					if (PropUsage.GetDebuggerValue(Property->ContainerPtrToValuePtr<void>(Object), Value, Property))
 					{
-						return Value.Address;
+						OutValue.NonTemporaryAddress = Value.Address;
+						if (Value.AddressToMonitor != nullptr)
+						{
+							OutValue.SetAddressToMonitor(Value.AddressToMonitor, Value.AddressToMonitorValueSize);
+						}
+						return;
 					}
 				}
-				return nullptr;
 			};
 
 			OutValue = MoveTemp(TempValue);
 			OutValue.bTemporaryValue = true;
-			OutValue.MonitorableAddress = GetValueAddress();
+			FetchAddressForMonitoring();
 		}
 		return bHadValue;
 	}
