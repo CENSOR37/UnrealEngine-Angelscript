@@ -687,9 +687,13 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 			if (ReturnValue.bIsReference)
 			{
 				ReturnValue.GetReturnValue(Context, &ValueRef);
-				ReturnValue.CopyValue(ValueRef, ValueAddress);
+				if (ValueRef != nullptr)
+					ReturnValue.CopyValue(ValueRef, ValueAddress);
+				else
+					ReturnValue.ConstructValue(ValueAddress);
 
-				// TODO: Question to Lucas, why is this value changed?
+				// Because we copied the value into temporary memory now, the value is no longer a reference (pointer)
+				// but the struct itself, so we clear the reference flag
 				ReturnValue.bIsReference = false;
 			}
 			else
