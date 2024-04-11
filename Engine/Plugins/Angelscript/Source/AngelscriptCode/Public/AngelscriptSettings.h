@@ -185,6 +185,13 @@ public:
 	bool bWarnOnDivergentComparisonOperatorOverloads = true;
 
 	/**
+	 * Show a warning when an increment or decrement (++ / --) expression is used within a complex expression.
+	 * Side effects are not usually expected for longer expressions and can be hard to read.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors")
+	bool bWarnOnIncrementDecrementInComplexExpression = true;
+
+	/**
 	 * Script package names (/Script/ModuleName) that should be considered editor-only for the purposes of checking for incorrect usage.
 	 */
 	UPROPERTY(Config)

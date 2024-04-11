@@ -5813,9 +5813,9 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
 		// Compile the expression
 		asCExprContext expr(builder);
 		if (enode->firstChild->nodeType == snAssignment)
-			CompileAssignment(enode->firstChild, &expr);
+			CompileAssignment(enode->firstChild, &expr, true);
 		else
-			CompileCondition(enode->firstChild, &expr);
+			CompileCondition(enode->firstChild, &expr, true);
 
 		// Must not have unused ambiguous names
 		if( expr.IsClassMethod() || expr.IsGlobalFunc() )
@@ -10080,7 +10080,7 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 	return 0;
 }
 
-int asCCompiler::CompileAssignment(asCScriptNode *expr, asCExprContext *ctx)
+int asCCompiler::CompileAssignment(asCScriptNode *expr, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	asASSERT(expr->nodeType == snAssignment);
 
@@ -10100,10 +10100,10 @@ int asCCompiler::CompileAssignment(asCScriptNode *expr, asCExprContext *ctx)
 		return -1;
 	}
 
-	return CompileCondition(lexpr, ctx);
+	return CompileCondition(lexpr, ctx, bIsStatementRoot);
 }
 
-int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	asCExprValue ctype;
 
@@ -10537,12 +10537,12 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
 		}
 	}
 	else
-		return CompileExpression(cexpr, ctx);
+		return CompileExpression(cexpr, ctx, bIsStatementRoot);
 
 	return 0;
 }
 
-int asCCompiler::CompileExpression(asCScriptNode *expr, asCExprContext *ctx)
+int asCCompiler::CompileExpression(asCScriptNode *expr, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	asASSERT(expr->nodeType == snExpression);
 
@@ -10601,7 +10601,7 @@ int asCCompiler::CompileExpression(asCScriptNode *expr, asCExprContext *ctx)
 		Warning("Ambiguous order of operations between different operators. Place parentheses around expressions to clarify intent", expr);
 
 	// Compile the postfix formatted expression
-	return CompilePostFixExpression(&postfix, ctx);
+	return CompilePostFixExpression(&postfix, ctx, bIsStatementRoot);
 }
 
 void asCCompiler::ConvertToPostFix(asCScriptNode *expr, asCArray<asCScriptNode *> &postfix)
@@ -10641,7 +10641,7 @@ void asCCompiler::ConvertToPostFix(asCScriptNode *expr, asCArray<asCScriptNode *
 		stackB.PushLast(stackA.PopLast());
 }
 
-int asCCompiler::CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, asCExprContext *ctx)
+int asCCompiler::CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	// Shouldn't send any byte code
 	asASSERT(ctx->bc.GetLastInstr() == -1);
@@ -10662,7 +10662,7 @@ int asCCompiler::CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, as
 			asCExprContext *e = free.GetLength() ? free.PopLast() : asNEW(asCExprContext)(builder);
 			expr.PushLast(e);
 			e->exprNode = node;
-			ret = CompileExpressionTerm(node, e);
+			ret = CompileExpressionTerm(node, e, bIsStatementRoot && postfix->GetLength() == 1);
 		}
 		else
 		{
@@ -10734,7 +10734,7 @@ int asCCompiler::CompileAnonymousInitList(asCScriptNode *node, asCExprContext *c
 	return 0;
 }
 
-int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
+int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	// Shouldn't send any byte code
 	asASSERT(ctx->bc.GetLastInstr() == -1);
@@ -10773,7 +10773,7 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 	asCScriptNode *pnode = vnode->next;
 	while( pnode )
 	{
-		r = CompileExpressionPostOp(pnode, &v); if( r < 0 ) return r;
+		r = CompileExpressionPostOp(pnode, &v, bIsStatementRoot); if( r < 0 ) return r;
 		pnode = pnode->next;
 	}
 
@@ -10781,7 +10781,7 @@ int asCCompiler::CompileExpressionTerm(asCScriptNode *node, asCExprContext *ctx)
 	pnode = vnode->prev;
 	while( pnode )
 	{
-		r = CompileExpressionPreOp(pnode, &v); if( r < 0 ) return r;
+		r = CompileExpressionPreOp(pnode, &v, bIsStatementRoot); if( r < 0 ) return r;
 		pnode = pnode->prev;
 	}
 
@@ -13319,7 +13319,7 @@ asSNameSpace *asCCompiler::DetermineNameSpace(const asCString &scope)
 	return ns;
 }
 
-int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx)
+int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	int op = node->tokenType;
 
@@ -13657,6 +13657,14 @@ int asCCompiler::CompileExpressionPreOp(asCScriptNode *node, asCExprContext *ctx
 	}
 	else if( op == ttInc || op == ttDec )
 	{
+		if (!bIsStatementRoot)
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bWarnOnIncrementDecrementInComplexExpression)
+			{
+				Warning("Increment/Decrement operators inside complex statements can be hard to read and cause ambiguous ordering", node);
+			}
+		}
+
 		// Need a reference to the primitive that will be updated
 		// The result of this expression is the same reference as before
 
@@ -14522,7 +14530,7 @@ void asCCompiler::ProcessPropertyGetAccessor(asCExprContext *ctx, asCScriptNode 
 	}
 }
 
-int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ctx)
+int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ctx, bool bIsStatementRoot)
 {
 	// Don't allow any postfix operators on expressions that take address of class method
 	if( ctx->IsClassMethod() )
@@ -14615,6 +14623,14 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 	}
 	else if( op == ttInc || op == ttDec )
 	{
+		if (!bIsStatementRoot)
+		{
+			if (FAngelscriptManager::Get().ConfigSettings->bWarnOnIncrementDecrementInComplexExpression)
+			{
+				Warning("Increment/Decrement operators inside complex statements can be hard to read and cause ambiguous ordering", node);
+			}
+		}
+
 		// Make sure the reference isn't a temporary variable
 		if( ctx->type.isTemporary )
 		{

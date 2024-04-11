@@ -352,15 +352,16 @@ void FAngelscriptDebugServer::ProcessException(class asIScriptContext* Context)
 
 void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 {
-	if (IsEngineExitRequested())
-		return;
-	
 	// Early out from the line callback if we're not debugging
 	if (!bIsDebugging)
 		return;
 
 	// Don't run the line callback if we're already in a breakpoint
 	if (bIsPaused)
+		return;
+
+	// Don't break if we're stopping the engine
+	if (IsEngineExitRequested())
 		return;
 
 	if (DataBreakpoints.Num() > 0 && bBreakNextScriptLine)

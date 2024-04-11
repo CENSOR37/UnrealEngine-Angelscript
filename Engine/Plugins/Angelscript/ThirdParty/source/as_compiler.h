@@ -293,13 +293,13 @@ protected:
 	void CompileExpressionStatement(asCScriptNode *node, asCByteCode *bc);
 
 	// Expressions
-	int  CompileAssignment(asCScriptNode *expr, asCExprContext *out);
-	int  CompileCondition(asCScriptNode *expr, asCExprContext *out);
-	int  CompileExpression(asCScriptNode *expr, asCExprContext *out);
-	int  CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, asCExprContext *out);
-	int  CompileExpressionTerm(asCScriptNode *node, asCExprContext *out);
-	int  CompileExpressionPreOp(asCScriptNode *node, asCExprContext *out);
-	int  CompileExpressionPostOp(asCScriptNode *node, asCExprContext *out);
+	int  CompileAssignment(asCScriptNode *expr, asCExprContext *out, bool bIsStatementRoot = false);
+	int  CompileCondition(asCScriptNode *expr, asCExprContext *out, bool bIsStatementRoot = false);
+	int  CompileExpression(asCScriptNode *expr, asCExprContext *out, bool bIsStatementRoot = false);
+	int  CompilePostFixExpression(asCArray<asCScriptNode *> *postfix, asCExprContext *out, bool bIsStatementRoot);
+	int  CompileExpressionTerm(asCScriptNode *node, asCExprContext *out, bool bIsStatementRoot = false);
+	int  CompileExpressionPreOp(asCScriptNode *node, asCExprContext *out, bool bIsStatementRoot = false);
+	int  CompileExpressionPostOp(asCScriptNode *node, asCExprContext *out, bool bIsStatementRoot = false);
 	int  CompileExpressionValue(asCScriptNode *node, asCExprContext *out);
 	int  CompileFunctionCall(asCScriptNode *node, asCExprContext *out, asCObjectType *objectType, bool objIsConst, const asCString &scope = "");
 	int  CompileConstructCall(asCScriptNode *node, asCExprContext *out);
