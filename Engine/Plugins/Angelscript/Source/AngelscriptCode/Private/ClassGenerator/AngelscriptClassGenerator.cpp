@@ -5249,6 +5249,20 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 						*DefComp.ComponentClass->GetName()), true);
 				ModuleData.NewModule->bModuleSwapInError = true;
 			}
+
+			// Show a warning if the component type is marked as deprecated
+			if (DefComp.ComponentClass != nullptr && DefComp.ComponentClass->HasAnyClassFlags(CLASS_Deprecated))
+			{
+				int LineNumber = ClassDesc->LineNumber;
+				auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+				if (PropDesc.IsValid())
+					LineNumber = PropDesc->LineNumber;
+
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, LineNumber,
+					FString::Printf(TEXT("%s is deprecated"),
+						*DefComp.ComponentClass->GetName()), false);
+			}
 		}
 	}
 #endif
