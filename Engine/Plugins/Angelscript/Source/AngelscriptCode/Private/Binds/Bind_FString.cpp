@@ -23,7 +23,7 @@ struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
 
 	bool DefaultValue_UnrealToAngelscript(const FAngelscriptTypeUsage& Usage, const FString& InValue, FString& OutValue) const override
 	{
-		OutValue = FString::Printf(TEXT("\"%s\""), *OutValue);
+		OutValue = FString::Printf(TEXT("\"%s\""), *InValue);
 		return true;
 	}
 
