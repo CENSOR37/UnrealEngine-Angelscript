@@ -384,6 +384,46 @@ void FAngelscriptSetBinds::Add(FScriptSet& Set, asCObjectType* Meta, void* Value
 	Ops->Add(Set, Value);
 }
 
+void FAngelscriptSetBinds::AppendArray(FScriptSet& Set, asCObjectType* Meta, FScriptArray& SourceArray)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	for (int i = 0, Count = SourceArray.Num(); i < Count; ++i)
+	{
+		void* Value = (void*)((SIZE_T)SourceArray.GetData() + (i*Ops->ValueSize));
+		Ops->Add(Set, Value);
+	}
+}
+
+void FAngelscriptSetBinds::AppendSet(FScriptSet& Set, asCObjectType* Meta, FScriptSet& SourceSet)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckSetIteratorDebug(Set))
+		return;
+#endif
+
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
+	for (int32 i = 0, Num = SourceSet.GetMaxIndex(); i < Num; ++i)
+	{
+		if (SourceSet.IsValidIndex(i))
+			Ops->Add(Set, Ops->GetElement(SourceSet, i));
+	}
+}
+
 bool FAngelscriptSetBinds::Contains(FScriptSet& Set, asCObjectType* Meta, void* Value)
 {
 	auto* Ops = FSetOperations::GetSetOperations(Meta);
@@ -500,7 +540,7 @@ struct FAngelscriptSetConstIteratorType : public FAngelscriptType
 	}
 };
 
-AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet((int32)FAngelscriptBinds::EOrder::Early+1, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
@@ -522,6 +562,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet(FAngelscriptBinds::EOrder
 
 	TSet_.Method("void Add(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Add);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::Add", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TSet_.Method("void Append(const TArray<T>& Array)", &FAngelscriptSetBinds::AppendArray);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::AppendArray", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TSet_.Method("void Append(const TSet<T>& Set)", &FAngelscriptSetBinds::AppendSet);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TSet_, "FAngelscriptSetBinds::AppendSet", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("bool Contains(const T&in if_handle_then_const Value) const", &FAngelscriptSetBinds::Contains);

@@ -277,6 +277,22 @@ struct ANGELSCRIPTCODE_API FAngelscriptSetBinds
 		Set.Add(*(T*)Value);
 	}
 
+	static void AppendArray(FScriptSet& Set, asCObjectType* Meta, FScriptArray& SourceArray);
+
+	template<typename T>
+	static void AppendArray_Template(TSet<T>& Set, FScriptArray& SourceArray)
+	{
+		Set.Append((TArray<T>&)SourceArray);
+	}
+
+	static void AppendSet(FScriptSet& Set, asCObjectType* Meta, FScriptSet& SourceSet);
+
+	template<typename T>
+	static void AppendSet_Template(TSet<T>& Set, FScriptSet& SourceSet)
+	{
+		Set.Append((TSet<T>&)SourceSet);
+	}
+
 	static bool Contains(FScriptSet& Set, asCObjectType* Meta, void* Value);
 
 	template<typename T>
