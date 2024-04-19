@@ -801,11 +801,13 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 			Value.Type = ANSI_TO_TCHAR(Usage.ScriptClass->GetName());
 
 		Value.Usage = Usage;
+		Value.Usage.TypeIndex = 0;
 		Value.Address = Address;
 
 		if (Delegate.IsBound())
 		{
-			Value.Value = Delegate.ToString<UObject>();
+			Value.bHasMembers = true;
+			Value.Value = FString::Printf(TEXT("Bound to %d object(s)"), Delegate.GetAllObjects().Num());
 		}
 		else
 		{
@@ -814,6 +816,192 @@ struct FMulticastScriptDelegateType : TAngelscriptCppType<FMulticastScriptDelega
 		}
 
 		return true;
+	}
+
+	struct FMulticastScriptDelegateBinding
+	{
+		UObject* Object;
+		FString FunctionName;
+	};
+
+	bool GetBindings(const FMulticastScriptDelegate& Delegate, TArray<FMulticastScriptDelegateBinding>& OutBindings) const
+	{
+		if (!Delegate.IsBound())
+			return false;
+
+		const TArray<UObject*>& BoundObjects = Delegate.GetAllObjects();
+
+		if (BoundObjects.IsEmpty())
+			return false;
+
+		OutBindings.Reserve(BoundObjects.Num());
+
+		FString DelegateString = Delegate.ToString<UObject>();
+		if (DelegateString.IsEmpty())
+			return false;
+
+		// Remove [ and ]
+		DelegateString.MidInline(1, DelegateString.Len() - 2);
+
+		TArray<FString> Values;
+		DelegateString.ParseIntoArray(Values, TEXT(","));
+
+		if (Values.IsEmpty())
+			return false;
+
+		for (int32 i = 0; i < BoundObjects.Num(); i++)
+		{
+			if (BoundObjects[i] == nullptr)
+				continue;
+
+			FMulticastScriptDelegateBinding Binding;
+			Binding.Object = BoundObjects[i];
+
+			int32 FunctionNameStart = -1;
+			Values[i].FindLastChar('.', FunctionNameStart);
+
+			if (FunctionNameStart >= 0)
+			{
+				FString FunctionName = Values[i].Mid(FunctionNameStart + 1, Values[i].Len() - 1);
+				Binding.FunctionName = MoveTemp(FunctionName);
+			}
+
+			OutBindings.Add(Binding);
+		}
+
+		if (OutBindings.IsEmpty())
+			return false;
+
+		return true;
+	}
+
+	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
+	{
+		FMulticastScriptDelegate& Delegate = Usage.ResolvePrimitive<FMulticastScriptDelegate>(Address);
+
+		if (!Delegate.IsBound())
+			return false;
+
+		TArray<FMulticastScriptDelegateBinding> Bindings;
+		if (!GetBindings(Delegate, Bindings))
+			return false;
+
+		if (Usage.TypeIndex == 0)
+		{
+			for (int32 i = 0; i < Bindings.Num(); i++)
+			{
+				if (Bindings[i].Object == nullptr)
+					continue;
+
+				FDebuggerValue ElemValue;
+				ElemValue.Name = FString::Printf(TEXT("[%d]"), i);
+				ElemValue.Usage = Usage;
+				ElemValue.Usage.TypeIndex = i + 1;
+				ElemValue.Address = Address;
+				ElemValue.bHasMembers = true;
+
+				ElemValue.Value = FString::Printf(TEXT("%s.%s"), *Bindings[i].Object->GetName(), *Bindings[i].FunctionName);
+
+				Scope.Values.Add(MoveTemp(ElemValue));
+			}
+		}
+		else
+		{
+			int32 Index = Usage.TypeIndex - 1;
+
+			if (!Bindings.IsValidIndex(Index))
+				return false;
+
+			if (Bindings[Index].Object == nullptr)
+				return false;
+
+			FAngelscriptTypeUsage ObjectUsage(FAngelscriptType::GetByClass(UObject::StaticClass()));
+
+			FDebuggerValue ObjectValue;
+			const UObject*& ObjectRef = ObjectValue.AllocatePODLiteral<const UObject*>();
+			ObjectRef = Bindings[Index].Object;
+
+			ObjectValue.Name = TEXT("Object");
+			ObjectValue.Usage = ObjectUsage;
+			ObjectValue.Address = &ObjectRef;
+			ObjectUsage.GetDebuggerValue(&ObjectRef, ObjectValue);
+			Scope.Values.Add(MoveTemp(ObjectValue));
+
+			FDebuggerValue NameValue;
+			NameValue.Name = TEXT("Function");
+			NameValue.Type = TEXT("FName");
+			NameValue.Value = FString::Printf(TEXT("n\"%s\""), *Bindings[Index].FunctionName);
+			Scope.Values.Add(MoveTemp(NameValue));
+		}
+
+		return true;
+	}
+
+	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
+	{
+		FMulticastScriptDelegate& Delegate = Usage.ResolvePrimitive<FMulticastScriptDelegate>(Address);
+
+		FString DelegateString = Delegate.ToString<UObject>();
+
+		TArray<FMulticastScriptDelegateBinding> Bindings;
+		if (!GetBindings(Delegate, Bindings))
+			return false;
+
+		if (Usage.TypeIndex == 0)
+		{
+			if (Member.StartsWith(TEXT("[")) && Member.EndsWith(TEXT("]")))
+			{
+				int32 Index = -1;
+				LexFromString(Index, *Member.Mid(1, Member.Len() - 2));
+
+				if (!Bindings.IsValidIndex(Index))
+					return false;
+
+				if (Bindings[Index].Object == nullptr)
+					return false;
+
+				Value.Name = FString::Printf(TEXT("[%d]"), Index);
+				Value.Usage = Usage;
+				Value.Usage.TypeIndex = Index + 1;
+				Value.Address = Address;
+				Value.bHasMembers = true;
+				Value.Value = FString::Printf(TEXT("%s.%s"), *Bindings[Index].Object->GetName(), *Bindings[Index].FunctionName);
+				return true;
+			}
+		}
+		else
+		{
+			int32 Index = Usage.TypeIndex - 1;
+
+			if (!Bindings.IsValidIndex(Index))
+				return false;
+
+			if (Member == TEXT("Object"))
+			{
+				if (Bindings[Index].Object == nullptr)
+					return false;
+
+				FAngelscriptTypeUsage ObjectUsage(FAngelscriptType::GetByClass(UObject::StaticClass()));
+
+				const UObject*& ObjectRef = Value.AllocatePODLiteral<const UObject*>();
+				ObjectRef = Bindings[Index].Object;
+
+				Value.Name = TEXT("Object");
+				Value.Usage = ObjectUsage;
+				Value.Address = &ObjectRef;
+				ObjectUsage.GetDebuggerValue(&ObjectRef, Value);
+				return true;
+			}
+			else if (Member == TEXT("Function"))
+			{
+				Value.Name = TEXT("Function");
+				Value.Type = TEXT("FName");
+				Value.Value = FString::Printf(TEXT("n\"%s\""), *Bindings[Index].FunctionName);
+				return true;
+			}
+		}
+
+		return false;
 	}
 };
 
