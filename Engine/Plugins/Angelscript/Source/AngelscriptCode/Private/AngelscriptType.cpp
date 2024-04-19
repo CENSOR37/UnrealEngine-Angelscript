@@ -741,7 +741,11 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 						FAngelscriptTypeUsage PropUsage = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
 						if (PropUsage.GetDebuggerValue((void*)((SIZE_T)Object + (SIZE_T)Offset), Value))
 						{
-							OutValue.NonTemporaryAddress = Value.Address;
+							if (PropUsage.EqualsUnqualified(ReturnValue) && PropUsage.bIsReference == ReturnValue.bIsReference)
+							{
+								OutValue.NonTemporaryAddress = Value.Address;
+							}
+
 							if (Value.AddressToMonitor != nullptr)
 							{
 								OutValue.SetAddressToMonitor(Value.AddressToMonitor, Value.AddressToMonitorValueSize);
@@ -779,7 +783,11 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 
 					if (PropUsage.GetDebuggerValue(Property->ContainerPtrToValuePtr<void>(Object), Value, Property))
 					{
-						OutValue.NonTemporaryAddress = Value.Address;
+						if (PropUsage.EqualsUnqualified(ReturnValue) && PropUsage.bIsReference == ReturnValue.bIsReference)
+						{
+							OutValue.NonTemporaryAddress = Value.Address;
+						}
+
 						if (Value.AddressToMonitor != nullptr)
 						{
 							OutValue.SetAddressToMonitor(Value.AddressToMonitor, Value.AddressToMonitorValueSize);
