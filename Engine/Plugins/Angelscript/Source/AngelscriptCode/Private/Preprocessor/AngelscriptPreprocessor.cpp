@@ -562,6 +562,8 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 		FString GeneratedCode;
 
 		FChunk& Chunk = File.ChunkedCode[Delegate.ChunkIndex];
+		if (Delegate.BracketPos >= Chunk.Content.Len())
+			continue;
 
 		int32 NameEnd = Delegate.BracketPos;
 		int32 NameStart = NameEnd - 1;
