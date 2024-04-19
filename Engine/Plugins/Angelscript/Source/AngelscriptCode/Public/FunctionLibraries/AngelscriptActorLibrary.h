@@ -173,11 +173,11 @@ public:
 #endif
 	}
 
+#if WITH_EDITOR
 	UFUNCTION(ScriptCallable)
 	static void RerunConstructionScripts(AActor* Actor)
 	{
-#if WITH_EDITOR
 		Actor->RerunConstructionScripts();
-#endif
 	}
+#endif
 };
