@@ -63,4 +63,16 @@ public:
 		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 		return AssetToolsModule.Get().IsFixupReferencersInProgress();
 	}
+
+	/**
+	 * Imports assets using tasks specified.
+	 * 
+	 * @param ImportTasks Tasks that specify how to import each file
+	 */
+	UFUNCTION(ScriptCallable)
+	static void ImportAssetTasks(const TArray<UAssetImportTask*>& ImportTasks)
+	{
+		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
+		return AssetToolsModule.Get().ImportAssetTasks(ImportTasks);
+	}
 };
