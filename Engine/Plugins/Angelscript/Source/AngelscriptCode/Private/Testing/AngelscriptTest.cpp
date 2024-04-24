@@ -452,7 +452,10 @@ bool FAngelscriptTest::IsExpectedError(const FString& Message)
 
 	for (auto& EError : ExpectedErrors)
 	{
-		FRegexMatcher ErrorMatcher(EError.MessagePattern, Message);
+		if (!EError.MessagePatternRegex.IsSet())
+			continue;
+
+		FRegexMatcher ErrorMatcher(EError.MessagePatternRegex.GetValue(), Message);
 
 		if (ErrorMatcher.FindNext())
 		{

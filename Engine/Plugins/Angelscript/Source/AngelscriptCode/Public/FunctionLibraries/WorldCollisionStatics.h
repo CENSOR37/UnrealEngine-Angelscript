@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Engine/OverlapResult.h"
 #include "WorldCollision.h"
 #include "WorldCollisionStatics.generated.h"
 

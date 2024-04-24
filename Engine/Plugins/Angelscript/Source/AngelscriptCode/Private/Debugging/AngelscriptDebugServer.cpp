@@ -36,10 +36,8 @@ const TArray<FName> NAMES_InformedMeta = {
 #if PLATFORM_WINDOWS && WITH_AS_DEBUGSERVER
 THIRD_PARTY_INCLUDES_START
 #include "Windows/AllowWindowsPlatformTypes.h"
-#include "Windows/PreWindowsApi.h"
 #include "Windows/MinWindows.h"
 #include <DbgHelp.h>
-#include "Windows/PostWindowsApi.h"
 #include "Windows/HideWindowsPlatformTypes.h"
 THIRD_PARTY_INCLUDES_END
 #endif

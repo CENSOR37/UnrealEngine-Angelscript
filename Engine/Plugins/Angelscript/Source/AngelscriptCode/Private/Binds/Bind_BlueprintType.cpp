@@ -149,9 +149,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 			return false;
 		if (ObjectProp->HasAnyPropertyFlags(CPF_UObjectWrapper))
 			return false;
-
-		const FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
-		if (ObjectPtrProp != nullptr)
+		if (ObjectProp->HasAnyPropertyFlags(CPF_TObjectPtr))
 			return false;
 
 		if (Class != nullptr)
@@ -1799,7 +1797,8 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 		UClass* ObjectClass = Usage.SubTypes[0].GetClass();
 		check(ObjectClass);
 
-		auto* Property = new FObjectPtrProperty(Params.Outer, Params.PropertyName, RF_Public);
+		auto* Property = new FObjectProperty(Params.Outer, Params.PropertyName, RF_Public);
+		Property->PropertyFlags |= CPF_TObjectPtr;
 		Property->PropertyClass = ObjectClass;
 
 		return Property;
@@ -1807,10 +1806,10 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 
 	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
 	{
-		const FObjectPtrProperty* ObjectPtrProp = CastField<FObjectPtrProperty>(Property);
+		const FObjectProperty* ObjectPtrProp = CastField<FObjectProperty>(Property);
 		if (ObjectPtrProp == nullptr)
 			return false;
-		if ((ObjectPtrProp->PropertyFlags & CPF_UObjectWrapper) == 0)
+		if ((ObjectPtrProp->PropertyFlags & CPF_TObjectPtr) == 0)
 			return false;
 
 		UClass* AssociatedClass = GetObjectClass(Usage);
@@ -1865,7 +1864,7 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 
 		if (Usage.bIsReference)
 		{
-			TObjectPtr<UObject>& RefValue = Stack.StepCompiledInRef<FObjectPtrProperty, TObjectPtr<UObject>>(StructMemory);
+			TObjectPtr<UObject>& RefValue = Stack.StepCompiledInRef<FObjectProperty, TObjectPtr<UObject>>(StructMemory);
 			Context->SetArgAddress(ArgumentIndex, &RefValue);
 		}
 		else
@@ -2410,14 +2409,13 @@ static void BindUClassLookup()
 		}
 
 		// Detect TObjectPtr properties
-		const FObjectPtrProperty* ObjectPtrProperty = CastField<FObjectPtrProperty>(Property);
-		if (ObjectPtrProperty != nullptr)
+		if ((ObjectProperty->PropertyFlags & CPF_TObjectPtr) != 0)
 		{
-			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ObjectPtrProperty->PropertyClass);
+			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ObjectProperty->PropertyClass);
 			if (!InnerType.IsValid())
 				return false;
 			
-			if (ObjectPtrProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+			if (ObjectProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
 				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
@@ -2426,14 +2424,15 @@ static void BindUClassLookup()
 			return true;
 		}
 
-		const FClassPtrProperty* ClassPtrProperty = CastField<FClassPtrProperty>(Property);
-		if (ClassPtrProperty != nullptr)
+		const FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
+
+		if (ClassProperty != nullptr && (ClassProperty->PropertyFlags & CPF_TObjectPtr) != 0)
 		{
-			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ClassPtrProperty->PropertyClass);
+			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ClassProperty->PropertyClass);
 			if (!InnerType.IsValid())
 				return false;
 			
-			if (ClassPtrProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+			if (ClassProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
 				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
@@ -2443,7 +2442,6 @@ static void BindUClassLookup()
 		}
 
 		// Class properties are sometimes TSubclassOf<>
-		const FClassProperty* ClassProperty = CastField<FClassProperty>(Property);
 		if (ClassProperty != nullptr && (ClassProperty->PropertyFlags & CPF_UObjectWrapper) != 0)
 		{
 			FAngelscriptTypeUsage InnerType = FAngelscriptTypeUsage::FromClass(ClassProperty->MetaClass);

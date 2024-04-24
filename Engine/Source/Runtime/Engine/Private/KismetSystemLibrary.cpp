@@ -613,9 +613,9 @@ FTimerHandle UKismetSystemLibrary::K2_InvalidateTimerHandle(FTimerHandle& TimerH
 }
 
 // HAZE FIX(LV): Input FName instead of FString
-FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FName FunctionName, float Time, bool bLooping, bool bMaxOncePerFrame, float InitialStartDelay, float InitialStartDelayVariance)
+FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FName FunctionFName, float Time, bool bLooping, bool bMaxOncePerFrame, float InitialStartDelay, float InitialStartDelayVariance)
 {
-// END HAZE FI
+// END HAZE FIX
 
 	if (Object)
 	{

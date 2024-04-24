@@ -1,6 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
+#include "Engine/OverlapResult.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
 {
@@ -20,11 +21,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBin
 
 	FOverlapResult_.Method("void SetActor(AActor InActor)", [](FOverlapResult* OverlapResult, AActor* Actor)
 	{
-#if ENGINE_MAJOR_VERSION >= 5
 		OverlapResult->OverlapObjectHandle = FActorInstanceHandle(Actor);
-#else
-		OverlapResult->Actor = Actor;
-#endif
 	});
 
 	FOverlapResult_.Method("AActor GetActor() const", [](FOverlapResult* OverlapResult)->AActor*

@@ -106,12 +106,12 @@ TSharedPtr<SWidget> FSceneOutlinerHelpers::GetClassHyperlink(UObject* InObject)
 				}
 
 				// HAZE FIX(LV): allow script classes here
-				if (bIsBlueprintClass || bIsGameClass || ActorClass->bIsScriptClass)
+				if (bIsBlueprintClass || bIsGameClass || Class->bIsScriptClass)
 				// END HAZE FIX
 				{
 					// HAZE FIX(LV): Meta tag for not showing a link
 					static const FName NAME_NoSourceLink("NoSourceLink");
-					if (ActorClass->HasMetaData(NAME_NoSourceLink))
+					if (Class->HasMetaData(NAME_NoSourceLink))
 						return nullptr;
 					// END HAZE FIX
 

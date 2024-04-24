@@ -134,9 +134,13 @@ struct FReplaceReferenceHelper
 		{
 			if (UObject* NewSubObj = NewOuter->GetDefaultSubobjectByName(OldSubObj->GetFName()))
 			{
-				ensure(!OldToNewInstanceMap.Contains(OldSubObj));
-				OldToNewInstanceMap.Add(OldSubObj, NewSubObj);
-				SourceObjects.Add(OldSubObj);
+				// AS FIX(LV): We call this duplicately sometimes during hotreloadse
+				if (!OldToNewInstanceMap.Contains(OldSubObj))
+				{
+					OldToNewInstanceMap.Add(OldSubObj, NewSubObj);
+					SourceObjects.Add(OldSubObj);
+				}
+				// END AS FIX
 
 				// Recursively include any nested DSOs
 				IncludeDSOs(OldSubObj, NewSubObj, OldToNewInstanceMap, SourceObjects);
@@ -3006,8 +3010,9 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UCla
 			}
 		}
 	}
+
 // AS FIX(LV): Replace references to the class even if replacing multiple classes
-	else if(Params.bReplaceClassReferences)
+	if(Params.bReplaceClassReferences)
 	{
 		for (TPair<UClass*, UClass*> OldToNewClass : InOldToNewClassMap)
 		{

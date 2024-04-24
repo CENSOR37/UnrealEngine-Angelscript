@@ -379,8 +379,13 @@ void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThi
 	if (SubSystem == nullptr)
 		return;
 
+	TArray<TObjectPtr<UObject>> OpenAssetPtrs;
+
 	TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
-	Collector.AddReferencedObjects(OpenAssets);
+	for (UObject* Obj : OpenAssets)
+		OpenAssetPtrs.Add(Obj);
+
+	Collector.AddReferencedObjects(OpenAssetPtrs);
 }
 
 void UAngelscriptReferenceReplacementHelper::Serialize(FStructuredArchive::FRecord Record)
