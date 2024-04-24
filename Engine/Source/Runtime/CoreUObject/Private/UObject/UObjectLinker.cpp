@@ -117,9 +117,10 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 	{
 		// AS FIX (LV): Make this a warning since it's recoverable
 		UE_CLOG(HasAnyFlags(RF_NeedLoad|RF_NeedPostLoad), LogUObjectLinker, Warning,
-			TEXT("Detaching from existing linker %s while object %s needs loading. Setting linker to %s."),
+			TEXT("Detaching from existing linker %s while object %s needs loading (%s). Setting linker to %s."),
 			*Existing.Linker->GetArchiveName(),
 			*GetFullName(),
+			*LexToString(GetFlags()),
 			LinkerLoad ? *LinkerLoad->GetDebugName() : TEXT("nullptr"));
 		check(Existing.Linker->ExportMap[Existing.LinkerIndex].Object!=nullptr);
 		check(Existing.Linker->ExportMap[Existing.LinkerIndex].Object==this);
