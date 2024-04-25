@@ -240,7 +240,7 @@ public:
 	void CancelAbilityByHandle(const FGameplayAbilitySpecHandle& AbilityHandle);
 
 	UFUNCTION(BlueprintPure, Category = "Abilities")
-	bool IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass);
+	bool IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass) const;
 	
 	UFUNCTION(BlueprintPure, Category = "Abilities")
 	void GetActiveAbilitiesWithTags(const FGameplayTagContainer& GameplayTagContainer, TArray<UGameplayAbility*>& ActiveAbilities) const;
@@ -254,7 +254,7 @@ public:
 
 	// Check if ability can be activated
 	UFUNCTION(BlueprintPure, Category = "Abilities")
-	bool CanActivateAbilitySpec(FGameplayAbilitySpecHandle AbilitySpecHandle);
+	bool CanActivateAbilitySpec(FGameplayAbilitySpecHandle AbilitySpecHandle) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Abilities")
 	void SetAbilitySpecSourceObject(FGameplayAbilitySpecHandle AbilitySpecHandle, UObject* NewSourceObject);
@@ -263,10 +263,10 @@ public:
 	UObject* GetAbilitySpecSourceObject(FGameplayAbilitySpecHandle AbilitySpecHandle);
 
 	UFUNCTION(BlueprintPure, Category = "Abilities")
-	bool HasAbility(TSubclassOf<UGameplayAbility> InAbilityClass);
+	bool HasAbility(TSubclassOf<UGameplayAbility> InAbilityClass) const;
 
 	UFUNCTION(BlueprintPure, Category = "Abilities")
-	float GetCooldownTimeRemaining(TSubclassOf<UGameplayAbility> InAbilityClass);
+	float GetCooldownTimeRemaining(TSubclassOf<UGameplayAbility> InAbilityClass) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Ability Input Binding")
 	void BindInput(UInputComponent* InputComponent, FAngelscriptInputBindData BindData);
