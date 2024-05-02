@@ -285,7 +285,7 @@ bool UAngelscriptAbilitySystemComponent::CanActivateAbilityByClass(TSubclassOf<U
 	return bSuccess;
 }
 
-bool UAngelscriptAbilitySystemComponent::CanActivateAbilitySpec(FGameplayAbilitySpecHandle AbilitySpecHandle)
+bool UAngelscriptAbilitySystemComponent::CanActivateAbilitySpec(FGameplayAbilitySpecHandle AbilitySpecHandle) const
 {
 	FGameplayAbilitySpec* Spec = FindAbilitySpecFromHandle(AbilitySpecHandle);
 	if (!Spec)
@@ -381,16 +381,15 @@ void UAngelscriptAbilitySystemComponent::CancelAbility(TSubclassOf<UGameplayAbil
 	}
 }
 
-bool UAngelscriptAbilitySystemComponent::IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass)
+bool UAngelscriptAbilitySystemComponent::IsAbilityActive(TSubclassOf<UGameplayAbility> InAbilityClass) const
 {
 	ensureMsgf(InAbilityClass != nullptr, TEXT("Please provide a valid InAbilityClass to IsAbilityActive()"));
-	
+
 	if (InAbilityClass)
 	{
 		const UGameplayAbility* Ability = InAbilityClass.GetDefaultObject();
 
-		ABILITYLIST_SCOPE_LOCK();
-		for (FGameplayAbilitySpec& Spec : ActivatableAbilities.Items)
+		for (const FGameplayAbilitySpec& Spec : ActivatableAbilities.Items)
 		{
 			if (Spec.Ability == Ability)
 			{
@@ -450,7 +449,7 @@ bool UAngelscriptAbilitySystemComponent::HasAnyGameplayTags(const FGameplayTagCo
 	return HasAnyMatchingGameplayTags(TagContainer);
 }
 
-bool UAngelscriptAbilitySystemComponent::HasAbility(TSubclassOf<UGameplayAbility> InAbilityClass)
+bool UAngelscriptAbilitySystemComponent::HasAbility(TSubclassOf<UGameplayAbility> InAbilityClass) const
 {
 	ensureMsgf(InAbilityClass != nullptr, TEXT("Please provide a valid InAbilityClass to HasAbility()"));
 
@@ -458,7 +457,6 @@ bool UAngelscriptAbilitySystemComponent::HasAbility(TSubclassOf<UGameplayAbility
 	{
 		const UGameplayAbility* Ability = InAbilityClass.GetDefaultObject();
 
-		ABILITYLIST_SCOPE_LOCK();
 		return ActivatableAbilities.Items.ContainsByPredicate(
 			[Ability](const FGameplayAbilitySpec& Spec) -> bool { return Spec.Ability == Ability; });
 	}
@@ -506,7 +504,7 @@ void UAngelscriptAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& A
 	}
 }
 
-float UAngelscriptAbilitySystemComponent::GetCooldownTimeRemaining(TSubclassOf<UGameplayAbility> InAbilityClass)
+float UAngelscriptAbilitySystemComponent::GetCooldownTimeRemaining(TSubclassOf<UGameplayAbility> InAbilityClass) const
 {
 	if (ensure(HasAbility(InAbilityClass)))
 	{
