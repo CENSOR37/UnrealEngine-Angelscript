@@ -872,7 +872,9 @@ UClass* FBlueprintEditorUtils::FindFirstNativeClass(UClass* Class)
 {
 	for(; Class; Class = Class->GetSuperClass() )
 	{
-		if( 0 != (Class->ClassFlags & CLASS_Native))
+// AS FIX (LV): Script classes should count as native classes for blueprint purposes
+		if( 0 != (Class->ClassFlags & CLASS_Native) || Class->bIsScriptClass)
+// END AS FIX
 		{
 			break;
 		}
