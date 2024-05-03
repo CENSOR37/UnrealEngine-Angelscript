@@ -47,6 +47,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngel
 struct FScriptConsoleCommand
 {
 	IConsoleCommand* Command = nullptr;
+	FString CommandName;
 
 	FScriptConsoleCommand(const FString& Name, const FString& FunctionName)
 	{
@@ -82,7 +83,9 @@ struct FScriptConsoleCommand
 		if (Existing != nullptr)
 			IConsoleManager::Get().UnregisterConsoleObject(Existing);
 
+		CommandName = Name;
 		Command = IConsoleManager::Get().RegisterConsoleCommand(*Name, TEXT(""),
+
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
 		[FunPtr](const TArray<FString>& Args, UWorld* World)
 		{
@@ -103,7 +106,11 @@ struct FScriptConsoleCommand
 	~FScriptConsoleCommand()
 	{
 #if !UE_BUILD_SHIPPING
-		IConsoleManager::Get().UnregisterConsoleObject(Command);
+		// Make sure the command is still registered. If it's already been unregistered then Command is now
+		// a pointer to deleted memory, so we should not unregister it again.
+		auto* RegisteredCommand = IConsoleManager::Get().FindConsoleObject(*CommandName);
+		if (RegisteredCommand == Command)
+			IConsoleManager::Get().UnregisterConsoleObject(Command);
 #endif
 	}
 };
