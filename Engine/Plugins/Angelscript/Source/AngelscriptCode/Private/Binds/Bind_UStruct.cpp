@@ -991,6 +991,7 @@ static const FName NAME_Meta_ForceAngelscriptBind("ForceAngelscriptBind");
 static const FName NAME_STRUCT_BlueprintType("BlueprintType");
 static const FName NAME_STRUCT_NotBlueprintType("NotBlueprintType");
 static const FName NAME_STRUCT_NoAutoAngelscriptBind("NoAutoAngelscriptBind");
+static const FName NAME_STRUCT_NotInAngelscript("NotInAngelscript");
 
 struct FGetBoxSphereBounds3f
 {
@@ -1085,6 +1086,8 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 
 	// Allowing opting out of automatic bind
 	if (Struct->HasMetaData(NAME_STRUCT_NoAutoAngelscriptBind))
+		return false;
+	if (Struct->HasMetaData(NAME_STRUCT_NotInAngelscript))
 		return false;
 
 	// BlueprintType always gets bound

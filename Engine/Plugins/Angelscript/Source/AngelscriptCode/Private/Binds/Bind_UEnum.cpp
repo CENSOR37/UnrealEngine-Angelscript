@@ -326,6 +326,7 @@ struct FEnumType : FAngelscriptType
 
 static const FName NAME_Enum_BlueprintType("BlueprintType");
 static const FName NAME_Enum_NotBlueprintType("NotBlueprintType");
+static const FName NAME_Enum_NotInAngelscript("NotInAngelscript");
 bool ShouldBindEngineType(UEnum* Enum)
 {
 	if (Enum == nullptr)
@@ -333,6 +334,8 @@ bool ShouldBindEngineType(UEnum* Enum)
 
 #if WITH_EDITOR
 	if (Enum->GetBoolMetaData(NAME_Enum_NotBlueprintType))
+		return false;
+	if (Enum->GetBoolMetaData(NAME_Enum_NotInAngelscript))
 		return false;
 
 	// Apparently not all enums have blueprinttype even if they
