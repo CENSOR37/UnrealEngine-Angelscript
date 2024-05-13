@@ -379,9 +379,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Enums((int32)FAngelscriptBinds
 		const FString& Doc = Enum->GetMetaData(TEXT("ToolTip"));
 		if (Doc.Len() != 0)
 			FAngelscriptDocs::AddUnrealDocumentationForType(EnumBind.TypeId, Doc);
+#endif
+
 		if (auto* EnumScriptType = EnumBind.GetTypeInfo())
 			EnumScriptType->SetUserData(Enum);
-#endif
 	}
 
 	// Register a type finder into the type system that
