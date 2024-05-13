@@ -510,6 +510,13 @@ public:
 
 		return FRotator(BQuat*AQuat);
 	}
+
+	// Get the angle in degrees between two rotators
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static double AngularDistance(const FRotator& A, const FRotator& B)
+	{
+		return FMath::RadiansToDegrees(A.Quaternion().AngularDistance(B.Quaternion()));
+	}
 };
 
 UCLASS(Meta = (ScriptMixin = "FRotator3f", ScriptName = "FRotator3f"))
@@ -551,6 +558,14 @@ public:
 
 		return FRotator3f(BQuat*AQuat);
 	}
+
+	// Get the angle in degrees between two rotators
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static float AngularDistance(const FRotator3f& A, const FRotator3f& B)
+	{
+		return FMath::RadiansToDegrees(FQuat4f(A).AngularDistance(FQuat4f(B)));
+	}
+
 };
 
 UCLASS(Meta = (ScriptMixin = "FQuat", ScriptName = "FQuat"))
