@@ -1206,9 +1206,9 @@ namespace EpicGames.Core
 		ImplementationNonConstRef		= 0x2000000000000000,
 		ImplementationEnumAsByte		= 0x4000000000000000,
 		ImplementationFScriptInterface	= 0x8000000000000000,
-		RuntimeGenerated				= 0x0100000000000000,
-		WorldContext					= 0x0200000000000000,
-		ConstTemplateArg				= 0x0400000000000000,
+		RuntimeGenerated				= 0x0000010000000000,
+		WorldContext					= 0x0000000000400000,
+		ConstTemplateArg				= 0x0000000000800000,
 
 		NeverDisallow = ImplementationConstRef | ImplementationNonConstRef | ImplementationEnumAsByte | ImplementationFScriptInterface | ConstTemplateArg,
 		AlwaysPropagate = ImplementationEnumAsByte | ImplementationFScriptInterface,
