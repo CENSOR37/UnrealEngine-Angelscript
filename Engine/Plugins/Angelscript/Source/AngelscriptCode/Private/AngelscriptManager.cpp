@@ -699,6 +699,13 @@ FAngelscriptPooledContextBase::~FAngelscriptPooledContextBase()
 		return;
 	}
 
+	if (Context->m_status == asEXECUTION_EXCEPTION)
+	{
+		// Contexts that caused an exception should be cleaned up,
+		// so all the objects still on the stack get destructed properly
+		Context->Unprepare();
+	}
+
 	check(Context->GetState() != asEXECUTION_ACTIVE);
 	check(Context->GetState() != asEXECUTION_SUSPENDED);
 

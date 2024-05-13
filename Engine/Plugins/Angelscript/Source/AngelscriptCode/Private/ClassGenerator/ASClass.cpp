@@ -321,101 +321,104 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 	{
 		uint8* ArgStack = (uint8*)FMemory_Alloca(ASFunction->ArgStackSize);
 
-		FAngelscriptPooledContextBase Context;
-		Context->Prepare(ScriptFunction);
-
 		const bool bInGameThread = !TThreadSafe || IsInGameThread();
 		bool bChangedWorldContext = false;
 		UObject* PrevWorldContext = nullptr;
 
-		for (int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
+		// Scope because FAngelscriptPooledContextBase needs to be destructed before we reset the world context
 		{
-			auto& Arg = ASFunction->Arguments[i];
+			FAngelscriptPooledContextBase Context;
+			Context->Prepare(ScriptFunction);
 
-			FAngelscriptType::FArgData Data;
-			Data.StackPtr = ArgStack + Arg.StackOffset;
-
-			Arg.Type.SetArgument(i, Context, Stack, Data);
-		}
-
-		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
-		{
-			if (bInGameThread)
+			for (int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(Object);
-				bChangedWorldContext = true;
+				auto& Arg = ASFunction->Arguments[i];
+
+				FAngelscriptType::FArgData Data;
+				Data.StackPtr = ArgStack + Arg.StackOffset;
+
+				Arg.Type.SetArgument(i, Context, Stack, Data);
 			}
-			Context->SetObject(Object);
-		}
-		else if (ASFunction->bIsWorldContextGenerated)
-		{
-			checkSlow(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
 
-			P_GET_OBJECT(UObject, WorldContext);
-
-			if (bInGameThread)
+			if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(WorldContext);
-				bChangedWorldContext = true;
-
-				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(Object);
+					bChangedWorldContext = true;
+				}
+				Context->SetObject(Object);
 			}
-		}
-		else if (ASFunction->WorldContextIndex >= 0)
-		{
-			UObject* WorldContext = *(UObject**)Context->GetAddressOfArg(ASFunction->WorldContextIndex);
-
-			if (bInGameThread)
+			else if (ASFunction->bIsWorldContextGenerated)
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(WorldContext);
-				bChangedWorldContext = true;
+				checkSlow(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
 
-				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				P_GET_OBJECT(UObject, WorldContext);
+
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(WorldContext);
+					bChangedWorldContext = true;
+
+					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				}
 			}
-		}
-		else
-		{
-			// All static functions need a world context pin right now
-			check(false);
-		}
-
-		P_FINISH;
-
-		Context->Execute();
-
-		if (ASFunction->ReturnArgument.Property != nullptr)
-		{
-			if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::Reference)
+			else if (ASFunction->WorldContextIndex >= 0)
 			{
-				void* RetValue = Context->GetReturnAddress();
+				UObject* WorldContext = *(UObject**)Context->GetAddressOfArg(ASFunction->WorldContextIndex);
 
-				// We may not have a return address, if the angelscript function threw an
-				// exception for example.
-				if (RetValue != nullptr)
-					ASFunction->ReturnArgument.Type.CopyValue(RetValue, RESULT_PARAM);
-			}
-			else if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::ReferencePOD)
-			{
-				void* RetValue = Context->GetReturnAddress();
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(WorldContext);
+					bChangedWorldContext = true;
 
-				// We may not have a return address, if the angelscript function threw an
-				// exception for example.
-				if (RetValue != nullptr)
-					FMemory::Memcpy(RESULT_PARAM, RetValue, ASFunction->ReturnArgument.ValueBytes);
+					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				}
 			}
 			else
 			{
-				ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+				// All static functions need a world context pin right now
+				check(false);
 			}
-		}
 
-		for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
-		{
-			auto& Arg = ASFunction->DestroyArguments[i];
-			Arg.Type.DestructValue(ArgStack + Arg.StackOffset);
+			P_FINISH;
+
+			Context->Execute();
+
+			if (ASFunction->ReturnArgument.Property != nullptr)
+			{
+				if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::Reference)
+				{
+					void* RetValue = Context->GetReturnAddress();
+
+					// We may not have a return address, if the angelscript function threw an
+					// exception for example.
+					if (RetValue != nullptr)
+						ASFunction->ReturnArgument.Type.CopyValue(RetValue, RESULT_PARAM);
+				}
+				else if (ASFunction->ReturnArgument.VMBehavior == UASFunction::EArgumentVMBehavior::ReferencePOD)
+				{
+					void* RetValue = Context->GetReturnAddress();
+
+					// We may not have a return address, if the angelscript function threw an
+					// exception for example.
+					if (RetValue != nullptr)
+						FMemory::Memcpy(RESULT_PARAM, RetValue, ASFunction->ReturnArgument.ValueBytes);
+				}
+				else
+				{
+					ASFunction->ReturnArgument.Type.GetReturnValue(Context, RESULT_PARAM);
+				}
+			}
+
+			for (int32 i = 0, Num = ASFunction->DestroyArguments.Num(); i < Num; ++i)
+			{
+				auto& Arg = ASFunction->DestroyArguments[i];
+				Arg.Type.DestructValue(ArgStack + Arg.StackOffset);
+			}
 		}
 
 		if (!TThreadSafe || bChangedWorldContext)
@@ -472,141 +475,145 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 	}
 	else
 	{
-		FAngelscriptPooledContextBase Context;
-		Context->Prepare(ScriptFunction);
 
 		const bool bInGameThread = !TThreadSafe || IsInGameThread();
 		bool bChangedWorldContext = false;
 		UObject* PrevWorldContext = nullptr;
 
-		for(int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
+		// Scope because FAngelscriptPooledContextBase needs to be destructed before we reset the world context
 		{
-			auto& Arg = ASFunction->Arguments[i];
-			void* ValuePtr = (void*)((SIZE_T)Parms + Arg.PosInParmStruct);
+			FAngelscriptPooledContextBase Context;
+			Context->Prepare(ScriptFunction);
 
-			switch (Arg.ParmBehavior)
+			for(int32 i = 0, Num = ASFunction->Arguments.Num(); i < Num; ++i)
 			{
-			case UASFunction::EArgumentParmBehavior::Reference:
-				// Special case for references to values in the parameter struct
-				Context->SetArgAddress(i, ValuePtr);
-			break;
-			case UASFunction::EArgumentParmBehavior::Value1Byte:
-				Context->SetArgByte(i, *(asBYTE*)ValuePtr);
-			break;
-			case UASFunction::EArgumentParmBehavior::Value2Byte:
-				Context->SetArgWord(i, *(asWORD*)ValuePtr);
-			break;
-			case UASFunction::EArgumentParmBehavior::Value4Byte:
-				Context->SetArgDWord(i, *(asDWORD*)ValuePtr);
-			break;
-			case UASFunction::EArgumentParmBehavior::Value8Byte:
-				Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
-			break;
-			case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
-				// -4 Indicates an unreal float upgraded to a double in script
-				Context->SetArgDouble(i, (double)*(float*)ValuePtr);
-			break;
-			default:
-				UE_ASSUME(false);
-			break;
+				auto& Arg = ASFunction->Arguments[i];
+				void* ValuePtr = (void*)((SIZE_T)Parms + Arg.PosInParmStruct);
+
+				switch (Arg.ParmBehavior)
+				{
+				case UASFunction::EArgumentParmBehavior::Reference:
+					// Special case for references to values in the parameter struct
+					Context->SetArgAddress(i, ValuePtr);
+				break;
+				case UASFunction::EArgumentParmBehavior::Value1Byte:
+					Context->SetArgByte(i, *(asBYTE*)ValuePtr);
+				break;
+				case UASFunction::EArgumentParmBehavior::Value2Byte:
+					Context->SetArgWord(i, *(asWORD*)ValuePtr);
+				break;
+				case UASFunction::EArgumentParmBehavior::Value4Byte:
+					Context->SetArgDWord(i, *(asDWORD*)ValuePtr);
+				break;
+				case UASFunction::EArgumentParmBehavior::Value8Byte:
+					Context->SetArgQWord(i, *(asQWORD*)ValuePtr);
+				break;
+				case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
+					// -4 Indicates an unreal float upgraded to a double in script
+					Context->SetArgDouble(i, (double)*(float*)ValuePtr);
+				break;
+				default:
+					UE_ASSUME(false);
+				break;
+				}
 			}
-		}
 
-		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
-		{
-			if (bInGameThread)
+			if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(Object);
-				bChangedWorldContext = true;
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(Object);
+					bChangedWorldContext = true;
+				}
+				Context->SetObject(Object);
 			}
-			Context->SetObject(Object);
-		}
-		else if(ASFunction->bIsWorldContextGenerated)
-		{
-			UObject* WorldContext = *(UObject**)((SIZE_T)Parms + ASFunction->WorldContextOffsetInParms);
-			checkSlow(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
-
-			if (bInGameThread)
+			else if(ASFunction->bIsWorldContextGenerated)
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(WorldContext);
-				bChangedWorldContext = true;
+				UObject* WorldContext = *(UObject**)((SIZE_T)Parms + ASFunction->WorldContextOffsetInParms);
+				checkSlow(ASFunction->WorldContextIndex == ASFunction->Arguments.Num());
 
-				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(WorldContext);
+					bChangedWorldContext = true;
+
+					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				}
 			}
-		}
-		else if (ASFunction->WorldContextIndex >= 0)
-		{
-			UObject* WorldContext = *(UObject**)Context->GetAddressOfArg(ASFunction->WorldContextIndex);
-
-			if (bInGameThread)
+			else if (ASFunction->WorldContextIndex >= 0)
 			{
-				PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
-				FAngelscriptManager::AssignWorldContext(WorldContext);
-				bChangedWorldContext = true;
+				UObject* WorldContext = *(UObject**)Context->GetAddressOfArg(ASFunction->WorldContextIndex);
 
-				AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(WorldContext);
+					bChangedWorldContext = true;
+
+					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+				}
 			}
-		}
-		else
-		{
-			// All static functions need a world context pin right now
-			check(false);
-		}
-
-		Context->Execute();
-
-		if (ASFunction->ReturnArgument.Property != nullptr)
-		{
-			void* RetPtr = (void*)((SIZE_T)Parms + ASFunction->ReturnArgument.PosInParmStruct);
-			switch (ASFunction->ReturnArgument.ParmBehavior)
+			else
 			{
-			case UASFunction::EArgumentParmBehavior::ReturnObjectPointer:
-				// Special case for object pointers, these are returned in a different register
-				*(void**)RetPtr = Context->GetReturnObject();
-			break;
-			case UASFunction::EArgumentParmBehavior::Reference:
-			{
-				// Special case for value types, we need to actually copy these back into the parm struct
-				void* RetValue = Context->GetReturnAddress();
-
-				// We may not have a return address, if the angelscript function threw an
-				// exception for example.
-				if (RetValue != nullptr)
-					ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
+				// All static functions need a world context pin right now
+				check(false);
 			}
-			break;
-			case UASFunction::EArgumentParmBehavior::ReferencePOD:
-			{
-				// Special case for value types, we need to actually copy these back into the parm struct
-				void* RetValue = Context->GetReturnAddress();
 
-				// We may not have a return address, if the angelscript function threw an
-				// exception for example.
-				if (RetValue != nullptr)
-					FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.ValueBytes);
-			}
-			break;
-			case UASFunction::EArgumentParmBehavior::Value1Byte:
-				*(uint8*)RetPtr = Context->GetReturnByte();
-			break;
-			case UASFunction::EArgumentParmBehavior::Value2Byte:
-				*(uint16*)RetPtr = Context->GetReturnWord();
-			break;
-			case UASFunction::EArgumentParmBehavior::Value4Byte:
-				*(uint32*)RetPtr = Context->GetReturnDWord();
-			break;
-			case UASFunction::EArgumentParmBehavior::Value8Byte:
-				*(uint64*)RetPtr = Context->GetReturnQWord();
-			break;
-			case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
-				// -4 Indicates an unreal float upgraded to a double in script
-				*(float*)RetPtr = (float)Context->GetReturnDouble();
-			break;
-			default:
-				UE_ASSUME(false);
-			break;
+			Context->Execute();
+
+			if (ASFunction->ReturnArgument.Property != nullptr)
+			{
+				void* RetPtr = (void*)((SIZE_T)Parms + ASFunction->ReturnArgument.PosInParmStruct);
+				switch (ASFunction->ReturnArgument.ParmBehavior)
+				{
+				case UASFunction::EArgumentParmBehavior::ReturnObjectPointer:
+					// Special case for object pointers, these are returned in a different register
+					*(void**)RetPtr = Context->GetReturnObject();
+				break;
+				case UASFunction::EArgumentParmBehavior::Reference:
+				{
+					// Special case for value types, we need to actually copy these back into the parm struct
+					void* RetValue = Context->GetReturnAddress();
+
+					// We may not have a return address, if the angelscript function threw an
+					// exception for example.
+					if (RetValue != nullptr)
+						ASFunction->ReturnArgument.Type.CopyValue(RetValue, RetPtr);
+				}
+				break;
+				case UASFunction::EArgumentParmBehavior::ReferencePOD:
+				{
+					// Special case for value types, we need to actually copy these back into the parm struct
+					void* RetValue = Context->GetReturnAddress();
+
+					// We may not have a return address, if the angelscript function threw an
+					// exception for example.
+					if (RetValue != nullptr)
+						FMemory::Memcpy(RetPtr, RetValue, ASFunction->ReturnArgument.ValueBytes);
+				}
+				break;
+				case UASFunction::EArgumentParmBehavior::Value1Byte:
+					*(uint8*)RetPtr = Context->GetReturnByte();
+				break;
+				case UASFunction::EArgumentParmBehavior::Value2Byte:
+					*(uint16*)RetPtr = Context->GetReturnWord();
+				break;
+				case UASFunction::EArgumentParmBehavior::Value4Byte:
+					*(uint32*)RetPtr = Context->GetReturnDWord();
+				break;
+				case UASFunction::EArgumentParmBehavior::Value8Byte:
+					*(uint64*)RetPtr = Context->GetReturnQWord();
+				break;
+				case UASFunction::EArgumentParmBehavior::FloatExtendedToDouble:
+					// -4 Indicates an unreal float upgraded to a double in script
+					*(float*)RetPtr = (float)Context->GetReturnDouble();
+				break;
+				default:
+					UE_ASSUME(false);
+				break;
+				}
 			}
 		}
 
