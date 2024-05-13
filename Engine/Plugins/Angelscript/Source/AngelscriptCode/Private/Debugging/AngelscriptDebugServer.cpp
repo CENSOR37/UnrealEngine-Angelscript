@@ -1260,14 +1260,23 @@ void FAngelscriptDebugServer::SendCallStack(FSocket* Client)
 				UFunction* Function = StackView[BPStackIndex]->Node;
 				if (Function == nullptr || Function->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
 					continue;
-				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction))
-					continue;
 
+				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction))
+				{
+					if (BPStackIndex > 0)
+						continue;
+
+					Frame.Name = FString::Printf(TEXT("(BP) %s Graph"), *Function->GetOuter()->GetName());
+				}
+				else
+				{
 #if WITH_EDITOR
-				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetDisplayNameText().ToString());
+					Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetDisplayNameText().ToString());
 #else
-				Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
+					Frame.Name = FString::Printf(TEXT("(BP) %s"), *Function->GetName());
 #endif
+			}
+
 				Frame.Source = FString::Printf(TEXT("::%s"), *Function->GetOuter()->GetName());
 				if (AngelscriptDebugServer::DebugAdapterVersion >= 1)
 					Frame.ModuleName = TEXT("");
@@ -2151,7 +2160,7 @@ int FAngelscriptDebugServer::ResolveDebuggerFrame(int DebuggerFrame)
 				UFunction* Function = StackView[BPStackIndex]->Node;
 				if (Function == nullptr || Function->HasAnyFunctionFlags(FUNC_RuntimeGenerated))
 					continue;
-				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction))
+				if (Function->HasAnyFunctionFlags(FUNC_UbergraphFunction) && BPStackIndex > 0)
 					continue;
 
 				ResolvedFrames.Insert(FLAG_BlueprintFrame | BPStackIndex, 0);
