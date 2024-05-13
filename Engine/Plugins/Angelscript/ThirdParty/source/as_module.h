@@ -298,6 +298,8 @@ public:
 	void UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMap& UpdateMap);
 
 	void FindGlobalFunctions(const char* name, asSNameSpace* ns, asCArray<int>& outFuncs, bool lookForMixins);
+
+	static asCGlobalProperty* InitializingGlobalProperty;
 };
 
 END_AS_NAMESPACE

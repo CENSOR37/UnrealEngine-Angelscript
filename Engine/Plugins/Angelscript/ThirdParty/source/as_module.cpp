@@ -341,6 +341,8 @@ asIScriptFunction *asCModule::GetFunctionByIndex(asUINT index) const
 	return globalFunctionList[index];
 }
 
+asCGlobalProperty* asCModule::InitializingGlobalProperty = nullptr;
+
 // internal
 int asCModule::CallInit(asIScriptContext *myCtx)
 {
@@ -377,6 +379,8 @@ int asCModule::CallInit(asIScriptContext *myCtx)
 		{
 			if (desc->type.IsObject())
 			{
+				TGuardValue ScopeGlobalProperty(InitializingGlobalProperty, desc);
+
 				void** Address = (void**)desc->GetAddressOfValue();
 				*Address = engine->CallAlloc((asCObjectType*)desc->type.GetTypeInfo());
 				ScriptObjectDefaultConstructor((asCObjectType*)desc->type.GetTypeInfo(), engine, *Address);
@@ -387,6 +391,8 @@ int asCModule::CallInit(asIScriptContext *myCtx)
 
 		if( desc->GetInitFunc() )
 		{
+			TGuardValue ScopeGlobalProperty(InitializingGlobalProperty, desc);
+
 			if( ctx == 0 )
 			{
 				ctx = engine->RequestContext();
