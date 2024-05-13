@@ -49,6 +49,7 @@
 #pragma warning(disable : 4191)
 #pragma warning(disable : 4996)
 #pragma warning(disable : 4883)
+#pragma warning(disable : 4702)
 #endif
 
 #ifdef __clang__
