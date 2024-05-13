@@ -54,6 +54,20 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 
 	UObject_.Method("UClass GetClass() const", METHOD_TRIVIAL(UObject, GetClass));
 	UObject_.Method("UObject GetOuter() const", METHOD_TRIVIAL(UObject, GetOuter));
+
+	UObject_.Method("UObject GetTypedOuter(const TSubclassOf<UObject>& Target) const", [](const UObject* Object, const TSubclassOf<UObject>& Target) -> UObject* {
+		if (Target == nullptr)
+			return nullptr;
+
+		return Object->GetTypedOuter(Target.Get());
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Traverses the outer chain searching for the next object of a certain type.\n"
+		"@param Target class to search for.\n"
+		"@return The first object in this object's Outer chain which is of the correct type.\n"
+	)
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
+
 	UObject_.Method("UPackage GetOutermost() const", METHOD_TRIVIAL(UObject, GetOutermost));
 	UObject_.Method("UPackage GetPackage() const", METHOD_TRIVIAL(UObject, GetPackage));
 	UObject_.Method("bool MarkPackageDirty() const allow_discard", METHOD_TRIVIAL(UObject, MarkPackageDirty));
