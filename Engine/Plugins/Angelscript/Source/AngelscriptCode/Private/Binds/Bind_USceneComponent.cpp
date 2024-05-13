@@ -19,8 +19,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 {
 	auto USceneComponent_ = FAngelscriptBinds::ExistingClass("USceneComponent");
 
-	USceneComponent_.Method("USceneComponent GetChildComponentByClass(UClass ComponentClass)",
-		[](USceneComponent* ParentComp, UClass* ComponentClass) -> USceneComponent*
+	USceneComponent_.Method("USceneComponent GetChildComponentByClass(TSubclassOf<USceneComponent> ComponentClass)",
+		[](USceneComponent* ParentComp, TSubclassOf<USceneComponent> ComponentClass) -> USceneComponent*
 	{
 		if (ComponentClass == nullptr)
 			return nullptr;
@@ -35,6 +35,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 		
 		return nullptr;
 	});
+	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
 	USceneComponent_.Method("void GetChildrenComponentsByClass(UClass ComponentClass, bool bIncludeAllDescendants, ?& OutChildren)",
 	[](USceneComponent* ParentComp, UClass* ComponentClass, bool bIncludeAllDescendants, TArray<USceneComponent*>& OutComponents, int TypeId)
