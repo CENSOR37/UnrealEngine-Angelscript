@@ -1083,7 +1083,7 @@
 		#endif
 
 	// Haiku OS
-	#elif __HAIKU__
+	#elif defined(__HAIKU__)
 		#define AS_HAIKU
 		// Only x86-32 is currently supported by Haiku, but they do plan to support
 		// x86-64 and PowerPC in the future, so should go ahead and check the platform
@@ -1128,6 +1128,8 @@
 			// Only with GCC 4.1 was the atomic instructions available
 			#define AS_NO_ATOMIC
 		#endif
+	#else
+
 	#endif
 
 	#define UNREACHABLE_RETURN
