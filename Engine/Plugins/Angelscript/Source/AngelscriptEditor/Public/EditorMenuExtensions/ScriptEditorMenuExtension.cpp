@@ -18,6 +18,7 @@
 #include "ContentBrowserModule.h"
 #include "ToolMenus.h"
 #include "ToolMenuSection.h"
+#include "ScopedTransaction.h"
 
 void UScriptEditorMenuExtension::InitializeExtensions()
 {

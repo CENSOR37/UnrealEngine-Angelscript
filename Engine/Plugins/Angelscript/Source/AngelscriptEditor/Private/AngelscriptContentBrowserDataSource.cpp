@@ -1,5 +1,6 @@
 #include "AngelscriptContentBrowserDataSource.h"
 #include "AngelscriptManager.h"
+#include "AssetThumbnail.h"
 
 void UAngelscriptContentBrowserDataSource::Initialize()
 {
