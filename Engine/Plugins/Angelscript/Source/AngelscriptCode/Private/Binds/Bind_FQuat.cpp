@@ -143,6 +143,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat_Interactions(FAngelscrip
 		FAngelscriptBinds::FNamespace ns("FQuat");
 		FAngelscriptBinds::BindGlobalVariable("const FQuat Identity", &FQuat::Identity);
 		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromEuler(const FVector& Euler) no_discard", FUNC_TRIVIAL(FQuat::MakeFromEuler));
+		FAngelscriptBinds::BindGlobalFunction("FQuat MakeFromRotator(const FRotator& Rotator) no_discard", FUNC_TRIVIAL(FQuat::MakeFromRotator));
 
 		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetween(const FVector& Vector1, const FVector& Vector2) no_discard", FUNC_TRIVIAL(FQuat::FindBetween));
 		FAngelscriptBinds::BindGlobalFunction("FQuat FindBetweenVectors(const FVector& Vector1, const FVector& Vector2) no_discard", FUNC_TRIVIAL(FQuat::FindBetweenVectors));

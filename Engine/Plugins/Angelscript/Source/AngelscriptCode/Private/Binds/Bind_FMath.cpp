@@ -425,10 +425,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
     "@return true if intersection occurred"
     )
 
-	FAngelscriptBinds::BindGlobalFunction("float32 FloatSpringInterp(float32 Current, float32 Target, FFloatSpringState& SpringState, float32 Stiffness, float32 CriticalDampingFactor, float32 DeltaTime, float32 Mass = 1.f)",
-	[](float Current, float Target, FFloatSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f) -> float
+	FAngelscriptBinds::BindGlobalFunction("float32 FloatSpringInterp(float32 Current, float32 Target, FFloatSpringState& SpringState, float32 Stiffness, float32 CriticalDampingFactor, float32 DeltaTime, float32 Mass = 1.f, float32 TargetVelocityAmount = 1.f)",
+	[](float Current, float Target, FFloatSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f, float TargetVelocityAmount = 1.f) -> float
 	{
-		return UKismetMathLibrary::FloatSpringInterp(Current, Target, SpringState, Stiffness, CriticalDampingFactor, DeltaTime, Mass);
+		return UKismetMathLibrary::FloatSpringInterp(Current, Target, SpringState, Stiffness, CriticalDampingFactor, DeltaTime, Mass, TargetVelocityAmount);
 	});
 	SCRIPT_BIND_DOCUMENTATION(
 		"Uses a simple spring model to interpolate a float32 from Current to Target.\n"
@@ -437,8 +437,38 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 		"@param SpringState			Data related to spring model (velocity, error, etc..) - Create a unique variable per spring\n"
 		"@param Stiffness				How stiff the spring model is (more stiffness means more oscillation around the target value)\n"
 		"@param CriticalDampingFactor	How much damping to apply to the spring (0 means no damping, 1 means critically damped which means no oscillation)\n"
-		"@param Mass					Multiplier that acts like mass on a spring")
+		"@param Mass					Multiplier that acts like mass on a spring\n"
+		"@param TargetVelocityAmount	If 1 then the target velocity will be calculated and used, which results following the target more closely/without lag. Values down to zero (recommended when using this to smooth data) will progressively disable this effect.")
 
+	FAngelscriptBinds::BindGlobalFunction("FVector VectorSpringInterp(FVector Current, FVector Target, FVectorSpringState& SpringState, float32 Stiffness, float32 CriticalDampingFactor, float32 DeltaTime, float32 Mass = 1.f, float32 TargetVelocityAmount = 1.f)",
+	[](FVector Current, FVector Target, FVectorSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f, float TargetVelocityAmount = 1.f) -> FVector
+	{
+		return UKismetMathLibrary::VectorSpringInterp(Current, Target, SpringState, Stiffness, CriticalDampingFactor, DeltaTime, Mass, TargetVelocityAmount);
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Uses a simple spring model to interpolate a vector from Current to Target.\n"
+		"@param Current				Current value\n"
+		"@param Target				Target value\n"
+		"@param SpringState			Data related to spring model (velocity, error, etc..) - Create a unique variable per spring\n"
+		"@param Stiffness				How stiff the spring model is (more stiffness means more oscillation around the target value)\n"
+		"@param CriticalDampingFactor	How much damping to apply to the spring (0 means no damping, 1 means critically damped which means no oscillation)\n"
+		"@param Mass					Multiplier that acts like mass on a spring\n"
+		"@param TargetVelocityAmount	If 1 then the target velocity will be calculated and used, which results following the target more closely/without lag. Values down to zero (recommended when using this to smooth data) will progressively disable this effect.")
+
+	FAngelscriptBinds::BindGlobalFunction("FQuat QuaternionSpringInterp(FQuat Current, FQuat Target, FQuaternionSpringState& SpringState, float32 Stiffness, float32 CriticalDampingFactor, float32 DeltaTime, float32 Mass = 1.f, float32 TargetVelocityAmount = 1.f)",
+	[](FQuat Current, FQuat Target, FQuaternionSpringState& SpringState, float Stiffness, float CriticalDampingFactor, float DeltaTime, float Mass = 1.f, float TargetVelocityAmount = 1.f) -> FQuat
+	{
+		return UKismetMathLibrary::QuaternionSpringInterp(Current, Target, SpringState, Stiffness, CriticalDampingFactor, DeltaTime, Mass, TargetVelocityAmount);
+	});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Uses a simple spring model to interpolate a quaternion from Current to Target.\n"
+		"@param Current				Current value\n"
+		"@param Target				Target value\n"
+		"@param SpringState			Data related to spring model (velocity, error, etc..) - Create a unique variable per spring\n"
+		"@param Stiffness				How stiff the spring model is (more stiffness means more oscillation around the target value)\n"
+		"@param CriticalDampingFactor	How much damping to apply to the spring (0 means no damping, 1 means critically damped which means no oscillation)\n"
+		"@param Mass					Multiplier that acts like mass on a spring\n"
+		"@param TargetVelocityAmount	If 1 then the target velocity will be calculated and used, which results following the target more closely/without lag. Values down to zero (recommended when using this to smooth data) will progressively disable this effect.")
 
 	// Ease double
 	FAngelscriptBinds::BindGlobalFunction("float64 EaseIn(const float64& A, const float64& B, float64 Alpha, float64 Exp) no_discard", [](const double& A, const double& B, double Alpha, double Exp)
