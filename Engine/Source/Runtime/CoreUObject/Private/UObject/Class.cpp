@@ -4589,7 +4589,7 @@ UObject* UClass::CreateDefaultObject()
 				EObjectInitializerOptions InitOptions = EObjectInitializerOptions::None;
 // AS FIX(LV): Don't initialize properties on script CDOs from parent
 				if (!HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) && !bIsScriptClass)
-// AS HAZE FIX
+// END AS FIX
 				{
 					// Blueprint CDOs have their properties always initialized.
 					InitOptions |= EObjectInitializerOptions::InitializeProperties;

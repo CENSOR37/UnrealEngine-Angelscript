@@ -17270,7 +17270,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 
 // AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
 	TSet<UObject*> AggressivelyReplacedCDOInstances;
-// AS HAZE FIX
+// END AS FIX
 
 	// HAZE FIX(LV): Prevent borked archetype reference replacement
 	{
@@ -17337,7 +17337,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 								ReferenceReplacementMap.Add(CDOInst, NewInstance);
 // AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
 								AggressivelyReplacedCDOInstances.Add(CDOInst);
-// AS HAZE FIX
+// END AS FIX
 							}
 #if WITH_EDITOR
 							UBlueprint* BPGeneratedBy = CastChecked<UBlueprint>(Class->ClassGeneratedBy.Get(), ECastCheckedType::NullAllowed);
@@ -17355,7 +17355,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 										ReferenceReplacementMap.Add(CDOInstS, NewInstance);
 // AS FIX(LV): Fix notifying about replacement of CDO pointers, we don't want those to be globally replaced!
 										AggressivelyReplacedCDOInstances.Add(CDOInstS);
-// AS HAZE FIX
+// END AS FIX
 									}
 								}
 							}
@@ -17510,7 +17510,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 				return true;
 			});
 		}
-// AS HAZE FIX
+// END AS FIX
 
 		check(IsInGameThread());
 		GEngine->NotifyToolsOfObjectReplacement(ReferenceReplacementMap);
