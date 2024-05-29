@@ -89,7 +89,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscript
 	FAngelscriptBinds::BindGlobalFunction(AppendStructToStringSignature, AppendUStructToJsonObjectString);
 
 	const FString StringToStructSignature =
-		"bool JsonObjectStringToUStruct(const FString &in Result, "
+		"bool JsonObjectStringToUStruct(const FString &in JsonString, "
 		"?&out MaybeStruct, "
 		"int CheckFlags = 0, "
 		"int SkipFlags = 0)";
