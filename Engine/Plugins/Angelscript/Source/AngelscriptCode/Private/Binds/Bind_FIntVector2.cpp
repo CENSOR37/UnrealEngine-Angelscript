@@ -83,7 +83,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector2(FAngelscriptBinds:
 	FToStringHelper::Register(TEXT("FIntVector2"), [](void* Ptr, FString& Str)
 	{
 		FIntVector2* Vec = (FIntVector2*)Ptr;
-		Str += FString::Printf(TEXT("X=%s Y=%s Z=%s"), *LexToString(Vec->X), *LexToString(Vec->Y));
+		Str += FString::Printf(TEXT("X=%s Y=%s"), *LexToString(Vec->X), *LexToString(Vec->Y));
 	});
 
 	auto VectorType = MakeShared<FIntVector2Type>();
