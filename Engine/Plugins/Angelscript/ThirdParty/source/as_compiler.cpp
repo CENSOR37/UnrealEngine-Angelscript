@@ -5986,6 +5986,8 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 
 		if( v->type.IsReference() )
 		{
+			ProcessPropertyGetAccessor(&expr, rnode);
+
 			// The expression that gives the reference must not use any of the
 			// variables that must be destroyed upon exit, because then it means
 			// reference will stay alive while the clean-up is done, which could
