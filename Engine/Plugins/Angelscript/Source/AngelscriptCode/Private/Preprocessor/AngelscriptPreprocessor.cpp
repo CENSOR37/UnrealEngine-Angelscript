@@ -2180,6 +2180,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	bool bHadRootComponent = false;
 	bool bHadAttachment = false;
 	bool bIsDefaultComponent = false;
+	bool bIsOverrideComponent = false;
 
 #if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
@@ -2370,6 +2371,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			PropDesc->bBlueprintReadable = false;
 			PropDesc->bInstancedReference = true;
 			PropDesc->Meta.Add(Spec.Name, Spec.Value);
+			bIsOverrideComponent = true;
 		}
 		else if (Spec.Name == PP_NAME_DefaultComponent)
 		{
@@ -2487,6 +2489,14 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		if (bHadRootComponent)
 		{
 			MacroError(File, Macro, TEXT("RootComponent can only be specified on DefaultComponents"));
+			bHasError = true;
+		}
+	}
+	else
+	{
+		if (bIsOverrideComponent)
+		{
+			MacroError(File, Macro, TEXT("OverrideComponent and DefaultComponent should not be used simultaneously"));
 			bHasError = true;
 		}
 	}
