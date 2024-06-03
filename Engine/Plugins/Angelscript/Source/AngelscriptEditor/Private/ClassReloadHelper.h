@@ -152,7 +152,14 @@ struct FClassReloadHelper
 			if (ReloadState().bReloadedVolume && GEngine != nullptr)
 			{
 				auto* World = GEditor->GetEditorWorldContext().World();
+				ULevel* CurrentLevel = World->GetCurrentLevel();
+
 				GEngine->Exec( World, TEXT("MAP REBUILD ALLVISIBLE") );
+
+				// Map rebuild ("Build Geometry") is currently bugged (as of 5.4.1) and resets the CurrentLevel.
+				// To avoid being annoying and resetting the active level on hotreload, restore it after the rebuild
+				if (IsValid(CurrentLevel) && World->GetLevels().Contains(CurrentLevel))
+					World->SetCurrentLevel(CurrentLevel);
 			}
 
 			// Reset state
