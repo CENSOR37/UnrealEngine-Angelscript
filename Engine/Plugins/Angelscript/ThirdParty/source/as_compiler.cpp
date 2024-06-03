@@ -6880,6 +6880,10 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
 		asSTypeBehaviour *beh = lvalue->dataType.GetBehaviour();
 		if( beh && beh->copy && beh->copy != engine->scriptTypeBehaviours.beh.copy )
 		{
+			asCScriptFunction* copyFunc = builder->GetFunctionDescription(beh->copy);
+			if (copyFunc->compileOutType == asECompileOutType::CompileOutEntirely)
+				return 0;
+
 			asCExprContext res(builder);
 			PerformFunctionCall(beh->copy, &res, false, 0, CastToObjectType(lvalue->dataType.GetTypeInfo()));
 
@@ -12992,11 +12996,16 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 		asCScriptFunction* firstFunc = builder->GetFunctionDescription(funcs[0]);
 		for (int i = 1, Count = funcs.GetLength(); i < Count; ++i)
 		{
-			asCScriptFunction* otherFunc = builder->GetFunctionDescription(funcs[0]);
+			asCScriptFunction* otherFunc = builder->GetFunctionDescription(funcs[i]);
 			if (otherFunc->compileOutType != firstFunc->compileOutType)
 			{
+				asCString firstDecl = firstFunc->GetDeclaration(true, false, true, true);
+				asCString otherDecl = otherFunc->GetDeclaration(true, false, true, true);
+
 				asCString msg;
-				msg.Format("Compile out type does not match between several functions named %s.", name.AddressOf());
+				msg.Format("Compile out type does not match between several candidate functions named %s.\nCandidate: %s\nCandidate: %s",
+					name.AddressOf(), firstDecl.AddressOf(), otherDecl.AddressOf()
+				);
 				Error(msg, node);
 				return -1;
 			}
@@ -13014,8 +13023,6 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
 				// If we didn't have a method to chain, we still want to pretend we have something so
 				// compilation can succeed even if nothing is going to be called.
 				asCDataType Type = firstFunc->returnType;
-				Type.MakeReference(true);
-
 				ctx->bc.Instr(asBC_PshNull);
 				ctx->type.Set(Type);
 			}
@@ -15765,6 +15772,10 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 				reservedVariables.SetLength(oldReservedVars);
 			}
 
+			asCScriptFunction* func = builder->GetFunctionDescription(ops[0]);
+			if (func->compileOutType == asECompileOutType::CompileOutEntirely)
+				return 0;
+
 			// Merge the bytecode so that it forms lvalue.methodName(rvalue)
 			asCArray<asCExprContext *> args;
 			args.PushLast(rctx);
@@ -15773,7 +15784,6 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char 
 			MakeFunctionCall(ctx, ops[0], CastToObjectType(ctx->type.dataType.GetTypeInfo()), args, node);
 
 			// If both operands are const, the result of the operator should be nodiscard
-			asCScriptFunction* func = builder->GetFunctionDescription(ops[0]);
 			ctx->noDiscardExpression = false;
 			ctx->noDiscardFunction.Clear();
 			if (func->IsReadOnly() && func->parameterTypes.GetLength() != 0)
