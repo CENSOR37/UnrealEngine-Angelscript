@@ -2076,6 +2076,10 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
 			{
 				MarkVariableInitialized(ctx->type.stackOffset);
 			}
+			else if (refType == asTM_INREF || dt.IsReadOnly())
+			{
+				IsVariableInitialized(&ctx->type, node);
+			}
 
 			// Add the type id as hidden arg if the parameter is a ? type
 			if( paramType->GetTokenType() == ttQuestion )
