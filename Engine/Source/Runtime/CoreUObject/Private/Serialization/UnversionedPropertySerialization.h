@@ -12,7 +12,9 @@ bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target);
 // Serialize sparse unversioned properties for a particular struct
 void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults);
 
-void DestroyUnversionedSchema(const UStruct* Struct);
+// AS FIX(LV): Expose this function so it can be used when hotreloading
+COREUOBJECT_API void DestroyUnversionedSchema(const UStruct* Struct);
+// END AS FIX
 
 #if WITH_EDITORONLY_DATA
 /**

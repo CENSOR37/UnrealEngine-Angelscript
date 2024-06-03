@@ -2516,6 +2516,22 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 		Reinstancer->PropagateSparseClassDataToNewClass(NewClass);
 	}
 
+// AS FIX(LV): Destroy the unversioned schema for classes that are being reinstanced, so we don't end up using old data later and crashing
+	for (const FReinstancingJob* ReinstancingJobPtr : ReinstancersPtr)
+	{
+		TSharedPtr<FBlueprintCompileReinstancer> const& Reinstancer = ReinstancingJobPtr->Reinstancer;
+		if (!Reinstancer.IsValid())
+			continue;
+
+		UClass* NewClass = ReinstancingJobPtr->OldToNew.Value;
+		if (NewClass != nullptr)
+		{
+			extern COREUOBJECT_API void DestroyUnversionedSchema(const UStruct* Struct);
+			DestroyUnversionedSchema(NewClass);
+		}
+	}
+// END AS FIX
+
 	// 3. Copy defaults from old CDO - CDO may be missing if this class was reinstanced and relinked here,
 	// so use GetDefaultObject(true):
 	for (const FReinstancingJob* ReinstancingJobPtr : ReinstancersPtr)
