@@ -14,9 +14,9 @@ class ANGELSCRIPTGAS_API UGameplayEffectSpecHandleMixinLibrary : public UObject
 
 public:
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
-	static bool IsValid(FGameplayEffectSpecHandle& Handle)
+	static bool IsValid(const FGameplayEffectSpecHandle& Handle)
 	{
-		return Handle.Data.IsValid();
+		return Handle.IsValid();
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
