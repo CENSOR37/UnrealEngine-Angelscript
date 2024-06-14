@@ -1348,6 +1348,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
 	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
 	{
+		// Allow generic template subtypes
+		if (TemplateType->GetSubType(0) && (TemplateType->GetSubType(0)->GetFlags() & asOBJ_TEMPLATE_SUBTYPE) != 0)
+			return true;
+
 		return ValidateArrayOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 

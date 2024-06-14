@@ -753,6 +753,90 @@ void FAngelscriptMapBinds::Reset(FScriptMap& Map, asCObjectType* Meta)
 	Ops->Empty(Map, Map.Num());
 }
 
+void FAngelscriptMapBinds::GetKeys(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutKeys)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	int32 ArrayIndex = 0;
+	for (int32 SlotIndex = 0; SlotIndex < Map.GetMaxIndex(); ++SlotIndex)
+	{
+		if (Map.IsValidIndex(SlotIndex))
+		{
+			void* KeyPtr = Ops->GetKey(Map, SlotIndex);
+
+			OutKeys.Insert(ArrayIndex, 1, Ops->KeySize, Ops->KeyAlignment);
+			uint8* DestPtr = static_cast<uint8*>(OutKeys.GetData()) + (ArrayIndex * Ops->KeySize);
+			
+			if (Ops->bKeyNeedConstruct)
+			{
+				Ops->KeyType.ConstructValue(DestPtr);
+			}
+			
+			if (Ops->bKeyNeedCopy)
+			{
+				Ops->KeyType.CopyValue(KeyPtr, DestPtr);
+			}
+			else
+			{
+				FMemory::Memcpy(DestPtr, KeyPtr, Ops->KeySize);
+			}
+
+			ArrayIndex++;
+		}
+	}
+}
+
+void FAngelscriptMapBinds::GetValues(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutValues)
+{
+#if AS_ITERATOR_DEBUGGING
+	if (!CheckMapIteratorDebug(Map))
+		return;
+#endif
+
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	int32 ArrayIndex = 0;
+	for (int32 SlotIndex = 0; SlotIndex < Map.GetMaxIndex(); ++SlotIndex)
+	{
+		if (Map.IsValidIndex(SlotIndex))
+		{
+			void* ValuePtr = Ops->GetValue(Map, SlotIndex);
+
+			OutValues.Insert(ArrayIndex, 1, Ops->ValueSize, Ops->ValueAlignment);
+			uint8* DestPtr = static_cast<uint8*>(OutValues.GetData()) + (ArrayIndex * Ops->ValueSize);
+			
+			if (Ops->bKeyNeedConstruct)
+			{
+				Ops->ValueType.ConstructValue(DestPtr);
+			}
+			
+			if (Ops->bKeyNeedCopy)
+			{
+				Ops->ValueType.CopyValue(ValuePtr, DestPtr);
+			}
+			else
+			{
+				FMemory::Memcpy(DestPtr, ValuePtr, Ops->ValueSize);
+			}
+
+			ArrayIndex++;
+		}
+	}
+}
+
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
 {
 	FBindFlags Flags;
@@ -825,6 +909,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder
 	TMap_.Method("void Reset()", &FAngelscriptMapBinds::Reset);
 	SCRIPT_NATIVE_TEMPLATED_CALL(TMap_, "FAngelscriptMapBinds::Reset", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TMap_.Method("void GetKeys(TArray<K>& OutKeys) const", &FAngelscriptMapBinds::GetKeys);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Generates a list of the keys present in the map and stores them in the given array.")
+
+	TMap_.Method("void GetValues(TArray<K>& OutValues) const", &FAngelscriptMapBinds::GetValues);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Generates a list of the values present in the map and stores them in the given array.")
 
 	auto MapType = MakeShared<FAngelscriptMapType>();
 	FAngelscriptType::Register(MapType);

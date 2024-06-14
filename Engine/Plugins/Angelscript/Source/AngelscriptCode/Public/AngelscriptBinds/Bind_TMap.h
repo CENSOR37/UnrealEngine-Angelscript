@@ -630,4 +630,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptMapBinds
 	{
 		Map.Reset();
 	}
+
+	static void GetKeys(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutKeys);
+	static void GetValues(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutValues);
 };
