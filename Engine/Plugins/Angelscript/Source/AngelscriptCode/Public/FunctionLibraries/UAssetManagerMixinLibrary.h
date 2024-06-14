@@ -64,4 +64,11 @@ public:
 	{
 		return AssetManager->GetPrimaryAssetRules(PrimaryAssetId);
 	}
+
+	/** Register a function to call when all types are scanned at startup, if this has already happened call immediately */
+	UFUNCTION(ScriptCallable, Meta = (DelegateObjectParam = "Object", DelegateFunctionParam = "FunctionName", DelegateBindType = "FSimpleDelegate"))
+	static void CallOrRegister_OnCompletedInitialScan(UAssetManager* AssetManager, UObject* Object, const FName& FunctionName)
+	{
+		AssetManager->CallOrRegister_OnCompletedInitialScan(FSimpleDelegate::CreateUFunction(Object, FunctionName));
+	}
 };
