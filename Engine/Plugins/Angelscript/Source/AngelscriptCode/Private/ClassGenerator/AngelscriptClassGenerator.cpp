@@ -3925,6 +3925,11 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		Property->Link(ArDummy);
 	}
 
+	// After linking the properties, destroy the unversioned schema on the class so it refreshes
+	// Properties may have changed offsets so the schema could be out of date
+	COREUOBJECT_API extern void DestroyUnversionedSchema(const UStruct* Struct);
+	DestroyUnversionedSchema(Class);
+
 	// If the class has default components, update the offsets to match the new property offsets
 	for (auto& DefaultComp : Class->DefaultComponents)
 	{
@@ -4048,6 +4053,9 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 			// Update the actual angelscript type we're using
 			CheckClass->ScriptTypePtr = Class->ScriptTypePtr;
+
+			// Refresh the serialization schema
+			DestroyUnversionedSchema(CheckClass);
 
 			// Poke the reference token stream so we update our property offsets
 			CheckClass->AssembleReferenceTokenStream(true);
