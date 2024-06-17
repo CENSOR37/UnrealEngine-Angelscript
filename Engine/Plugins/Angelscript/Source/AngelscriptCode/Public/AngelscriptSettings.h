@@ -197,6 +197,24 @@ public:
 	UPROPERTY(Config)
 	TArray<FName> AdditionalEditorOnlyScriptPackageNames;
 
+	/**
+	 * Functions that should not be automatically evaluated by the debugger even if they are const accessors.
+	 */
+	UPROPERTY(Config)
+	TSet<FString> DebuggerBlacklistAutomaticFunctionEvaluation;
+
+	/**
+	 * Functions that should not be automatically evaluated by the debugger even if they are const accessors, iff the object they are being called
+	 * on is not currently a valid world context.
+	 */
+	UPROPERTY(Config)
+	TSet<FString> DebuggerBlacklistAutomaticFunctionEvaluationWithoutWorldContext = {
+		"AActor.GetWorldTimerManager",
+		"AActor.GetGameInstance",
+		"AActor.GetPhysicsVolume",
+		"AActor.GetActorTimeDilation",
+	};
+
 	static UAngelscriptSettings& Get()
 	{
 		return *GetMutableDefault<UAngelscriptSettings>();

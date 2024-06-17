@@ -9,6 +9,7 @@
 #include "UObject/UnrealType.h"
 
 #include "AngelscriptInclude.h"
+#include "AngelscriptSettings.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -660,6 +661,29 @@ bool FAngelscriptType::GetDebuggerValueFromFunction(asIScriptFunction* InScriptF
 		if (ScriptFunction->GetObjectType() == nullptr)
 			return false;
 		if (ScriptFunction->GetParamCount() != 0)
+			return false;
+	}
+
+	// Check if the function is blacklisted for debugger evaluation
+	UAngelscriptSettings* Config = FAngelscriptManager::Get().ConfigSettings;
+
+	FString FunctionPath;
+	if (ScriptFunction->GetObjectType() != nullptr)
+	{
+		FunctionPath = ANSI_TO_TCHAR(ScriptFunction->GetObjectType()->GetName());
+		FunctionPath += TEXT(".");
+	}
+
+	FunctionPath += ANSI_TO_TCHAR(ScriptFunction->GetName());
+
+	// Unconditional blacklist
+	if (Config->DebuggerBlacklistAutomaticFunctionEvaluation.Contains(FunctionPath))
+		return false;
+
+	if (Object == nullptr || ((ScriptFunction->GetObjectType()->GetFlags() & asOBJ_REF) == 0) || ((UObject*)Object)->GetWorld() == nullptr)
+	{
+		// Blacklist only for objects that aren't in a valid world
+		if (Config->DebuggerBlacklistAutomaticFunctionEvaluationWithoutWorldContext.Contains(FunctionPath))
 			return false;
 	}
 
