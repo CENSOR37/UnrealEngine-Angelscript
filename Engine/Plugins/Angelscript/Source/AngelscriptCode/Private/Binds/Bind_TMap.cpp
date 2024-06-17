@@ -837,7 +837,7 @@ void FAngelscriptMapBinds::GetValues(FScriptMap& Map, asCObjectType* Meta, FScri
 	}
 }
 
-AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap(FAngelscriptBinds::EOrder::Early, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::EOrder::Early+1, []
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
