@@ -277,6 +277,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOr
 	FString_.Method("bool MatchesWildcard(const FString& Wildcard, ESearchCase SearchCase = ESearchCase::IgnoreCase) const",
 		METHODPR_TRIVIAL(bool, FString, MatchesWildcard, (const FString&, ESearchCase::Type)const));
 
+	FString_.Method("bool Equals(const FString& Other, ESearchCase SearchCase = ESearchCase::CaseSensitive) const",
+		METHODPR_TRIVIAL(bool, FString, Equals, (const FString&, ESearchCase::Type)const));
+
 	// Case handling
 	FString_.Method("FString ToUpper() const", [](const FString& Str) -> FString
 	{
