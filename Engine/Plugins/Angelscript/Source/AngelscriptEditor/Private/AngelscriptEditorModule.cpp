@@ -514,7 +514,7 @@ void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
 
 		if (bIsDataAsset)
 		{
-			Asset = NewObject<UDataAsset>(Package, Class, AssetName, RF_Public | RF_Transactional);
+			Asset = NewObject<UDataAsset>(Package, Class, AssetName, RF_Public | RF_Transactional | RF_Standalone);
 		}
 		else
 		{
