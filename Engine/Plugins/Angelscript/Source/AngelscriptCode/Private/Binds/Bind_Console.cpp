@@ -28,6 +28,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngel
 		new(Memory) FScriptConsoleVariable<float>(Name, DefaultValue, Help);
 	});
 
+	FConsoleVariable_.Constructor("void f(const FString& Name, bool DefaultValue, const FString& Help = \"\")",
+	[](void* Memory, const FString& Name, bool DefaultValue, const FString& Help)
+	{
+		new(Memory) FScriptConsoleVariable<bool>(Name, DefaultValue, Help);
+	});
+
 	FConsoleVariable_.Destructor("void f()",
 	[](FScriptConsoleVariable<int32>* Memory)
 	{
