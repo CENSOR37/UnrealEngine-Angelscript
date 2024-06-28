@@ -5105,7 +5105,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 							{
 								FAngelscriptManager::Get().ScriptCompileError(
 									ModuleData.NewModule, ClassDesc->LineNumber,
-									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specificed in base class %s. Component override is needed because component class %s is Abstract."),
+									FString::Printf(TEXT("OverrideComponent for %s::%s missing that's specified in base class %s. Component override is needed because component class %s is Abstract."),
 										*ClassDesc->ClassName, *Property->GetName(), *ParentClass->GetName(), *PropertyClass->GetName()));
 								ModuleData.NewModule->bModuleSwapInError = true;
 							}

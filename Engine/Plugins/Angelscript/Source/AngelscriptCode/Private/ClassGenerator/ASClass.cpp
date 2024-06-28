@@ -1184,9 +1184,9 @@ static FORCEINLINE_DEBUGGABLE void CreateDefaultComponents(const FObjectInitiali
 
 		// Handle the case where we tried to create an abstract component on a non-abstract actor class,
 		// this should give an error.
-		AS_ENSURE(!ComponentClass->HasAnyClassFlags(CLASS_Abstract) || Actor->GetClass()->HasAnyClassFlags(CLASS_Abstract),
+		AS_ENSURE(Component == nullptr || !Component->GetClass()->HasAnyClassFlags(CLASS_Abstract) || Actor->GetClass()->HasAnyClassFlags(CLASS_Abstract),
 			TEXT("Attempted to instantiate abstract component of type %s on non-abstract actor of type %s"),
-			*ComponentClass->GetName(), *Actor->GetClass()->GetName()
+			*Component->GetClass()->GetName(), *Actor->GetClass()->GetName()
 		);
 
 		// Set the new component on the variable in the script class
