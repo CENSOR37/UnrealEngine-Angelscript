@@ -3307,8 +3307,8 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_dTOi64:
-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(double*)(l_fp - asBC_SWORDARG0(l_bc)));
-		l_bc++;
+		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(double*)(l_fp - asBC_SWORDARG1(l_bc)));
+		l_bc += 2;
 		break;
 
 	case asBC_fTOu64:
@@ -3317,8 +3317,8 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_dTOu64:
-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(asINT64(*(double*)(l_fp - asBC_SWORDARG0(l_bc))));
-		l_bc++;
+		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(asINT64(*(double*)(l_fp - asBC_SWORDARG1(l_bc))));
+		l_bc += 2;
 		break;
 
 	case asBC_i64TOf:
