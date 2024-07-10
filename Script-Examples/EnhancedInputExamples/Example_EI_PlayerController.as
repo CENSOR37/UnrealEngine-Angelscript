@@ -11,6 +11,7 @@ class AExample_EI_PlayerController : APlayerController
     UFUNCTION(BlueprintOverride)
     void BeginPlay()
     {
+		InputComponent = UEnhancedInputComponent::Create(this);
         PushInputComponent(InputComponent);
 
         UEnhancedInputLocalPlayerSubsystem EnhancedInputSubsystem = UEnhancedInputLocalPlayerSubsystem::Get(this);
