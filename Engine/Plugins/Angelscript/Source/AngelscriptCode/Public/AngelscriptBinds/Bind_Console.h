@@ -66,6 +66,13 @@ struct FScriptConsoleVariable
 		return Variable->GetInt();
 	}
 	
+	FString GetString() const
+	{
+		if (Variable == nullptr)
+			return TEXT("");
+		return Variable->GetString();
+	}
+
 	void SetBool(const bool InValue) const
 	{
 		if(Variable == nullptr)
@@ -85,5 +92,12 @@ struct FScriptConsoleVariable
 		if(Variable == nullptr)
 			return;
 		Variable->Set(InValue);
+	}
+
+	void SetString(const FString& InValue) const
+	{
+		if (Variable == nullptr)
+			return;
+		Variable->Set(*InValue);
 	}
 };
