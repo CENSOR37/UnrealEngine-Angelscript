@@ -100,15 +100,16 @@ public:
 
 	/** Helper function that returns the duration after applying relevant modifiers from the source and target ability system components */
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
-	static float CalculateModifiedDuration(FGameplayEffectSpec& Spec)
+	static float CalculateModifiedDuration(const FGameplayEffectSpec& Spec)
 	{
 		return Spec.CalculateModifiedDuration();
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
-	static float GetModifiedAttributeMagnitude(FGameplayEffectSpec& Spec, const FGameplayAttribute& Attribute)
+	static float GetModifiedAttributeMagnitude(const FGameplayEffectSpec& Spec, const FGameplayAttribute& Attribute)
 	{
-		FGameplayEffectModifiedAttribute* ModAttributePointer = Spec.GetModifiedAttribute(Attribute); return ModAttributePointer ? ModAttributePointer->TotalMagnitude : 0.0f;
+		const FGameplayEffectModifiedAttribute* ModAttributePointer = Spec.GetModifiedAttribute(Attribute); 
+		return ModAttributePointer ? ModAttributePointer->TotalMagnitude : 0.0f;
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
