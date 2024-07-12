@@ -124,7 +124,7 @@ public:
 		return Spec.GetPeriod();
 	}
 
-	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
+	UFUNCTION(meta=(DeprecatedFunction, DeprecationMessage="This no longer applies, use UChanceToApplyGameplayEffectComponent instead."), BlueprintPure, Category = "Gameplay Effect Spec")
 	static float GetChanceToApplyToTarget(const FGameplayEffectSpec& Spec)
 	{
 		return Spec.GetChanceToApplyToTarget();
@@ -217,7 +217,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
 	static int32 GetStackCount(const FGameplayEffectSpec& Spec) 
 	{
-		return Spec.StackCount; 
+		return Spec.GetStackCount(); 
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
@@ -238,7 +238,7 @@ public:
 		return Spec.bDurationLocked; 
 	}
 
-	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
+	UFUNCTION(meta=(DeprecatedFunction, DeprecationMessage="This variable will be removed in favor of (immutable) GASpecs that live on GameplayEffectComponents (e.g. AbilitiesGameplayEffectComponent)."), BlueprintPure, Category = "Gameplay Effect Spec Properties")
 	static TArray<FGameplayAbilitySpecDef> GetGrantedAbilitySpecs(const FGameplayEffectSpec& Spec) 
 	{
 		return Spec.GrantedAbilitySpecs; 
@@ -264,32 +264,32 @@ public:
 				{
 					if (Modifier.CapturedAttribute == InCaptureDef)
 					{
-						float OutCalcMagnitide = 0.0f;
-						Modifier.ModifierMagnitude.AttemptCalculateMagnitude(Spec, OutCalcMagnitide);
+						float OutCalcMagnitude = 0.0f;
+						Modifier.ModifierMagnitude.AttemptCalculateMagnitude(Spec, OutCalcMagnitude);
 
 						switch (Modifier.ModifierOp)
 						{
 							case EGameplayModOp::Override:
 							{
-								ValueToModify = OutCalcMagnitide;
+								ValueToModify = OutCalcMagnitude;
 								break;
 							}
 							case EGameplayModOp::Additive:
 							{
-								ValueToModify += OutCalcMagnitide;
+								ValueToModify += OutCalcMagnitude;
 								break;
 							}
 							case EGameplayModOp::Division:
 							{
-								if (OutCalcMagnitide != 0.0f)
+								if (OutCalcMagnitude != 0.0f)
 								{
-									ValueToModify /= OutCalcMagnitide;
+									ValueToModify /= OutCalcMagnitude;
 								}
 								break;
 							}
 							case EGameplayModOp::Multiplicitive:
 							{
-								ValueToModify *= OutCalcMagnitide;
+								ValueToModify *= OutCalcMagnitude;
 								break;
 							}
 							default:
