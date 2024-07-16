@@ -852,7 +852,16 @@ void UASClass::GetLifetimeScriptReplicationList(TArray<FLifetimeProperty>& OutLi
 		FProperty * Prop = *It;
 		if (Prop != NULL && Prop->GetPropertyFlags() & CPF_Net)
 		{
-			OutLifetimeProps.AddUnique(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition()));
+			const uint16 RepIndex = Prop->RepIndex;
+			FLifetimeProperty* Found = OutLifetimeProps.FindByPredicate([RepIndex](const FLifetimeProperty& LifetimeProp)
+			{
+				return LifetimeProp.RepIndex == RepIndex;
+			});
+
+			if (Found == nullptr)
+			{
+				OutLifetimeProps.Add(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition()));
+			}
 		}
 	}
 
