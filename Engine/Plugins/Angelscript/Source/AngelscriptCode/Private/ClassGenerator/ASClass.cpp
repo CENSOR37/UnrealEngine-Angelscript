@@ -860,7 +860,8 @@ void UASClass::GetLifetimeScriptReplicationList(TArray<FLifetimeProperty>& OutLi
 
 			if (Found == nullptr)
 			{
-				OutLifetimeProps.Add(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition()));
+				const bool bIsPushModel = PushModelReplicatedProperties.Contains(Prop->GetFName());
+				OutLifetimeProps.Add(FLifetimeProperty(Prop->RepIndex, Prop->GetBlueprintReplicationCondition(), REPNOTIFY_OnChanged, bIsPushModel));
 			}
 		}
 	}

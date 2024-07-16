@@ -2107,6 +2107,7 @@ static FName PP_NAME_VisibleAnywhere("VisibleAnywhere");
 static FName PP_NAME_EditAnywhere("EditAnywhere");
 static FName PP_NAME_Replicated("Replicated");
 static FName PP_NAME_ReplicationCondition("ReplicationCondition");
+static FName PP_NAME_ReplicationPushModel("ReplicationPushModel");
 static FName PP_NAME_ReplicatedUsing("ReplicatedUsing");
 static FName PP_NAME_EditFixedSize("EditFixedSize");
 static FName PP_NAME_NotReplicated("NotReplicated");
@@ -2301,6 +2302,10 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 					*Spec.Value, *ClassDesc->ClassName, *PropDesc->PropertyName));
 				bHasError = true;
 			}
+		}
+		else if (Spec.Name == PP_NAME_ReplicationPushModel)
+		{
+			PropDesc->Meta.Add(PP_NAME_ReplicationPushModel);
 		}
 		else if (Spec.Name == PP_NAME_ReplicatedUsing)
 		{

@@ -2761,6 +2761,15 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 						NewProperty->RepNotifyFunc = FName(**RepNotifyFunc);
 					}
 				}
+
+				if (PropDesc->Meta.Contains(TEXT("ReplicationPushModel")))
+				{
+					UASClass* ASClass = Cast<UASClass>(ClassDesc->Class);
+					if (ASClass != nullptr)
+					{
+						ASClass->PushModelReplicatedProperties.AddUnique(NewProperty->GetFName());
+					}
+				}
 			}
 			else
 			{

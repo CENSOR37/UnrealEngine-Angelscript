@@ -45,6 +45,8 @@ public:
 	};
 	TArray<FOverrideComponent> OverrideComponents;
 
+	TArray<FName> PushModelReplicatedProperties;
+
 	struct ANGELSCRIPTCODE_API FScopeSetDefaultConstructorOuter
 	{
 		UObject* PrevOuter;
