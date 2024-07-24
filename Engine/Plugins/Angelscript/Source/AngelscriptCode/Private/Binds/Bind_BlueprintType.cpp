@@ -2311,7 +2311,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TWeakObjectPtr_Declaration((in
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TWeakObjectPtr((int32)FAngelscriptBinds::EOrder::Late-10, []
 {
 	auto TWeakObjectPtr_ = FAngelscriptBinds::ExistingClass("TWeakObjectPtr<T>");
-	FObjectPtrType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TWeakObjectPtr");
+	FWeakObjectPtrType::BaseTypeInfo = FAngelscriptManager::Get().Engine->GetTypeInfoByName("TWeakObjectPtr");
 
 	TWeakObjectPtr_.ImplicitConstructor("void f(T handle_only Object)", [](TWeakObjectPtr<UObject>* Ptr, UObject* Object)
 	{
