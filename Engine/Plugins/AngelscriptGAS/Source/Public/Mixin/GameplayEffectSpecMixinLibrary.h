@@ -47,53 +47,53 @@ class ANGELSCRIPTGAS_API UGameplayEffectSpecMixinLibrary : public UObject
 
 public:
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void SetContext(FGameplayEffectSpec& Spec, FGameplayEffectContextHandle NewEffectContextHandle)
+	static void SetContext(UPARAM(ref) FGameplayEffectSpec& Spec, FGameplayEffectContextHandle NewEffectContextHandle)
 	{
 		Spec.SetContext(NewEffectContextHandle);
 	}
 	
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void SetByCallerMagnitude(FGameplayEffectSpec& Spec, FGameplayTag DataTag, float Magnitude)
+	static void SetByCallerMagnitude(UPARAM(ref) FGameplayEffectSpec& Spec, FGameplayTag DataTag, float Magnitude)
 	{
 		Spec.SetSetByCallerMagnitude(DataTag, Magnitude);
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void SetLevel(FGameplayEffectSpec& Spec, float InLevel)
+	static void SetLevel(UPARAM(ref) FGameplayEffectSpec& Spec, float InLevel)
 	{
 		Spec.SetLevel(InLevel);
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void CaptureAttributeDataFromTarget(FGameplayEffectSpec& Spec, UAbilitySystemComponent* TargetAbilitySystemComponent)
+	static void CaptureAttributeDataFromTarget(UPARAM(ref) FGameplayEffectSpec& Spec, UAbilitySystemComponent* TargetAbilitySystemComponent)
 	{
 		Spec.CaptureAttributeDataFromTarget(TargetAbilitySystemComponent);
 	}
 
 	/** Fills out the modifier magnitudes inside the Modifier Specs */
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void CalculateModifierMagnitudes(FGameplayEffectSpec& Spec)
+	static void CalculateModifierMagnitudes(UPARAM(ref) FGameplayEffectSpec& Spec)
 	{
 		Spec.CalculateModifierMagnitudes();
 	}
 
 	/** Recapture attributes from source and target for cloning */
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void RecaptureAttributeDataForClone(FGameplayEffectSpec& Spec, UAbilitySystemComponent* OriginalASC, UAbilitySystemComponent* NewASC)
+	static void RecaptureAttributeDataForClone(UPARAM(ref) FGameplayEffectSpec& Spec, UAbilitySystemComponent* OriginalASC, UAbilitySystemComponent* NewASC)
 	{
 		Spec.RecaptureAttributeDataForClone(OriginalASC, NewASC);
 	}
 
 	/** Recaptures source actor tags of this spec without modifying anything else */
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void RecaptureSourceActorTags(FGameplayEffectSpec& Spec)
+	static void RecaptureSourceActorTags(UPARAM(ref) FGameplayEffectSpec& Spec)
 	{
 		Spec.RecaptureSourceActorTags();
 	}
 
 	/** Helper function to initialize all of the capture definitions required by the spec */
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
-	static void SetupAttributeCaptureDefinitions(FGameplayEffectSpec& Spec)
+	static void SetupAttributeCaptureDefinitions(UPARAM(ref) FGameplayEffectSpec& Spec)
 	{
 		Spec.SetupAttributeCaptureDefinitions();
 	}
@@ -202,14 +202,14 @@ public:
 		return Spec.GetDynamicAssetTags(); 
 	}
 
-	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
-	static void AddDynamicAssetTag(FGameplayEffectSpec& Spec, const FGameplayTag& TagToAdd)
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec Properties")
+	static void AddDynamicAssetTag(UPARAM(ref) FGameplayEffectSpec& Spec, const FGameplayTag& TagToAdd)
 	{
 		Spec.AddDynamicAssetTag(TagToAdd); 
 	}
 
-	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
-	static void AppendDynamicAssetTags(FGameplayEffectSpec& Spec, const FGameplayTagContainer& ContainerToAdd)
+	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec Properties")
+	static void AppendDynamicAssetTags(UPARAM(ref) FGameplayEffectSpec& Spec, const FGameplayTagContainer& ContainerToAdd)
 	{
 		Spec.AppendDynamicAssetTags(ContainerToAdd);
 	}
