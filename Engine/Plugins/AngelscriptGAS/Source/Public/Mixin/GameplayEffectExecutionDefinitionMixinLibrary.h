@@ -18,7 +18,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Ability System | Execution")
-	static TSubclassOf<UGameplayEffectExecutionCalculation>& GetCalculationClass(FGameplayEffectExecutionDefinition& Def)
+	static TSubclassOf<UGameplayEffectExecutionCalculation> GetCalculationClass(const FGameplayEffectExecutionDefinition& Def)
 	{
 		return Def.CalculationClass;
 	}
