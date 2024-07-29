@@ -17898,7 +17898,8 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
 void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar, bool virtualCall, asCDataType* overrideReturnType)
 {
 	asCScriptFunction *descr = builder->GetFunctionDescription(funcId);
-
+	builder->MarkDependency(descr->returnType.GetTypeInfo(), ctx->exprNode, script);
+	
 	// A shared object may not call non-shared functions
 	if( outFunc->IsShared() && !descr->IsShared() )
 	{
