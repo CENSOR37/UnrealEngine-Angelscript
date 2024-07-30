@@ -10,9 +10,12 @@
 #include "Helper_ToString.h"
 
 #include "StartAngelscriptHeaders.h"
+#include "as_context.h"
 #include "as_scriptengine.h"
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
+
+#include "ClassGenerator/ASStruct.h"
 
 struct FStringType : TAngelscriptCppPropertyType<FStrProperty>
 {
@@ -510,6 +513,24 @@ void FToStringHelper::Generic_AppendToString(FString& AppendTo, void* ValuePtr, 
 			{
 				ToString.ToString(ValuePtr, AppendTo);
 				return;
+			}
+		}
+
+		UStruct* TypeStruct = FAngelscriptManager::Get().GetUnrealStructFromAngelscriptTypeId(TypeId);
+		if (UASStruct* CastStruct = Cast<UASStruct>(TypeStruct))
+		{
+			if (asIScriptFunction* ToStrFn = CastStruct->GetToStringFunction())
+			{
+				FAngelscriptContext Context;
+				Context->Prepare(ToStrFn);
+				Context->SetObject(ValuePtr);
+				Context->Execute();
+				FString* ReturnString = (FString*)Context->GetReturnObject();
+				if (ReturnString != nullptr)
+				{
+					AppendTo += *ReturnString;
+					return;
+				}
 			}
 		}
 	}

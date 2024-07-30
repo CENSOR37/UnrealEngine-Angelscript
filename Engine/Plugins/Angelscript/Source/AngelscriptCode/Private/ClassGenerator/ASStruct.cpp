@@ -20,6 +20,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 
 	asIScriptFunction* EqualsFunction;
 	asIScriptFunction* ConstructFunction;
+	asIScriptFunction* ToStrFunction;
 
 	FASStructOps(UASStruct* InStruct, int32 InSize, int32 InAlignment)
 		: UASStruct::ICppStructOps(InSize, InAlignment)
@@ -63,11 +64,21 @@ struct FASStructOps : UASStruct::ICppStructOps
 			{
 				EqualsFunction = nullptr;
 			}
+
+			if (ScriptType->GetFirstMethod("ToString") != nullptr)
+			{
+				ToStrFunction = ScriptType->GetMethodByDecl("FString ToString() const");
+			}
+			else
+			{
+				ToStrFunction = nullptr;
+			}
 		}
 		else
 		{
 			EqualsFunction = nullptr;
 			ConstructFunction = nullptr;
+			ToStrFunction = nullptr;
 		}
 	}
 
@@ -199,6 +210,16 @@ void UASStruct::UpdateScriptType()
 		StructFlags = EStructFlags(StructFlags | STRUCT_IdenticalNative);
 	else
 		StructFlags = EStructFlags(StructFlags & ~STRUCT_IdenticalNative);
+}
+
+asIScriptFunction* UASStruct::GetToStringFunction() const
+{
+	if (ICppStructOps* StructOps = GetCppStructOps())
+	{
+		return ((FASStructOps*)StructOps)->ToStrFunction;
+	}
+
+	return nullptr;
 }
 
 void UASStruct::SetGuid(FName FromName)

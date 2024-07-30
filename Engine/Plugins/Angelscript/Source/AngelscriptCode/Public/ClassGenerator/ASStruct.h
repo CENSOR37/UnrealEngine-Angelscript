@@ -30,6 +30,8 @@ public:
 #endif
 	}
 
+	asIScriptFunction* GetToStringFunction() const;
+
 	FGuid GetCustomGuid() const override
 	{
 		return Guid;
