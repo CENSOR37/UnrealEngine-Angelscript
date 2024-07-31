@@ -17510,9 +17510,16 @@ void asCCompiler::PushVariableOnStack(asCExprContext *ctx, bool asReference)
 	else
 	{
 		if( ctx->type.dataType.GetSizeInMemoryDWords() == 1 )
-			ctx->bc.InstrSHORT(asBC_PshV4, ctx->type.stackOffset);
+		{
+			if (ctx->type.dataType.GetSizeInMemoryBytes() == 1)
+				ctx->bc.InstrSHORT(asBC_PshV1, ctx->type.stackOffset);
+			else
+				ctx->bc.InstrSHORT(asBC_PshV4, ctx->type.stackOffset);
+		}
 		else
+		{
 			ctx->bc.InstrSHORT(asBC_PshV8, ctx->type.stackOffset);
+		}
 	}
 }
 

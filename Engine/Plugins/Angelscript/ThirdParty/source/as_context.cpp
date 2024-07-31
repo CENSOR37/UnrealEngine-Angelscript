@@ -4240,9 +4240,15 @@ void asCContext::ExecuteNext()
 		}
 		break;
 
+	// Push the byte value of a variable on the stack
+	case asBC_PshV1:
+		--l_sp;
+		*l_sp = (asDWORD)*(asBYTE*)(l_fp - asBC_SWORDARG0(l_bc));
+		l_bc++;
+		break;
+
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 213: l_bc = (asDWORD*)213; break;
 	case 214: l_bc = (asDWORD*)214; break;
 	case 215: l_bc = (asDWORD*)215; break;
 	case 216: l_bc = (asDWORD*)216; break;

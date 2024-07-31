@@ -2410,6 +2410,21 @@ IMPL_BYTECODE_BEGIN(asBC_PshC4)
 };
 IMPL_BYTECODE_END(asBC_PshC4)
 
+IMPL_BYTECODE_BEGIN(asBC_PshV1)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		Context.PushVArgValue(1, 0);
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +1;
+	};
+};
+IMPL_BYTECODE_END(asBC_PshV1)
+
 IMPL_BYTECODE_BEGIN(asBC_PshV4)
 {
 	bool Implement(FStaticJITContext& Context) const override

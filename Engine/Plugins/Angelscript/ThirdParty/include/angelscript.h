@@ -1652,8 +1652,9 @@ enum asEBCInstr
 	asBC_SaveReturnValue		= 210,
 	asBC_CmpPtrNull		= 211,
 	asBC_ThrowException		= 212,
+	asBC_PshV1		= 213,
 
-	asBC_MAXBYTECODE	= 212,
+	asBC_MAXBYTECODE	= 213,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1962,8 +1963,8 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(SaveReturnValue,		NO_ARG,			0),
 	asBCINFO(CmpPtrNull,	rW_ARG,		0),
 	asBCINFO(ThrowException,	W_ARG,		0),
+	asBCINFO(PshV1,		rW_ARG,			1),
 
-	asBCINFO_DUMMY(213),
 	asBCINFO_DUMMY(214),
 	asBCINFO_DUMMY(215),
 	asBCINFO_DUMMY(216),
