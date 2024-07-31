@@ -993,6 +993,7 @@ struct FScriptSystemCall
 		Context.Line("}");
 
 		Context.PopMultiple(ScriptFunction->totalSpaceBeforeFunction);
+		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 	}
 
 	void AddNativeHeaders(FStaticJITContext& Context)
@@ -3347,7 +3348,7 @@ IMPL_BYTECODE_BEGIN(asBC_BSRA)
 		check(Context.VArg_IsNumeric(0));
 		check(Context.VArg_IsNumeric(1));
 		check(Context.VArg_IsNumeric(2));
-		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
+		Context.Line("{0} = {1} >> {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -5902,7 +5903,7 @@ IMPL_BYTECODE_BEGIN(asBC_BSLL64)
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
-		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
 
 		Context.Line("{0} = {1} << {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
@@ -5916,7 +5917,7 @@ IMPL_BYTECODE_BEGIN(asBC_BSRL64)
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
-		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
 
 		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
@@ -5930,9 +5931,9 @@ IMPL_BYTECODE_BEGIN(asBC_BSRA64)
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::QWord);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::QWord);
-		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::QWord);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
 
-		Context.Line("{0} = {1} >> {2};", Context.VArg_Var(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
+		Context.Line("{0} = {1} >> {2};", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -6474,7 +6475,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWd)
 		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
 
 		Context.Line("{0} = Math::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
-		return false;
+		return true;
 	}
 };
 IMPL_BYTECODE_END(asBC_POWd)
@@ -6486,10 +6487,10 @@ IMPL_BYTECODE_BEGIN(asBC_POWdi)
 		// NB: We skip checking for HUGE_VAL, no point
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
-		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
+		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
 
 		Context.Line("{0} = Math::Pow({1}, (double){2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_SignedVar(2));
-		return false;
+		return true;
 	}
 };
 IMPL_BYTECODE_END(asBC_POWdi)
