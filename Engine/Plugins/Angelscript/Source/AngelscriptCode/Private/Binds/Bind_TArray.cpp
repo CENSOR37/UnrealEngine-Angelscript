@@ -1175,6 +1175,7 @@ int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void*
 
 			Num--;
 			i--;
+			NumRemoved++;
 		}
 	}
 	return NumRemoved;
