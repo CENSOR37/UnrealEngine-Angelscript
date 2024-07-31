@@ -3995,7 +3995,7 @@ IMPL_BYTECODE_BEGIN(asBC_STOREOBJ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
-		Context.Line("{0} = ({1})l_objectRegister;", Context.VArg_Var(0), Context.VArg_LiteralTypename(0));
+		Context.Line("memcpy({0}, &l_objectRegister, sizeof(void*));", Context.VArg_Address(0));
 		Context.Line("l_objectRegister = nullptr;");
 		return true;
 	}
