@@ -691,7 +691,7 @@ bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage)
 
 	if (!Ops->bValid && ErrorMessage != nullptr)
 	{
-		if (bCanHash)
+		if (!bCanHash)
 		{
 			*ErrorMessage = "Key type does not have a hash function defined";
 		}
