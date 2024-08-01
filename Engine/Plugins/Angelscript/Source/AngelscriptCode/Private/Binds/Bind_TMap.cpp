@@ -755,16 +755,7 @@ void FAngelscriptMapBinds::Reset(FScriptMap& Map, asCObjectType* Meta)
 
 void FAngelscriptMapBinds::GetKeys(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutKeys)
 {
-#if AS_ITERATOR_DEBUGGING
-	if (!CheckMapIteratorDebug(Map))
-		return;
-#endif
-
 	auto* Ops = FMapOperations::GetMapOperations(Meta);
-
-#if AS_REFERENCE_DEBUGGING
-	InvalidateReferencesToMap(Map, Ops);
-#endif
 
 	int32 ArrayIndex = 0;
 	for (int32 SlotIndex = 0; SlotIndex < Map.GetMaxIndex(); ++SlotIndex)
@@ -797,16 +788,7 @@ void FAngelscriptMapBinds::GetKeys(FScriptMap& Map, asCObjectType* Meta, FScript
 
 void FAngelscriptMapBinds::GetValues(FScriptMap& Map, asCObjectType* Meta, FScriptArray& OutValues)
 {
-#if AS_ITERATOR_DEBUGGING
-	if (!CheckMapIteratorDebug(Map))
-		return;
-#endif
-
 	auto* Ops = FMapOperations::GetMapOperations(Meta);
-
-#if AS_REFERENCE_DEBUGGING
-	InvalidateReferencesToMap(Map, Ops);
-#endif
 
 	int32 ArrayIndex = 0;
 	for (int32 SlotIndex = 0; SlotIndex < Map.GetMaxIndex(); ++SlotIndex)
@@ -818,12 +800,12 @@ void FAngelscriptMapBinds::GetValues(FScriptMap& Map, asCObjectType* Meta, FScri
 			OutValues.Insert(ArrayIndex, 1, Ops->ValueSize, Ops->ValueAlignment);
 			uint8* DestPtr = static_cast<uint8*>(OutValues.GetData()) + (ArrayIndex * Ops->ValueSize);
 			
-			if (Ops->bKeyNeedConstruct)
+			if (Ops->bValueNeedConstruct)
 			{
 				Ops->ValueType.ConstructValue(DestPtr);
 			}
 			
-			if (Ops->bKeyNeedCopy)
+			if (Ops->bValueNeedCopy)
 			{
 				Ops->ValueType.CopyValue(ValuePtr, DestPtr);
 			}
@@ -914,7 +896,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Generates a list of the keys present in the map and stores them in the given array.")
 
-	TMap_.Method("void GetValues(TArray<K>& OutValues) const", &FAngelscriptMapBinds::GetValues);
+	TMap_.Method("void GetValues(TArray<V>& OutValues) const", &FAngelscriptMapBinds::GetValues);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Generates a list of the values present in the map and stores them in the given array.")
 
