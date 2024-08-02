@@ -1636,7 +1636,7 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 		if (EnumData.OldEnum.IsValid())
 		{
 			if (EnumData.NewEnum->ValueNames != EnumData.OldEnum->ValueNames
-				|| EnumData.NewEnum->EnumValues != EnumData.NewEnum->EnumValues)
+				|| EnumData.NewEnum->EnumValues != EnumData.OldEnum->EnumValues)
 			{
 				if (ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
 				{
