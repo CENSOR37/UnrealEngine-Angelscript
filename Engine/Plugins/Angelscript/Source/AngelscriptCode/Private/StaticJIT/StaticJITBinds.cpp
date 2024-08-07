@@ -582,9 +582,10 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 	bool bTrivial;
 	bool bNeedsCompare;
 	bool bNeedsCopy;
+	bool bNeedsHash;
 	
-	FScriptNativeTemplateInstantiation(const ANSICHAR* InName, bool InTrivial, bool InNeedsCompare, bool InNeedsCopy)
-		: Name(InName), bTrivial(InTrivial), bNeedsCompare(InNeedsCompare), bNeedsCopy(InNeedsCopy)
+	FScriptNativeTemplateInstantiation(const ANSICHAR* InName, bool InTrivial, bool InNeedsCompare, bool InNeedsCopy, bool InNeedsHash)
+		: Name(InName), bTrivial(InTrivial), bNeedsCompare(InNeedsCompare), bNeedsCopy(InNeedsCopy), bNeedsHash(InNeedsHash)
 	{
 	}
 
@@ -617,8 +618,9 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 		}
 
 		bool bSubtypesAllowed = true;
-		for (auto SubType : Context.ObjectType.Usage.SubTypes)
+		for (int i = 0, Count = Context.ObjectType.Usage.SubTypes.Num(); i < Count; ++i)
 		{
+			const FAngelscriptTypeUsage& SubType = Context.ObjectType.Usage.SubTypes[i];
 			UScriptStruct* SubStruct = Cast<UScriptStruct>(SubType.GetUnrealStruct());
 			if (SubStruct != nullptr)
 			{
@@ -630,6 +632,14 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 				if (bNeedsCopy && (SubStruct->StructFlags & (STRUCT_CopyNative | STRUCT_IsPlainOldData)) == 0)
 				{
 					bSubtypesAllowed = false;
+				}
+
+				if (bNeedsHash && (i == 0))
+				{
+					if (SubStruct->GetCppStructOps() == nullptr || !SubStruct->GetCppStructOps()->HasGetTypeHash() || SubStruct->IsA<UASStruct>() || !SubType.CanCompare() || (SubStruct->StructFlags & STRUCT_IdenticalNative) == 0)
+					{
+						bSubtypesAllowed = false;
+					}
 				}
 			}
 		}
@@ -680,11 +690,11 @@ struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 	}
 };
 
-void FScriptFunctionNativeForm::BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, bool bNeedsCompare, bool bNeedsCopy)
+void FScriptFunctionNativeForm::BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, bool bNeedsCompare, bool bNeedsCopy, bool bNeedsHash)
 {
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
-	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTemplateInstantiation(Name, bTrivial, bNeedsCompare, bNeedsCopy));
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTemplateInstantiation(Name, bTrivial, bNeedsCompare, bNeedsCopy, bNeedsHash));
 }
 
 struct FScriptNativeTArrayIteratorCreate : public FScriptFunctionNativeForm
