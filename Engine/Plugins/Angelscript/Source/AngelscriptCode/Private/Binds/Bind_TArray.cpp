@@ -420,6 +420,7 @@ bool FAngelscriptArrayType::GetDebuggerScope(const FAngelscriptTypeUsage& Usage,
 		NumValue.Name = TEXT("Num");
 		NumValue.Type = TEXT("int");
 		NumValue.Value = LexToString(Array.Num());
+		NumValue.SetAddressToMonitor(&Array.ArrayNum, sizeof(int32));
 		Scope.Values.Add(MoveTemp(NumValue));
 	}
 
