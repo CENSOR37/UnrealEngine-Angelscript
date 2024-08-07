@@ -474,9 +474,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptPooledContextBase
 		Init(tld);
 	}
 
-	~FAngelscriptPooledContextBase();
+	~FAngelscriptPooledContextBase()
+	{
+		if (Context != nullptr)
+		{
+			Uninit();
+			Context = nullptr;
+		}
+	}
 
 	void Init(class asCThreadLocalData* tld);
+	void Uninit();
 
 	FAngelscriptPooledContextBase(FAngelscriptPooledContextBase&& Other);
 
@@ -499,7 +507,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPooledContextBase
 		return Context;
 	}
 
-private:
+protected:
 	asCContext* Context;
 	bool bWasNested;
 };
@@ -516,6 +524,7 @@ struct FAngelscriptGameThreadScopeWorldContext
 	{
 		FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 	}
+
 private:
 	UObject* PreviousWorldContext;
 };
@@ -543,11 +552,18 @@ struct FAngelscriptContext : public FAngelscriptPooledContextBase
 
 	~FAngelscriptContext()
 	{
+		if (Context != nullptr)
+		{
+			Uninit();
+			Context = nullptr;
+		}
+
 		if (bChangedWorldContext)
 		{
 			FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 		}
 	}
+
 private:
 	UObject* PreviousWorldContext;
 	bool bChangedWorldContext;
@@ -564,6 +580,12 @@ struct FAngelscriptGameThreadContext : public FAngelscriptPooledContextBase
 
 	~FAngelscriptGameThreadContext()
 	{
+		if (Context != nullptr)
+		{
+			Uninit();
+			Context = nullptr;
+		}
+
 		FAngelscriptManager::AssignWorldContext(PreviousWorldContext);
 	}
 private:

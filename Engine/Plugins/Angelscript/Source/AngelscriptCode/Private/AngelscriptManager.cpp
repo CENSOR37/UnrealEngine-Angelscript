@@ -689,11 +689,8 @@ FAngelscriptPooledContextBase::FAngelscriptPooledContextBase(FAngelscriptPooledC
 	Other.Context = nullptr;
 }
 
-FAngelscriptPooledContextBase::~FAngelscriptPooledContextBase()
+void FAngelscriptPooledContextBase::Uninit()
 {
-	if (Context == nullptr)
-		return;
-
 	if (bWasNested)
 	{
 		Context->PopState();
