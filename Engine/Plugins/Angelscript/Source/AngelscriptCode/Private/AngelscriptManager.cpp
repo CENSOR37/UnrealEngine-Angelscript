@@ -921,11 +921,11 @@ void FAngelscriptManager::InitialCompile()
 		{
 #if !PLATFORM_DESKTOP
 			// On non-desktop platforms, we can't add a window to wait for a reload, so show an error and exit
-			FString Diagnostics = FormatDiagnostics();
+			FString CompileDiagnostics = FormatDiagnostics();
 			FString Message = FString::Printf(
 				TEXT("Angelscript code failed to compile at engine startup:")
 				TEXT("\n\n%s"),
-				*Diagnostics);
+				*CompileDiagnostics);
 
 			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Message));
 			FPlatformMisc::RequestExit(true);
@@ -961,13 +961,13 @@ void FAngelscriptManager::InitialCompile()
 				}
 
 				// Show an error and prompt for retry
-				FString Diagnostics = FormatDiagnostics();
+				FString CompileDiagnostics = FormatDiagnostics();
 				FString Message = FString::Printf(
 					TEXT("Angelscript code failed to compile at engine startup.\n")
 					TEXT("Various assets will not load correctly without working angelscript code.\n")
 					TEXT("\n\nPlease fix the errors and save the script files to proceed to open the editor.")
 					TEXT("\n\n%s"),
-					*Diagnostics);
+					*CompileDiagnostics);
 				PromptText->SetText(FText::FromString(Message));
 
 				// Make sure we detect hot reloads when we need them
