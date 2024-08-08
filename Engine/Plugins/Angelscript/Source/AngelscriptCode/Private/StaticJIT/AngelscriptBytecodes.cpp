@@ -6459,7 +6459,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWf)
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
 		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Float);
 
-		Context.Line("{0} = Math::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
+		Context.Line("{0} = FMath::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -6474,7 +6474,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWd)
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
 		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::Double);
 
-		Context.Line("{0} = Math::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
+		Context.Line("{0} = FMath::Pow({1}, {2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_Var(2));
 		return true;
 	}
 };
@@ -6489,7 +6489,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWdi)
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
 		check(Context.VArg_Type(2) == FStaticJITContext::EVariableType::DWord);
 
-		Context.Line("{0} = Math::Pow({1}, (double){2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_SignedVar(2));
+		Context.Line("{0} = FMath::Pow({1}, (double){2});", Context.VArg_Var(0), Context.VArg_Var(1), Context.VArg_SignedVar(2));
 		return true;
 	}
 };
