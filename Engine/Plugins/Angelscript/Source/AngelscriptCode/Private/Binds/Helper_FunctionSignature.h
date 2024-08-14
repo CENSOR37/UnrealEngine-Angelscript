@@ -28,6 +28,7 @@ static const FName NAME_Function_DeprecationMessage("DeprecationMessage");
 static const FName NAME_OptionalWorldContext("OptionalWorldContext");
 static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
 static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
+static const FName NAME_ScriptAllowTemporaryThis("ScriptAllowTemporaryThis");
 
 struct FAngelscriptFunctionSignature
 {
@@ -318,6 +319,9 @@ struct FAngelscriptFunctionSignature
 			else if (Function->HasMetaData(NAME_ScriptAllowDiscard))
 				Declaration += TEXT(" allow_discard");
 		}
+
+		if (Function->HasMetaData(NAME_ScriptAllowTemporaryThis))
+			Declaration += TEXT(" accept_temporary_this");
 	}
 #endif
 

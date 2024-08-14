@@ -12,13 +12,13 @@ class ANGELSCRIPTGAS_API UGameplayEffectContextHandleMixinLibrary : public UObje
 	GENERATED_BODY()
 
 public:
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void Clear(FGameplayEffectContextHandle& Handle)
 	{
 		Handle.Clear();
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void AddInstigator(FGameplayEffectContextHandle& Handle, AActor* InInstigator, AActor* InEffectCauser)
 	{
 		if (Handle.IsValid()) 
@@ -27,7 +27,7 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void SetAbility(FGameplayEffectContextHandle& Handle, const UGameplayAbility* InGameplayAbility)
 	{
 		if (Handle.IsValid()) 
@@ -42,7 +42,7 @@ public:
 		return (Handle.IsValid()) ? Handle.GetAbility() : nullptr;
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void SetEffectCauser(FGameplayEffectContextHandle& Handle, AActor* NewEffectCauser)
 	{
 		if (Handle.IsValid())
@@ -51,7 +51,7 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void AddSourceObject(FGameplayEffectContextHandle& Handle, UObject* NewSourceObject)
 	{
 		if (Handle.IsValid()) 
@@ -60,7 +60,7 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void AddHitResult(FGameplayEffectContextHandle& Handle, const FHitResult& InHitResult, bool bReset)
 	{
 		if (Handle.IsValid()) 
@@ -69,7 +69,7 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void AddOrigin(FGameplayEffectContextHandle& Handle, FVector InOrigin)
 	{
 		if (Handle.IsValid()) 
@@ -78,7 +78,7 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
+	UFUNCTION(BlueprintCallable, Category = "Ability System | Context", meta=(ScriptAllowTemporaryThis))
 	static void AddActors(FGameplayEffectContextHandle& Handle, const TArray<AActor*>& InActors, bool bReset)
 	{
 		if (!Handle.IsValid())
@@ -99,7 +99,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System | Context")
-	static TArray<AActor*> GetActors(FGameplayEffectContextHandle& Handle)
+	static TArray<AActor*> GetActors(const FGameplayEffectContextHandle& Handle)
 	{
 		TArray<AActor*> OutArray;
 		if (!Handle.IsValid())
@@ -107,7 +107,7 @@ public:
 			return OutArray;
 		}
 
-		for (const TWeakObjectPtr<AActor>& ActorPtr : Handle.GetActors())
+		for (const TWeakObjectPtr<AActor>& ActorPtr : Handle.Get()->GetActors())
 		{
 			if (ActorPtr.IsValid())
 			{
