@@ -50,6 +50,12 @@
 
 DEFINE_LOG_CATEGORY(Angelscript);
 
+
+DECLARE_LLM_MEMORY_STAT(TEXT("Angelscript"), STAT_AngelscriptLLM, STATGROUP_LLMFULL);
+DECLARE_LLM_MEMORY_STAT(TEXT("Angelscript"), STAT_AngelscriptSummaryLLM, STATGROUP_LLM);
+LLM_DEFINE_TAG(Angelscript, NAME_None, NAME_None, GET_STATFNAME(STAT_AngelscriptLLM), GET_STATFNAME(STAT_AngelscriptSummaryLLM));
+
+
 static FName NAME_ReplicatedUsing("ReplicatedUsing");
 static FName NAME_BlueprintSetter("BlueprintSetter");
 static FName NAME_BlueprintGetter("BlueprintGetter");

@@ -29,7 +29,9 @@
 #define WITH_ANGELSCRIPT_HAZE 0
 #endif
 
-#define AS_LLM_SCOPE LLM_SCOPE(ELLMTag::CsvProfiler)
+LLM_DECLARE_TAG(Angelscript);
+
+#define AS_LLM_SCOPE LLM_SCOPE_BYTAG(Angelscript);
 
 ANGELSCRIPTCODE_API DECLARE_LOG_CATEGORY_EXTERN(Angelscript, Log, All);
 
