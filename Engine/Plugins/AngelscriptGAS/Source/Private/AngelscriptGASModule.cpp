@@ -25,7 +25,7 @@ void FAngelscriptGASModule::StartupModule()
 			for (TObjectIterator<UClass> It; It; ++It)
 			{
 				UASClass* ASClass = Cast<UASClass>(*It);
-				if (!ASClass || It->HasMetaData(FName("Abstract")))
+				if (!ASClass || It->HasAnyClassFlags(CLASS_Abstract))
 				{
 					continue;
 				}
