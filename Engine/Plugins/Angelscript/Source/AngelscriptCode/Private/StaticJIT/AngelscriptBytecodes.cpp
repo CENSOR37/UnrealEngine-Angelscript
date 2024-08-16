@@ -4522,7 +4522,7 @@ void ByteCode_CpyRToV(FStaticJITContext& Context)
 		else
 		{
 			Context.MaterializeValueRegister();
-			Context.Line("memcpy({0}, &l_dwordRegister, 1);", Context.VArg_Address(0));
+			Context.Line("memcpy({0}, &l_valueRegister, 4);", Context.VArg_Address(0));
 		}
 	}
 	break;
@@ -4564,7 +4564,7 @@ void ByteCode_CpyRToV(FStaticJITContext& Context)
 		else
 		{
 			Context.MaterializeValueRegister();
-			Context.Line("memcpy({0}, &l_valueRegister, 4);", Context.VArg_Address(0));
+			Context.Line("memcpy({0}, &l_valueRegister, 8);", Context.VArg_Address(0));
 		}
 	}
 	break;
