@@ -43,6 +43,12 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static void SetPhysMaterial(FHitResult& HitResult, UPhysicalMaterial* PhysMaterial)
+	{
+		HitResult.PhysMaterial = PhysMaterial;
+	}
+
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static UPhysicalMaterial* GetPhysMaterial(const FHitResult& HitResult)
 	{
 		return HitResult.PhysMaterial.Get();
