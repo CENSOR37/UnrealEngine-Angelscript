@@ -3236,23 +3236,39 @@ bool FAngelscriptManager::IsEvaluatingDebuggerWatch()
 
 FString FAngelscriptManager::FormatDiagnostics()
 {
-	FString Str;
+	// Prefer to display errors above warnings
+	FString ErrorsStr;
+	FString WarningsStr;
 	for (auto& FileDiagElem : Diagnostics)
 	{
 		if (FileDiagElem.Value.Diagnostics.Num() == 0)
+		{
 			continue;
-		Str += TEXT("\n");
-		Str += FileDiagElem.Value.Filename;
-		Str += TEXT(":\n");
+		}
+
+		FString FileStr = "\n" + FileDiagElem.Value.Filename + ":\n";
+		bool bHasError = false;
 		for (auto& Diag : FileDiagElem.Value.Diagnostics)
 		{
 			if (Diag.Row || Diag.Column)
-				Str += FString::Printf(TEXT("(%d:%d) "), Diag.Row, Diag.Column);
-			Str += Diag.Message;
-			Str += TEXT("\n");
+			{
+				FileStr += FString::Printf(TEXT("(%d:%d) "), Diag.Row, Diag.Column);
+			}
+			FileStr += Diag.Message;
+			FileStr += TEXT("\n");
+			bHasError |= Diag.bIsError;
+		}
+
+		if (bHasError)
+		{
+			ErrorsStr += FileStr;
+		}
+		else
+		{
+			WarningsStr += FileStr;
 		}
 	}
-	return Str;
+	return ErrorsStr + "\n" + WarningsStr;
 }
 
 void FAngelscriptManager::ResetDiagnostics()
