@@ -73,6 +73,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EO
 
 	auto FRotator_ = FAngelscriptBinds::ValueClass<FRotator>("FRotator", Flags);
 	FAngelscriptType::Register(MakeShared<FRotatorType>());
+	FRotator_.SetTypeUserData(TBaseStructure<FRotator>::Get());
 
 	FRotator_.Constructor("void f(float64 Pitch, float64 Yaw, float64 Roll)", [](FRotator* Address, double Pitch, double Yaw, double Roll)
 	{

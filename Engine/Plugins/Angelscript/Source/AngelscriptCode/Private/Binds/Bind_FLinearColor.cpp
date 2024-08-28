@@ -99,6 +99,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 	auto FLinearColor_ = FAngelscriptBinds::ValueClass<FLinearColor>("FLinearColor", Flags);
 	FAngelscriptType::Register(MakeShared<FLinearColorType>());
 
+	FLinearColor_.SetTypeUserData(TBaseStructure<FLinearColor>::Get());
+
 	FLinearColor_.Constructor("void f()", [](FLinearColor* Address)
 	{
 		new(Address) FLinearColor(0.f, 0.f, 0.f, 1.f);

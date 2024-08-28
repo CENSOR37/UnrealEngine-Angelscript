@@ -27,6 +27,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBind
 
 	auto FRandomStream_ = FAngelscriptBinds::ValueClass<FRandomStream>("FRandomStream", Flags);
 	FAngelscriptType::Register(MakeShared<FRandomStreamType>());
+	FRandomStream_.SetTypeUserData(TBaseStructure<FRandomStream>::Get());
 
 	FRandomStream_.Constructor("void f()", [](FRandomStream* Address)
 	{

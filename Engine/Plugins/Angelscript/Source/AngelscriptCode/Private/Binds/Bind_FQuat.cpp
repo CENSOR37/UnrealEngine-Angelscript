@@ -31,6 +31,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FQuat(FAngelscriptBinds::EOrde
 
 	auto FQuat_ = FAngelscriptBinds::ValueClass<FQuat>("FQuat", Flags);
 	FAngelscriptType::Register(MakeShared<FQuatType>());
+	FQuat_.SetTypeUserData(TBaseStructure<FQuat>::Get());
 
 	FQuat_.Constructor("void f()", [](FQuat* Address)
 	{

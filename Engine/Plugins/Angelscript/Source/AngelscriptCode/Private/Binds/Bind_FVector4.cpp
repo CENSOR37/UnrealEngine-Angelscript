@@ -34,6 +34,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector4(FAngelscriptBinds::EO
 	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FVector4_ = FAngelscriptBinds::ValueClass<FVector4>("FVector4", Flags);
+	FVector4_.SetTypeUserData(TBaseStructure<FVector4>::Get());
 
 	FVector4_.Constructor("void f(float64 InX, float64 InY, float64 InZ, float64 InW)", [](FVector4* Address, double X, double Y, double Z, double W)
 	{

@@ -32,6 +32,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::
 	Flags.bPOD = true;
 
 	auto FIntVector_ = FAngelscriptBinds::ValueClass<FIntVector>("FIntVector", Flags);
+	FIntVector_.SetTypeUserData(TBaseStructure<FIntVector>::Get());
 
 	FIntVector_.Constructor("void f(int32 X, int32 Y, int32 Z)", [](FIntVector* Address, int32 X, int32 Y, int32 Z)
 	{

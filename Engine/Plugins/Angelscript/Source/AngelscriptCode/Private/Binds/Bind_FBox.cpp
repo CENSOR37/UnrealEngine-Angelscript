@@ -28,6 +28,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder
 
 	auto FBox_ = FAngelscriptBinds::ValueClass<FBox>("FBox", Flags);
 	FAngelscriptType::Register(MakeShared<FBoxType>());
+	FBox_.SetTypeUserData(TBaseStructure<FBox>::Get());
 
 	FBox_.Constructor("void f()", [](FBox* Address)
 	{

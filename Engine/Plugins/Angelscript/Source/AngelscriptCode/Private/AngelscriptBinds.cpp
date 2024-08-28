@@ -508,6 +508,13 @@ asITypeInfo* FAngelscriptBinds::GetTypeInfo()
 	return ScriptType;
 }
 
+void FAngelscriptBinds::SetTypeUserData(void* UserData)
+{
+	asCObjectType* objType = (asCObjectType*)GetTypeInfo();
+	if (objType != nullptr)
+		objType->plainUserData = (asPWORD)UserData;
+}
+
 bool FAngelscriptBinds::HasMethod(const FString& MethodName)
 {
 	auto* Type = GetTypeInfo();

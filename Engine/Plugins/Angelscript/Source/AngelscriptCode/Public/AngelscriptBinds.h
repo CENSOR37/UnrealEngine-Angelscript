@@ -455,6 +455,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void CompileOutPreviousBindAsMethodChain();
 
 	asITypeInfo* GetTypeInfo();
+	void SetTypeUserData(void* UserData);
+
 	bool HasMethod(const FString& MethodName);
 	bool HasGetter(const FString& PropertyName);
 	bool HasSetter(const FString& PropertyName);

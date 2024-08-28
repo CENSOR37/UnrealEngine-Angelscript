@@ -28,6 +28,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBoxSphereBounds(FAngelscriptB
 
 	auto FBoxSphereBounds_ = FAngelscriptBinds::ValueClass<FBoxSphereBounds>("FBoxSphereBounds", Flags);
 	FAngelscriptType::Register(MakeShared<FBoxSphereBoundsType>());
+	FBoxSphereBounds_.SetTypeUserData(TBaseStructure<FBoxSphereBounds>::Get());
 
 	FBoxSphereBounds_.Constructor("void f()", [](FBoxSphereBounds* Address)
 	{

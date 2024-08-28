@@ -39,6 +39,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::
 
 	auto FTransform_ = FAngelscriptBinds::ValueClass<FTransform>("FTransform", Flags);
 	FAngelscriptType::Register(MakeShared<FTransformType>());
+	FTransform_.SetTypeUserData(TBaseStructure<FTransform>::Get());
 
 	FTransform_.Constructor("void f()", [](FTransform* Address)
 	{
