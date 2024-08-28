@@ -7352,6 +7352,12 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		return asCC_NO_CONV;
 	}
 
+	// Don't allow conversions between integers and bools
+	if (ctx->type.dataType.IsBooleanType() != to.IsBooleanType())
+	{
+		return asCC_NO_CONV;
+	}
+
 	// Is the conversion an ambiguous enum value?
 	if( ctx->enumValue != "" )
 	{
