@@ -39,12 +39,12 @@ struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 		return true;
 	}
 
-	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override
+	bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return true;
 	}
 
-	bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
 	{
 		// We use the 'is it the same locale string' compare here, instead of
 		// the lexical compare, because properties of this type should not be

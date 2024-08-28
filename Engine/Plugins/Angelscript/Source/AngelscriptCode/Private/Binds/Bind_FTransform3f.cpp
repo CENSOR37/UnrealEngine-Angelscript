@@ -18,6 +18,12 @@ struct FTransform3fType : TAngelscriptVariantStructType<FTransform3f>
 		return false;
 	}
 
+	bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		return ((FTransform3f*)SourcePtr)->Equals(*(FTransform3f*)DestinationPtr, 0);
+	}
+
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.CppType = GetAngelscriptTypeName();

@@ -280,6 +280,60 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		OutCppForm.TemplateObjectForm = TEXT("FAngelscriptOptional");
 		return true;
 	}
+
+	bool CanCompare(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].CanCompare();
+	}
+
+	bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
+		FOptionalOperations Ops(SubType);
+
+		if (Ops.GetIsSetPtr(*(FAngelscriptOptional*)SourcePtr))
+		{
+			if (!Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+				return false;
+
+			if (!Ops.Type.IsValueEqual(Ops.GetValuePtr(*(FAngelscriptOptional*)SourcePtr), Ops.GetValuePtr(*(FAngelscriptOptional*)DestinationPtr)))
+				return false;
+		}
+		else
+		{
+			if (*Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+				return false;
+		}
+
+		return true;
+	}
+
+	bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].CanCompareForHotReload();
+	}
+
+	bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
+		FOptionalOperations Ops(SubType);
+
+		if (Ops.GetIsSetPtr(*(FAngelscriptOptional*)SourcePtr))
+		{
+			if (!Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+				return false;
+
+			if (!Ops.Type.IsValueEqualForHotReload(Ops.GetValuePtr(*(FAngelscriptOptional*)SourcePtr), Ops.GetValuePtr(*(FAngelscriptOptional*)DestinationPtr)))
+				return false;
+		}
+		else
+		{
+			if (*Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+				return false;
+		}
+
+		return true;
+	}
 };
 
 FOptionalOperations::FOptionalOperations(const FAngelscriptTypeUsage& Usage)

@@ -252,6 +252,101 @@ struct ANGELSCRIPTCODE_API FSetOperations
 				++IndexB;
 		}
 	}
+
+	bool AnyEqualForHotReload(FScriptSet& Set, int32 Index, int32 Num, void* ElementToCompare)
+	{
+		for (; Num; --Num)
+		{
+			while (!Set.IsValidIndex(Index))
+				++Index;
+
+			if (Type.IsValueEqualForHotReload(GetElement(Set, Index), ElementToCompare))
+				return true;
+
+			++Index;
+		}
+		return false;
+	}
+
+	bool RangesContainSameAmountsOfValForHotReload(FScriptSet& SetA, int32 IndexA, FScriptSet& SetB, int32 IndexB, int32 Num, void* ElementToCompare)
+	{
+		int32 CountA = 0;
+		int32 CountB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return CountA == CountB;
+
+			while (!SetA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!SetB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* ElementA = GetElement(SetA, IndexA);
+			void* ElementB = GetElement(SetB, IndexB);
+			if (Type.IsValueEqualForHotReload(ElementA, ElementToCompare))
+				++CountA;
+
+			if (Type.IsValueEqualForHotReload(ElementB, ElementToCompare))
+				++CountB;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+	}
+
+	bool IsPermutationForHotReload(FScriptSet& SetA, FScriptSet& SetB)
+	{
+		int32 Num = SetA.Num();
+		if (Num != SetB.Num())
+			return false;
+
+		// Skip over common initial sequence
+		int32 IndexA = 0;
+		int32 IndexB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return true;
+
+			while (!SetA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!SetB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* ElementA = GetElement(SetA, IndexA);
+			void* ElementB = GetElement(SetB, IndexB);
+			if (!Type.IsValueEqualForHotReload(ElementA, ElementB))
+				break;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+
+		int32 FirstIndexA = IndexA;
+		int32 FirstIndexB = IndexB;
+		int32 FirstNum    = Num;
+		for (;;)
+		{
+			void* ElementA = GetElement(SetA, IndexA);
+			if (!AnyEqualForHotReload(SetA, FirstIndexA, FirstNum - Num, ElementA) && !RangesContainSameAmountsOfValForHotReload(SetA, IndexA, SetB, IndexB, Num, ElementA))
+				return false;
+
+			--Num;
+			if (Num == 0)
+				return true;
+
+			while (!SetA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!SetB.IsValidIndex(IndexB))
+				++IndexB;
+		}
+	}
 };
 
 struct ANGELSCRIPTCODE_API FAngelscriptSetBinds

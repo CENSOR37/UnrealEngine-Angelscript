@@ -336,6 +336,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Check whether the given type usage is equivalent to ours or not. Already guaranteed to be the same base type.
 	virtual bool IsTypeEquivalent(const FAngelscriptTypeUsage& Usage, const FAngelscriptTypeUsage& Other) const { return true; }
 
+	// Whether we can compare values of this type from the engine level during a hot reload
+	virtual bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const { return CanCompare(Usage); }
+
+	// Compare whether the values at the source and destination are equal during a hot reload
+	virtual bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const { return IsValueEqual(Usage, SourcePtr, DestinationPtr); }
+
 	virtual ~FAngelscriptType() {}
 };
 
@@ -464,6 +470,12 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Compare whether the values at the source and destination are equal
 	FORCEINLINE bool IsValueEqual(void* SourcePtr, void* DestinationPtr) const { return Type->IsValueEqual(*this, SourcePtr, DestinationPtr); }
+
+	// Whether we can compare values of this type from the engine level during a hot reload
+	FORCEINLINE bool CanCompareForHotReload() const { return Type.IsValid() && Type->CanCompareForHotReload(*this); }
+
+	// Compare whether the values at the source and destination are equal during a hot reload
+	FORCEINLINE bool IsValueEqualForHotReload(void* SourcePtr, void* DestinationPtr) const { return Type->IsValueEqualForHotReload(*this, SourcePtr, DestinationPtr); }
 
 	// Whether we can construct new values of this type into memory
 	FORCEINLINE bool CanConstruct() const { return Type.IsValid() && Type->CanConstruct(*this); }

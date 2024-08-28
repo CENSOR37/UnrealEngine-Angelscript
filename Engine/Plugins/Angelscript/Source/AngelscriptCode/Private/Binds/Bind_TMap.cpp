@@ -525,6 +525,23 @@ struct FAngelscriptMapType : public FAngelscriptType
 		FMapOperations Ops(KeyType, ValueType);
 		return Ops.IsPermutation(SourceMap, DestMap);
 	}
+
+	bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() == 2 && Usage.SubTypes[0].CanCompareForHotReload() && Usage.SubTypes[1].CanCompareForHotReload();
+	}
+
+	bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+
+		FScriptMap& SourceMap = *(FScriptMap*)SourcePtr;
+		FScriptMap& DestMap = *(FScriptMap*)DestinationPtr;
+
+		FMapOperations Ops(KeyType, ValueType);
+		return Ops.IsPermutationForHotReload(SourceMap, DestMap);
+	}
 };
 
 struct FAngelscriptMapIteratorType : public FAngelscriptType

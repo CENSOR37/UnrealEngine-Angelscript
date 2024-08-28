@@ -349,6 +349,23 @@ struct FAngelscriptSetType : public FAngelscriptType
 		FSetOperations Ops(SubType);
 		return Ops.IsPermutation(SourceSet, DestSet);
 	}
+
+	bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].CanCompareForHotReload();
+	}
+
+	bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+	{
+		const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
+		FScriptSet& SourceSet = *(FScriptSet*)SourcePtr;
+		FScriptSet& DestSet = *(FScriptSet*)DestinationPtr;
+
+		check(SubType.CanCompareForHotReload());
+
+		FSetOperations Ops(SubType);
+		return Ops.IsPermutationForHotReload(SourceSet, DestSet);
+	}
 };
 
 bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);

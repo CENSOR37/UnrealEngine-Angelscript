@@ -282,6 +282,38 @@ bool FAngelscriptArrayType::IsValueEqual(const FAngelscriptTypeUsage& Usage, voi
 	return true;
 }
 
+bool FAngelscriptArrayType::CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const 
+{
+	return Usage.SubTypes.Num() == 1 && Usage.SubTypes[0].CanCompareForHotReload();
+}
+
+bool FAngelscriptArrayType::IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const 
+{
+	const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
+	FScriptArray& SourceArray = *(FScriptArray*)SourcePtr;
+	FScriptArray& DestArray = *(FScriptArray*)DestinationPtr;
+
+	check(SubType.CanCompareForHotReload());
+
+	int32 ElementSize = SubType.GetValueSize();
+	int32 SourceNum = SourceArray.Num();
+	int32 DestNum = DestArray.Num();
+
+	if (SourceNum != DestNum)
+		return false;
+
+	for (int32 i = 0; i < SourceNum; ++i)
+	{
+		void* SourceValue = (void*)((SIZE_T)SourceArray.GetData() + (i * ElementSize));
+		void* DestValue = (void*)((SIZE_T)DestArray.GetData() + (i * ElementSize));
+
+		if (!SubType.IsValueEqualForHotReload(SourceValue, DestValue))
+			return false;
+	}
+
+	return true;
+}
+
 template<typename T>
 struct TNativeDebugArray : FASDebugValue
 {
@@ -627,7 +659,7 @@ FScriptArray& FArrayOperations::OpAssign(FScriptArray& DestinationArray, asCObje
 bool FArrayOperations::OpEquals(FScriptArray& ArrayA, asCObjectType* Meta, FScriptArray& ArrayB)
 {
 	auto* Ops = GetArrayOperations(Meta);
-	if (!Ops->Type.CanCompare())
+	if (!Ops->bCanCompare)
 	{
 		FAngelscriptManager::Throw("Cannot compare element type for equality.");
 		return false;
@@ -832,7 +864,7 @@ bool FArrayOperations::AddUnique(FScriptArray& Arr, asCObjectType* Meta, void* V
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if (Ops->Type.CanCompare())
+	if (Ops->bCanCompare)
 	{
 		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 		{
@@ -1058,7 +1090,7 @@ int32 FArrayOperations::RemoveSingle(FScriptArray& Arr, asCObjectType* Meta, voi
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if (!Ops->Type.CanCompare())
+	if (!Ops->bCanCompare)
 	{
 		FAngelscriptManager::Throw("Cannot RemoveSingle, array element type cannot be compared for equality");
 		return 0;
@@ -1089,7 +1121,7 @@ int32 FArrayOperations::Remove(FScriptArray& Arr, asCObjectType* Meta, void* Val
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if (!Ops->Type.CanCompare())
+	if (!Ops->bCanCompare)
 	{
 		FAngelscriptManager::Throw("Cannot Remove, array element type cannot be compared for equality");
 		return 0;
@@ -1121,7 +1153,7 @@ int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta,
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if (!Ops->Type.CanCompare())
+	if (!Ops->bCanCompare)
 	{
 		FAngelscriptManager::Throw("Cannot RemoveSingleSwap, array element type cannot be compared for equality");
 		return 0;
@@ -1156,7 +1188,7 @@ int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void*
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if (!Ops->Type.CanCompare())
+	if (!Ops->bCanCompare)
 	{
 		FAngelscriptManager::Throw("Cannot RemoveSwap, array element type cannot be compared for equality");
 		return 0;
@@ -1690,6 +1722,7 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType, asCString* 
 	Ops->bIsObjectPointer = Type.IsObjectPointer();
 	Ops->bNeedDestruct = Type.NeedDestruct();
 	Ops->bNeedCopy = Type.NeedCopy();
+	Ops->bCanCompare = Type.CanCompare();
 
 	Ops->bValid = Ops->NumBytesPerElement > 0;
 

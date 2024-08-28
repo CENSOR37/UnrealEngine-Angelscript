@@ -4084,8 +4084,8 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			Usage.UnrealProperty->CopyCompleteValue(DestinationPtr, SourcePtr);
 		}
 
-		virtual bool CanCompare(const FAngelscriptTypeUsage& Usage) const override { return true; }
-		virtual bool IsValueEqual(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
+		virtual bool CanCompareForHotReload(const FAngelscriptTypeUsage& Usage) const override { return true; }
+		virtual bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
 		{
 			return Usage.UnrealProperty->Identical(SourcePtr, DestinationPtr);
 		}
@@ -4238,7 +4238,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 				Copy.Name = LocalProp.Name;
 				Copy.Type = PropertyType;
 				Copy.OldOffset = PropertyOffset;
-				Copy.bCanCompare = PropertyType.CanCompare();
+				Copy.bCanCompare = PropertyType.CanCompareForHotReload();
 				Copy.bNeedConstruct = PropertyType.NeedConstruct();
 				Copy.bNeedDestruct = PropertyType.NeedDestruct();
 				Copy.bIsInstanced = PropertyType.IsObjectPointer();
@@ -4250,7 +4250,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 				{
 					void* BaseCDOPtr = (void*)((SIZE_T)BaseCDO + Copy.OldOffset);
 					void* CDONoDefaultsPtr = (void*)((SIZE_T)CDONoDefaults + Copy.OldOffset);
-					if (!Copy.Type.IsValueEqual(BaseCDOPtr, CDONoDefaultsPtr))
+					if (!Copy.Type.IsValueEqualForHotReload(BaseCDOPtr, CDONoDefaultsPtr))
 					{
 						Copy.bModifiedByDefaults = true;
 					}
@@ -4334,14 +4334,14 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 				void* NewPtr = (void*)((SIZE_T)TempData + Copy.NewOffset);
 
 				// Only copy values that differ from the original CDO value, or are modified by default statements
-				bool bShouldCopy = Copy.bModifiedByDefaults || !Copy.bCanCompare || !Copy.Type.IsValueEqual(CDOPtr, OriginalPtr);
+				bool bShouldCopy = Copy.bModifiedByDefaults || !Copy.bCanCompare || !Copy.Type.IsValueEqualForHotReload(CDOPtr, OriginalPtr);
 
 				if (!bShouldCopy && AssociatedCDO != BaseCDO)
 				{
 					// If our CDO's value was different from the base CDO, we need
 					// to copy the CDO's old value to our new instance.
 					void* BaseCDOPtr = (void*)((SIZE_T)BaseCDOScriptObject + Copy.OldOffset);
-					if (!Copy.Type.IsValueEqual(BaseCDOPtr, CDOPtr))
+					if (!Copy.Type.IsValueEqualForHotReload(BaseCDOPtr, CDOPtr))
 					{
 						OriginalPtr = CDOPtr; // Copy CDO value
 						bShouldCopy = true;
@@ -4444,7 +4444,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 					// CDO Values should be copied if this CDO is not the base CDO,
 					// and then they should be copied if they differ from the parent CDO.
 					void* ParentPtr = (void*)((SIZE_T)ParentCDOScriptObject + Copy.OldOffset);
-					if (!Copy.bCanCompare || !Copy.Type.IsValueEqual(ParentPtr, CDOPtr))
+					if (!Copy.bCanCompare || !Copy.Type.IsValueEqualForHotReload(ParentPtr, CDOPtr))
 					{
 						SourcePtr = CDOPtr;
 						bShouldCopy = true;
@@ -4456,7 +4456,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 						if (ParentCDO != BaseCDO)
 						{
 							void* BasePtr = (void*)((SIZE_T)BaseCDOScriptObject + Copy.OldOffset);
-							if (!Copy.Type.IsValueEqual(ParentPtr, BasePtr))
+							if (!Copy.Type.IsValueEqualForHotReload(ParentPtr, BasePtr))
 							{
 								SourcePtr = ParentPtr;
 								bShouldCopy = true;

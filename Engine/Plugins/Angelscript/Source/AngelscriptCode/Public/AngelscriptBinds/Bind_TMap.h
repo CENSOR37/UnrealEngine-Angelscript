@@ -364,6 +364,110 @@ struct ANGELSCRIPTCODE_API FMapOperations
 				++IndexB;
 		}
 	}
+
+	bool AnyEqualForHotReload(FScriptMap& Map, int32 Index, int32 Num, void* PairToCompare)
+	{
+		for (; Num; --Num)
+		{
+			while (!Map.IsValidIndex(Index))
+				++Index;
+
+			if (KeyType.IsValueEqualForHotReload(GetPair(Map, Index), PairToCompare)
+				&& ValueType.IsValueEqualForHotReload(GetValue(Map, Index), GetValueFromPair(PairToCompare)))
+				return true;
+
+			++Index;
+		}
+
+		return false;
+	}
+
+	bool RangesContainSameAmountsOfValForHotReload(FScriptMap& MapA, int32 IndexA, FScriptMap& MapB, int32 IndexB, int32 Num, void* PairToCompare)
+	{
+		int32 CountA = 0;
+		int32 CountB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return CountA == CountB;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* PairA = GetPair(MapA, IndexA);
+			void* PairB = GetPair(MapB, IndexB);
+
+			if (PairA == PairToCompare || (KeyType.IsValueEqualForHotReload(PairA, PairToCompare)
+					&& ValueType.IsValueEqualForHotReload(GetValueFromPair(PairA), GetValueFromPair(PairToCompare))))
+				++CountA;
+
+			if (PairB == PairToCompare || (KeyType.IsValueEqualForHotReload(PairB, PairToCompare)
+					&& ValueType.IsValueEqualForHotReload(GetValueFromPair(PairB), GetValueFromPair(PairToCompare))))
+				++CountB;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+	}
+
+	bool IsPermutationForHotReload(FScriptMap& MapA, FScriptMap& MapB)
+	{
+		int32 Num = MapA.Num();
+		if (Num != MapB.Num())
+			return false;
+
+		// Skip over common initial sequence
+		int32 IndexA = 0;
+		int32 IndexB = 0;
+		for (;;)
+		{
+			if (Num == 0)
+				return true;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+
+			void* PairA = GetPair(MapA, IndexA);
+			void* PairB = GetPair(MapB, IndexB);
+
+			if (!KeyType.IsValueEqualForHotReload(PairA, PairB))
+				break;
+
+			if (!ValueType.IsValueEqualForHotReload(GetValueFromPair(PairA), GetValueFromPair(PairB)))
+				break;
+
+			++IndexA;
+			++IndexB;
+			--Num;
+		}
+
+		int32 FirstIndexA = IndexA;
+		int32 FirstIndexB = IndexB;
+		int32 FirstNum    = Num;
+		for (;;)
+		{
+			void* PairA = GetPair(MapA, IndexA);
+			if (!AnyEqualForHotReload(MapA, FirstIndexA, FirstNum - Num, PairA) && !RangesContainSameAmountsOfValForHotReload(MapA, IndexA, MapB, IndexB, Num, PairA))
+				return false;
+
+			--Num;
+			if (Num == 0)
+				return true;
+
+			while (!MapA.IsValidIndex(IndexA))
+				++IndexA;
+
+			while (!MapB.IsValidIndex(IndexB))
+				++IndexB;
+		}
+	}
 };
 
 struct FMapIterator

@@ -23,6 +23,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	bool bNeedDestruct;
 	bool bNeedCopy;
 	bool bIsObjectPointer;
+	bool bCanCompare;
 
 	FORCEINLINE void* Get(FScriptArray& Arr, int32 Index)
 	{
@@ -177,7 +178,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	static int32 FindIndex(FScriptArray& Arr, asCObjectType* Meta, void* Value)
 	{
 		auto* Ops = GetArrayOperations(Meta);
-		if (!Ops->Type.CanCompare())
+		if (!Ops->bCanCompare)
 			return -1;
 
 		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
@@ -197,7 +198,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	static bool Contains(FScriptArray& Arr, asCObjectType* Meta, void* Value)
 	{
 		auto* Ops = GetArrayOperations(Meta);
-		if (!Ops->Type.CanCompare())
+		if (!Ops->bCanCompare)
 			return false;
 
 		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)

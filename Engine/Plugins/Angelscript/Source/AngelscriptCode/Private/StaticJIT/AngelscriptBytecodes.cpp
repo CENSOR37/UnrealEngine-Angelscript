@@ -6432,7 +6432,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWi)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Wtf? Why do we even let you Pow() integers?
+		// Don't allow integer Pow()
 		check(false);
 		return false;
 	}
@@ -6443,7 +6443,7 @@ IMPL_BYTECODE_BEGIN(asBC_POWu)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
-		// Wtf? Why do we even let you Pow() integers?
+		// Don't allow integer Pow()
 		check(false);
 		return false;
 	}
