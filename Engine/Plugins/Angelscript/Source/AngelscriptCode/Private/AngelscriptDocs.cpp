@@ -19,6 +19,7 @@ struct FPassedDoc
 	FString Tooltip;
 	FString Category;
 	UFunction* Function = nullptr;
+	TMap<FString, FString> Meta;
 };
 
 static TMap<int, FPassedDoc> UnrealDocumentation;
@@ -49,6 +50,20 @@ void FAngelscriptDocs::AddUnrealDocumentationForProperty(int TypeId, int Propert
 void FAngelscriptDocs::AddDocumentationForGlobalVariable(int GlobalVariableId, FStringView Documentation)
 {
 	GlobalVariableDocumentation.Add(GlobalVariableId, FString(Documentation));
+}
+
+void FAngelscriptDocs::AddScriptFunctionMeta(int FunctionId, FStringView MetaName, FStringView MetaValue)
+{
+	FPassedDoc& Doc = UnrealDocumentation.FindOrAdd(FunctionId);
+	Doc.Meta.Add(FString(MetaName), FString(MetaValue));
+}
+
+const TMap<FString, FString>* FAngelscriptDocs::GetScriptFunctionMeta(int FunctionId)
+{
+	FPassedDoc* Doc = UnrealDocumentation.Find(FunctionId);
+	if (Doc != nullptr)
+		return &Doc->Meta;
+	return nullptr;
 }
 
 const FString& FAngelscriptDocs::GetUnrealDocumentationForType(int TypeId)

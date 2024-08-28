@@ -30,6 +30,7 @@ const TArray<FName> NAMES_InformedMeta = {
 	"DelegateBindType",
 	"DelegateFunctionParam",
 	"DelegateObjectParam",
+	"DelegateWildcardParam",
 };
 #endif
 
@@ -1461,6 +1462,18 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 			FuncDesc->SetObjectField(TEXT("meta"), MetaObject);
 #endif
+		}
+		else
+		{
+			const TMap<FString, FString>* ScriptMeta = FAngelscriptDocs::GetScriptFunctionMeta(ScriptFunction->GetId());
+			if (ScriptMeta != nullptr && !ScriptMeta->IsEmpty())
+			{
+				TSharedPtr<FJsonObject> MetaObject = MakeShared<FJsonObject>();
+				for (auto MetaTag : *ScriptMeta)
+					MetaObject->SetStringField(MetaTag.Key, MetaTag.Value);
+
+				FuncDesc->SetObjectField(TEXT("meta"), MetaObject);
+			}
 		}
 
 		TArray<TSharedPtr<FJsonValue>> ArgDesc;
