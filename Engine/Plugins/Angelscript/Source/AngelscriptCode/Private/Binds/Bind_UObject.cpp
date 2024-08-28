@@ -461,7 +461,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 			for (TFieldIterator<FProperty> It(AssetClass); It; ++It)
 			{
 				FProperty* Prop = *It;
-				Prop->CopyCompleteValue_InContainer(ExistingObject, CDO);
+				if (!Prop->ContainsInstancedObjectProperty())
+					Prop->CopyCompleteValue_InContainer(ExistingObject, CDO);
 			}
 		}
 
