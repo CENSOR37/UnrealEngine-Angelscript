@@ -3668,7 +3668,11 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 			{
 				if (!type.IsReadOnly() && expr->type.dataType.IsReadOnly())
 				{
-					bValidRef = false;
+					asCString str;
+					str.Format("Cannot initialize reference variable of type %s with read-only value.",
+						type.Format(outFunc->nameSpace).AddressOf());
+					Error(str, node);
+					return false;
 				}
 
 				if (expr->type.isConstant)
