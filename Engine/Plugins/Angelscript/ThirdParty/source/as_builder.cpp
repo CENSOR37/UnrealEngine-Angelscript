@@ -1396,7 +1396,7 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 
 			// Script functions that take a primitive type by value should make it const, for consistency
 			// so parameters can never be changed.
-			if (type.IsPrimitive() && !type.IsReadOnly())
+			if (type.IsPrimitive() || type.IsObjectHandle())
 			{
 				type.MakeReadOnly(true);
 			}
@@ -4733,7 +4733,7 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 
 			// Script functions that take a primitive type by value should make it const, for consistency
 			// so parameters can never be changed.
-			if (type.IsPrimitive() && !type.IsReadOnly())
+			if (type.IsPrimitive() || type.IsObjectHandle())
 			{
 				type.MakeReadOnly(true);
 			}
@@ -6392,16 +6392,22 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 			if( inOutFlags )
 			{
 				if( n->tokenType == ttIn )
+				{
 					*inOutFlags = asTM_INREF;
+					n = n->next;
+				}
 				else if( n->tokenType == ttOut )
+				{
 					*inOutFlags = asTM_OUTREF;
+					n = n->next;
+				}
 				else if( n->tokenType == ttInOut )
+				{
 					*inOutFlags = asTM_INOUTREF;
-				else
-					asASSERT(false);
+					n = n->next;
+				}
 			}
 
-			n = n->next;
 		}
 		else
 		{
@@ -6444,7 +6450,14 @@ asCDataType asCBuilder::ModifyDataTypeFromNode(const asCDataType &type, asCScrip
 		str.Assign(&file->code[n->tokenPos], n->tokenLength);
 		if (str == IF_HANDLE_TOKEN)
 		{
-			dt.SetIfHandleThenConst(true);
+			if (dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_TEMPLATE_SUBTYPE))
+			{
+				dt.SetIfHandleThenConst(true);
+			}
+			else if (dt.IsObjectHandle())
+			{
+				dt.MakeReadOnly(true);
+			}
 		}
 		else if (str == HANDLE_ONLY_TOKEN)
 		{

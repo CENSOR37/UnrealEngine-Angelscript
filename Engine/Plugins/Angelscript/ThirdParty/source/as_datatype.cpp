@@ -262,13 +262,6 @@ asCString asCDataType::Format(asSNameSpace *currNs, bool includeNamespace, bool 
 		str = "<unknown>";
 	}
 
-	if( isObjectHandle )
-	{
-		//str += "@";
-		if( isConstHandle )
-			str += " const";
-	}
-
 	if( isReference && !bRemoveRefForDisplay )
 		str += "&";
 
