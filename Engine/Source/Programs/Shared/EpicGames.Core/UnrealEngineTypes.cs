@@ -1202,11 +1202,11 @@ namespace EpicGames.Core
 		SkipSerialization = 0x0080000000000000,
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		ImplementationConstRef			= 0x1000000000000000,
-		ImplementationNonConstRef		= 0x2000000000000000,
+		ImplementationConstRef			= 0x0000002000000000,
+		ImplementationNonConstRef		= 0x0000000004000000,
 		ImplementationEnumAsByte		= 0x4000000000000000,
 		ImplementationFScriptInterface	= 0x8000000000000000,
-		RuntimeGenerated				= 0x0000010000000000,
+		RuntimeGenerated				= 0x0000000000100000,
 		WorldContext					= 0x0000000000400000,
 		ConstTemplateArg				= 0x0000000000800000,
 

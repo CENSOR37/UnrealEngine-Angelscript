@@ -457,11 +457,11 @@ enum EPropertyFlags : uint64
 	CPF_ExperimentalAlwaysOverriden		= 0x0400000000000000,	///< ****Experimental*** Property should never inherit from the parent when using overridable serialization
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	CPF_ImplementationConstRef			= 0x1000000000000000,
-	CPF_ImplementationNonConstRef		= 0x2000000000000000,
+	CPF_ImplementationConstRef			= 0x0000002000000000,
+	CPF_ImplementationNonConstRef		= 0x0000000004000000,
 	CPF_ImplementationEnumAsByte		= 0x4000000000000000,
 	CPF_ImplementationFScriptInterface	= 0x8000000000000000,
-	CPF_RuntimeGenerated				= 0x0000010000000000,
+	CPF_RuntimeGenerated				= 0x0000000000100000,
 	CPF_WorldContext					= 0x0000000000400000,
 	CPF_ConstTemplateArg				= 0x0000000000800000,
 // END HAZE FIX
