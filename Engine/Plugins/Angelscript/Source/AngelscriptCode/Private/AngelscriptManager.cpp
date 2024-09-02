@@ -39,7 +39,11 @@
 #include "as_module.h"
 #include "as_builder.h"
 #include "EndAngelscriptHeaders.h"
-
+#include "Engine/Level.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "Testing/DiscoverTests.h"
 #include "Testing/UnitTest.h"
 #include "Testing/AngelscriptTestSettings.h"
