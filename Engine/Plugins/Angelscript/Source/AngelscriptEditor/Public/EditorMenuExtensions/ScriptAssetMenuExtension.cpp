@@ -9,9 +9,6 @@ TArray<UFunction*> UScriptAssetMenuExtension::GatherExtensionFunctions() const
 		bool bAnyAssetSupported = false;
 		for (const FAssetData& Asset : CurrentSelection.SelectedAssets)
 		{
-			if (!SupportsAsset(Asset))
-				continue;
-
 			if (SupportedClasses.Num() != 0)
 			{
 				bool bIsSupportedClass = false;
@@ -20,12 +17,16 @@ TArray<UFunction*> UScriptAssetMenuExtension::GatherExtensionFunctions() const
 					if (Asset.IsInstanceOf(SupportedClass.Get()))
 					{
 						bIsSupportedClass = true;
+						break;
 					}
 				}
 
-				 if (!bIsSupportedClass)
-					 continue;
+				if (!bIsSupportedClass)
+					continue;
 			}
+			
+			if (!SupportsAsset(Asset))
+				continue;
 
 			bAnyAssetSupported = true;
 			break;
