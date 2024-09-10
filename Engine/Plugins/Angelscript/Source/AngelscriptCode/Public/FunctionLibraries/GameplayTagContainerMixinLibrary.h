@@ -15,6 +15,12 @@ class UGameplayTagContainerMixinLibrary : public UObject
 	GENERATED_BODY()
 public:
 	UFUNCTION(ScriptCallable)
+	static void AppendTags(FGameplayTagContainer& GameplayTagContainer, const FGameplayTagContainer& TagsToAdd)
+	{
+		GameplayTagContainer.AppendTags(TagsToAdd);
+	}
+
+	UFUNCTION(ScriptCallable)
 	static void AddTag(FGameplayTagContainer& GameplayTagContainer, const FGameplayTag& TagToAdd)
 	{
 		GameplayTagContainer.AddTag(TagToAdd);
@@ -39,7 +45,7 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static void RemoveTags(FGameplayTagContainer& GameplayTagContainer, FGameplayTagContainer TagsToRemove)
+	static void RemoveTags(FGameplayTagContainer& GameplayTagContainer, const FGameplayTagContainer& TagsToRemove)
 	{
 		GameplayTagContainer.RemoveTags(TagsToRemove);
 	}
