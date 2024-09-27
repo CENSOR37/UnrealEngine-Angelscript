@@ -4285,6 +4285,33 @@ IMPL_BYTECODE_BEGIN(asBC_FreeNullV8)
 };
 IMPL_BYTECODE_END(asBC_FreeNullV8)
 
+IMPL_BYTECODE_BEGIN(asBC_TrackRef)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_TrackRef)
+
+IMPL_BYTECODE_BEGIN(asBC_UntrackRef)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_UntrackRef)
+
+IMPL_BYTECODE_BEGIN(asBC_ValidateRef)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_ValidateRef)
+
 IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
