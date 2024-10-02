@@ -67,6 +67,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 
 	FBox_.Property("FVector Min", &FBox::Min);
 	FBox_.Property("FVector Max", &FBox::Max);
+	FBox_.Property("bool IsValid", &FBox::IsValid);
 	FBox_.Method("FBox opAdd(const FVector& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FVector&) const));
 	FBox_.Method("FBox& opAddAssign(const FVector& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FVector&)));
 	FBox_.Method("FVector& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
