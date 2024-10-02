@@ -181,6 +181,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard", &FMath::IsWithinInclusive<int32, int32>);
 #endif
 
+	FAngelscriptBinds::BindGlobalFunction("float64 CubicInterp(const float64& Point0, const float64& Tangent0, const float64& Point1, const float64& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<double, double>, "FMath::CubicInterp<double, double>", true);
+
 	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<FVector, double>, "FMath::CubicInterp<FVector, double>", true);
 	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<FQuat,double>, "FMath::CubicInterp<FQuat,double>", true);
 
