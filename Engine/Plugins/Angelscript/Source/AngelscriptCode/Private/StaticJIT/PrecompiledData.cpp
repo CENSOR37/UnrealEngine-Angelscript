@@ -2675,7 +2675,10 @@ void FAngelscriptPrecompiledData::Load(const FString& Filename)
 	CachedPointerReferences.Reserve(32000);
 	ProcessedFunctionToId.Reserve(16000);
 
-	FFileHelper::LoadFileToArray(LoadedData, *Filename);
+	{
+		FAngelscriptScopeTimer Timer(TEXT("read precompiled data from disk"));
+		FFileHelper::LoadFileToArray(LoadedData, *Filename);
+	}
 
 	FMemoryReaderWithPtr Reader(LoadedData);
 	Reader.SetIsPersistent(true);

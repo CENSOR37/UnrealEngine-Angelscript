@@ -25,27 +25,47 @@ struct FAngelscriptPrecompiledReference
 
 struct FAngelscriptPrecompiledDataType
 {
-	bool bIsReference = false;
-	bool bIsObjectConst = false;
-	bool bIsObjectHandle = false;
-	bool bIsConstHandle = false;
-	bool bIsAuto = false;
-	bool bIfHandleThenConst = false;
-
 	FAngelscriptPrecompiledReference TypeInfo;
-	int32 TokenType = -1;
+	uint8 TokenType = 0xff;
+	uint8 bIsReference : 1 = false;
+	uint8 bIsObjectConst : 1 = false;
+	uint8 bIsObjectHandle : 1 = false;
+	uint8 bIsConstHandle : 1 = false;
+	uint8 bIsAuto : 1 = false;
+	uint8 bIfHandleThenConst : 1 = false;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledDataType& Data)
 	{
-		Ar << Data.bIsReference;
-		Ar << Data.bIsObjectConst;
-		Ar << Data.bIsObjectHandle;
-		Ar << Data.bIsConstHandle;
-		Ar << Data.bIsAuto;
-		Ar << Data.bIfHandleThenConst;
 		Ar << Data.TypeInfo;
 		Ar << Data.TokenType;
+
+		if (Ar.IsSaving())
+		{
+			uint8 Mask = 0;
+			uint8 Bit = 0;
+			if (Data.bIsReference) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsObjectConst) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsObjectHandle) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsConstHandle) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsAuto) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIfHandleThenConst) { Mask |= 1<<Bit; } ++Bit;
+			Ar << Mask;
+		}
+		else
+		{
+			uint8 Mask = 0;
+			Ar << Mask;
+
+			uint8 Bit = 0;
+			Data.bIsReference = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsObjectConst = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsObjectHandle = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsConstHandle = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsAuto = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIfHandleThenConst = ((Mask & (1<<Bit)) != 0); ++Bit;
+		}
 		return Ar;
+
 	}
 
 	void InitFrom(FAngelscriptPrecompiledData& Context, class asCDataType& DataType);
@@ -102,28 +122,28 @@ struct FAngelscriptPrecompiledFunction
 	TArray<int32, TPrecompiledAllocator<>> LineNumbers;
 
 	// Preprocessor data
-	bool bIsUFunction = false;
 	FStringInArchive UnrealFunctionName;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
-	bool bBlueprintCallable;
-	bool bBlueprintOverride;
-	bool bBlueprintEvent;
-	bool bBlueprintPure;
-	bool bNetFunction;
-	bool bNetMulticast;
-	bool bNetClient;
-	bool bNetServer;
-	bool bNetValidate;
-	bool bUnreliable;
-	bool bBlueprintAuthorityOnly;
-	bool bExec;
-	bool bCanOverrideEvent;
-	bool bDevFunction;
-	bool bIsStatic;
-	bool bIsConstMethod;
-	bool bThreadSafe;
-	bool bIsNoOp;
+	uint8 bIsUFunction = false;
+	uint8 bBlueprintCallable : 1 = false;
+	uint8 bBlueprintOverride : 1 = false;
+	uint8 bBlueprintEvent : 1 = false;
+	uint8 bBlueprintPure : 1 = false;
+	uint8 bNetFunction : 1 = false;
+	uint8 bNetMulticast : 1 = false;
+	uint8 bNetClient : 1 = false;
+	uint8 bNetServer : 1 = false;
+	uint8 bNetValidate : 1 = false;
+	uint8 bUnreliable : 1 = false;
+	uint8 bBlueprintAuthorityOnly : 1 = false;
+	uint8 bExec : 1 = false;
+	uint8 bCanOverrideEvent : 1 = false;
+	uint8 bDevFunction : 1 = false;
+	uint8 bIsStatic : 1 = false;
+	uint8 bIsConstMethod : 1 = false;
+	uint8 bThreadSafe : 1 = false;
+	uint8 bIsNoOp : 1 = false;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledFunction& Data)
 	{
@@ -155,24 +175,57 @@ struct FAngelscriptPrecompiledFunction
 			Ar << Data.UnrealFunctionName;
 			Ar << Data.MetaSpec;
 			Ar << Data.MetaValues;
-			Ar << Data.bBlueprintCallable;
-			Ar << Data.bBlueprintOverride;
-			Ar << Data.bBlueprintEvent;
-			Ar << Data.bBlueprintPure;
-			Ar << Data.bNetFunction;
-			Ar << Data.bNetMulticast;
-			Ar << Data.bNetClient;
-			Ar << Data.bNetServer;
-			Ar << Data.bNetValidate;
-			Ar << Data.bUnreliable;
-			Ar << Data.bBlueprintAuthorityOnly;
-			Ar << Data.bExec;
-			Ar << Data.bCanOverrideEvent;
-			Ar << Data.bDevFunction;
-			Ar << Data.bIsStatic;
-			Ar << Data.bIsConstMethod;
-			Ar << Data.bThreadSafe;
-			Ar << Data.bIsNoOp;
+
+			if (Ar.IsSaving())
+			{
+				uint32 Mask = 0;
+				uint8 Bit = 0;
+				if (Data.bBlueprintCallable) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bBlueprintOverride) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bBlueprintEvent) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bBlueprintPure) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bNetFunction) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bNetMulticast) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bNetClient) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bNetServer) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bNetValidate) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bUnreliable) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bBlueprintAuthorityOnly) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bExec) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bCanOverrideEvent) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bDevFunction) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bIsStatic) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bIsConstMethod) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bThreadSafe) { Mask |= 1<<Bit; } ++Bit;
+				if (Data.bIsNoOp) { Mask |= 1<<Bit; } ++Bit;
+
+				Ar << Mask;
+			}
+			else
+			{
+				uint32 Mask = 0;
+				Ar << Mask;
+
+				uint8 Bit = 0;
+				Data.bBlueprintCallable = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bBlueprintOverride = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bBlueprintEvent = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bBlueprintPure = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bNetFunction = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bNetMulticast = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bNetClient = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bNetServer = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bNetValidate = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bUnreliable = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bBlueprintAuthorityOnly = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bExec = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bCanOverrideEvent = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bDevFunction = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bIsStatic = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bIsConstMethod = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bThreadSafe = ((Mask & (1<<Bit)) != 0); ++Bit;
+				Data.bIsNoOp = ((Mask & (1<<Bit)) != 0); ++Bit;
+			}
 		}
 		return Ar;
 	}
@@ -190,65 +243,98 @@ struct FAngelscriptPrecompiledProperty
 	// Angelscript data
 	FStringInArchive Name;
 	FAngelscriptPrecompiledDataType Type;
-	bool bIsPrivate = false;
-	bool bIsProtected = false;
 
 	// Preprocessor data
-	bool bIsUnrealProperty;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
-	bool bBlueprintReadable;
-	bool bBlueprintWritable;
-	bool bEditConst;
-	bool bEditableOnDefaults;
-	bool bEditableOnInstance;
-	bool bInstancedReference;
-	bool bPersistentInstance;
-	bool bAdvancedDisplay;
-	bool bTransient;
-	bool bReplicated;
-	int32 ReplicationCondition;
-	bool bSkipReplication;
-	bool bSkipSerialization;
-	bool bSaveGame;
-	bool bRepNotify;
-	bool bConfig;
-	bool bInterp;
-	bool bAssetRegistrySearchable;
+	uint8 ReplicationCondition;
+	uint8 bIsPrivate : 1 = false;
+	uint8 bIsProtected : 1 = false;
+	uint8 bIsUnrealProperty : 1 = false;
+	uint8 bBlueprintReadable : 1 = false;
+	uint8 bBlueprintWritable : 1 = false;
+	uint8 bEditConst : 1 = false;
+	uint8 bEditableOnDefaults : 1 = false;
+	uint8 bEditableOnInstance : 1 = false;
+	uint8 bInstancedReference : 1 = false;
+	uint8 bPersistentInstance : 1 = false;
+	uint8 bAdvancedDisplay : 1 = false;
+	uint8 bTransient : 1 = false;
+	uint8 bReplicated : 1 = false;
+	uint8 bSkipReplication : 1 = false;
+	uint8 bSkipSerialization : 1 = false;
+	uint8 bSaveGame : 1 = false;
+	uint8 bRepNotify : 1 = false;
+	uint8 bConfig : 1 = false;
+	uint8 bInterp : 1 = false;
+	uint8 bAssetRegistrySearchable : 1 = false;
 
 	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledProperty& Data)
 	{
 		Ar << Data.Name;
 		Ar << Data.Type;
-		Ar << Data.bIsPrivate;
-		Ar << Data.bIsProtected;
 
-		Ar << Data.bIsUnrealProperty;
+		if (Ar.IsSaving())
+		{
+			uint32 Mask = 0;
+			uint8 Bit = 0;
+			if (Data.bIsPrivate) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsProtected) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bIsUnrealProperty) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bBlueprintReadable) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bBlueprintWritable) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bEditConst) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bEditableOnDefaults) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bEditableOnInstance) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bInstancedReference) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bPersistentInstance) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bAdvancedDisplay) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bTransient) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bReplicated) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bSkipReplication) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bSkipSerialization) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bSaveGame) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bRepNotify) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bConfig) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bInterp) { Mask |= 1<<Bit; } ++Bit;
+			if (Data.bAssetRegistrySearchable) { Mask |= 1<<Bit; } ++Bit;
+
+			Ar << Mask;
+		}
+		else
+		{
+			uint32 Mask = 0;
+			Ar << Mask;
+
+			uint8 Bit = 0;
+			Data.bIsPrivate = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsProtected = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bIsUnrealProperty = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bBlueprintReadable = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bBlueprintWritable = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bEditConst = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bEditableOnDefaults = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bEditableOnInstance = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bInstancedReference = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bPersistentInstance = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bAdvancedDisplay= ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bTransient = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bReplicated = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bSkipReplication = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bSkipSerialization = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bSaveGame = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bRepNotify = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bConfig = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bInterp = ((Mask & (1<<Bit)) != 0); ++Bit;
+			Data.bAssetRegistrySearchable = ((Mask & (1<<Bit)) != 0); ++Bit;
+		}
+
 		if (Data.bIsUnrealProperty)
 		{
 			Ar << Data.MetaSpec;
 			Ar << Data.MetaValues;
-			Ar << Data.bBlueprintReadable;
-			Ar << Data.bBlueprintWritable;
-			Ar << Data.bEditConst;
-			Ar << Data.bEditableOnDefaults;
-			Ar << Data.bEditableOnInstance;
-			Ar << Data.bInstancedReference;
-			Ar << Data.bPersistentInstance;
-			Ar << Data.bAdvancedDisplay;
-			Ar << Data.bTransient;
-			Ar << Data.bReplicated;
-			Ar << Data.bSkipReplication;
-			Ar << Data.bSkipSerialization;
-			Ar << Data.bSaveGame;
 			if (Data.bReplicated)
-			{
 				Ar << Data.ReplicationCondition;
-				Ar << Data.bRepNotify;
-			}
-			Ar << Data.bConfig;
-			Ar << Data.bInterp;
-			Ar << Data.bAssetRegistrySearchable;
 		}
 		return Ar;
 	}
