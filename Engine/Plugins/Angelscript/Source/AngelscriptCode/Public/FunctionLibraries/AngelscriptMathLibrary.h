@@ -356,6 +356,12 @@ public:
 		return FVector::DistSquared(FVector::VectorPlaneProject(Vector, UpDirection), FVector::VectorPlaneProject(Other, UpDirection));
 	}
 
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FVector GetSafeNormal2D(const FVector& Vector, const FVector& UpDirection, double Tolerance = 0.0000001, const FVector& ResultIfZero = FVector::ZeroVector)
+	{
+		return FVector::VectorPlaneProject(Vector, UpDirection).GetSafeNormal(Tolerance, ResultIfZero);
+	}
+
 	// Get the angle in radians between two vectors. Vectors are not assumed to be normalized.
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static double AngularDistance(const FVector& A, const FVector& B)
@@ -837,5 +843,230 @@ public:
 	static FTransform3f MakeFromZY(const FVector3f& ZAxis, const FVector3f& YAxis)
 	{
 		return FTransform3f(FRotationMatrix44f::MakeFromZY(ZAxis, YAxis));
+	}
+};
+
+UCLASS(Meta = (ScriptName = "FQuat"))
+class UAngelscriptFQuatStaticLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Get the delta rotation from OriginRotation to TargetRotation.
+	 * This is the rotation that when applied as a delta to OriginRotation creates TargetRotation.
+	 *
+	 * Delta rotations operate in world/parent space.
+	 *
+	 * eg:
+	 * FQuat DeltaRotation = FQuat::GetDelta(OriginRotation, TargetRotation);
+	 * FQuat TargetRotation = FQuat::ApplyDelta(OriginRotation, DeltaRotation);
+	 *
+	 * NB: Equivalent to TargetRotation * OriginRotation.Inverse()
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FQuat GetDelta(const FQuat& OriginRotation, const FQuat& TargetRotation)
+	{
+		return TargetRotation * OriginRotation.Inverse();
+	}
+
+	/**
+	 * Apply a delta rotation to an origin rotation.
+	 *
+	 * Delta rotations operate in world/parent space.
+	 *
+	 * eg:
+	 * FQuat DeltaRotation = FQuat::GetDelta(OriginRotation, TargetRotation);
+	 * FQuat TargetRotation = FQuat::ApplyDelta(OriginRotation, DeltaRotation);
+	 *
+	 * NB: Equivalent to DeltaRotation * OriginRotation;
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FQuat ApplyDelta(const FQuat& OriginRotation, const FQuat& DeltaRotation)
+	{
+		return DeltaRotation * OriginRotation;
+	}
+
+	/**
+	 * Get the relative rotation for the given child rotation when attached to the given parent rotation.
+	 * This converts a ChildWorldRotation to a ChildRelativeLocation.
+	 *
+	 * eg:
+	 * FQuat ChildRelativeRotation = FQuat::GetRelative(ParentWorldRotation, ChildWorldRotation);
+	 * FQuat ChildWorldRotation = FQuat::ApplyRelative(ParentWorldRotation, ChildRelativeRotation);
+	 *
+	 * NB: Equivalent to ParentWorldRotation.Inverse() * ChildWorldRotation
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FQuat GetRelative(const FQuat& ParentWorldRotation, const FQuat& ChildWorldRotation)
+	{
+		return ParentWorldRotation.Inverse() * ChildWorldRotation;
+	}
+
+	/**
+	 * Apply a relative rotation for a child when attached to the given parent rotation.
+	 * This converts a ChildRelativeRotation to a ChildWorldLocation.
+	 *
+	 * eg:
+	 * FQuat ChildRelativeRotation = FQuat::GetRelative(ParentWorldRotation, ChildWorldRotation);
+	 * FQuat ChildWorldRotation = FQuat::ApplyRelative(ParentWorldRotation, ChildRelativeRotation);
+	 *
+	 * NB: Equivalent to ParentWorldRotation.Inverse() * ChildWorldRotation
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FQuat ApplyRelative(const FQuat& ParentWorldRotation, const FQuat& ChildRelativeRotation)
+	{
+		return ParentWorldRotation * ChildRelativeRotation;
+	}
+};
+
+UCLASS(Meta = (ScriptName = "FRotator"))
+class UAngelscriptFRotatorStaticLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Get the delta rotation from OriginRotation to TargetRotation.
+	 * This is the rotation that when applied as a delta to OriginRotation creates TargetRotation.
+	 *
+	 * Delta rotations operate in world/parent space.
+	 *
+	 * eg:
+	 * FRotator DeltaRotation = FRotator::GetDelta(OriginRotation, TargetRotation);
+	 * FRotator TargetRotation = FRotator::ApplyDelta(OriginRotation, DeltaRotation);
+	 *
+	 * NB: Equivalent to TargetRotation * OriginRotation.Inverse()
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FRotator GetDelta(const FRotator& OriginRotation, const FRotator& TargetRotation)
+	{
+		return (TargetRotation.Quaternion() * OriginRotation.Quaternion().Inverse()).Rotator();
+	}
+
+	/**
+	 * Apply a delta rotation to an origin rotation.
+	 *
+	 * Delta rotations operate in world/parent space.
+	 *
+	 * eg:
+	 * FRotator DeltaRotation = FRotator::GetDelta(OriginRotation, TargetRotation);
+	 * FRotator TargetRotation = FRotator::ApplyDelta(OriginRotation, DeltaRotation);
+	 *
+	 * NB: Equivalent to DeltaRotation * OriginRotation;
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FRotator ApplyDelta(const FRotator& OriginRotation, const FRotator& DeltaRotation)
+	{
+		return (DeltaRotation.Quaternion() * OriginRotation.Quaternion()).Rotator();
+	}
+
+	/**
+	 * Get the relative rotation for the given child rotation when attached to the given parent rotation.
+	 * This converts a ChildWorldRotation to a ChildRelativeLocation.
+	 *
+	 * eg:
+	 * FRotator ChildRelativeRotation = FRotator::GetRelative(ParentWorldRotation, ChildWorldRotation);
+	 * FRotator ChildWorldRotation = FRotator::ApplyRelative(ParentWorldRotation, ChildRelativeRotation);
+	 *
+	 * NB: Equivalent to ParentWorldRotation.Inverse() * ChildWorldRotation
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FRotator GetRelative(const FRotator& ParentWorldRotation, const FRotator& ChildWorldRotation)
+	{
+		return (ParentWorldRotation.Quaternion().Inverse() * ChildWorldRotation.Quaternion()).Rotator();
+	}
+
+	/**
+	 * Apply a relative rotation for a child when attached to the given parent rotation.
+	 * This converts a ChildRelativeRotation to a ChildWorldLocation.
+	 *
+	 * eg:
+	 * FRotator ChildRelativeRotation = FRotator::GetRelative(ParentWorldRotation, ChildWorldRotation);
+	 * FRotator ChildWorldRotation = FRotator::ApplyRelative(ParentWorldRotation, ChildRelativeRotation);
+	 *
+	 * NB: Equivalent to ParentWorldRotation.Inverse() * ChildWorldRotation
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FRotator ApplyRelative(const FRotator& ParentWorldRotation, const FRotator& ChildRelativeRotation)
+	{
+		return (ParentWorldRotation.Quaternion() * ChildRelativeRotation.Quaternion()).Rotator();
+	}
+};
+
+UCLASS(Meta = (ScriptName = "FTransform"))
+class UAngelscriptFTransformStaticLibrary : public UObject
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Get the delta transform from OriginTransform to TargetTransform.
+	 * This is the transform that when applied as a delta to OriginTransform creates TargetTransform.
+	 *
+	 * Delta transforms operate in world/parent space.
+	 *
+	 * eg:
+	 * FTransform DeltaTransform = FTransform::GetDelta(OriginTransform, TargetTransform);
+	 * FTransform TargetTransform = FTransform::ApplyDelta(OriginTransform, DeltaTransform);
+	 *
+	 * NB: Equivalent to OriginTransform.Inverse() * TargetTransform
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FTransform GetDelta(const FTransform& OriginTransform, const FTransform& TargetTransform)
+	{
+		return OriginTransform.Inverse() * TargetTransform;
+	}
+
+	/**
+	 * Apply a delta transform to an origin transform.
+	 *
+	 * Delta transforms operate in world/parent space.
+	 *
+	 * eg:
+	 * FTransform DeltaTransform = FTransform::GetDelta(OriginTransform, TargetTransform);
+	 * FTransform TargetTransform = FTransform::ApplyDelta(OriginTransform, DeltaTransform);
+	 *
+	 * NB: Equivalent to OriginTransform * DeltaTransform
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FTransform ApplyDelta(const FTransform& OriginTransform, const FTransform& DeltaTransform)
+	{
+		return OriginTransform * DeltaTransform;
+	}
+
+	/**
+	 * Get the relative transform for the given child transform when attached to the given parent transform.
+	 * This converts a ChildWorldTransform to a ChildRelativeLocation.
+	 *
+	 * eg:
+	 * FTransform ChildRelativeTransform = FTransform::GetRelative(ParentWorldTransform, ChildWorldTransform);
+	 * FTransform ChildWorldTransform = FTransform::ApplyRelative(ParentWorldTransform, ChildRelativeTransform);
+	 *
+	 * NB: Equivalent to ChildWorldTransform.GetRelativeTransform(ParentWorldTransform)
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FTransform GetRelative(const FTransform& ParentWorldTransform, const FTransform& ChildWorldTransform)
+	{
+		return ChildWorldTransform.GetRelativeTransform(ParentWorldTransform);
+	}
+
+	/**
+	 * Apply a relative transform for a child when attached to the given parent transform.
+	 * This converts a ChildRelativeTransform to a ChildWorldLocation.
+	 *
+	 * eg:
+	 * FTransform ChildRelativeTransform = FTransform::GetRelative(ParentWorldTransform, ChildWorldTransform);
+	 * FTransform ChildWorldTransform = FTransform::ApplyRelative(ParentWorldTransform, ChildRelativeTransform);
+	 *
+	 * NB: Equivalent to ChildRelativeTransform * ParentWorldTransform;
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FTransform ApplyRelative(const FTransform& ParentWorldTransform, const FTransform& ChildRelativeTransform)
+	{
+		return ChildRelativeTransform * ParentWorldTransform;
 	}
 };
