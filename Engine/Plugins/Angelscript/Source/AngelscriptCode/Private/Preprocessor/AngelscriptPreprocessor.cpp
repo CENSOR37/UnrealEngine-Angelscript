@@ -134,6 +134,8 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FS
 void FAngelscriptPreprocessor::PerformAsynchronousLoads()
 {
 	FAngelscriptScopeTimer ReadTimer(TEXT("asynchronous load script files from disk"));
+
+	// Kickoff asynchronous loads for all files
 	for (FFile& File : Files)
 	{
 		if (!File.bLoadAsynchronous)
@@ -182,23 +184,23 @@ void FAngelscriptPreprocessor::PerformAsynchronousLoads()
 		File.AsyncReadHandle = AsyncReadHandle;
 	}
 
+	// Wait for all files to finish loading asynchronously
 	for (FFile& File : Files)
 	{
-		if (File.bLoadAsynchronous)
+		while (File.bLoadAsynchronous)
 		{
 			FPlatformProcess::Sleep(0.001f);
+			FPlatformMisc::MemoryBarrier();
 		}
-		else
-		{
-			delete File.AsyncReadRequest;
-			File.AsyncReadRequest = nullptr;
 
-			delete File.AsyncSizeRequest;
-			File.AsyncSizeRequest = nullptr;
+		delete File.AsyncReadRequest;
+		File.AsyncReadRequest = nullptr;
 
-			delete File.AsyncReadHandle;
-			File.AsyncReadHandle = nullptr;
-		}
+		delete File.AsyncSizeRequest;
+		File.AsyncSizeRequest = nullptr;
+
+		delete File.AsyncReadHandle;
+		File.AsyncReadHandle = nullptr;
 	}
 }
 

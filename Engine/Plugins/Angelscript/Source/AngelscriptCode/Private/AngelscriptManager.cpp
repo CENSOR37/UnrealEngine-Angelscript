@@ -851,6 +851,10 @@ void FAngelscriptManager::ReplaceScriptAssetContent(FString AssetName, TArray<FS
 
 void FAngelscriptManager::InitialCompile()
 {
+	bool bLoadScriptsAsynchronous = true;
+	if (FParse::Param(FCommandLine::Get(), TEXT("as-disable-asyncload")))
+		bLoadScriptsAsynchronous = false;
+
 	bool bSuccess = true;
 	TArray<TSharedRef<FAngelscriptModuleDesc>> ModulesToCompile;
 	TArray<FFilenamePair> Filenames;
@@ -889,7 +893,7 @@ void FAngelscriptManager::InitialCompile()
 			FindAllScriptFilenames(Filenames);
 
 			for (FFilenamePair& Filename : Filenames)
-				Preprocessor.AddFile(Filename.RelativePath, Filename.AbsolutePath);
+				Preprocessor.AddFile(Filename.RelativePath, Filename.AbsolutePath, bLoadScriptsAsynchronous);
 		}
 
 		bSuccess = Preprocessor.Preprocess();
@@ -1271,7 +1275,7 @@ bool FAngelscriptManager::PerformHotReload(ECompileType CompileType, const TArra
 	for (const auto& PathPair : FilesToHotReload)
 	{
 		const bool bTreatAsDeleted = AlreadyDeletedFiles.Num() != 0 && AlreadyDeletedFiles.Contains(PathPair);
-		Preprocessor.AddFile(PathPair.RelativePath, PathPair.AbsolutePath, bTreatAsDeleted);
+		Preprocessor.AddFile(PathPair.RelativePath, PathPair.AbsolutePath, false, bTreatAsDeleted);
 	}
 
 	bool bPreprocessSuccess = Preprocessor.Preprocess();
