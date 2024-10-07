@@ -14,6 +14,7 @@
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
 #include "as_datatype.h"
+#include "as_objecttype.h"
 #include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
@@ -284,7 +285,7 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromDataType(const asCDataType& Dat
 
 	auto Type = FAngelscriptTypeUsage::FromTypeId(TypeId);
 	Type.bIsReference = DataType.IsReference();
-	Type.bIsConst = DataType.IsReadOnly();
+	Type.bIsConst = DataType.IsObjectConst();
 	return Type;
 }
 
@@ -361,15 +362,15 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromTypeId(int32 TypeId)
 	if(!Usage.Type.IsValid())
 	{
 		auto& Manager = FAngelscriptManager::Get();
-		asITypeInfo* ScriptType = Manager.Engine->GetTypeInfoById(TypeId);
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
 		if (ScriptType != nullptr)
 		{
 			// Script objects use a specialized type that isn't in the normal by-name map
-			if (ScriptType->GetFlags() & asOBJ_SCRIPT_OBJECT)
+			if (ScriptType->flags & asOBJ_SCRIPT_OBJECT)
 			{
-				if (ScriptType->GetFlags() & asOBJ_VALUE)
+				if (ScriptType->flags & asOBJ_VALUE)
 				{
-					void* UserData = ScriptType->GetUserData();
+					void* UserData = (void*)ScriptType->plainUserData;
 					if (UserData == FAngelscriptType::TAG_UserData_Delegate)
 					{
 						Usage.Type = FAngelscriptType::GetScriptDelegate();
@@ -406,9 +407,9 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromTypeId(int32 TypeId)
 				return Usage;
 			}
 
-			if (ScriptType->GetFlags() & asOBJ_ENUM)
+			if (ScriptType->flags & asOBJ_ENUM)
 			{
-				if (ScriptType->GetModule() != nullptr)
+				if (ScriptType->module != nullptr)
 				{
 					// This is a script enum, so we should use our generic script enum type
 					Usage.Type = FAngelscriptType::GetScriptEnum();
@@ -421,14 +422,20 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromTypeId(int32 TypeId)
 			Usage.ScriptClass = ScriptType;
 
 			// Add type usage for template subtypes
-			for (int32 i = 0, SubTypeCount = ScriptType->GetSubTypeCount(); i < SubTypeCount; ++i)
+			if (ScriptType->flags & asOBJ_VALUE)
 			{
-				Usage.SubTypes.Add(FAngelscriptTypeUsage::FromTypeId(ScriptType->GetSubTypeId(i)));
-				if (!Usage.SubTypes.Last().IsValid())
+				asCObjectType* ObjectType = (asCObjectType*)ScriptType;
+				for (int32 i = 0, SubTypeCount = ObjectType->templateSubTypes.GetLength(); i < SubTypeCount; ++i)
 				{
-					Usage.Type = nullptr;
-					Usage.SubTypes.Empty();
-					break;
+					FAngelscriptTypeUsage SubTypeUsage = FAngelscriptTypeUsage::FromDataType(ObjectType->templateSubTypes[i]);
+					if (!SubTypeUsage.IsValid())
+					{
+						Usage.Type = nullptr;
+						Usage.SubTypes.Empty();
+						break;
+					}
+
+					Usage.SubTypes.Add(MoveTemp(SubTypeUsage));
 				}
 			}
 		}

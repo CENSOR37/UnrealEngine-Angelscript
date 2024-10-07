@@ -1923,7 +1923,11 @@ struct FObjectPtrType : TAngelscriptCppType<TObjectPtr<UObject>>
 			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(ObjectClass);
 			if (ClassHeaderPath.Len() != 0)
 			{
-				OutCppForm.CppType = FString::Printf(TEXT("TObjectPtr<%s%s>"), ObjectClass->GetPrefixCPP(), *ObjectClass->GetName());
+				FString ConstPrefix;
+				if (Usage.SubTypes[0].bIsConst)
+					ConstPrefix = TEXT("const ");
+
+				OutCppForm.CppType = FString::Printf(TEXT("TObjectPtr<%s%s%s>"), *ConstPrefix, ObjectClass->GetPrefixCPP(), *ObjectClass->GetName());
 				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
 			}
 		}
@@ -2219,7 +2223,11 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(ObjectClass);
 			if (ClassHeaderPath.Len() != 0)
 			{
-				OutCppForm.CppType = FString::Printf(TEXT("TWeakObjectPtr<%s%s>"), ObjectClass->GetPrefixCPP(), *ObjectClass->GetName());
+				FString ConstPrefix;
+				if (Usage.SubTypes[0].bIsConst)
+					ConstPrefix = TEXT("const ");
+
+				OutCppForm.CppType = FString::Printf(TEXT("TWeakObjectPtr<%s%s%s>"), *ConstPrefix, ObjectClass->GetPrefixCPP(), *ObjectClass->GetName());
 				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
 			}
 		}
