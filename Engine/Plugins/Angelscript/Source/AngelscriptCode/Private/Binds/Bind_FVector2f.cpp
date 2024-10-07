@@ -13,6 +13,18 @@ struct FVector2fType : TAngelscriptVariantStructType<FVector2f>
 		return TEXT("FVector2f");
 	}
 
+	bool MatchesProperty(const FAngelscriptTypeUsage& Usage, const FProperty* Property, EPropertyMatchType MatchType) const override
+	{
+		const FStructProperty* StructProp = CastField<FStructProperty>(Property);
+		if (StructProp == nullptr)
+			return false;
+		if (StructProp->Struct == GetStruct(Usage))
+			return true;
+		if (StructProp->Struct == FDeprecateSlateVector2D::StaticStruct())
+			return true;
+		return false;
+	}
+
 	void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
 	{
 		new(DestinationPtr) FVector2f(0.f, 0.f);
@@ -82,7 +94,22 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::E
 	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FVector2f_ = FAngelscriptBinds::ValueClass<FVector2f>("FVector2f", Flags);
-	FAngelscriptType::Register(MakeShared<FVector2fType>());
+	auto Vector2fType = MakeShared<FVector2fType>();
+	FAngelscriptType::Register(Vector2fType);
+	FAngelscriptType::RegisterTypeFinder([Vector2fType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
+	{
+		FStructProperty* StructProp = CastField<FStructProperty>(Property);
+		if (StructProp == nullptr)
+			return false;
+
+		if (StructProp->Struct == FDeprecateSlateVector2D::StaticStruct())
+		{
+			Usage.Type = Vector2fType;
+			return true;
+		}
+
+		return false;
+	});
 
 	FVector2f_.Constructor("void f(float32 X, float32 Y)", [](FVector2f* Address, float X, float Y)
 	{

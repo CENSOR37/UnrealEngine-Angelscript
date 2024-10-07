@@ -122,7 +122,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 				PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				WhiteBrush,
 				ESlateDrawEffect::None,
-				Color);
+				PaintContext.WidgetStyle.GetColorAndOpacityTint() * Color);
 		}
 	});
 
@@ -140,7 +140,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 				PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				SlateBrush,
 				ESlateDrawEffect::None,
-				TintColor * SlateBrush->TintColor.GetColor(PaintContext.WidgetStyle));
+				PaintContext.WidgetStyle.GetColorAndOpacityTint() * TintColor * SlateBrush->TintColor.GetColor(PaintContext.WidgetStyle));
 		}
 	});
 
@@ -154,7 +154,20 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 			&Brush,
 			ESlateDrawEffect::None,
-			TintColor * Brush.TintColor.GetColor(PaintContext.WidgetStyle));
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * TintColor * Brush.TintColor.GetColor(PaintContext.WidgetStyle));
+	});
+
+	FPaintContext_.Method("void DrawBox(const FGeometry& Geometry, const FSlateBrush& Brush, const FLinearColor& TintColor = FLinearColor::White)",
+	[](FPaintContext& PaintContext, const FGeometry& Geometry, const FSlateBrush& Brush, const FLinearColor& TintColor)
+	{
+		PaintContext.MaxLayer++;
+		FSlateDrawElement::MakeBox(
+			PaintContext.OutDrawElements,
+			PaintContext.MaxLayer,
+			Geometry.ToPaintGeometry(),
+			&Brush,
+			ESlateDrawEffect::None,
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * TintColor * Brush.TintColor.GetColor(PaintContext.WidgetStyle));
 	});
 
 	FPaintContext_.Method("void DrawBox(const FVector2D& Position, const FVector2D& Size, USlateBrushAsset Brush, const FLinearColor& TintColor = FLinearColor::White)",
@@ -169,7 +182,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
 				&Brush->Brush,
 				ESlateDrawEffect::None,
-				TintColor * PaintContext.WidgetStyle.GetForegroundColor());
+				PaintContext.WidgetStyle.GetColorAndOpacityTint() * TintColor * PaintContext.WidgetStyle.GetForegroundColor());
 		}
 	});
 
@@ -188,7 +201,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			PaintContext.AllottedGeometry.ToPaintGeometry(),
 			Points,
 			ESlateDrawEffect::None,
-			Color,
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * Color,
 			bAntiAlias,
 			Thickness);
 	});
@@ -209,7 +222,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			PaintContext.AllottedGeometry.ToPaintGeometry(),
 			FloatPoints,
 			ESlateDrawEffect::None,
-			Color,
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * Color,
 			bAntiAlias,
 			Thickness);
 	});
@@ -227,7 +240,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			InString,
 			FontInfo,
 			ESlateDrawEffect::None,
-			Color);
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * Color);
 	});
 
 	FPaintContext_.Method("void DrawText(const FSlateFontInfo& Font, const FString& Text, const FVector2D& Position, const FLinearColor& Color)",
@@ -242,7 +255,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 			InString,
 			FontInfo,
 			ESlateDrawEffect::None,
-			Color);
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * Color);
 	});
 
 	auto FSlateColor_ = FAngelscriptBinds::ExistingClass("FSlateColor");

@@ -229,6 +229,17 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOr
 	FString_.Method("void Shrink()", METHOD_TRIVIAL(FString, Shrink));
 	FString_.Method("void IsValidIndex(int Index) const", METHOD_TRIVIAL(FString, IsValidIndex));
 
+	FString_.Method("void RemoveAt(int Index, int Count)", [](FString& String, int32 Index, int32 Count) -> void
+	{
+		if (!String.IsValidIndex(Index))
+		{
+			FAngelscriptManager::Throw("String index out of bounds.");
+			return;
+		}
+
+		String.RemoveAt(Index, Count);
+	});
+	
 	// Handling as string
 	FString_.Method("int Len() const", METHOD_TRIVIAL(FString, Len));
 	FString_.Method("bool IsNumeric() const", METHOD_TRIVIAL(FString, IsNumeric));

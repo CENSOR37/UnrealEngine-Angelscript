@@ -2,7 +2,7 @@
 #include "Engine/EngineTypes.h"
 #include "GameFramework/Actor.h"
 #include "Components/PrimitiveComponent.h"
-#include "AngelscriptManager.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "AngelscriptHitResultLibrary.generated.h"
 
 UCLASS(Meta = (ScriptMixin = "FHitResult"))

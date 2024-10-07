@@ -249,6 +249,18 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("FVector3f LinePlaneIntersection(const FVector3f& Point1, const FVector3f& Point2, const FVector3f& PlaneOrigin, const FVector3f& PlaneNormal) no_discard",
 		FUNCPR_TRIVIAL(FVector3f, FMath::LinePlaneIntersection, (const FVector3f&, const FVector3f&, const FVector3f&, const FVector3f&)));
 
+	FAngelscriptBinds::BindGlobalFunction("bool LinePlaneIntersection(const FVector& LineStart, const FVector& LineEnd, const FPlane& Plane, float32& T, FVector& Intersection)",
+		[](const FVector& LineStart, const FVector& LineEnd, const FPlane& Plane, float& T, FVector& Intersection) -> bool
+		{
+			return UKismetMathLibrary::LinePlaneIntersection(LineStart, LineEnd, Plane, T, Intersection);
+		});
+	SCRIPT_BIND_DOCUMENTATION(
+		"Computes the intersection point between a line and a plane.\n"
+		"@param T - The time of the intersection between the line and the plane.\n"
+		"@param Intersection - The point of intersection between the line and the plane.\n"
+		"@return True if the intersection test was successful.\n"
+	);
+
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector3f& Start, const FVector3f& Dir, float32 Length, const FVector3f& Origin, float32 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<float>));
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector& Start, const FVector& Dir, float64 Length, const FVector& Origin, float64 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<double>));
 

@@ -55,6 +55,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBind
 	FRandomStream_.Method("int32 RandRange(int32 Min, int32 Max) const", METHODPR_TRIVIAL(int32, FRandomStream, RandRange, (int32, int32) const));
 	FRandomStream_.Method("float64 RandRange(float64 Min, float64 Max) const", METHODPR_TRIVIAL(double, FRandomStream, FRandRange, (double, double) const));
 
+	FRandomStream_.Method("FRandomStream& opAssign(const FRandomStream& Other)", METHODPR_TRIVIAL(FRandomStream&, FRandomStream, operator=, (const FRandomStream&)));
+
 	FToStringHelper::Register(TEXT("FRandomStream"), [](void* Ptr, FString& Str)
 	{
 		Str += ((FRandomStream*)Ptr)->ToString();

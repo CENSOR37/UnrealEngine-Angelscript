@@ -484,6 +484,32 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 	});
 	SCRIPT_BIND_DOCUMENTATION("Asynchronously loads the package that contains the referenced object.\nDelegate may be called immediately if object is already loaded.");
 
+#if WITH_EDITOR
+	TSoftObjectPtr_.Method("T handle_only EditorOnlyLoadSynchronous() const", [](FSoftObjectPtr* Self) -> UObject*
+	{
+		UClass* ObjClass = GetSoftPtrSubType();
+		if (ObjClass != nullptr)
+		{
+			// We don't allow loading references to actors or components,
+			// levels are supposed to be streamed in using the streaming system not loaded manually.
+			if (ObjClass->IsChildOf(AActor::StaticClass()))
+			{
+				FAngelscriptManager::Throw("Actor soft references cannot be loaded, stream the level in instead.");
+				return nullptr;
+			}
+			else if (ObjClass->IsChildOf(UActorComponent::StaticClass()))
+			{
+				FAngelscriptManager::Throw("Component soft references cannot be loaded, stream the level in instead.");
+				return nullptr;
+			}
+		}
+
+		return Self->LoadSynchronous();
+	});
+	SCRIPT_BIND_DOCUMENTATION("Synchronously load the asset references by the soft pointer. Only available in editor, because it would cause hitches during gameplay.");
+	TSoftObjectPtr_.SetPreviousBindIsEditorOnly(true);
+#endif
+
 	auto TSoftClassPtr_ = FAngelscriptBinds::ExistingClass("TSoftClassPtr<T>");
 	BindSoftPtrBaseMethods(TSoftClassPtr_);
 
