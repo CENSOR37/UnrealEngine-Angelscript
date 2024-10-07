@@ -2584,6 +2584,28 @@ void asCModule::UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMa
 			GlobalPointer = Replacement;
 	};
 
+	auto UpdateOffsetAndTypeId = [&](int& TypeId, short& Offset)
+	{
+		asCTypeInfo* OldTypeInfo = (asCTypeInfo*)engine->GetTypeInfoById(TypeId);
+		if (OldTypeInfo != nullptr && OldTypeInfo->module != nullptr)
+		{
+			asDWORD Flags = TypeId & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);
+			asCTypeInfo* NewTypeInfo = UpdateMap.Types.FindRef(OldTypeInfo);
+
+			if (NewTypeInfo != OldTypeInfo)
+			{
+				asCObjectProperty* NewProperty = UpdateMap.NewObjectPropertiesByOldTypeIdAndOldOffset.FindRef(
+					TPair<int, int>(OldTypeInfo->GetTypeId(), Offset)
+				);
+				if (NewProperty != nullptr)
+				{
+					Offset = NewProperty->byteOffset;
+					TypeId = NewTypeInfo->GetTypeId() | Flags;
+				}
+			}
+		}
+	};
+
 	for (int FunctionIndex = 0, FunctionCount = scriptFunctions.GetLength(); FunctionIndex < FunctionCount; ++FunctionIndex)
 	{
 		asCScriptFunction* Function = scriptFunctions[FunctionIndex];
@@ -2617,32 +2639,25 @@ void asCModule::UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMa
 
 			case asBC_ADDSi:
 			case asBC_LoadThisR:
-			case asBC_LoadRObjR:
-			case asBC_LoadVObjR:
 			{
 				// For ADDSi, we should also make sure we update the offset being used if the type has changed,
 				// because the property might be somewhere else now!
 				int& TypeId = (int&)asBC_INTARG(&bc[n]);
 				short& Offset = (short&)asBC_SWORDARG0(&bc[n]);
 
-				asCTypeInfo* OldTypeInfo = (asCTypeInfo*)engine->GetTypeInfoById(TypeId);
-				if (OldTypeInfo != nullptr && OldTypeInfo->module != nullptr)
-				{
-					asDWORD Flags = TypeId & ~(asTYPEID_MASK_SEQNBR | asTYPEID_MASK_OBJECT);
-					asCTypeInfo* NewTypeInfo = UpdateMap.Types.FindRef(OldTypeInfo);
+				UpdateOffsetAndTypeId(TypeId, Offset);
 
-					if (NewTypeInfo != OldTypeInfo)
-					{
-						asCObjectProperty* NewProperty = UpdateMap.NewObjectPropertiesByOldTypeIdAndOldOffset.FindRef(
-							TPair<int,int>(OldTypeInfo->GetTypeId(), Offset)
-						);
-						if (NewProperty != nullptr)
-						{
-							Offset = NewProperty->byteOffset;
-							TypeId = NewTypeInfo->GetTypeId() | Flags;
-						}
-					}
-				}
+			}
+			break;
+
+			case asBC_LoadRObjR:
+			case asBC_LoadVObjR:
+			{
+				int& TypeId = *(int*)(&bc[n]+2);
+				short& Offset = (short&)asBC_SWORDARG1(&bc[n]);
+
+				UpdateOffsetAndTypeId(TypeId, Offset);
+
 			}
 			break;
 
