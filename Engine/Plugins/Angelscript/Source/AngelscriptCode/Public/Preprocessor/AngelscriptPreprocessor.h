@@ -22,6 +22,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 
 	/* List of preprocessor flags that can be used in #if statements. */
 	TMap<FString, bool> PreprocessorFlags;
+	TSet<FString> PreprocessorFlagsFromIni;
 
 	/* Convert a file path to an angelscript module name. */
 	FString FilenameToModuleName(const FString& Filename);

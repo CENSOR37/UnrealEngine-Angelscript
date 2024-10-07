@@ -41,6 +41,7 @@ FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 	for (auto& Flag : AngelscriptSettings->PreprocessorFlags)
 	{
 		PreprocessorFlags.Add(Flag, true);
+		PreprocessorFlagsFromIni.Add(Flag);
 	}
 
 	bDefaultFunctionBlueprintCallable = AngelscriptSettings->bDefaultFunctionBlueprintCallable;
@@ -3252,13 +3253,14 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							for (int i = ClassIfDefs.Num(), Count = IfDefStack.Num(); i < Count; ++i)
 							{
 								const bool bIsEditorData = IfDefStack[i].Condition == TEXT("EDITOR") || IfDefStack[i].Condition == TEXT("EDITORONLY_DATA");
-								const bool bIsPreprocessorFlag = PreprocessorFlags.Contains(IfDefStack[i].Condition) && PreprocessorFlags[IfDefStack[i].Condition];
+								const bool bIsPreprocessorFlag = PreprocessorFlagsFromIni.Contains(IfDefStack[i].Condition) || !PreprocessorFlags.Contains(IfDefStack[i].Condition);
 
 								if (!bIsEditorData && !bIsPreprocessorFlag)
 								{
 									// Invalid condition
-									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR or flags declared in configuration."));
+									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR or flags declared in project settings."));
 									bHasError = true;
+									break;
 								}
 							}
 
