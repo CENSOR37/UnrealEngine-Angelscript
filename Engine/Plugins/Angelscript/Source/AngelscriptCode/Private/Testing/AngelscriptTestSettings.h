@@ -49,6 +49,23 @@ public:
 	FString IntegrationTestMapRoot;
 
 	/**
+	 * The original Angelscript integration code has a focus on testing multiplayer, using a
+	 * client-server model (ENetPlayMode::PIE_Client). This breaks a lot of singleplayer features
+	 * and causes errors that early-fail the test when testing singleplayer games (e.g. creating
+	 * widgets, player controller things). Set this to false to to use ENetPlayMode::PIE_Standalone,
+	 * which allows you to test things in a singleplayer context, as you'd expect.
+	 *
+	 * Notes:
+	 *   - changing maps breaks world context, so combine this with the _GetMapName() functionality
+	 *     to load into your existing singleplayer maps if you want to test them.
+	 *   - The PIE window that is started by the automation tool will probably still capture your
+	 *     mouse, so you might want to disable that to avoid disturbing tests. There's an editor
+	 *     option, or you can add some code.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = IntegrationTests)
+	bool bUseServerClientModel = true;
+
+	/**
 	 * Force garbage collection every N tests.
 	 * This will also perform test execution in batches when hot reloading.
 	 * All the tests of an AS module are added or not, so the number of test in a batch can

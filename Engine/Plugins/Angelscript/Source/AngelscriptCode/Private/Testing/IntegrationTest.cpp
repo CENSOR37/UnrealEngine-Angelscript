@@ -14,6 +14,8 @@
 #include "UnrealEdMisc.h"
 #endif // WITH_EDITOR
 
+#include <as_module.h>
+
 #include "Containers/UnrealString.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
@@ -296,9 +298,19 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 	OutOriginalState.bAutoRecompileBlueprints = PlayInSettings->AutoRecompileBlueprints;
 	PlayInSettings->AutoRecompileBlueprints = false;
 
-	// Integration tests run in netmode "client" because it's more realistic.
-	// Replication and client/server diferences for actors are exercised in this way.
-	PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Client);
+	const UAngelscriptTestSettings* TestSettings = GetDefault<UAngelscriptTestSettings>();
+
+	// The original implementer was using a client-server model
+	// (EPlayNetMode::PIE_Client) for all tests, which breaks a lot of singleplayer game
+	// things. Allow changing it to Standalone which is the expected model for singleplayer.
+	if (TestSettings->bUseServerClientModel)
+	{
+		PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Client);
+	}
+	else
+	{
+		PlayInSettings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+	}
 
 	OutOriginalState.bEnableNetworkEmulation = PlayInSettings->IsNetworkEmulationEnabled();
 	OutOriginalState.InPacketsMinLatency = PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency;
@@ -307,7 +319,6 @@ void ConfigureEditorForTest(FEditorState& OutOriginalState)
 	OutOriginalState.OutPacketsMinLatency = PlayInSettings->NetworkEmulationSettings.OutPackets.MinLatency;
 	OutOriginalState.OutPacketsMaxLatency = PlayInSettings->NetworkEmulationSettings.OutPackets.MaxLatency;
 	OutOriginalState.OutPacketsPacketLossPercentage = PlayInSettings->NetworkEmulationSettings.OutPackets.PacketLossPercentage;
-	const UAngelscriptTestSettings* TestSettings = GetDefault<UAngelscriptTestSettings>();
 	PlayInSettings->NetworkEmulationSettings.bIsNetworkEmulationEnabled = TestSettings->bEnableNetworkEmulation;
 	PlayInSettings->NetworkEmulationSettings.InPackets.MinLatency = TestSettings->InPacketsMinLatency;
 	PlayInSettings->NetworkEmulationSettings.InPackets.MaxLatency = TestSettings->InPacketsMaxLatency;
@@ -812,6 +823,24 @@ bool LookupIntegrationTest(const FString& ModuleAndTestName, TSharedPtr<struct F
 	// For the test IntegrationTest_Whatever, the expected map name is {IntegrationTestMapRoot}/Whatever_IntegrationTest.umap.
 	FString MapRoot = GetDefault<UAngelscriptTestSettings>()->IntegrationTestMapRoot;
 	*OutMapObjectPath = MapRoot + OutTestFuncDesc->Function->GetName();
+
+	// if a function with the name <IntegrationTest_FunctionName>_GetMapName that returns an FString
+	// exists, use that as the map instead. The returned map path requires the format
+	// "/Game/ExampleProject/Maps/ExampleMap".
+	FString MapNameFunctionDecl = FString::Printf(TEXT("FString %s_GetMapName()"), *TestFunctionName);
+	const auto* ScriptModule = (*OutModule)->ScriptModule;
+	if (ScriptModule)
+	{
+		if (auto GetMapNameFunc = ScriptModule->GetFunctionByDecl(TCHAR_TO_ANSI(*MapNameFunctionDecl)))
+		{
+			FAngelscriptContext AngelscriptContext = FAngelscriptContext();
+			AngelscriptContext->Prepare(GetMapNameFunc);
+			AngelscriptContext->Execute();
+			FString MapName = *(FString*)AngelscriptContext->GetReturnObject();
+			*OutMapObjectPath = MapName;
+		}
+	}
+
 	return true;
 }
 
