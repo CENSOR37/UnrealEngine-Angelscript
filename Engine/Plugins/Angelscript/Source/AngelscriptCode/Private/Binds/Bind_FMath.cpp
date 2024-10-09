@@ -373,15 +373,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float64 Abs(float64 Value) no_discard", FUNC_TRIVIAL(FMath::Abs<double>));
 	FAngelscriptBinds::BindGlobalFunction("float32 Abs(float32 Value) no_discard", FUNC_TRIVIAL(FMath::Abs<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Abs(int32 Value) no_discard", FUNC_TRIVIAL(FMath::Abs<int32>));
+	FAngelscriptBinds::BindGlobalFunction("int64 Abs(int64 Value) no_discard", FUNC_TRIVIAL(FMath::Abs<int64>));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Sign(float64 Value) no_discard", FUNC_TRIVIAL(FMath::Sign<double>));
 	FAngelscriptBinds::BindGlobalFunction("float32 Sign(float32 Value) no_discard", FUNC_TRIVIAL(FMath::Sign<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Sign(int32 Value) no_discard", FUNC_TRIVIAL(FMath::Sign<int32>));
+	FAngelscriptBinds::BindGlobalFunction("int64 Sign(int64 Value) no_discard", FUNC_TRIVIAL(FMath::Sign<int64>));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Min(float64 A, float64 B) no_discard", FUNCPR_TRIVIAL(double, FMath::Min<double>, (const double, const double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Min(float32 A, float32 B) no_discard", FUNCPR_TRIVIAL(float, FMath::Min<float>, (const float, const float)));
 	FAngelscriptBinds::BindGlobalFunction("int32 Min(int32 A, int32 B) no_discard", FUNCPR_TRIVIAL(int32, FMath::Min<int32>, (const int32, const int32)));
 	FAngelscriptBinds::BindGlobalFunction("uint32 Min(uint32 A, uint32 B) no_discard", FUNCPR_TRIVIAL(uint32, FMath::Min<uint32>, (const uint32, const uint32)));
+	FAngelscriptBinds::BindGlobalFunction("int64 Min(int64 A, int64 B) no_discard", FUNCPR_TRIVIAL(int64, FMath::Min<int64>, (const int64, const int64)));
+	FAngelscriptBinds::BindGlobalFunction("uint64 Min(uint64 A, uint64 B) no_discard", FUNCPR_TRIVIAL(uint64, FMath::Min<uint64>, (const uint64, const uint64)));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Max3(float64 A, float64 B, float64 C) no_discard", FUNCPR_TRIVIAL(double, FMath::Max3<double>, (const double, const double, const double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Max3(float32 A, float32 B, float32 C) no_discard", FUNCPR_TRIVIAL(float, FMath::Max3<float>, (const float, const float, const float)));
@@ -390,11 +394,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("float32 Max(float32 A, float32 B) no_discard", FUNCPR_TRIVIAL(float, FMath::Max<float>, (const float, const float)));
 	FAngelscriptBinds::BindGlobalFunction("int32 Max(int32 A, int32 B) no_discard", FUNCPR_TRIVIAL(int32, FMath::Max<int32>, (const int32, const int32)));
 	FAngelscriptBinds::BindGlobalFunction("uint32 Max(uint32 A, uint32 B) no_discard", FUNCPR_TRIVIAL(uint32, FMath::Max<uint32>, (const uint32, const uint32)));
+	FAngelscriptBinds::BindGlobalFunction("int64 Max(int64 A, int64 B) no_discard", FUNCPR_TRIVIAL(int64, FMath::Max<int64>, (const int64, const int64)));
+	FAngelscriptBinds::BindGlobalFunction("uint64 Max(uint64 A, uint64 B) no_discard", FUNCPR_TRIVIAL(uint64, FMath::Max<uint64>, (const uint64, const uint64)));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Square(float64 Value) no_discard", FUNC_TRIVIAL(FMath::Square<double>));
 	FAngelscriptBinds::BindGlobalFunction("float32 Square(float32 Value) no_discard", FUNC_TRIVIAL(FMath::Square<float>));
 	FAngelscriptBinds::BindGlobalFunction("int32 Square(int32 Value) no_discard", FUNC_TRIVIAL(FMath::Square<int32>));
 	FAngelscriptBinds::BindGlobalFunction("uint32 Square(uint32 Value) no_discard", FUNC_TRIVIAL(FMath::Square<uint32>));
+	FAngelscriptBinds::BindGlobalFunction("int64 Square(int64 Value) no_discard", FUNC_TRIVIAL(FMath::Square<int64>));
+	FAngelscriptBinds::BindGlobalFunction("uint64 Square(uint64 Value) no_discard", FUNC_TRIVIAL(FMath::Square<uint64>));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 GetMappedRangeValueClamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float64 Value) no_discard", FUNCPR_TRIVIAL(double, FMath::GetMappedRangeValueClamped, (const FVector2D&, const FVector2D&, const double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 GetMappedRangeValueUnclamped(const FVector2D& InputRange, const FVector2D& OutputRange, const float64 Value) no_discard", FUNCPR_TRIVIAL(double, FMath::GetMappedRangeValueUnclamped, (const FVector2D&, const FVector2D&, const double)));
