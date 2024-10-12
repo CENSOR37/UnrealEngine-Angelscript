@@ -458,8 +458,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	void SetTypeUserData(void* UserData);
 
 	bool HasMethod(const FString& MethodName);
-	bool HasGetter(const FString& PropertyName);
-	bool HasSetter(const FString& PropertyName);
+	bool HasGetter(const FString& PropertyName, bool bEvenIfNotProperty);
+	bool HasSetter(const FString& PropertyName, bool bEvenIfNotProperty);
 
 	static asIScriptFunction* GetPreviousBind();
 	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }

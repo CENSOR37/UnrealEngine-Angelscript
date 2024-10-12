@@ -1194,8 +1194,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 				PropertyName = ScriptName;
 #endif
 
-			bool bHasGetter = Binds.HasGetter(PropertyName);
-			bool bHasSetter = Binds.HasSetter(PropertyName);
+			bool bHasGetter = Binds.HasGetter(PropertyName, false);
+			bool bHasSetter = Binds.HasSetter(PropertyName, false);
 
 			if (Usage.Type->BindProperty(Usage, Params, Property))
 			{

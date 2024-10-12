@@ -1051,8 +1051,8 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			FAngelscriptDocs::AddUnrealDocumentationForProperty(Binds.GetTypeInfo()->GetTypeId(), Property->GetOffset_ForUFunction(), Tooltip);
 #endif
 
-		bool bHasGetter = Binds.HasGetter(PropertyName);
-		bool bHasSetter = Binds.HasSetter(PropertyName);
+		bool bHasGetter = Binds.HasGetter(PropertyName, false);
+		bool bHasSetter = Binds.HasSetter(PropertyName, false);
 
 		if (Usage.Type->BindProperty(Usage, Params, Property))
 		{

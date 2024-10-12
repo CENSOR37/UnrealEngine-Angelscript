@@ -523,8 +523,11 @@ bool FAngelscriptBinds::HasMethod(const FString& MethodName)
 	return Type->GetMethodByName(TCHAR_TO_ANSI(*MethodName)) != nullptr;
 }
 
-bool FAngelscriptBinds::HasGetter(const FString& PropertyName)
+bool FAngelscriptBinds::HasGetter(const FString& PropertyName, bool bEvenIfNotProperty)
 {
+	// Force directly binding the property if bAllowImplicitPropertyAccessors = false
+	if (!FAngelscriptManager::Get().ConfigSettings->bAllowImplicitPropertyAccessors && !bEvenIfNotProperty) return false;
+	
 	TArray<ANSICHAR, TInlineAllocator<64>> FuncName;
 	FuncName.SetNumUninitialized(PropertyName.Len() + 4);
 	FuncName[0] = 'G';
@@ -540,8 +543,11 @@ bool FAngelscriptBinds::HasGetter(const FString& PropertyName)
 	return Type->GetMethodByName(&FuncName[0]) != nullptr;
 }
 
-bool FAngelscriptBinds::HasSetter(const FString& PropertyName)
+bool FAngelscriptBinds::HasSetter(const FString& PropertyName, bool bEvenIfNotProperty)
 {
+	// Force directly binding the property if bAllowImplicitPropertyAccessors = false
+	if (!FAngelscriptManager::Get().ConfigSettings->bAllowImplicitPropertyAccessors && !bEvenIfNotProperty) return false;
+
 	TArray<ANSICHAR, TInlineAllocator<64>> FuncName;
 	FuncName.SetNumUninitialized(PropertyName.Len() + 4);
 	FuncName[0] = 'S';
