@@ -3994,7 +3994,7 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 	if (ClassDesc->bEditInlineNew)
 		Class->ClassFlags |= CLASS_EditInlineNew;
-	else
+	else if (!SuperClass->HasAnyClassFlags(CLASS_EditInlineNew))
 		Class->ClassFlags &= ~CLASS_EditInlineNew;
 
 	if (ClassDesc->bIsDeprecatedClass)
