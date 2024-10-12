@@ -6,6 +6,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FA
 {
 	{
 		FAngelscriptBinds::FNamespace ns("FGenericPlatformMisc");
-		FAngelscriptBinds::BindGlobalFunction("void RequestExit(bool Force)", FUNC_TRIVIAL(FGenericPlatformMisc::RequestExit));
+		FAngelscriptBinds::BindGlobalFunction("void RequestExit(bool Force)", [](bool Force)
+		{
+			FGenericPlatformMisc::RequestExit(Force, nullptr);
+		});
+		FAngelscriptBinds::BindGlobalFunction("void RequestExit(bool Force, const FString& CallSite)", [](bool Force, const FString& CallSite)
+		{
+			FGenericPlatformMisc::RequestExit(Force, *CallSite);
+		});
 	}
 });
