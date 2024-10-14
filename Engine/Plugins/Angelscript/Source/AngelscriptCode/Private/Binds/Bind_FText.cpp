@@ -56,6 +56,14 @@ struct FTextType : TAngelscriptCppPropertyType<FTextProperty>
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrder::Early, []
 {
+	auto ETextComparisonLevel_ = FAngelscriptBinds::Enum("ETextComparisonLevel");
+	ETextComparisonLevel_["Default"] = ETextComparisonLevel::Type::Default;
+	ETextComparisonLevel_["Primary"] = ETextComparisonLevel::Type::Primary;
+	ETextComparisonLevel_["Secondary"] = ETextComparisonLevel::Type::Secondary;
+	ETextComparisonLevel_["Tertiary"] = ETextComparisonLevel::Type::Tertiary;
+	ETextComparisonLevel_["Quaternary"] = ETextComparisonLevel::Type::Quaternary;
+	ETextComparisonLevel_["Quinary"] = ETextComparisonLevel::Type::Quinary;
+
 	auto ETextIdenticalModeFlags_ = FAngelscriptBinds::Enum("ETextIdenticalModeFlags");
 	ETextIdenticalModeFlags_["None"]  = ETextIdenticalModeFlags::None;
 	ETextIdenticalModeFlags_["DeepCompare"] = ETextIdenticalModeFlags::DeepCompare;
@@ -101,6 +109,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrde
 	FText_.Method("bool IsInitializedFromString() const", METHOD_TRIVIAL(FText, IsInitializedFromString));
 	FText_.Method("bool IsFromStringTable() const", METHOD_TRIVIAL(FText, IsFromStringTable));
 	FText_.Method("bool IdenticalTo( const FText& Other, const ETextIdenticalModeFlags CompareModeFlags = ETextIdenticalModeFlags::None ) const", METHOD_TRIVIAL(FText, IdenticalTo));
+
+	FText_.Method("int32 CompareTo(const FText& Other, const ETextComparisonLevel ComparisonLevel = ETextComparisonLevel::Default) const", METHOD_TRIVIAL(FText, CompareTo));
+	FText_.Method("int32 CompareToCaseIgnored(const FText& Other) const", METHOD_TRIVIAL(FText, CompareToCaseIgnored));
+	FText_.Method("bool EqualTo(const FText& Other, const ETextComparisonLevel ComparisonLevel = ETextComparisonLevel::Default) const", METHOD_TRIVIAL(FText, EqualTo));
+	FText_.Method("bool EqualToCaseIgnored(const FText& Other) const", METHOD_TRIVIAL(FText, EqualToCaseIgnored));
+	FText_.Method("FText ToLower() const", METHOD_TRIVIAL(FText, ToLower));
+	FText_.Method("FText ToUpper() const", METHOD_TRIVIAL(FText, ToUpper));
 
 	FText_.Method("FText& opAssign(const FText& Other)", METHODPR_TRIVIAL(FText&, FText, operator=, (const FText&)));
 
