@@ -157,6 +157,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2D(FAngelscriptBinds::E
 	FVector2D_.Method("void Normalize(float64 Tolerance = SMALL_NUMBER)", METHOD_TRIVIAL(FVector2D, Normalize));
 	FVector2D_.Method("FVector2D GetSafeNormal(float64 Tolerance = SMALL_NUMBER) const", METHOD_TRIVIAL(FVector2D, GetSafeNormal));
 
+	FVector2D_.Method("void ToDirectionAndLength(FVector2D& OutDir, float64& OutLength) const", METHODPR_TRIVIAL(void, FVector2D, ToDirectionAndLength, (FVector2D&, double&) const));
+	FVector2D_.Method("void ToDirectionAndLength(FVector2D& OutDir, float32& OutLength) const", METHODPR_TRIVIAL(void, FVector2D, ToDirectionAndLength, (FVector2D&, float&) const));
+
 	FVector2D_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FVector2D, ContainsNaN));
 	FVector2D_.Method("FVector2D GetSignVector() const", METHOD_TRIVIAL(FVector2D, GetSignVector));
 
