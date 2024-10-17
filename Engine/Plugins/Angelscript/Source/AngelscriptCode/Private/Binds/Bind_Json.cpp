@@ -259,6 +259,19 @@ struct FJsonObjectContainer
 		}
 	}
 
+	bool TryGetStringField(const FString& FieldName, FString& OutString) const
+	{
+		if (CheckValidObject())
+		{
+			auto Value = JsonObject->GetField<EJson::None>(FieldName);
+			return Value->TryGetString(OutString);
+		}
+		else
+		{
+			return false;
+		}
+	}
+
 	void SetStringField(const FString& FieldName, const FString& StringValue)
 	{
 		if (CheckValidObject())
@@ -275,7 +288,7 @@ struct FJsonObjectContainer
 	{
 		if (CheckValidObject())
 		{
-			double Number;
+			double Number = 0.0;
 
 			auto Value = JsonObject->GetField<EJson::None>(FieldName);
 			if (!Value->TryGetNumber(Number))
@@ -288,6 +301,19 @@ struct FJsonObjectContainer
 		else
 		{
 			return 0.;
+		}
+	}
+
+	bool TryGetNumberField(const FString& FieldName, double& OutNumber) const
+	{
+		if (CheckValidObject())
+		{
+			auto Value = JsonObject->GetField<EJson::None>(FieldName);
+			return Value->TryGetNumber(OutNumber);
+		}
+		else
+		{
+			return false;
 		}
 	}
 
@@ -307,7 +333,7 @@ struct FJsonObjectContainer
 	{
 		if (CheckValidObject())
 		{
-			bool bBool;
+			bool bBool = false;
 
 			auto Value = JsonObject->GetField<EJson::None>(FieldName);
 			if (!Value->TryGetBool(bBool))
@@ -316,6 +342,19 @@ struct FJsonObjectContainer
 			}
 
 			return bBool;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	bool TryGetBoolField(const FString& FieldName, bool& bOutBool) const
+	{
+		if (CheckValidObject())
+		{
+			auto Value = JsonObject->GetField<EJson::None>(FieldName);
+			return Value->TryGetBool(bOutBool);
 		}
 		else
 		{
@@ -647,6 +686,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 		JsonObject.Method("void SetObjectField(const FString& FieldName, const FJsonObject& InObject)", &FJsonObjectContainer::SetObjectField);
 		JsonObject.Method("void SetArrayField(const FString& FieldName, const FJsonArray& InArray)", &FJsonObjectContainer::SetArrayField);
 
+		JsonObject.Method("bool TryGetStringField(const FString& FieldName, FString& OutString) const", &FJsonObjectContainer::TryGetStringField);
+		JsonObject.Method("bool TryGetNumberField(const FString& FieldName, float64& OutNumber) const", &FJsonObjectContainer::TryGetNumberField);
+		JsonObject.Method("bool TryGetBoolField(const FString& FieldName, bool& bOutBool) const", &FJsonObjectContainer::TryGetBoolField);
 		JsonObject.Method("bool TryGetObjectField(const FString& FieldName, FJsonObject& OutObject) const",
 			[](const FJsonObjectContainer& Object, const FString& FieldName, FJsonObjectContainer& OutObject)
 			{
