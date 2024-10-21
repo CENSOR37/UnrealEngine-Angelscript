@@ -80,6 +80,25 @@ void AssetManager_LoadPrimaryAssets(UAssetManager* AssetManager, const TArray<FP
 	}
 }
 
+void AssetManager_LoadPrimaryAssetWithType(UAssetManager* AssetManager, FPrimaryAssetType PrimaryAssetType, const TArray<FName>& LoadBundles, int32 Priority, UObject* OptionalCallbackObject, FName OptionalFinishedCallbackFunctionName, FName OptionalCanceledCallbackName)
+{
+	FStreamableDelegate CompleteDelegate{};
+	if (OptionalCallbackObject != nullptr && !OptionalFinishedCallbackFunctionName.IsNone())
+	{
+		// We bind the complete delegate here since it can be called by LoadPrimaryAssetsWithType if there's no work to be done.
+		CompleteDelegate.BindUFunction(OptionalCallbackObject, OptionalFinishedCallbackFunctionName);
+	}
+
+	TSharedPtr<FStreamableHandle> Handle = AssetManager->LoadPrimaryAssetsWithType(PrimaryAssetType, LoadBundles, CompleteDelegate, Priority);
+
+	if (Handle.IsValid() && OptionalCallbackObject != nullptr && !OptionalCanceledCallbackName.IsNone())
+	{
+		FStreamableDelegate CancelDelegate;
+		CancelDelegate.BindUFunction(OptionalCallbackObject, OptionalCanceledCallbackName);
+		Handle->BindCancelDelegate(CancelDelegate);
+	}
+}
+
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds::EOrder::Late, []
 {
 	auto UAssetManager_ = FAngelscriptBinds::ExistingClass("UAssetManager");
@@ -103,7 +122,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds
 	{
 		AssetManager_LoadPrimaryAssets(AssetManager, AssetsToLoad, LoadBundles, Priority, OptionalCallbackObject, OptionalFinishedCallbackFunctionName, OptionalCanceledCallbackName);
 	});
-
+	UAssetManager_.Method("void LoadPrimaryAssetsWithType(FPrimaryAssetType PrimaryAssetType, const TArray<FName>& LoadBundles = TArray<FName>(), int32 Priority = 0, UObject OptionalCallbackObject = nullptr, FName OptionalFinishedCallbackFunctionName = NAME_None, FName OptionalCanceledCallbackName = NAME_None)",
+	[](UAssetManager* AssetManager, FPrimaryAssetType PrimaryAssetType, const TArray<FName>& LoadBundles, int32 Priority, UObject* OptionalCallbackObject, FName OptionalFinishedCallbackFunctionName, FName OptionalCanceledCallbackName)
+	{
+		AssetManager_LoadPrimaryAssetWithType(AssetManager, PrimaryAssetType, LoadBundles, Priority, OptionalCallbackObject, OptionalFinishedCallbackFunctionName, OptionalCanceledCallbackName);
+	});
 	{
 		FAngelscriptBinds::FNamespace ns("UAssetManager");
 		FAngelscriptBinds::BindGlobalFunction("bool IsInitialized()", FUNC_TRIVIAL(UAssetManager::IsInitialized));
