@@ -3746,7 +3746,7 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 
 void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 {
-	static const FRegexPattern LiteralAssetsPattern(TEXT("asset\\s+([A-Za-z0-9_]+)\\s+of\\s+([A-Za-z0-9]+)\\s*($|\\r|\\n)"));
+	static const FRegexPattern LiteralAssetsPattern(TEXT("asset\\s+([A-Za-z0-9_]+)\\s+of\\s+([A-Za-z0-9_]+)\\s*($|\\r|\\n)"));
 
 	FString NewCode;
 	int32 PrevPosition = 0;
