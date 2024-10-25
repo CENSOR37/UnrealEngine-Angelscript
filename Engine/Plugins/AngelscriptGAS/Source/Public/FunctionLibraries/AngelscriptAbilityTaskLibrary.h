@@ -305,7 +305,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 		const FName StartSection = NAME_None,
 		const bool bStopWhenAbilityEnds = true,
 		const float AnimRootMotionTranslationScale = 1.f,
-		const float StartTimeSeconds = 0.f
+		const float StartTimeSeconds = 0.f,
+		const bool bAllowInterruptAfterBlendOut = false
 	)
 	{
 		return UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
@@ -316,7 +317,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 			StartSection,
 			bStopWhenAbilityEnds,
 			AnimRootMotionTranslationScale,
-			StartTimeSeconds
+			StartTimeSeconds,
+			bAllowInterruptAfterBlendOut
 		);
 	}
 
