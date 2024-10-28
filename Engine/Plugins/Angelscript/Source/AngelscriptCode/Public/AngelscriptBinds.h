@@ -34,17 +34,19 @@
 #endif
 #endif
 
+#define AS_STRINGIZE(x) #x
+
 #if AS_CAN_GENERATE_JIT
-#define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), #Cls, #Name, false
-#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), #Cls, #Name, true
-#define METHOD(Cls,Name) (&Cls::Name), #Cls, #Name, false
-#define METHOD_TRIVIAL(Cls,Name) (&Cls::Name), #Cls, #Name, true
-#define FUNCPR(Ret,Name,Args) ((Ret(*)Args)&Name), #Name, false
-#define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name), #Name, true
-#define FUNC(Name) (&Name), #Name, false
-#define FUNC_TRIVIAL(Name) (&Name), #Name, true
-#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name), #CustomNative, false
-#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name), #CustomNative, true
+#define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
+#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
+#define METHOD(Cls,Name) (&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
+#define METHOD_TRIVIAL(Cls,Name) (&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
+#define FUNCPR(Ret,Name,Args) ((Ret(*)Args)&Name), AS_STRINGIZE(Name), false
+#define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name), AS_STRINGIZE(Name), true
+#define FUNC(Name) (&Name), AS_STRINGIZE(Name), false
+#define FUNC_TRIVIAL(Name) (&Name), AS_STRINGIZE(Name), true
+#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name), AS_STRINGIZE(CustomNative), false
+#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name), AS_STRINGIZE(CustomNative), true
 #else
 #define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
 #define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
