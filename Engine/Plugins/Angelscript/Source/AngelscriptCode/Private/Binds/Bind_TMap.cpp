@@ -4,6 +4,7 @@
 #include "AngelscriptDocs.h"
 
 #include "ClassGenerator/ASClass.h"
+#include "ClassGenerator/ASStruct.h"
 
 #include "Containers/Set.h"
 #include "Containers/Map.h"
@@ -485,9 +486,18 @@ struct FAngelscriptMapType : public FAngelscriptType
 		if (Usage.SubTypes.Num() != 2)
 			return false;
 
+		bool bNativizeAllowed = true;
+		if (const UScriptStruct* KeyStruct = Cast<UScriptStruct>(Usage.SubTypes[0].GetUnrealStruct()))
+		{
+			if (KeyStruct->GetCppStructOps() == nullptr || !KeyStruct->GetCppStructOps()->HasGetTypeHash() || KeyStruct->IsA<UASStruct>() || !Usage.SubTypes[0].CanCompare() || (KeyStruct->StructFlags & STRUCT_IdenticalNative) == 0)
+			{
+				bNativizeAllowed = false;
+			}
+		}
+
 		FCppForm CppInnerKey;
 		FCppForm CppInnerValue;
-		if (Usage.SubTypes[0].GetCppForm(CppInnerKey) && Usage.SubTypes[1].GetCppForm(CppInnerValue))
+		if (bNativizeAllowed && Usage.SubTypes[0].GetCppForm(CppInnerKey) && Usage.SubTypes[1].GetCppForm(CppInnerValue))
 		{
 			if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0
 				&& !CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)

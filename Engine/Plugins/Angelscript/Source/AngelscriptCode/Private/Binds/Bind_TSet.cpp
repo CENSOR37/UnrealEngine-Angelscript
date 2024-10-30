@@ -3,6 +3,7 @@
 #include "AngelscriptManager.h"
 
 #include "ClassGenerator/ASClass.h"
+#include "ClassGenerator/ASStruct.h"
 
 #include "Containers/Set.h"
 #include "UObject/UnrealType.h"
@@ -314,8 +315,17 @@ struct FAngelscriptSetType : public FAngelscriptType
 		if (Usage.SubTypes.Num() != 1)
 			return false;
 
+		bool bNativizeAllowed = true;
+		if (const UScriptStruct* SubStruct = Cast<UScriptStruct>(Usage.SubTypes[0].GetUnrealStruct()))
+		{
+			if (SubStruct->GetCppStructOps() == nullptr || !SubStruct->GetCppStructOps()->HasGetTypeHash() || SubStruct->IsA<UASStruct>() || !Usage.SubTypes[0].CanCompare() || (SubStruct->StructFlags & STRUCT_IdenticalNative) == 0)
+			{
+				bNativizeAllowed = false;
+			}
+		}
+
 		FCppForm CppInner;
-		if (Usage.SubTypes[0].GetCppForm(CppInner))
+		if (bNativizeAllowed && Usage.SubTypes[0].GetCppForm(CppInner))
 		{
 			if (CppInner.CppType.Len() != 0 && !CppInner.bDisallowNativeNest)
 			{
