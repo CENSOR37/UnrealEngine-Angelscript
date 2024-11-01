@@ -936,7 +936,7 @@ public:
 	void SetSliderExponent(const TAttribute<float>& InSliderExponent) { SliderExponent = InSliderExponent; }
 
 	/** See the MinDesiredWidth attribute */
-	float GetMinDesiredWidth() const { return SliderExponent.Get(); }
+	float GetMinDesiredWidth() const { return MinDesiredWidth.Get(); }
 	void SetMinDesiredWidth(const TAttribute<float>& InMinDesiredWidth) { MinDesiredWidth = InMinDesiredWidth; }
 
 	const FSpinBoxStyle* GetWidgetStyle() const { return Style; }
