@@ -357,6 +357,8 @@ bool RunOneUnitTestHotReload(FAngelscriptTest& T)
 		}
 		else
 		{
+			T.ReportErrorOnCurrentLine(FString::Printf(
+				TEXT("Unxpected Test Error [%s]: %s"), *T.QualifiedTestName(), *ErrorMsg));
 			NumErrors++;
 		}
 	}
