@@ -328,6 +328,8 @@ bool RunOneUnitTestHotReload(FAngelscriptTest& T)
 	// On hot reload we need to install our own log device so we pick up Error-level logs outside the
 	// test framework.
 	FUnitTestHotReloadFeedbackContext LogDevice;
+	FFeedbackContext* OriginalGWarn = GWarn;
+	GWarn = &LogDevice;
 	GLog->AddOutputDevice(&LogDevice);
 
 	double TestStartTime = FPlatformTime::Seconds();
@@ -336,6 +338,7 @@ bool RunOneUnitTestHotReload(FAngelscriptTest& T)
 	RunOneUnitTest(T);
 
 	GLog->RemoveOutputDevice(&LogDevice);
+	GWarn = OriginalGWarn;
 	double ElapsedSecs = FPlatformTime::Seconds() - TestStartTime;
 
 	// We also need to replicate the AddExpectedError mechanism from Unreal's test framework.
