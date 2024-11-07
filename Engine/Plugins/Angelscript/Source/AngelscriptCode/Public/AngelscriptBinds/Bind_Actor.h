@@ -6,15 +6,15 @@
 struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
 {
 	static UActorComponent* CreateComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
-	static UActorComponent* GetComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
+	static UActorComponent* GetComponent(const AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
 	static UActorComponent* GetOrCreateComponent(AActor* Actor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName);
-	static void GetAllComponents(AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents);
+	static void GetAllComponents(const AActor* Actor, UClass* ComponentClass, TArray<UActorComponent*>& OutComponents);
 
-	static UActorComponent* GetComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
+	static UActorComponent* GetComponentFromMeta(class asCScriptFunction* Meta, const AActor* Actor, const FName& WithName);
 	static UActorComponent* GetOrCreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
 	static UActorComponent* CreateComponentFromMeta(class asCScriptFunction* Meta, AActor* Actor, const FName& WithName);
 
-	static void GetComponentGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
+	static void GetComponentGeneric(const AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponent, int TypeId, const FName& WithName)
 	{
 		*(UActorComponent**)OutComponent = GetComponent(Actor, ComponentClass.Get(), WithName);
 	}
@@ -29,7 +29,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptActorBinds
 		*(UActorComponent**)OutComponent = CreateComponent(Actor, ComponentClass.Get(), WithName);
 	}
 
-	static void GetAllComponentsGeneric(AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponentsArray, int TypeId, const FName& WithName)
+	static void GetAllComponentsGeneric(const AActor* Actor, const TSubclassOf<UObject>& ComponentClass, void* OutComponentsArray, int TypeId, const FName& WithName)
 	{
 		GetAllComponents(Actor, ComponentClass.Get(), *(TArray<UActorComponent*>*)OutComponentsArray);
 	}
