@@ -511,15 +511,9 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Power"), Category = "Math|Float")
 	static ENGINE_API double MultiplyMultiply_FloatFloat(double Base, double Exp);
 
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API float Multiply_FloatFloat(float A, float B);
-
 	/** Multiplication (A * B) */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "int * float", CompactNodeTitle = "*", Keywords = "* multiply"), Category = "Math|Float")
 	static ENGINE_API double Multiply_IntFloat(int32 A, double B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API float Divide_FloatFloat(float A, float B = 1.f);
 
 	UFUNCTION(BlueprintPure, CustomThunk, meta = (DisplayName = "% (Float)", CompactNodeTitle = "%", Keywords = "% modulus"), Category = "Math|Float")
 	static ENGINE_API double Percent_FloatFloat(double A, double B = 1.f);
@@ -584,27 +578,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Equal (Float)", CompactNodeTitle = "==", Keywords = "== equal"), Category = "Math|Float")
 	static ENGINE_API bool EqualEqual_DoubleDouble(double A, double B);
 
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API float Add_FloatFloat(float A, float B = 1.f);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API float Subtract_FloatFloat(float A, float B = 1.f);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool Less_FloatFloat(float A, float B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool Greater_FloatFloat(float A, float B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool LessEqual_FloatFloat(float A, float B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool GreaterEqual_FloatFloat(float A, float B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool EqualEqual_FloatFloat(float A, float B);
-
 	/** Returns true if A is nearly equal to B (|A - B| < ErrorTolerance) */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Nearly Equal (Float)", Keywords = "== equal"), Category = "Math|Float")
 	static ENGINE_API bool NearlyEqual_FloatFloat(double A, double B, double ErrorTolerance = 1.e-6);
@@ -612,9 +585,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	/** Returns true if A does not equal B (A != B)*/
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Not Equal (Float)", CompactNodeTitle = "!=", Keywords = "!= not equal"), Category = "Math|Float")
 	static ENGINE_API bool NotEqual_DoubleDouble(double A, double B);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API bool NotEqual_FloatFloat(float A, float B);
 
 	/** Returns true if value is between Min and Max (V >= Min && V <= Max)
 	 * If InclusiveMin is true, value needs to be equal or larger than Min, else it needs to be larger
@@ -849,9 +819,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Division (Whole and Remainder) to Integer64"), Category = "Math|Float")
 	static ENGINE_API int64 FMod64(double Dividend, double Divisor, double& Remainder);
 
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API int32 FMod(float Dividend, float Divisor, float& Remainder);
-
 	/** Sign (float, returns -1 if A < 0, 0 if A is zero, and +1 if A > 0) */
 	UFUNCTION(BlueprintPure, meta=(DisplayName = "Sign (Float)"), Category="Math|Float")
 	static ENGINE_API double SignOfFloat(double A);
@@ -1016,9 +983,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	/** Makes a 2d vector {X, Y} */
 	UFUNCTION(BlueprintPure, Category = "Math|Vector2D", meta = (Keywords = "construct build", NativeMakeFunc))
 	static ENGINE_API FVector2D MakeVector2D(double X, double Y);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API void BreakVector2D(FVector2D InVec, float& X, float& Y);
 
 	/** Breaks a 2D vector apart into X, Y. */
 	UFUNCTION(BlueprintPure, Category = "Math|Vector2D", meta = (NativeBreakFunc))
@@ -1231,7 +1195,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @see NormalSafe2D()
 	 */
 	UFUNCTION(BlueprintCallable, meta = (DisplayName = "Normalize In Place (Vector2D)", Keywords = "Unit Vector", ScriptMethod = "Normalize"), Category = "Math|Vector2D")
-	static ENGINE_API void Normalize2D(UPARAM(ref) FVector2D& A, float Tolerance = 1.e-8);
+	static ENGINE_API void Normalize2D(UPARAM(ref) FVector2D& A, float Tolerance = 1.e-8f);
 
 	/** Converts spherical coordinates on the unit sphere into a Cartesian unit length vector. */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Spherical2D To Unit Cartesian", Keywords = "Unit Vector", ScriptMethod = "SphericalToUnitCartesian"), Category = "Math|Vector2D")
@@ -1245,9 +1209,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "To Direction And Length", ScriptMethod = "ToDirectionAndLength"), Category = "Math|Vector2D")
 	static ENGINE_API void ToDirectionAndLength2D(FVector2D A, FVector2D &OutDir, double &OutLength);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API void ToDirectionAndLength2D(FVector2D A, FVector2D& OutDir, float& OutLength);
 
 	/**
 	 * Get this vector as a vector where each component has been rounded to the nearest int.
@@ -1340,9 +1301,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 */
 	UFUNCTION(BlueprintCallable, meta = (ScriptMethod = "Set"), Category = "Math|Vector")
 	static ENGINE_API void Vector_Set(UPARAM(ref) FVector& A, double X, double Y, double Z);
-
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API void BreakVector(FVector InVec, float& X, float& Y, float& Z);
 
 	/** Breaks a vector apart into X, Y, Z */
 	UFUNCTION(BlueprintPure, Category="Math|Vector", meta=(NativeBreakFunc))
@@ -1768,7 +1726,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @param Tolerance Minimum squared length of vector for normalization.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (DisplayName = "Normalize In Place (Vector)", ScriptMethod = "Normalize", Keywords = "Unit Vector"), Category = "Math|Vector")
-	static ENGINE_API void Vector_Normalize(UPARAM(ref) FVector& A, float Tolerance = 1.e-8);
+	static ENGINE_API void Vector_Normalize(UPARAM(ref) FVector& A, float Tolerance = 1.e-8f);
 
 	/** Linearly interpolates between A and B based on Alpha (100% of A when Alpha=0 and 100% of B when Alpha=1) */
 	UFUNCTION(BlueprintPure, meta=(DisplayName = "Lerp (Vector)", ScriptMethod = "LerpTo"), Category="Math|Vector")
@@ -2086,9 +2044,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintPure, meta = (Keywords = "construct build", NativeMakeFunc), Category = "Math|Vector4")
 	static ENGINE_API FVector4 MakeVector4(double X, double Y, double Z, double W);
 
-	UE_DEPRECATED(5.0, "This method has been deprecated and will be removed. Use the double version instead.")
-	static ENGINE_API void BreakVector4(const FVector4& InVec, float& X, float& Y, float& Z, float& W);
-
 	/** Breaks a 4D vector apart into X, Y, Z, W. */
 	UFUNCTION(BlueprintPure, meta = (NativeBreakFunc), Category = "Math|Vector4")
 	static ENGINE_API void BreakVector4(const FVector4& InVec, double& X, double& Y, double& Z, double& W);
@@ -2266,7 +2221,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @param Tolerance Minimum squared length of vector for normalization.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (DisplayName = "Normalize In Place XYZ (Vector4)", ScriptMethod = "Normalize3", Keywords = "Unit Vector"), Category = "Math|Vector4")
-	static ENGINE_API void Vector4_Normalize3(UPARAM(ref) FVector4& A, float Tolerance = 1.e-8);
+	static ENGINE_API void Vector4_Normalize3(UPARAM(ref) FVector4& A, float Tolerance = 1.e-8f);
 
 	/** 
 	 * Given a direction vector and a surface normal, returns the vector reflected across the surface normal.
@@ -4344,20 +4299,6 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	// Geometry
 	//
 
-	/**  
-	 * Finds the minimum area rectangle that encloses all of the points in InVerts
-	 * Uses algorithm found in http://www.geometrictools.com/Documentation/MinimumAreaRectangle.pdf
-	 *	
-	 * @param		InVerts	- Points to enclose in the rectangle
-	 * @outparam	OutRectCenter - Center of the enclosing rectangle
-	 * @outparam	OutRectSideA - Vector oriented and sized to represent one edge of the enclosing rectangle, orthogonal to OutRectSideB
-	 * @outparam	OutRectSideB - Vector oriented and sized to represent one edge of the enclosing rectangle, orthogonal to OutRectSideA
-	*/
-	UE_DEPRECATED(5.0, "Use MinAreaRectangle instead. This deprecated version incorrectly returns the average of all input points as the rectangle center.")
-	UFUNCTION(BlueprintCallable, Category="Math|Geometry", meta=(WorldContext="WorldContextObject", CallableWithoutWorldContext,
-		DeprecatedFunction, DeprecationMessage = "Use 'Min Area Rectangle' instead; this deprecated version incorrectly returns the average of all input points as the rectangle center."))
-	static ENGINE_API void MinimumAreaRectangle(UObject* WorldContextObject, const TArray<FVector>& InVerts, const FVector& SampleSurfaceNormal, FVector& OutRectCenter, FRotator& OutRectRotation, float& OutSideLengthX, float& OutSideLengthY, bool bDebugDraw = false);
-
 	/**
 	 * Finds the minimum area rectangle that encloses a set of coplanar points.
 	 * Uses the exhaustive search algorithm in http://www.geometrictools.com/Documentation/MinimumAreaRectangle.pdf
@@ -4585,7 +4526,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @return The equivalent 2D index of the array
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Conversions|Indices", meta=(DisplayName="Convert a 1D Index to a 2D Index"))
-	static FIntPoint Convert1DTo2D(int32 Index1D, int32 XSize);
+	static ENGINE_API FIntPoint Convert1DTo2D(int32 Index1D, int32 XSize);
 
 	/**
 	 *
@@ -4598,7 +4539,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @return The equivalent 3D index of the array
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Conversions|Indices", meta=(DisplayName="Convert a 1D Index to a 3D Index"))
-	static FIntVector Convert1DTo3D(int32 Index1D, int32 XSize, int32 YSize);
+	static ENGINE_API FIntVector Convert1DTo3D(int32 Index1D, int32 XSize, int32 YSize);
 
 	/**
 	 *
@@ -4610,7 +4551,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @return The equivalent 1D index of the array
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Conversions|Indices", meta=(DisplayName="Convert a 2D Index to a 1D Index"))
-	static int32 Convert2DTo1D(const FIntPoint& Index2D, int32 XSize);
+	static ENGINE_API int32 Convert2DTo1D(const FIntPoint& Index2D, int32 XSize);
 
 	/**
 	 *
@@ -4623,7 +4564,7 @@ class UKismetMathLibrary : public UBlueprintFunctionLibrary
 	 * @return The equivalent 1D index of the array
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Conversions|Indices", meta=(DisplayName="Convert a 3D Index to a 1D Index"))
-	static int32 Convert3DTo1D(const FIntVector& Index3D, int32 XSize, int32 YSize);
+	static ENGINE_API int32 Convert3DTo1D(const FIntVector& Index3D, int32 XSize, int32 YSize);
 
 	// NetQuantized vector make/breaks
 	UFUNCTION(BlueprintPure, Category = "Math|Vector", meta = (NativeMakeFunc))
