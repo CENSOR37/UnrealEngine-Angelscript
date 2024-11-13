@@ -2474,7 +2474,7 @@ void UEditorActorSubsystem::ReplaceActors(
 			if (NewActor->GetClass()->IsChildOf(OldActor->GetClass()))
 			{
 				NewActor->UnregisterAllComponents();
-				FCopyPropertiesForUnrelatedObjectsParams Options;
+				UEngine::FCopyPropertiesForUnrelatedObjectsParams Options;
 				Options.bNotifyObjectReplacement = true;
 				UEditorEngine::CopyPropertiesForUnrelatedObjects(OldActor, NewActor, Options);
 				NewActor->RegisterAllComponents();

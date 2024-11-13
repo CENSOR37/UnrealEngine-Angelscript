@@ -225,7 +225,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 		FAngelscriptBinds::BindGlobalFunction("FText FromStringTable(const FName InTableId, const FString& InKey, const EStringTableLoadingPolicy InLoadingPolicy = EStringTableLoadingPolicy::FindOrLoad) no_discard", FUNC_TRIVIAL(FText::FromStringTable));
 		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val) no_discard", FUNC_TRIVIAL(FText::FromName));
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val) no_discard", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
-		FAngelscriptBinds::BindGlobalFunction("FText AsCultureInvariant(const FString& Val) no_discard", FUNCPR_TRIVIAL(FText, FText::AsCultureInvariant, (const FString&)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsCultureInvariant(const FString& Val) no_discard", [](const FString& Val) -> FText { return FText::AsCultureInvariant(Val); });
 		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FFormatArgumentValue>& Args) no_discard", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FFormatArgumentValue>&)));
 		FAngelscriptBinds::BindGlobalFunction("FText Join(const FText& Delimiter, const TArray<FText>& Args) no_discard", FUNCPR_TRIVIAL(FText, FText::Join, (const FText&, const TArray<FText>&)));
 

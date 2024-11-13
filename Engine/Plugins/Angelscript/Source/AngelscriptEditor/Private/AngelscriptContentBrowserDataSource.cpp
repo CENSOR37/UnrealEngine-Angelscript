@@ -25,7 +25,7 @@ FContentBrowserItemData UAngelscriptContentBrowserDataSource::CreateAssetItem(UO
 	return FContentBrowserItemData(
 		this,
 		EContentBrowserItemFlags::Type_File | EContentBrowserItemFlags::Category_Asset,
-		*(TEXT("/All/Angelscript/") + Asset->GetName()), Asset->GetFName(), FText::FromString(DisplayName), Payload);
+		*(TEXT("/All/Angelscript/") + Asset->GetName()), Asset->GetFName(), FText::FromString(DisplayName), Payload, NAME_None);
 }
 
 void UAngelscriptContentBrowserDataSource::CompileFilter(const FName InPath, const FContentBrowserDataFilter& InFilter, FContentBrowserDataCompiledFilter& OutCompiledFilter)

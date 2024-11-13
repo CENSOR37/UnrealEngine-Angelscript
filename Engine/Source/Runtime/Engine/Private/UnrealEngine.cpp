@@ -17782,11 +17782,13 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 
 			// HAZE FIX(LV): We need to toggle off reinstancing mode while we write components,
 			// otherwise we will be diffing with the wrong archetype.
-			TGuardValue<bool> ToggleReinstancing(GIsReinstancing, false);
-			
+			bool bWasReinstancing = GIsReinstancing;
+			GIsReinstancing = true;
 			UE::FScopedIDOSerializationContext IDOSaveContext(OldInstance, /*bImpersonate*/ true);
 			
 			FObjectWriter SubObjWriter(OldInstance, pRecord->SavedProperties, true, true, Params.bDoDelta, AdditionalPortFlags);
+			GIsReinstancing = bWasReinstancing;
+			// END HAZE FIX
 		}
 	}
 

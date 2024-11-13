@@ -3091,7 +3091,7 @@ bool UAssetRegistryImpl::GetReferencers(FName PackageName, TArray<FName>& OutRef
 	TArray<FAssetIdentifier> TempReferencers;
 
 	if (!GetReferencers(FAssetIdentifier(PackageName), TempReferencers, Category, Flags))
-		{
+	{
 		return false;
 	}
 	ConvertAssetIdentifiersToPackageNames(TempReferencers, OutReferencers);
@@ -3103,13 +3103,13 @@ bool IAssetRegistry::K2_GetReferencers(FName PackageName, const FAssetRegistryDe
 	UE::AssetRegistry::FDependencyQuery Flags;
 	bool bResult = false;
 	if (ReferenceOptions.GetPackageQuery(Flags))
-			{
+	{
 		bResult = GetReferencers(PackageName, OutReferencers, UE::AssetRegistry::EDependencyCategory::Package, Flags) || bResult;
-			}
+	}
 	if (ReferenceOptions.GetSearchableNameQuery(Flags))
 	{
 		bResult = GetReferencers(PackageName, OutReferencers, UE::AssetRegistry::EDependencyCategory::SearchableName, Flags) || bResult;
-		}
+	}
 	if (ReferenceOptions.GetManageQuery(Flags))
 	{
 		bResult = GetReferencers(PackageName, OutReferencers, UE::AssetRegistry::EDependencyCategory::Manage, Flags) || bResult;
@@ -3637,9 +3637,9 @@ bool RunAssetThroughFilter(const FAssetData& AssetData, const FARCompiledFilter&
 {
 	const bool bPassFilterValue = FilterMode == EFilterMode::Inclusive;
 	if (Filter.IsEmpty())
-		{
+	{
 		return bPassFilterValue;
-		}
+	}
 
 	const bool bFilterResult = RunAssetThroughFilter_Unchecked(AssetData, Filter, bPassFilterValue);
 	return bFilterResult == bPassFilterValue;
@@ -7198,7 +7198,7 @@ void FAssetRegistryImpl::RemovePackageData(Impl::FEventContext& EventContext, co
 		{
 			FDependsNode* NewNode = State.CreateOrFindDependsNode(PackageAssetIdentifier);
 			for (TPair<FAssetIdentifier, FDependsNode::FPackageFlagSet>& Pair : PackageReferencers)
-		{
+			{
 				FDependsNode* ReferencerNode = State.CreateOrFindDependsNode(Pair.Key);
 				if (ReferencerNode != nullptr)
 				{
@@ -8536,35 +8536,6 @@ void FAssetRegistryImpl::GetSubClasses_Recursive(Impl::FClassInheritanceContext&
 	}
 }
 
-// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
-void FAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
-{
-	FAssetIdentifier ReferencerId(ReferencerPackage);
-	FAssetIdentifier DependencyId(DependencyPackage);
-
-	FDependsNode* ReferencerNode = State.FindDependsNode(ReferencerId);
-	FDependsNode* DependencyNode = State.FindDependsNode(DependencyId);
-
-	if (ReferencerNode != nullptr && DependencyNode != nullptr)
-	{
-		DependencyNode->AddReferencer(ReferencerNode);
-		ReferencerNode->AddDependency(DependencyNode, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyProperty::Hard);
-	}
-}
-}
-
-ASSETREGISTRY_API void Hack_AddManualAssetDependency(IAssetRegistry& AssetRegistry, FName ReferencerPackage, FName DependencyPackage)
-{
-	UAssetRegistryImpl& Impl = (UAssetRegistryImpl&)AssetRegistry;
-	Impl.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
-}
-
-void UAssetRegistryImpl::Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage)
-{
-	FWriteScopeLock InterfaceScopeLock(InterfaceLock);
-	GuardedData.Hack_AddManualAssetDependency(ReferencerPackage, DependencyPackage);
-}
-// END AS FIX
 
 #if WITH_EDITOR
 void FAssetRegistryImpl::RequestPauseBackgroundProcessing()
@@ -8592,6 +8563,8 @@ bool FAssetRegistryImpl::IsBackgroundProcessingPaused() const
 	return true;
 }
 #endif
+
+}
 
 #if WITH_EDITOR
 static FString GAssetRegistryManagementPathsPackageDebugName;
@@ -8655,18 +8628,18 @@ void FAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, F
 
 	if (bClearExisting)
 	{
-	// Find all nodes with incoming manage dependencies
-	for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : State.CachedDependsNodes)
-	{
-			Pair.Value->IterateOverDependencies([&ExistingManagedNodes](FDependsNode* TestNode, EDependencyCategory Category, EDependencyProperty Property, bool bUnique)
+		// Find all nodes with incoming manage dependencies
+		for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : State.CachedDependsNodes)
 		{
-			ExistingManagedNodes.Add(TestNode);
+			Pair.Value->IterateOverDependencies([&ExistingManagedNodes](FDependsNode* TestNode, EDependencyCategory Category, EDependencyProperty Property, bool bUnique)
+				{
+					ExistingManagedNodes.Add(TestNode);
 				}, EDependencyCategory::Manage);
-	}
+		}
 
 		// Clear them
 		for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : State.CachedDependsNodes)
-	{
+		{
 			Pair.Value->ClearDependencies(EDependencyCategory::Manage);
 		}
 		for (FDependsNode* NodeToClear : ExistingManagedNodes)
@@ -8799,7 +8772,7 @@ void FAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, F
 	for (FDependsNode* ManageNode : NewManageNodes)
 	{
 		ExistingManagedNodes.Add(ManageNode);
-			}
+	}
 	// Restore all nodes to manage dependencies sorted and references sorted, so we can efficiently read them in future operations
 	State.SetDependencyNodeSorting(ShouldSortDependencies(), ShouldSortReferencers());
 

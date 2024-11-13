@@ -181,6 +181,32 @@ struct FASStructOps : UASStruct::ICppStructOps
 #if WITH_EDITOR
 	virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const { return true; }
 #endif
+
+	virtual void InitializeIntrusiveUnsetOptionalValue(void* Data) const override {}
+	virtual bool IsIntrusiveOptionalValueSet(const void* Data) const override { return false; }
+	virtual void ClearIntrusiveOptionalValue(void* Data) const override {}
+	virtual bool IsIntrusiveOptionalSafeForGC() const override { return false; }
+
+	EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& InData, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const override
+	{
+		if (!Struct)
+		{
+			return EPropertyVisitorControlFlow::StepOver;
+		}
+
+		return Struct->Visit(Path, InData, InFunc);
+	}
+
+	void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const override
+	{
+		if (!Struct)
+		{
+			return nullptr;
+		}
+
+		return Struct->ResolveVisitedPathInfo(Data, Info);
+	}
+
 };
 
 UASStruct::UASStruct(const FObjectInitializer& ObjectInitializer)

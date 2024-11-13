@@ -1,4 +1,4 @@
-#include "InstancedStruct.h"
+#include "StructUtils/InstancedStruct.h"
 
 #include "AngelscriptDocs.h"
 #include "AngelscriptBinds.h"
