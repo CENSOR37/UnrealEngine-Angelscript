@@ -38,6 +38,10 @@
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "AutoRTFM/AutoRTFM.h"
 
+// AS FIX(LV): Runtime generated classes (angelscript)
+#include "UObject/CoreNet.h"
+// END AS FIX
+
 DEFINE_LOG_CATEGORY(LogScriptFrame);
 DEFINE_LOG_CATEGORY_STATIC(LogScriptCore, Log, All);
 
