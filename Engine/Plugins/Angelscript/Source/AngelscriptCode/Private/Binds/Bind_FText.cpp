@@ -69,13 +69,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText(FAngelscriptBinds::EOrde
 	ETextIdenticalModeFlags_["DeepCompare"] = ETextIdenticalModeFlags::DeepCompare;
 	ETextIdenticalModeFlags_["LexicalCompareInvariants"] = ETextIdenticalModeFlags::LexicalCompareInvariants;
 
-	auto EDateTimeStyle_ = FAngelscriptBinds::Enum("EDateTimeStyle");
-	EDateTimeStyle_["Default"] = EDateTimeStyle::Default;
-	EDateTimeStyle_["Short"] = EDateTimeStyle::Short;
-	EDateTimeStyle_["Medium"] = EDateTimeStyle::Medium;
-	EDateTimeStyle_["Long"] = EDateTimeStyle::Long;
-	EDateTimeStyle_["Full"] = EDateTimeStyle::Full;
-
 	// Register text type
 	auto FText_ = FAngelscriptBinds::ValueClass<FText>("FText", FBindFlags());
 	FAngelscriptType::Register(MakeShared<FTextType>());

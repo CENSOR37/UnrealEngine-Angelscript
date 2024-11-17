@@ -79,6 +79,11 @@ struct FAngelscriptFunctionSignature
 		if (InFunction->HasMetaData(NAME_Signature_ScriptName))
 		{
 			OutScriptName = InFunction->GetMetaData(NAME_Signature_ScriptName);
+
+			// Multiple function names might be indicated with semicolons. Take the first one.
+			int SemicolonIndex;
+			if (OutScriptName.FindChar(';', SemicolonIndex))
+				OutScriptName = OutScriptName.Mid(0, SemicolonIndex);
 		}
 		else
 		{
