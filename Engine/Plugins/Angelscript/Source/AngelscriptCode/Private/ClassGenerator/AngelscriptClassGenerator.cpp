@@ -3193,8 +3193,11 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 	// Add all properties from angelscript as FProperty to the class
 	int32 PropertiesSize = AddClassProperties(ClassDesc);
-	int32 MinAlignment = SuperClass->GetMinAlignment();
 	check(PropertiesSize >= SuperClass->GetContainerSize());
+
+	// Get the script type's alignment if available, otherwise default to super alignment
+	int32 MinAlignment = (ScriptType ? ScriptType->alignment : SuperClass->MinAlignment);
+	check(MinAlignment >= SuperClass->MinAlignment);
 
 	TArray<UASFunction*> FunctionsWithValidate;
 
