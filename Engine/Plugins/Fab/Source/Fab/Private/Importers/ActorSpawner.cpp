@@ -42,7 +42,7 @@ bool UFabStaticMeshPlaceholderSpawner::CanCreateActorFrom(const FAssetData& Asse
 {
 	if (!AssetData.IsValid() || !AssetData.IsInstanceOf(UStaticMesh::StaticClass()))
 	{
-		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidAsset", "A Static Mesh should be supplied.");
+		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidFabStaticMesh", "A Static Mesh should be supplied.");
 		return false;
 	}
 	return true;
@@ -84,7 +84,7 @@ bool UFabSkeletalMeshPlaceholderSpawner::CanCreateActorFrom(const FAssetData& As
 {
 	if (!AssetData.IsValid() || !AssetData.IsInstanceOf(USkeletalMesh::StaticClass()))
 	{
-		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidAsset", "A Skeletal Mesh should be supplied.");
+		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidFabSkeletalMesh", "A Skeletal Mesh should be supplied.");
 		return false;
 	}
 	return true;
@@ -127,14 +127,14 @@ bool UFabDecalPlaceholderSpawner::CanCreateActorFrom(const FAssetData& AssetData
 {
 	if (!AssetData.IsValid() || !AssetData.IsInstanceOf(UMaterialInstanceConstant::StaticClass()))
 	{
-		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidAsset", "A Material Instance Constant should be supplied.");
+		OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidFabMaterialInstance", "A Material Instance Constant should be supplied.");
 		return false;
 	}
 	if (FString TagValue; AssetData.GetTagValue(GET_MEMBER_NAME_CHECKED(UMaterialInstanceConstant, Parent), TagValue))
 	{
 		if (!TagValue.Contains("M_MS_Decal", ESearchCase::CaseSensitive, ESearchDir::FromEnd))
 		{
-			OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidAsset", "A Fab Deferred Decal Material Instance Constant should be supplied.");
+			OutErrorMsg = NSLOCTEXT("CanCreateActor", "InvalidFabDecalMaterialInstance", "A Fab Deferred Decal Material Instance Constant should be supplied.");
 			return false;
 		}
 	}
