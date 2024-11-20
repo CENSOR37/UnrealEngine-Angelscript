@@ -1763,12 +1763,8 @@ void FRDGBuilder::Execute()
 	{
 		BeginFlushResourcesRHI();
 		WaitForParallelSetupTasks(ERDGSetupTaskWaitPoint::Compile);
-
-		if (ParallelSetup.bEnabled)
-		{
-			AsyncSetupQueue.Pipe.WaitUntilEmpty();
-			ProcessAsyncSetupQueue();
-		}
+		AsyncSetupQueue.Pipe.WaitUntilEmpty();
+		ProcessAsyncSetupQueue();
 
 		const int32 ParallelCompileResourceThreshold = 32;
 		const int32 NumBuffers   = Buffers.Num();
@@ -3937,8 +3933,10 @@ void FRDGBuilder::AddLastTextureTransition(FRDGTexture* Texture)
 		{
 			if (!SubresourceStateBefore)
 			{
+				const FRDGPassHandle AcquirePass = Texture->AcquirePass.IsValid() ? Texture->FirstPass : GetProloguePassHandle();
+
 				SubresourceStateBefore = AllocSubresource();
-				SubresourceStateBefore->SetPass(GetPassPipeline(Texture->FirstPass), Texture->FirstPass);
+				SubresourceStateBefore->SetPass(GetPassPipeline(AcquirePass), AcquirePass);
 			}
 
 			State = SubresourceStateBefore;
