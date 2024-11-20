@@ -3,15 +3,14 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Claims;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
+using EpicGames.Horde.Notifications;
 using HordeServer.Agents;
 using HordeServer.Configuration;
 using HordeServer.Devices;
 using HordeServer.Issues;
-using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
 using HordeServer.Streams;
 using HordeServer.Users;
-using MongoDB.Bson;
 
 namespace HordeServer.Notifications
 {
@@ -102,7 +101,7 @@ namespace HordeServer.Notifications
 		/// <param name="slack">Whether to receive Slack notifications</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		/// <returns></returns>
-		Task<bool> UpdateSubscriptionsAsync(ObjectId triggerId, ClaimsPrincipal user, bool? email, bool? slack, CancellationToken cancellationToken);
+		Task<bool> UpdateSubscriptionsAsync(NotificationTriggerId triggerId, ClaimsPrincipal user, bool? email, bool? slack, CancellationToken cancellationToken);
 
 		/// <summary>
 		/// Gets the current subscriptions for a user
@@ -111,7 +110,7 @@ namespace HordeServer.Notifications
 		/// <param name="user"></param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		/// <returns>Subscriptions for that user</returns>
-		Task<INotificationSubscription?> GetSubscriptionsAsync(ObjectId triggerId, ClaimsPrincipal user, CancellationToken cancellationToken);
+		Task<INotificationSubscription?> GetSubscriptionsAsync(NotificationTriggerId triggerId, ClaimsPrincipal user, CancellationToken cancellationToken);
 
 		/// <summary>
 		/// Notify all subscribers that a job step has finished

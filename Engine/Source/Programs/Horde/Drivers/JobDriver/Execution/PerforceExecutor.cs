@@ -56,10 +56,10 @@ namespace JobDriver.Execution
 			if (_autoSdkWorkspaceInfo != null)
 			{
 				using TelemetrySpan autoSdkSpan = Tracer.StartActiveSpan("Workspace");
-				autoSdkSpan.SetAttribute("resource.name", "AutoSDK");
+				autoSdkSpan.SetAttribute("horde.workspace", "AutoSDK");
 
 				ManagedWorkspaceOptions options = WorkspaceInfo.GetMwOptions(_autoSdkWorkspaceInfo);
-				_autoSdkWorkspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(_autoSdkWorkspaceInfo, _rootDir, options, logger, cancellationToken);
+				_autoSdkWorkspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(_autoSdkWorkspaceInfo, _rootDir, options, Tracer, logger, cancellationToken);
 
 				using IPerforceConnection autoSdkPerforce = await PerforceConnection.CreateAsync(_autoSdkWorkspace.PerforceSettings, logger);
 				await _autoSdkWorkspace.SetupWorkspaceAsync(autoSdkPerforce, cancellationToken);
@@ -105,12 +105,12 @@ namespace JobDriver.Execution
 			}
 
 			{
-				using TelemetrySpan autoSdkSpan = Tracer.StartActiveSpan("Workspace");
-				autoSdkSpan.SetAttribute("resource.name", _workspaceInfo.Identifier);
+				using TelemetrySpan workspaceSpan = Tracer.StartActiveSpan("Workspace");
+				workspaceSpan.SetAttribute("horde.workspace", _workspaceInfo.Identifier);
 				
 				// Sync the regular workspace
 				ManagedWorkspaceOptions options = WorkspaceInfo.GetMwOptions(_workspaceInfo);
-				_workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(_workspaceInfo, _rootDir, options, logger, cancellationToken);
+				_workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(_workspaceInfo, _rootDir, options, Tracer, logger, cancellationToken);
 
 				using IPerforceConnection perforce = await PerforceConnection.CreateAsync(_workspace.PerforceSettings, logger);
 				await _workspace.SetupWorkspaceAsync(perforce, cancellationToken);
@@ -270,7 +270,7 @@ namespace JobDriver.Execution
 				{
 					ManagedWorkspaceOptions options = WorkspaceInfo.GetMwOptions(pendingWorkspace);
 
-					WorkspaceInfo workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(pendingWorkspace, rootDir, options, logger, cancellationToken);
+					WorkspaceInfo workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(pendingWorkspace, rootDir, options, tracer, logger, cancellationToken);
 					workspaces.Add(workspace);
 				}
 

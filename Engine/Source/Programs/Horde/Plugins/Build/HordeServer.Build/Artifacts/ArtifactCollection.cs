@@ -145,8 +145,11 @@ namespace HordeServer.Artifacts
 
 		class ArtifactBuilder : IArtifactBuilder
 		{
+			record class AliasInfo(string Name, IBlobRef BlobRef, int Rank, ReadOnlyMemory<byte> Data);
+
 			readonly IArtifact _artifact;
 			readonly IStorageNamespace _storage;
+			readonly List<AliasInfo> _aliases = new List<AliasInfo>();
 
 			public ArtifactId Id => _artifact.Id;
 			public ArtifactName Name => _artifact.Name;
@@ -166,11 +169,21 @@ namespace HordeServer.Artifacts
 			}
 
 			public Task AddAliasAsync(string name, IBlobRef handle, int rank = 0, ReadOnlyMemory<byte> data = default, CancellationToken cancellationToken = default)
-				=> _storage.AddAliasAsync(name, handle, rank, data, cancellationToken);
+			{
+				_aliases.Add(new AliasInfo(name, handle, rank, data.ToArray()));
+				return Task.CompletedTask;
+			}
 
 			public async Task<IArtifact> CompleteAsync(IHashedBlobRef blobRef, CancellationToken cancellationToken = default)
 			{
-				await _storage.WriteRefAsync(_artifact.RefName, blobRef, cancellationToken: cancellationToken);
+				await using (IStorageWriter writer = _storage.CreateWriter(cancellationToken))
+				{
+					foreach (AliasInfo aliasInfo in _aliases)
+					{
+						await writer.AddAliasAsync(aliasInfo.Name, aliasInfo.BlobRef, aliasInfo.Rank, aliasInfo.Data, cancellationToken);
+					}
+					await writer.AddRefAsync(_artifact.RefName, blobRef, cancellationToken: cancellationToken);
+				}
 				return _artifact;
 			}
 
@@ -283,9 +296,13 @@ namespace HordeServer.Artifacts
 			await _artifactExpiryCollection.UpdateOneAsync(streamFilter, streamUpdate, new UpdateOptions { IsUpsert = true }, cancellationToken);
 		}
 		/// <inheritdoc/>
-		public async IAsyncEnumerable<IArtifact> FindAsync(StreamId? streamId = null, CommitId? minCommitId = null, CommitId? maxCommitId = null, ArtifactName? name = null, ArtifactType? type = null, IEnumerable<string>? keys = null, int maxResults = 100, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+		public async IAsyncEnumerable<IArtifact> FindAsync(ArtifactId[]? ids = null, StreamId? streamId = null, CommitId? minCommitId = null, CommitId? maxCommitId = null, ArtifactName? name = null, ArtifactType? type = null, IEnumerable<string>? keys = null, int maxResults = 100, [EnumeratorCancellation] CancellationToken cancellationToken = default)
 		{
 			FilterDefinition<ArtifactDocument> filter = FilterDefinition<ArtifactDocument>.Empty;
+			if (ids != null && ids.Length > 0)
+			{
+				filter &= Builders<ArtifactDocument>.Filter.In(x => x.Id, ids.ConvertAll(x => BinaryIdUtils.ToObjectId(x.Id)));
+			}
 			if (streamId != null)
 			{
 				filter &= Builders<ArtifactDocument>.Filter.Eq(x => x.StreamId, streamId.Value);
@@ -414,7 +431,7 @@ namespace HordeServer.Artifacts
 			_logger.LogInformation("Deleting {StreamId} artifact {ArtifactId}, ref {RefName} (created {CreateTime})", artifact.StreamId, artifact.Id, artifact.RefName, artifact.CreatedAtUtc);
 
 			IStorageNamespace storageNamespace = _storageService.GetNamespace(artifact.NamespaceId);
-			await storageNamespace.DeleteRefAsync(artifact.RefName, cancellationToken);
+			await storageNamespace.RemoveRefAsync(artifact.RefName, cancellationToken);
 
 			FilterDefinition<ArtifactDocument> filter = Builders<ArtifactDocument>.Filter.Eq(x => x.Id, artifact.Id);
 			await _artifactCollection.DeleteOneAsync(filter, cancellationToken);
@@ -429,7 +446,7 @@ namespace HordeServer.Artifacts
 				{
 					// Delete the ref allowing the storage service to expire this data
 					_logger.LogInformation("Expiring {StreamId} artifact {ArtifactId}, ref {RefName} (created {CreateTime})", artifact.StreamId, artifact.Id, artifact.RefName, artifact.CreatedAtUtc);
-					await storageNamespace.DeleteRefAsync(artifact.RefName, cancellationToken);
+					await storageNamespace.RemoveRefAsync(artifact.RefName, cancellationToken);
 				}
 
 				FilterDefinition<ArtifactDocument> filter = Builders<ArtifactDocument>.Filter.In(x => x.Id, artifactGroup.Select(x => x.Id));

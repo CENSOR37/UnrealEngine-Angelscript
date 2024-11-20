@@ -67,7 +67,10 @@ public class IdleTimeoutTransport : ComputeTransport
 	}
 
 	/// <inheritdoc/>
-	public override ValueTask MarkCompleteAsync(CancellationToken cancellationToken) => new ValueTask();
+	public override ValueTask MarkCompleteAsync(CancellationToken cancellationToken)
+	{
+		return _inner.MarkCompleteAsync(cancellationToken);
+	}
 
 	/// <summary>
 	/// Start a loop monitoring activity on the inner transport
@@ -82,12 +85,8 @@ public class IdleTimeoutTransport : ComputeTransport
 			TimeSpan remainingTime = NoDataTimeout - TimeSinceActivity;
 			if (remainingTime < TimeSpan.Zero)
 			{
-				logger.LogWarning("Terminating compute transport due to timeout (last tick at {Time})", DateTime.UtcNow - TimeSinceActivity);
-#if NET8_0_OR_GREATER
+				logger.LogWarning("Terminating compute transport due to timeout ({Timeout} ms with last tick at {Time})", (int)NoDataTimeout.TotalMilliseconds, DateTime.UtcNow - TimeSinceActivity);
 				await cts.CancelAsync();
-#else
-				cts.Cancel();
-#endif
 				break;
 			}
 			await Task.Delay(remainingTime + TimeSpan.FromSeconds(0.2), cancellationToken);

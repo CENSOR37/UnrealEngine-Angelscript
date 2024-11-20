@@ -4,13 +4,13 @@ using EpicGames.Horde.Agents;
 using EpicGames.Horde.Agents.Pools;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
+using EpicGames.Horde.Streams;
 using EpicGames.Horde.Users;
 using HordeCommon.Rpc.Messages;
 using HordeServer.Agents;
 using HordeServer.Agents.Pools;
 using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
-using HordeServer.Streams;
 using HordeServer.Utilities;
 
 namespace HordeServer.Tests.Jobs
@@ -100,8 +100,8 @@ namespace HordeServer.Tests.Jobs
 			Fixture fixture = await SetupPoolWithAgentAsync(isPoolAutoScaled: true, shouldCreateAgent: true, isAgentEnabled: true);
 
 			// update template with some step states
-			IStream stream = await StreamCollection.GetAsync(fixture.StreamConfig!);
-			stream = Deref(await StreamCollection.TryUpdateTemplateRefAsync(stream, fixture.TemplateRefId1, new List<UpdateStepStateRequest>() { new UpdateStepStateRequest() { Name = "Paused Step", PausedByUserId = new UserId(BinaryIdUtils.CreateNew()).ToString() } }));
+			IStream stream = (await StreamCollection.GetAsync(fixture.StreamConfig!.Id))!;
+			stream = Deref(await stream.TryUpdateTemplateRefAsync(fixture.TemplateRefId1, new List<UpdateStepStateRequest>() { new UpdateStepStateRequest() { Name = "Paused Step", PausedByUserId = new UserId(BinaryIdUtils.CreateNew()).ToString() } }));
 
 			// create a new graph with the associated nodes
 			List<NewGroup> newGroups = new List<NewGroup>();

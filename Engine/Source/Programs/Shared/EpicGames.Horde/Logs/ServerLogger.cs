@@ -55,7 +55,7 @@ namespace EpicGames.Horde.Logs
 			_internalLogger = internalLogger;
 			_builder = new LogBuilder(LogFormat.Json, internalLogger);
 			_store = _hordeClient.GetStorageNamespace(logId);
-			_writer = _store.CreateBlobWriter();
+			_writer = _store.CreateBlobWriter($"{logId}");
 
 			_tailTaskStop = new AsyncEvent();
 			_tailTask = Task.Run(() => TickTailAsync());
@@ -411,8 +411,13 @@ namespace EpicGames.Horde.Logs
 			}
 			catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
 			{
-				_internalLogger.LogDebug(ex, "Log tail deadline exceeded, ignoring.");
+				_internalLogger.LogInformation(ex, "Log tail deadline exceeded, ignoring.");
 				return -1;
+			}
+			catch (Exception ex)
+			{
+				_internalLogger.LogWarning(ex, "Exception while updating log: {Message}", ex.Message);
+				throw;
 			}
 		}
 

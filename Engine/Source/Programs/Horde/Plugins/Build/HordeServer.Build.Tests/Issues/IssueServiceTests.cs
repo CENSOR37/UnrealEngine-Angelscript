@@ -9,6 +9,7 @@ using EpicGames.Core;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Issues;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Logs;
 using EpicGames.Horde.Projects;
@@ -18,7 +19,6 @@ using EpicGames.Horde.Users;
 using EpicGames.Perforce;
 using HordeServer.Issues;
 using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
 using HordeServer.Logs;
 using HordeServer.Projects;
 using HordeServer.Server;
@@ -68,7 +68,7 @@ namespace HordeServer.Tests.Issues
 				await using (IBlobWriter writer = _storageNamespace.CreateBlobWriter())
 				{
 					IHashedBlobRef<LogNode> handle = await _builder.FlushAsync(writer, true, CancellationToken.None);
-					await _storageNamespace.WriteRefAsync(_log.RefName, handle);
+					await _storageNamespace.AddRefAsync(_log.RefName, handle);
 				}
 			}
 
@@ -354,7 +354,7 @@ namespace HordeServer.Tests.Issues
 				builder.WriteData(data);
 
 				IHashedBlobRef<LogNode> handle = await builder.FlushAsync(writer, true, CancellationToken.None);
-				await storageNamespace.WriteRefAsync(log!.RefName, handle);
+				await storageNamespace.AddRefAsync(log!.RefName, handle);
 			}
 
 			await log.AddEventsAsync(new List<NewLogEventData> { new NewLogEventData { LineIndex = 0, LineCount = 1, Severity = severity } }, CancellationToken.None);

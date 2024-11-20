@@ -159,7 +159,7 @@ namespace HordeServer.Artifacts
 		async Task<RefName?> GetPrevRefNameForArtifactAsync(IArtifactBuilder artifact, CancellationToken cancellationToken)
 		{
 			IStorageBackend storageBackend = _storageService.CreateBackend(artifact.NamespaceId);
-			await foreach (IArtifact prevArtifact in _artifactCollection.FindAsync(artifact.StreamId, maxCommitId: artifact.CommitId, name: artifact.Name, type: artifact.Type, cancellationToken: cancellationToken))
+			await foreach (IArtifact prevArtifact in _artifactCollection.FindAsync(streamId: artifact.StreamId, maxCommitId: artifact.CommitId, name: artifact.Name, type: artifact.Type, cancellationToken: cancellationToken))
 			{
 				if (prevArtifact.CommitId == artifact.CommitId)
 				{
@@ -183,6 +183,7 @@ namespace HordeServer.Artifacts
 		/// <summary>
 		/// Finds artifacts matching certain criteria
 		/// </summary>
+		/// <param name="ids">Artifact identifiers to filter</param>
 		/// <param name="streamId">Stream to search</param>
 		/// <param name="minChange">Minimum changelist number for artifacts to return</param>
 		/// <param name="maxChange">Maximum changelist number for artifacts to return</param>
@@ -195,10 +196,10 @@ namespace HordeServer.Artifacts
 		[HttpGet]
 		[Route("/api/v2/artifacts")]
 		[ProducesResponseType(typeof(FindArtifactsResponse), 200)]
-		public async Task<ActionResult<object>> FindArtifactsAsync([FromQuery] StreamId? streamId = null, [FromQuery] CommitId? minChange = null, [FromQuery] CommitId? maxChange = null, [FromQuery(Name = "name")] ArtifactName? name = null, [FromQuery(Name = "type")] ArtifactType? type = null, [FromQuery(Name = "key")] IEnumerable<string>? keys = null, [FromQuery] int maxResults = 100, [FromQuery] PropertyFilter? filter = null)
+		public async Task<ActionResult<object>> FindArtifactsAsync([FromQuery(Name = "id")] ArtifactId[]? ids = null, [FromQuery] StreamId? streamId = null, [FromQuery] CommitId? minChange = null, [FromQuery] CommitId? maxChange = null, [FromQuery(Name = "name")] ArtifactName? name = null, [FromQuery(Name = "type")] ArtifactType? type = null, [FromQuery(Name = "key")] IEnumerable<string>? keys = null, [FromQuery] int maxResults = 100, [FromQuery] PropertyFilter? filter = null)
 		{
 			FindArtifactsResponse response = new FindArtifactsResponse();
-			await foreach (IArtifact artifact in _artifactCollection.FindAsync(streamId, minChange, maxChange, name, type, keys, maxResults, HttpContext.RequestAborted))
+			await foreach (IArtifact artifact in _artifactCollection.FindAsync(ids, streamId, minChange, maxChange, name, type, keys, maxResults, HttpContext.RequestAborted))
 			{
 				if (_buildConfig.AuthorizeArtifact(artifact.Type, artifact.StreamId, ArtifactAclAction.ReadArtifact, User))
 				{
@@ -276,7 +277,7 @@ namespace HordeServer.Artifacts
 			{
 				return Forbid(ArtifactAclAction.ReadArtifact, artifact.StreamId);
 			}
-			if (!locator.WithinFolder(artifact.RefName.Text))
+			if (!locator.WithinFolder(new Utf8String(ArtifactCollection.GetArtifactPath(artifact.StreamId, artifact.Type))) && !locator.WithinFolder(artifact.RefName.Text))
 			{
 				return BadRequest("Invalid blob id for artifact");
 			}
@@ -607,6 +608,9 @@ namespace HordeServer.Artifacts
 			Uri baseUri = new Uri(_serverInfo.ServerUrl, $"api/v2/artifacts/{artifact.Id}");
 
 			ArtifactDescriptor descriptor = new ArtifactDescriptor(baseUri, new RefName("default"), fileFilter);
+			descriptor.Name = artifact.Name.ToString();
+			descriptor.Type = artifact.Type.ToString();
+			descriptor.Description = artifact.Description;
 			descriptor.Keys = new List<string>(artifact.Keys);
 			descriptor.Metadata = new List<string>(artifact.Metadata);
 

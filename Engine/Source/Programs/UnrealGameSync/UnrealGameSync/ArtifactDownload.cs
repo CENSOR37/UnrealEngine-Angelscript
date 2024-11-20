@@ -62,7 +62,15 @@ namespace UnrealGameSync
 				IBlobRef<DirectoryNode>? blobRef = await storageNamespace.ReadRefAsync<DirectoryNode>(refName, cancellationToken: cancellationToken);
 
 				progress.Report("Starting...");
-				await blobRef.ExtractAsync(outputDir.ToDirectoryInfo(), new CopyProgressAdapter(progress), TimeSpan.FromSeconds(0.2), serviceProvider.GetRequiredService<ILogger<ArtifactDownload>>(), cancellationToken);
+				ILogger logger = serviceProvider.GetRequiredService<ILogger<ArtifactDownload>>();
+
+				ExtractOptions options = new ExtractOptions();
+				options.Progress = new CopyProgressAdapter(progress);
+				options.ProgressUpdateFrequency = TimeSpan.FromSeconds(0.2);
+
+				await blobRef.ExtractAsync(outputDir.ToDirectoryInfo(), options, serviceProvider.GetRequiredService<ILogger<ArtifactDownload>>(), cancellationToken);
+
+				logger.LogInformation("Download complete");
 			}
 		}
 

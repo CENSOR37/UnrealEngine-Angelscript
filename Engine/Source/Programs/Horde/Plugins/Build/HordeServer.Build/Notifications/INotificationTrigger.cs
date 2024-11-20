@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Horde.Notifications;
 using EpicGames.Horde.Users;
-using MongoDB.Bson;
 
 namespace HordeServer.Notifications
 {
@@ -34,7 +34,7 @@ namespace HordeServer.Notifications
 		/// <summary>
 		/// Unique id for this subscription list
 		/// </summary>
-		ObjectId Id { get; }
+		NotificationTriggerId Id { get; }
 
 		/// <summary>
 		/// Whether this trigger has been fired

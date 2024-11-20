@@ -160,6 +160,10 @@ namespace HordeAgent.Services
 				{
 					break;
 				}
+				catch (UnauthorizedAccessException e)
+				{
+					_logger.LogError("Unable to start IPC server. Ensure no other Horde agent processes are running! Reason: {Reason}", e.Message);
+				}
 				catch (Exception ex)
 				{
 					_logger.LogError(ex, "Exception while running pipe server: {Message}", ex.Message);
@@ -207,6 +211,11 @@ namespace HordeAgent.Services
 						case AgentMessageType.GetStatusRequest:
 							response.Set(AgentMessageType.GetStatusResponse, Current);
 							await response.SendAsync(pipeServer, cancellationToken);
+							break;
+						case AgentMessageType.SetSettingsRequest:
+							AgentSetSettingsRequest req = request.Parse<AgentSetSettingsRequest>();
+							_settings.CurrentValue.CpuCount = req.CpuCount;
+							_settings.CurrentValue.CpuMultiplier = req.CpuMultiplier;
 							break;
 						case AgentMessageType.GetSettingsRequest:
 							response.Set(AgentMessageType.GetSettingsResponse, GetSettingsMessage());

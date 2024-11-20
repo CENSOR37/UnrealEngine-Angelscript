@@ -45,43 +45,59 @@ namespace HordeServer.Storage
 			return _storageConfig.Value.TryGetNamespace(namespaceId, out NamespaceConfig? namespaceConfig) && namespaceConfig.Authorize(action, User);
 		}
 
+		bool AuthorizePaths(NamespaceId namespaceId, AclAction action, IEnumerable<string> paths)
+		{
+			if (!paths.Any())
+			{
+				return true;
+			}
+			if (Authorize(namespaceId, action))
+			{
+				return true;
+			}
+			if (paths.All(x => HasPathClaim(User, HordeClaimTypes.WriteNamespace, namespaceId, x)))
+			{
+				return true;
+			}
+			return false;
+		}
+
 		/// <summary>
-		/// Update aliases in the storage service
+		/// Update metadata in the storage service
 		/// </summary>
 		/// <param name="namespaceId">Namespace to write to</param>
 		/// <param name="request">Request for the alias  to write</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		[HttpPost]
 		[Route("/api/v1/storage/{namespaceId}")]
-		public async Task<ActionResult> UpdateNamespaceAsync(NamespaceId namespaceId, [FromBody] UpdateNamespaceRequest request, CancellationToken cancellationToken)
+		public async Task<ActionResult> UpdateNamespaceAsync(NamespaceId namespaceId, [FromBody] UpdateMetadataRequest request, CancellationToken cancellationToken)
 		{
 			IStorageBackend? backend = _storageService.TryCreateBackend(namespaceId);
 			if (backend == null)
 			{
 				return NotFound(namespaceId);
 			}
-			if (!Authorize(namespaceId, StorageAclAction.WriteRefs))
+
+			// Authorize access to the target paths
+			if (!AuthorizePaths(namespaceId, StorageAclAction.WriteAliases, request.AddAliases.Select(x => x.Target.ToString())))
+			{
+				return Forbid(StorageAclAction.WriteAliases, namespaceId);
+			}
+			if (!AuthorizePaths(namespaceId, StorageAclAction.DeleteAliases, request.RemoveAliases.Select(x => x.Target.ToString())))
+			{
+				return Forbid(StorageAclAction.DeleteAliases, namespaceId);
+			}
+			if (!AuthorizePaths(namespaceId, StorageAclAction.WriteRefs, request.AddRefs.Select(x => x.RefName.ToString())))
 			{
 				return Forbid(StorageAclAction.WriteRefs, namespaceId);
 			}
-
-			foreach (AddAliasRequest addAlias in request.AddAliases)
+			if (!AuthorizePaths(namespaceId, StorageAclAction.DeleteRefs, request.RemoveRefs.Select(x => x.RefName.ToString())))
 			{
-				await backend.AddAliasAsync(addAlias.Name, addAlias.Target, addAlias.Rank, addAlias.Data ?? Array.Empty<byte>(), cancellationToken);
-			}
-			foreach (RemoveAliasRequest removeAlias in request.RemoveAliases)
-			{
-				await backend.RemoveAliasAsync(removeAlias.Name, removeAlias.Target, cancellationToken);
-			}
-			foreach (AddRefRequest writeRef in request.AddRefs)
-			{
-				await backend.WriteRefAsync(writeRef.RefName, new HashedBlobRefValue(writeRef.Hash, writeRef.Target), writeRef.Options, cancellationToken);
-			}
-			foreach (RemoveRefRequest removeRef in request.RemoveRefs)
-			{
-				await backend.DeleteRefAsync(removeRef.RefName, cancellationToken);
+				return Forbid(StorageAclAction.DeleteRefs, namespaceId);
 			}
 
+			// Execute the requests
+			await backend.UpdateMetadataAsync(request, cancellationToken);
 			return Ok();
 		}
 
@@ -333,7 +349,8 @@ namespace HordeServer.Storage
 				return Forbid(StorageAclAction.WriteRefs, namespaceId);
 			}
 
-			await backend.DeleteRefAsync(refName, cancellationToken);
+			RemoveRefRequest removeRef = new RemoveRefRequest { RefName = refName };
+			await backend.UpdateMetadataAsync(new UpdateMetadataRequest { RemoveRefs = [removeRef] }, cancellationToken);
 			return Ok();
 		}
 
@@ -365,7 +382,8 @@ namespace HordeServer.Storage
 			}
 #pragma warning restore CS0618 // Type or member is obsolete
 
-			await backend.WriteRefAsync(refName, new HashedBlobRefValue(request.Hash, request.Target), request.Options, cancellationToken);
+			AddRefRequest addRef = new AddRefRequest { RefName = refName, Hash = request.Hash, Target = request.Target, Data = request.Data, Options = request.Options };
+			await backend.UpdateMetadataAsync(new UpdateMetadataRequest { AddRefs = [addRef] }, cancellationToken);
 			return Ok();
 		}
 

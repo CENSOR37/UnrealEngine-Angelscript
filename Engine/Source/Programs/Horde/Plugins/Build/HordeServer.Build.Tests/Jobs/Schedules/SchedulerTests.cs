@@ -2,11 +2,12 @@
 
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
+using EpicGames.Horde.Jobs.Schedules;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Projects;
 using EpicGames.Horde.Streams;
 using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
 using HordeServer.Jobs.Schedules;
 using HordeServer.Jobs.Templates;
 using HordeServer.Logs;
@@ -14,7 +15,7 @@ using HordeServer.Projects;
 using HordeServer.Server;
 using HordeServer.Streams;
 using HordeServer.Users;
-using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace HordeServer.Tests.Jobs.Schedules
 {
@@ -62,7 +63,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 
 			UpdateConfig(x => x.Plugins.GetBuildConfig().Projects[0].Streams = new List<StreamConfig> { streamConfig });
 
-			return await StreamCollection.GetAsync(streamConfig);
+			return (await StreamCollection.GetAsync(streamConfig.Id))!;
 		}
 
 		public async Task<List<IJob>> FileTestHelperAsync(params string[] files)
@@ -129,8 +130,10 @@ namespace HordeServer.Tests.Jobs.Schedules
 			DateTime startTime = new DateTime(2021, 1, 1, 12, 0, 0, DateTimeKind.Utc); // Friday Jan 1, 2021 
 			Clock.UtcNow = startTime;
 
-			ScheduleConfig schedule = new ScheduleConfig { RequireSubmittedChange = false };
-			schedule.Patterns.Add(new SchedulePatternConfig(new List<DayOfWeek> { DayOfWeek.Friday, DayOfWeek.Sunday }, 13 * 60, null, null));
+			Mock<ISchedule> scheduleMock = new Mock<ISchedule>(MockBehavior.Strict);
+			scheduleMock.SetupGet(x => x.Patterns).Returns([new SchedulePatternConfig(new List<DayOfWeek> { DayOfWeek.Friday, DayOfWeek.Sunday }, 13 * 60, null, null)]);
+
+			ISchedule schedule = scheduleMock.Object;
 
 			DateTime? nextTime = schedule.GetNextTriggerTimeUtc(startTime, TimeZoneInfo.Utc);
 			Assert.AreEqual(startTime + TimeSpan.FromHours(1.0), nextTime!.Value);
@@ -151,8 +154,11 @@ namespace HordeServer.Tests.Jobs.Schedules
 			DateTime startTime = new DateTime(2021, 1, 1, 12, 0, 0, DateTimeKind.Utc); // Friday Jan 1, 2021 
 			Clock.UtcNow = startTime;
 
-			ScheduleConfig schedule = new ScheduleConfig { RequireSubmittedChange = false };
-			schedule.Patterns.Add(new SchedulePatternConfig(null, 13 * 60, 14 * 60, 15));
+			Mock<ISchedule> scheduleMock = new Mock<ISchedule>(MockBehavior.Strict);
+			scheduleMock.SetupGet(x => x.RequireSubmittedChange).Returns(true);
+			scheduleMock.SetupGet(x => x.Patterns).Returns([new SchedulePatternConfig(null, 13 * 60, 14 * 60, 15)]);
+
+			ISchedule schedule = scheduleMock.Object;
 
 			DateTime? nextTime = schedule.GetNextTriggerTimeUtc(startTime, TimeZoneInfo.Utc);
 			Assert.AreEqual(startTime + TimeSpan.FromHours(1.0), nextTime!.Value);
@@ -179,9 +185,15 @@ namespace HordeServer.Tests.Jobs.Schedules
 			DateTime startTime = new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc); // Friday Jan 1, 2021 
 			Clock.UtcNow = startTime;
 
-			ScheduleConfig schedule = new ScheduleConfig { RequireSubmittedChange = false };
-			schedule.Patterns.Add(new SchedulePatternConfig(null, 11 * 60, 0, 0));
-			schedule.Patterns.Add(new SchedulePatternConfig(null, 19 * 60, 0, 0));
+			Mock<ISchedule> scheduleMock = new Mock<ISchedule>(MockBehavior.Strict);
+			scheduleMock.SetupGet(x => x.RequireSubmittedChange).Returns(false);
+			scheduleMock.SetupGet(x => x.Patterns).Returns(
+				[
+					new SchedulePatternConfig(null, 11 * 60, 0, 0),
+					new SchedulePatternConfig(null, 19 * 60, 0, 0)
+				]);
+
+			ISchedule schedule = scheduleMock.Object;
 
 			DateTime? nextTime = schedule.GetNextTriggerTimeUtc(startTime, TimeZoneInfo.Utc);
 			Assert.AreEqual(startTime + TimeSpan.FromHours(11), nextTime!.Value);
@@ -249,8 +261,8 @@ namespace HordeServer.Tests.Jobs.Schedules
 			StreamConfig? streamConfig;
 			GlobalConfig.CurrentValue.Plugins.GetBuildConfig().TryGetStream(StreamId, out streamConfig);
 
-			IStream stream2 = (await StreamCollection.GetAsync(streamConfig!))!;
-			ITemplateSchedule schedule2 = stream2.Templates.First().Value.Schedule!;
+			IStream stream2 = (await StreamCollection.GetAsync(streamConfig!.Id))!;
+			ISchedule schedule2 = stream2.Templates.First().Value.Schedule!;
 			Assert.AreEqual(102, schedule2.LastTriggerCommitId!.GetPerforceChange());
 			Assert.AreEqual(Clock.UtcNow, schedule2.LastTriggerTimeUtc);
 
@@ -436,10 +448,10 @@ namespace HordeServer.Tests.Jobs.Schedules
 			config.Templates = new() { new TemplateRefConfig { Id = newTemplateRefId1 }, new TemplateRefConfig { Id = newTemplateRefId2 } };
 			UpdateConfig(x => x.Plugins.GetBuildConfig().Projects[0].Streams = new List<StreamConfig> { config });
 
-			IStream stream = await StreamCollection.GetAsync(config);
+			IStream stream = (await StreamCollection.GetAsync(config.Id))!;
 
 			// Create the TriggerNext step and mark it as complete
-			IGraph graphA = await GraphCollection.AddAsync(newTemplate1, null);
+			IGraph graphA = await GraphCollection.AddAsync(newTemplate1);
 			NewGroup groupA = new NewGroup("win", new List<NewNode> { new NewNode("TriggerNext") });
 			graphA = await GraphCollection.AppendAsync(graphA, new List<NewGroup> { groupA });
 
@@ -528,7 +540,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 			config.Templates.Add(newTemplate2);
 			UpdateConfig(x => x.Plugins.GetBuildConfig().Projects[0].Streams = new List<StreamConfig> { config });
 
-			IStream stream = await StreamCollection.GetAsync(config);
+			IStream stream = (await StreamCollection.GetAsync(config.Id))!;
 
 			//			stream = (await CreateOrReplaceStreamAsync(StreamId, stream, ProjectId, config))!;
 
@@ -538,7 +550,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 			Assert.IsNotNull(template2);
 
 			// Create the graph
-			IGraph graphA = await GraphCollection.AddAsync(template1, null);
+			IGraph graphA = await GraphCollection.AddAsync(template1);
 			NewGroup groupA = new NewGroup("win", new List<NewNode> { new NewNode("TriggerNext") });
 			graphA = await GraphCollection.AppendAsync(graphA, new List<NewGroup> { groupA });
 
@@ -597,7 +609,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 			Assert.AreEqual(100, jobs1[0].CodeCommitId!.GetPerforceChange());
 
 			// Make sure the job is registered
-			IStream? stream1 = await StreamCollection.GetAsync(GlobalConfig.CurrentValue.Plugins.GetBuildConfig().Streams[0]);
+			IStream? stream1 = await StreamCollection.GetAsync(GlobalConfig.CurrentValue.Plugins.GetBuildConfig().Streams[0].Id);
 			ITemplateRef templateRef1 = stream1!.Templates.First().Value;
 			Assert.AreEqual(1, templateRef1.Schedule!.ActiveJobs.Count);
 			Assert.AreEqual(jobs1[0].Id, templateRef1.Schedule!.ActiveJobs[0]);
@@ -606,7 +618,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 			await SetScheduleAsync(schedule);
 
 			// Make sure the job is still registered
-			IStream? stream2 = await StreamCollection.GetAsync(GlobalConfig.CurrentValue.Plugins.GetBuildConfig().Streams[0]);
+			IStream? stream2 = await StreamCollection.GetAsync(GlobalConfig.CurrentValue.Plugins.GetBuildConfig().Streams[0].Id);
 			ITemplateRef templateRef2 = stream2!.Templates.First().Value;
 			Assert.AreEqual(1, templateRef2.Schedule!.ActiveJobs.Count);
 			Assert.AreEqual(jobs1[0].Id, templateRef2.Schedule!.ActiveJobs[0]);
@@ -623,8 +635,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 			schedule.Patterns.Add(new SchedulePatternConfig { MinTime = ScheduleTimeOfDay.Parse("13:00"), MaxTime = ScheduleTimeOfDay.Parse("14:00"), Interval = ScheduleInterval.Parse("15m") });
 			IStream stream = await SetScheduleAsync(schedule);
 
-			IStreamCollection streamCollection = ServiceProvider.GetRequiredService<IStreamCollection>();
-			await streamCollection.TryUpdatePauseStateAsync(stream, newPausedUntil: startTime.AddHours(5), newPauseComment: "testing");
+			await stream.TryUpdatePauseStateAsync(newPausedUntil: startTime.AddHours(5), newPauseComment: "testing");
 
 			// Try trigger a job. No job should be scheduled as the stream is paused
 			await Clock.AdvanceAsync(TimeSpan.FromHours(1.25));
@@ -651,18 +662,18 @@ namespace HordeServer.Tests.Jobs.Schedules
 			templateConfig.Id = TemplateId;
 			templateConfig.Name = "Test";
 			templateConfig.Parameters.Add(
-				new TextParameterData
+				new TemplateTextParameterConfig
 				{
 					Argument = "-Text=",
 					Default = "Default",
 					ScheduleOverride = "Scheduled"
 				});
 			templateConfig.Parameters.Add(
-				new ListParameterData
+				new TemplateListParameterConfig
 				{
-					Items = new List<ListParameterItemData>
+					Items = new List<TemplateListParameterItemConfig>
 					{
-						new ListParameterItemData
+						new TemplateListParameterItemConfig
 						{
 							ArgumentIfEnabled = "-List=Default",
 							ArgumentIfDisabled = "-List=Scheduled",
@@ -672,7 +683,7 @@ namespace HordeServer.Tests.Jobs.Schedules
 					}
 				});
 			templateConfig.Parameters.Add(
-				new BoolParameterData
+				new TemplateBoolParameterConfig
 				{
 					ArgumentIfEnabled = "-Bool=Default",
 					ArgumentIfDisabled = "-Bool=Scheduled",

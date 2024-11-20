@@ -1,12 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using EpicGames.Horde.Commits;
+using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Projects;
 using EpicGames.Horde.Streams;
 using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
-using HordeServer.Jobs.Templates;
 using HordeServer.Projects;
 using HordeServer.Server;
 using HordeServer.Streams;
@@ -43,7 +43,7 @@ namespace HordeServer.Tests.Jobs
 
 			ITemplate template = await TemplateCollection.GetOrAddAsync(streamConfig.Templates[0]);
 
-			IGraph graph = await GraphCollection.AddAsync(template, null);
+			IGraph graph = await GraphCollection.AddAsync(template);
 
 			return await JobService.CreateJobAsync(null, streamConfig, templateId, template.Hash, graph, "Hello", CommitIdWithOrder.FromPerforceChange(1234), CommitIdWithOrder.FromPerforceChange(1233), options);
 		}

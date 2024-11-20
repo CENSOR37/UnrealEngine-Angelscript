@@ -33,7 +33,7 @@ namespace HordeServer.Streams
 	{
 		private readonly IStreamCollection _streamCollection;
 		private readonly ICommitService _commitService;
-		private readonly ITemplateCollection _templateCollection;
+		private readonly ITemplateCollectionInternal _templateCollection;
 		private readonly IJobStepRefCollection _jobStepRefCollection;
 		private readonly IUserCollection _userCollection;
 		private readonly ScheduleService _scheduleService;
@@ -44,7 +44,7 @@ namespace HordeServer.Streams
 		/// <summary>
 		/// Constructor
 		/// </summary>
-		public StreamsController(IStreamCollection streamCollection, ICommitService commitService, ITemplateCollection templateCollection, IJobStepRefCollection jobStepRefCollection, IUserCollection userCollection, ScheduleService scheduleService, Tracer tracer, IClock clock, IOptionsSnapshot<BuildConfig> buildConfig)
+		public StreamsController(IStreamCollection streamCollection, ICommitService commitService, ITemplateCollectionInternal templateCollection, IJobStepRefCollection jobStepRefCollection, IUserCollection userCollection, ScheduleService scheduleService, Tracer tracer, IClock clock, IOptionsSnapshot<BuildConfig> buildConfig)
 		{
 			_streamCollection = streamCollection;
 			_commitService = commitService;
@@ -86,49 +86,17 @@ namespace HordeServer.Streams
 				}
 			}
 
-			IReadOnlyList<IStream> streams = await _streamCollection.GetAsync(streamConfigs, cancellationToken);
+			IReadOnlyList<IStream> streams = await _streamCollection.FindAsync(streamConfigs.ConvertAll(x => x.Id), cancellationToken);
 
 			List<GetStreamResponse> responses = new List<GetStreamResponse>();
 			foreach (IStream stream in streams)
 			{
-				GetStreamResponse response = await CreateGetStreamResponseAsync(stream, cancellationToken);
+				StreamConfig streamConfig = streamConfigs.First(x => x.Id == stream.Id);
+				GetStreamResponse response = await CreateGetStreamResponseAsync(stream, streamConfig, cancellationToken);
 				responses.Add(response);
 			}
 
-			return responses.OrderBy(x => x.Id).Select(x => PropertyFilter.Apply(x, filter)).ToList();
-		}
-
-		/// <summary>
-		/// Query all the streams for a particular project.
-		/// </summary>
-		/// <param name="projectIds">Unique id of the project to query</param>
-		/// <param name="filter">Filter for the properties to return</param>
-		/// <returns>Information about all the projects</returns>
-		[HttpGet]
-		[Route("/api/v2/streams")]
-		[ProducesResponseType(typeof(List<GetStreamResponse>), 200)]
-		public async Task<ActionResult<List<object>>> GetStreamsV2Async([FromQuery(Name = "ProjectId")] string[] projectIds, [FromQuery] PropertyFilter? filter = null)
-		{
-			ProjectId[] projectIdValues = Array.ConvertAll(projectIds, x => new ProjectId(x));
-
-			List<GetStreamResponseV2> responses = new List<GetStreamResponseV2>();
-			foreach (ProjectConfig projectConfig in _buildConfig.Value.Projects)
-			{
-				if (projectIdValues.Length == 0 || projectIdValues.Contains(projectConfig.Id))
-				{
-					foreach (StreamConfig streamConfig in projectConfig.Streams)
-					{
-						if (streamConfig.Authorize(StreamAclAction.ViewStream, User))
-						{
-							IStream stream = await _streamCollection.GetAsync(streamConfig);
-							GetStreamResponseV2 response = await CreateGetStreamResponseV2Async(stream, false);
-							responses.Add(response);
-						}
-					}
-				}
-			}
-
-			return responses.OrderBy(x => x.Id).Select(x => PropertyFilter.Apply(x, filter)).ToList();
+			return responses.OrderBy(x => x.Id.Id.Text, Utf8StringComparer.Ordinal).Select(x => PropertyFilter.Apply(x, filter)).ToList();
 		}
 
 		/// <summary>
@@ -153,44 +121,23 @@ namespace HordeServer.Streams
 				return Forbid(StreamAclAction.ViewStream, streamId);
 			}
 
-			IStream stream = await _streamCollection.GetAsync(streamConfig, cancellationToken);
-			return PropertyFilter.Apply(await CreateGetStreamResponseAsync(stream, cancellationToken), filter);
-		}
-
-		/// <summary>
-		/// Retrieve information about a specific stream.
-		/// </summary>
-		/// <param name="streamId">Id of the stream to get information about</param>
-		/// <param name="config">The client's cached config revision. If this matches value matches the current config version of the stream, the config object will be omitted from the response.</param>
-		/// <param name="filter">Filter for the properties to return</param>
-		/// <returns>Information about the requested project</returns>
-		[HttpGet]
-		[Route("/api/v2/streams/{streamId}/config")]
-		[ProducesResponseType(typeof(GetStreamResponseV2), 200)]
-		public async Task<ActionResult<object>> GetStreamV2Async(StreamId streamId, [FromQuery] string? config = null, [FromQuery] PropertyFilter? filter = null)
-		{
-			StreamConfig? streamConfig;
-			if (!_buildConfig.Value.TryGetStream(streamId, out streamConfig))
+			IStream? stream = await _streamCollection.GetAsync(streamConfig.Id, cancellationToken);
+			if(stream == null)
 			{
 				return NotFound(streamId);
 			}
-			if (!streamConfig.Authorize(StreamAclAction.ViewStream, User))
-			{
-				return Forbid(StreamAclAction.ViewStream, streamId);
-			}
 
-			bool includeConfig = !String.Equals(config, streamConfig.Revision, StringComparison.Ordinal);
-			IStream stream = await _streamCollection.GetAsync(streamConfig);
-			return PropertyFilter.Apply(await CreateGetStreamResponseV2Async(stream, includeConfig), filter);
+			return PropertyFilter.Apply(await CreateGetStreamResponseAsync(stream, streamConfig, cancellationToken), filter);
 		}
 
 		/// <summary>
 		/// Create a stream response object, including all the templates
 		/// </summary>
 		/// <param name="stream">Stream to create response for</param>
+		/// <param name="streamConfig">Config object for this stream</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		/// <returns>Response object</returns>
-		async Task<GetStreamResponse> CreateGetStreamResponseAsync(IStream stream, CancellationToken cancellationToken)
+		async Task<GetStreamResponse> CreateGetStreamResponseAsync(IStream stream, StreamConfig streamConfig, CancellationToken cancellationToken)
 		{
 			using TelemetrySpan span = _tracer.StartActiveSpan($"{nameof(StreamsController)}.{nameof(CreateGetStreamResponseAsync)}");
 			span.SetAttribute("streamId", stream.Id);
@@ -198,11 +145,17 @@ namespace HordeServer.Streams
 			List<GetTemplateRefResponse> apiTemplateRefs = new List<GetTemplateRefResponse>();
 			foreach (KeyValuePair<TemplateId, ITemplateRef> pair in stream.Templates)
 			{
+				TemplateRefConfig? templateRefConfig;
+				if (!streamConfig.TryGetTemplate(pair.Key, out templateRefConfig))
+				{
+					continue;
+				}
+
 				using TelemetrySpan templateScope = _tracer.StartActiveSpan($"{nameof(StreamsController)}.{nameof(CreateGetStreamResponseAsync)}.Template");
-				templateScope.SetAttribute("templateName", pair.Value.Config.Name);
+				templateScope.SetAttribute("templateName", templateRefConfig.Name);
 
 				ITemplateRef templateRef = pair.Value;
-				if (templateRef.Config.Authorize(StreamAclAction.ViewTemplate, User))
+				if (templateRefConfig.Authorize(StreamAclAction.ViewTemplate, User))
 				{
 					List<GetTemplateStepStateResponse>? stepStates = null;
 					if (templateRef.StepStates != null)
@@ -218,23 +171,14 @@ namespace HordeServer.Streams
 						}
 					}
 
-					ITemplate? template = await _templateCollection.GetOrAddAsync(pair.Value.Config);
-					apiTemplateRefs.Add(new GetTemplateRefResponse(pair.Key, pair.Value, template, stepStates, _timeZone));
+					bool canRun = templateRefConfig.Authorize(JobAclAction.CreateJob, User);
+
+					ITemplate? template = await _templateCollection.GetOrAddAsync(templateRefConfig);
+					apiTemplateRefs.Add(new GetTemplateRefResponse(pair.Key, pair.Value, template, stepStates, _timeZone, canRun));
 				}
 			}
 
-			return stream.ToApiResponse(apiTemplateRefs);
-		}
-
-		async Task<GetStreamResponseV2> CreateGetStreamResponseV2Async(IStream stream, bool includeConfig)
-		{
-			List<GetTemplateRefResponseV2> templates = new List<GetTemplateRefResponseV2>();
-			foreach (ITemplateRef templateRef in stream.Templates.Values)
-			{
-				ITemplate template = await _templateCollection.GetOrAddAsync(templateRef.Config);
-				templates.Add(new GetTemplateRefResponseV2(template, templateRef));
-			}
-			return new GetStreamResponseV2(stream, includeConfig, templates);
+			return new GetStreamResponse(stream, apiTemplateRefs);
 		}
 
 		/// <summary>
@@ -475,19 +419,17 @@ namespace HordeServer.Streams
 				return Forbid(AdminAclAction.AdminWrite);
 			}
 
-			StreamConfig? streamConfig;
-			if (!_buildConfig.Value.TryGetStream(streamId, out streamConfig))
+			IStream? stream = await _streamCollection.GetAsync(streamId);
+			if(stream == null)
 			{
 				return NotFound(streamId);
 			}
-
-			IStream stream = await _streamCollection.GetAsync(streamConfig);
 			if (!stream.Templates.ContainsKey(templateRefId))
 			{
 				return NotFound(streamId, templateRefId);
 			}
 
-			await _streamCollection.TryUpdateTemplateRefAsync(stream, templateRefId, update.StepStates);
+			await stream.TryUpdateTemplateRefAsync(templateRefId, update.StepStates);
 			return Ok();
 		}
 	}

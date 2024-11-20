@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
@@ -211,7 +212,56 @@ namespace EpicGames.Horde.Storage.Nodes
 				throw new InvalidDataException();
 			}
 		}
+
+		/// <summary>
+		/// Enumerates all the leaf nodes for this node
+		/// </summary>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		public async IAsyncEnumerable<LeafChunkedDataNodeRef> EnumerateLeafNodesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+		{
+			Stack<ChunkedDataNodeRef> stack = new Stack<ChunkedDataNodeRef>();
+			stack.Push(this);
+
+			while (stack.TryPop(out ChunkedDataNodeRef? dataRef))
+			{
+				if (dataRef.Type == ChunkedDataNodeType.Leaf)
+				{
+					long length = dataRef.Length;
+					if (dataRef.Length < 0)
+					{
+						// Backwards compatibility hack for v2 format
+						using BlobData data = await dataRef.Handle.ReadBlobDataAsync(cancellationToken);
+						length = data.Data.Length;
+					}
+
+					yield return new LeafChunkedDataNodeRef(length, dataRef.GetLeafHandle());
+				}
+				else
+				{
+					using BlobData data = await dataRef.Handle.ReadBlobDataAsync(cancellationToken);
+					if (data.Type.Guid == LeafChunkedDataNodeConverter.BlobType.Guid)
+					{
+						yield return new LeafChunkedDataNodeRef(dataRef.Length, dataRef.GetLeafHandle());
+					}
+					else
+					{
+						InteriorChunkedDataNode interiorNode = BlobSerializer.Deserialize<InteriorChunkedDataNode>(data);
+						for (int idx = interiorNode.Children.Count - 1; idx >= 0; idx--) // Push onto stack in reverse order for correct traversal order
+						{
+							stack.Push(interiorNode.Children[idx]);
+						}
+					}
+				}
+			}
+		}
 	}
+
+	/// <summary>
+	/// Reference to a <see cref="LeafChunkedDataNode"/>
+	/// </summary>
+	/// <param name="Length">Length of the leaf data</param>
+	/// <param name="BlobRef">Reference to the blob</param>
+	public record class LeafChunkedDataNodeRef(long Length, IHashedBlobRef<LeafChunkedDataNode> BlobRef);
 
 	/// <summary>
 	/// Stores the flat list of chunks produced from chunking a single data stream
@@ -352,6 +402,36 @@ namespace EpicGames.Horde.Storage.Nodes
 
 				readBuffer.Memory.Slice(nextLength, size - nextLength).CopyTo(readBuffer.Memory);
 				size -= nextLength;
+			}
+
+			updateStats?.Update(1, sizeSinceProgressUpdate);
+
+			IoHash hash = IoHash.FromBlake3(hasher);
+			return new LeafChunkedData(hash, leafNodeRefs);
+		}
+
+		internal static async Task<LeafChunkedData> CreateFromChunkerOutputAsync(IBlobWriter writer, ChunkerOutput output, UpdateStats? updateStats, CancellationToken cancellationToken)
+		{
+			using Blake3.Hasher hasher = Blake3.Hasher.New();
+
+			List<ChunkedDataNodeRef> leafNodeRefs = new List<ChunkedDataNodeRef>();
+
+			int sizeSinceProgressUpdate = 0;
+			while (await output.MoveNextAsync(cancellationToken))
+			{
+				ReadOnlyMemory<byte> data = output.Data;
+				writer.WriteFixedLengthBytes(data.Span);
+				hasher.Update(data.Span);
+
+				sizeSinceProgressUpdate += data.Length;
+				if (sizeSinceProgressUpdate > 512 * 1024)
+				{
+					updateStats?.Update(0, sizeSinceProgressUpdate);
+					sizeSinceProgressUpdate = 0;
+				}
+
+				IHashedBlobRef<LeafChunkedDataNode> blobHandle = await writer.CompleteAsync<LeafChunkedDataNode>(LeafChunkedDataNodeConverter.BlobType, cancellationToken);
+				leafNodeRefs.Add(new ChunkedDataNodeRef(data.Length, output.RollingHash, blobHandle));
 			}
 
 			updateStats?.Update(1, sizeSinceProgressUpdate);

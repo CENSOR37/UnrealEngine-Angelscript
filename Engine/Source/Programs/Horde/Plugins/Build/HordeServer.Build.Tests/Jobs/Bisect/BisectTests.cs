@@ -4,13 +4,12 @@ using System.Security.Claims;
 using EpicGames.Core;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Projects;
 using EpicGames.Horde.Streams;
 using HordeServer.Jobs;
 using HordeServer.Jobs.Bisect;
-using HordeServer.Jobs.Graphs;
-using HordeServer.Jobs.Templates;
 using HordeServer.Logs;
 using HordeServer.Projects;
 using HordeServer.Streams;
@@ -149,7 +148,7 @@ namespace HordeServer.Tests.Jobs.Bisect
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph graph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph graph = await GraphCollection.AddAsync(templateMock.Object);
 			graph = await GraphCollection.AppendAsync(graph, groups);
 
 			// Create two job runs, one which fails, one that succeeds.

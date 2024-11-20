@@ -20,6 +20,7 @@ namespace UnrealToolbox
 
 		readonly SettingsContext _context;
 		readonly IHordeClientProvider _hordeClientProvider;
+		readonly IToolCatalog? _toolCatalog;
 
 		[ObservableProperty]
 		string _serverUrl = String.Empty;
@@ -48,7 +49,8 @@ namespace UnrealToolbox
 			_hordeClientProvider.OnStateChanged += StartRefresh;
 //			_hordeClientProvider.OnAccessTokenStateChanged += StartRefresh;
 
-			ToolCatalog = new ToolCatalogViewModel(context.ServiceProvider.GetService<IToolCatalog>());
+			_toolCatalog = context.ServiceProvider.GetService<IToolCatalog>();
+			ToolCatalog = new ToolCatalogViewModel(_toolCatalog);
 
 			ServerUrl = HordeOptions.GetDefaultServerUrl()?.ToString() ?? "Unknown";
 			ServerStatus = "Unknown";
@@ -150,7 +152,11 @@ namespace UnrealToolbox
 
 		async Task<ConnectionState> HandleRefreshAsync(CancellationToken cancellationToken)
 		{
-			using IHordeClientRef hordeClientRef = _hordeClientProvider.GetClientRef();
+			using IHordeClientRef? hordeClientRef = _hordeClientProvider.GetClientRef();
+			if (hordeClientRef == null)
+			{
+				return ConnectionState.NoServerConfigured;
+			}
 
 			IHordeClient client = hordeClientRef.Client;
 			try
@@ -168,6 +174,7 @@ namespace UnrealToolbox
 				}
 				else
 				{
+					_toolCatalog?.RequestUpdate();
 					return new ConnectionState(client.ServerUrl.ToString(), "Authenticated");
 				}
 			}

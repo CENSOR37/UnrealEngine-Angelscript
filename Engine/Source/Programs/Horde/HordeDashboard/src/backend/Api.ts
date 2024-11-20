@@ -258,7 +258,8 @@ export enum LogType {
 export enum LogLevel {
 	Informational = "Informational",
 	Warning = "Warning",
-	Error = "Error"
+	Error = "Error",
+	Critical = "Critical"
 }
 
 export type LogLine = {
@@ -1320,6 +1321,9 @@ export type GetJobResponse = {
 
 	/** Custom list of targets for the job, will take precedence over all argument and parameter targets */
 	targets?: string[];
+
+	/**  Whether the current user is allowed to update this job */
+	canUpdate?: boolean;
 }
 
 /**Request used to update a jobstep */
@@ -1650,6 +1654,29 @@ export type GetArtifactZipRequest = {
 
 
 // Artifacts V2
+
+export enum ArtifactBrowserType {
+	Directory,
+	File,
+	NavigateUp
+}
+
+export type ArtifactBrowserItem = {
+	key: string;
+	text: string;
+	icon?: string;
+	size?: number;
+	type: ArtifactBrowserType;
+	dirResponse?: GetArtifactDirectoryEntryResponse;
+	fileResponse?: GetArtifactFileEntryResponse;
+}
+
+export type ArtifactSelection = {
+	filesSelected: number;
+	directoriesSelected: number;
+	size: number;
+	items: ArtifactBrowserItem[];
+}
 
 export type ArtifactContextType = "step-trace" | "step-output" | "step-saved" | string;
 
@@ -2235,6 +2262,9 @@ export type GetTemplateRefResponse = GetTemplateResponseBase & {
 
 	/** List of queries for the default changelist */
 	defaultChange?: ChangeQueryConfig[];
+
+	/** Whether the current user can run the template or not */
+	canRun?: boolean;
 
 }
 
@@ -3275,6 +3305,12 @@ export type UserClaim = {
 	value: string;
 }
 
+export enum DownloadFormat {
+	Zip = "Zip",
+	UGS = "UGS",
+	UTOOLBOX = "UTOOLBOX"
+}
+
 export enum DashboardPreference {
 	Darktheme = "Darktheme",
 	DisplayUTC = "DisplayUTC",
@@ -3286,7 +3322,9 @@ export enum DashboardPreference {
 	LocalCache = "LocalCache",
 	LeftAlignLog = "LeftAlignLog",
 	CompactViews = "CompactViews",
-	ShowPreflights = "ShowPreflights"
+	ShowPreflights = "ShowPreflights",
+	DownloadFormat = "DownloadFormat"
+
 }
 
 export type DashboardSettings = {
@@ -4978,7 +5016,7 @@ export type GetToolResponse = {
 	deployments: GetToolDeploymentResponse[];
 	public: boolean;
 	bundled?: boolean;
-	showInUgs: boolean;	
+	showInUgs: boolean;
 	showInDashboard: boolean;
 };
 

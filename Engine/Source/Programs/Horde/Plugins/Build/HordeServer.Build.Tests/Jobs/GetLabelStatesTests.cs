@@ -1,8 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using EpicGames.Horde.Jobs;
-using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
+using EpicGames.Horde.Jobs.Graphs;
 using Moq;
 
 namespace HordeServer.Tests.Jobs

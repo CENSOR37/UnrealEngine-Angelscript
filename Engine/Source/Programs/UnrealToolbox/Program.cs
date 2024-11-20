@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using EpicGames.Core;
@@ -12,10 +13,13 @@ namespace UnrealToolbox
 		public const string CloseEventName = "UnrealToolbox-Close";
 		public const string RefreshEventName = "UnrealToolbox-Refresh"; // Note: this event is set by InstallerCustomActions when agent is installed.
 		public const string SettingsEventName = "UnrealToolbox-Settings";
+		public const string CommandEventName = "UnrealToolbox-Command";
 
 		public static SelfUpdateState? Update { get; private set; }
 
-		public static FileReference? LogFile { get; } = GetLogFile();
+		public static DirectoryReference DataDir { get; } = GetDataDir();
+
+		public static FileReference LogFile { get; } = FileReference.Combine(DataDir, "Log.txt");
 
 		[STAThread]
 		public static int Main(string[] args)
@@ -42,24 +46,35 @@ namespace UnrealToolbox
 
 		static int RealMain(string[] args)
 		{
-			using EventWaitHandle closeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, CloseEventName);
+			using EventWaitHandle? closeEvent = CreateNamedEvent(CloseEventName);
 			if (args.Any(x => x.Equals("-Close", StringComparison.OrdinalIgnoreCase)))
 			{
-				closeEvent.Set();
+				closeEvent?.Set();
 				return 0;
 			}
 
-			using EventWaitHandle refreshEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RefreshEventName);
+			using EventWaitHandle? refreshEvent = CreateNamedEvent(RefreshEventName);
 			if (args.Any(x => x.Equals("-Refresh", StringComparison.OrdinalIgnoreCase)))
 			{
-				refreshEvent.Set();
+				refreshEvent?.Set();
 				return 0;
 			}
 
-			using EventWaitHandle settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, SettingsEventName);
+			using EventWaitHandle? settingsEvent = CreateNamedEvent(SettingsEventName);
 			if (!args.Any(x => x.Equals("-Quiet", StringComparison.OrdinalIgnoreCase)))
 			{
-				settingsEvent.Set();
+				settingsEvent?.Set();
+			}
+
+			using EventWaitHandle commandEvent = new EventWaitHandle(false, EventResetMode.AutoReset, CommandEventName);
+			foreach (string arg in args)
+			{
+				const string UrlArgument = "-Url=";
+				if (arg.StartsWith(UrlArgument, StringComparison.OrdinalIgnoreCase))
+				{
+					CommandHelper.Enqueue(new Command { Type = CommandType.OpenUrl, Argument = arg.Substring(UrlArgument.Length) });
+					commandEvent.Set();
+				}
 			}
 
 			using SingleInstanceMutex mutex = new SingleInstanceMutex(MutexName);
@@ -68,10 +83,7 @@ namespace UnrealToolbox
 				return 1;
 			}
 
-			if (LogFile != null)
-			{
-				Log.AddFileWriter("Default", LogFile);
-			}
+			Log.AddFileWriter("Default", LogFile);
 
 			AppBuilder builder = BuildAvaloniaApp();
 			try
@@ -97,14 +109,53 @@ namespace UnrealToolbox
 				.LogToTrace();
 		}
 
-		static FileReference? GetLogFile()
+		static DirectoryReference GetDataDir()
 		{
 			DirectoryReference? appDataDir = DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.LocalApplicationData);
 			if (appDataDir == null)
 			{
-				return null;
+				return DirectoryReference.GetCurrentDirectory();
 			}
-			return FileReference.Combine(appDataDir, "Epic Games", "Unreal Toolbox", "Log.txt");
+			else
+			{
+				return DirectoryReference.Combine(appDataDir, "Epic Games", "Unreal Toolbox");
+			}
+		}
+
+		static EventWaitHandle? CreateNamedEvent(string name)
+		{
+			if (OperatingSystem.IsWindows())
+			{
+				return new EventWaitHandle(false, EventResetMode.AutoReset, name);
+			}
+			else
+			{
+				return null; // Need to figure out a way of replicating this functionality on MacOS/Linux.
+			}
+		}
+
+		[DllImport("user32.dll")]
+		static extern uint SetForegroundWindow(nint hWnd);
+
+		public static void BringWindowToFront(Window window)
+		{
+			window.WindowState &= ~WindowState.Minimized;
+			window.BringIntoView();
+
+			window.Activate();
+			window.Show();
+
+			if (OperatingSystem.IsWindows())
+			{
+				// Avalonia doesn't seem to activate the window despite the call above, so fall back to pinvoke
+				nint? handle = window.TryGetPlatformHandle()?.Handle;
+				if (handle.HasValue)
+				{
+#pragma warning disable CA1806
+					SetForegroundWindow(handle.Value);
+#pragma warning restore CA1806
+				}
+			}
 		}
 	}
 

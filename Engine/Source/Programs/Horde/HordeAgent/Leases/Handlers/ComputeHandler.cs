@@ -22,16 +22,16 @@ namespace HordeAgent.Leases.Handlers
 	class ComputeHandler : LeaseHandler<ComputeTask>
 	{
 		readonly ComputeListenerService _listenerService;
-		readonly AgentSettings _settings;
+		readonly IOptionsMonitor<AgentSettings> _settings;
 
 		/// <summary>
 		/// Constructor
 		/// </summary>
-		public ComputeHandler(RpcLease lease, ComputeListenerService listenerService, IOptions<AgentSettings> settings)
+		public ComputeHandler(RpcLease lease, ComputeListenerService listenerService, IOptionsMonitor<AgentSettings> settings)
 			: base(lease)
 		{
 			_listenerService = listenerService;
-			_settings = settings.Value;
+			_settings = settings;
 		}
 
 		/// <inheritdoc/>
@@ -51,61 +51,57 @@ namespace HordeAgent.Leases.Handlers
 			TcpClient? tcpClient = null;
 			try
 			{
-				const int TimeoutSeconds = 30;
+				TimeSpan timeout = TimeSpan.FromMilliseconds(computeTask.InactivityTimeoutMs <= 0 ? 30000 : computeTask.InactivityTimeoutMs);
 
-				tcpClient = await _listenerService.WaitForClientAsync(new ByteString(computeTask.Nonce.Memory), TimeSpan.FromSeconds(TimeoutSeconds), cancellationToken);
+				tcpClient = await _listenerService.WaitForClientAsync(new ByteString(computeTask.Nonce.Memory), timeout, cancellationToken);
 				if (tcpClient == null)
 				{
-					logger.LogInformation("Timed out waiting for connection after {Time}s", TimeoutSeconds);
+					logger.LogInformation("Timed out waiting for connection after {Time} ms", (int)timeout.TotalMilliseconds);
 					return LeaseResult.Success;
 				}
 
 				logger.LogInformation("Matched connection for {Nonce}", StringUtils.FormatHexString(computeTask.Nonce.Span));
-
-				using (CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+				
+				using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				await using ComputeTransport innerTransport = await CreateTransportAsync(computeTask, tcpClient.Client, cts.Token);
+				await using IdleTimeoutTransport idleTimeoutTransport = new(innerTransport, timeout);
+				
+				await using BackgroundTask timeoutTask = BackgroundTask.StartNew(ctx => idleTimeoutTransport.StartWatchdogTimerAsync(cts, logger, ctx));
+				try
 				{
-					await using ComputeTransport innerTransport = await CreateTransportAsync(computeTask, tcpClient.Client, cts.Token);
-					await using IdleTimeoutTransport idleTimeoutTransport = new(innerTransport);
-
-					await using BackgroundTask timeoutTask = BackgroundTask.StartNew(ctx => idleTimeoutTransport.StartWatchdogTimerAsync(cts, logger, ctx));
+					ComputeProtocol protocol = (ComputeProtocol)computeTask.Protocol;
+					logger.LogInformation("Using compute protocol version {Version} with encryption {Encryption}", (int)protocol, computeTask.Encryption);
+					
+					await using RemoteComputeSocket socket = new (idleTimeoutTransport, protocol, logger);
+					DirectoryReference sandboxDir = DirectoryReference.Combine(session.WorkingDir, "Sandbox", leaseId.ToString());
 					try
 					{
-						ComputeProtocol protocol = (ComputeProtocol)computeTask.Protocol;
-						logger.LogInformation("Using compute protocol version {Version}", (int)protocol);
-
-						await using (RemoteComputeSocket socket = new RemoteComputeSocket(idleTimeoutTransport, protocol, logger))
+						DirectoryReference.CreateDirectory(sandboxDir);
+						DirectoryReference sharedDir = DirectoryReference.Combine(session.WorkingDir, "Saved");
+						DirectoryReference.CreateDirectory(sharedDir);
+						
+						Dictionary<string, string?> newEnvVars = new ()
 						{
-							DirectoryReference sandboxDir = DirectoryReference.Combine(session.WorkingDir, "Sandbox", leaseId.ToString());
-							try
-							{
-								DirectoryReference.CreateDirectory(sandboxDir);
-								DirectoryReference sharedDir = DirectoryReference.Combine(session.WorkingDir, "Saved");
-								DirectoryReference.CreateDirectory(sharedDir);
-
-								Dictionary<string, string?> newEnvVars = new ()
-								{
-									["UE_HORDE_SHARED_DIR"] = sharedDir.FullName,
-									["UE_HORDE_TERMINATION_SIGNAL_FILE"] = _settings.GetTerminationSignalFile().FullName,
-									["UE_HORDE_CPU_COUNT"] = Convert.ToString(_settings.CpuCount),
-									["UE_HORDE_CPU_MULTIPLIER"] = Convert.ToString(_settings.CpuMultiplier, CultureInfo.InvariantCulture),
-								};
-								
-								AgentMessageHandler worker = new AgentMessageHandler(sandboxDir, newEnvVars, false, _settings.WineExecutablePath, _settings.ContainerEngineExecutablePath, logger);
-								await worker.RunAsync(socket, cts.Token);
-								await socket.CloseAsync(cts.Token);
-								return LeaseResult.Success;
-							}
-							finally
-							{
-								FileUtils.ForceDeleteDirectory(sandboxDir);
-							}
-						}
+							["UE_HORDE_SHARED_DIR"] = sharedDir.FullName,
+							["UE_HORDE_TERMINATION_SIGNAL_FILE"] = _settings.CurrentValue.GetTerminationSignalFile().FullName,
+							["UE_HORDE_CPU_COUNT"] = Convert.ToString(_settings.CurrentValue.CpuCount),
+							["UE_HORDE_CPU_MULTIPLIER"] = Convert.ToString(_settings.CurrentValue.CpuMultiplier, CultureInfo.InvariantCulture),
+						};
+						
+						AgentMessageHandler worker = new AgentMessageHandler(sandboxDir, newEnvVars, false, _settings.CurrentValue.WineExecutablePath, _settings.CurrentValue.ContainerEngineExecutablePath, logger);
+						await worker.RunAsync(socket, cts.Token);
+						await socket.CloseAsync(cts.Token);
+						return LeaseResult.Success;
 					}
-					catch (OperationCanceledException ex) when (cts.IsCancellationRequested && idleTimeoutTransport.TimeSinceActivity > idleTimeoutTransport.NoDataTimeout)
+					finally
 					{
-						logger.LogError(ex, "Lease was terminated due to no data being received for {Time} seconds", (int)idleTimeoutTransport.NoDataTimeout.TotalSeconds);
-						return LeaseResult.Failed;
+						FileUtils.ForceDeleteDirectory(sandboxDir);
 					}
+				}
+				catch (OperationCanceledException ex) when (cts.IsCancellationRequested && idleTimeoutTransport.TimeSinceActivity > idleTimeoutTransport.NoDataTimeout)
+				{
+					logger.LogError(ex, "Lease was terminated due to no data being received for {Time} seconds", (int)idleTimeoutTransport.NoDataTimeout.TotalSeconds);
+					return LeaseResult.Failed;
 				}
 			}
 			catch (OperationCanceledException)
@@ -135,7 +131,7 @@ namespace HordeAgent.Leases.Handlers
 
 				case ComputeEncryption.Aes:
 #pragma warning disable CA2000 // Dispose objects before losing scope
-					return new AesTransport(new TcpTransport(socket), computeTask.Key.ToByteArray(), computeTask.Nonce.ToByteArray());
+					return new AesTransport(new TcpTransport(socket), computeTask.Key.ToByteArray());
 #pragma warning restore CA2000 // Restore CA2000
 
 				case ComputeEncryption.Unspecified:
@@ -147,7 +143,7 @@ namespace HordeAgent.Leases.Handlers
 
 		private void ClearTerminationSignalFile(ILogger logger)
 		{
-			string path = _settings.GetTerminationSignalFile().FullName;
+			string path = _settings.CurrentValue.GetTerminationSignalFile().FullName;
 			try
 			{
 				File.Delete(path);
@@ -164,9 +160,9 @@ namespace HordeAgent.Leases.Handlers
 	class ComputeHandlerFactory : LeaseHandlerFactory<ComputeTask>
 	{
 		readonly ComputeListenerService _listenerService;
-		readonly IOptions<AgentSettings> _settings;
+		readonly IOptionsMonitor<AgentSettings> _settings;
 
-		public ComputeHandlerFactory(ComputeListenerService listenerService, IOptions<AgentSettings> settings)
+		public ComputeHandlerFactory(ComputeListenerService listenerService, IOptionsMonitor<AgentSettings> settings)
 		{
 			_listenerService = listenerService;
 			_settings = settings;

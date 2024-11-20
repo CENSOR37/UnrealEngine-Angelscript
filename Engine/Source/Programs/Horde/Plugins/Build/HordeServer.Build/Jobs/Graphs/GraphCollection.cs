@@ -4,8 +4,8 @@ using System.Diagnostics;
 using EpicGames.Core;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Jobs;
-using HordeCommon;
-using HordeServer.Jobs.Templates;
+using EpicGames.Horde.Jobs.Graphs;
+using EpicGames.Horde.Jobs.Templates;
 using HordeServer.Server;
 using Microsoft.Extensions.Caching.Memory;
 using MongoDB.Bson;
@@ -160,7 +160,7 @@ namespace HordeServer.Jobs.Graphs
 			public string? UgsProject { get; set; }
 
 			[BsonIgnoreIfNull]
-			public RpcLabelChange Change { get; set; }
+			public LabelChange Change { get; set; }
 
 			public List<NodeRef> RequiredNodes { get; set; }
 			public List<NodeRef> IncludedNodes { get; set; }
@@ -174,7 +174,7 @@ namespace HordeServer.Jobs.Graphs
 				IncludedNodes = new List<NodeRef>();
 			}
 
-			public Label(string? dashboardName, string? dashboardCategory, string? ugsName, string? ugsProject, RpcLabelChange change, List<NodeRef> requiredNodes, List<NodeRef> includedNodes)
+			public Label(string? dashboardName, string? dashboardCategory, string? ugsName, string? ugsProject, LabelChange change, List<NodeRef> requiredNodes, List<NodeRef> includedNodes)
 			{
 				DashboardName = dashboardName;
 				DashboardCategory = dashboardCategory;
@@ -463,10 +463,10 @@ namespace HordeServer.Jobs.Graphs
 		}
 
 		/// <inheritdoc/>
-		public async Task<IGraph> AddAsync(ITemplate template, string? streamInitialAgentType, CancellationToken cancellationToken)
+		public async Task<IGraph> AddAsync(ITemplate template, CancellationToken cancellationToken)
 		{
 			Node node = new Node(IJob.SetupNodeName, null, null, Array.Empty<NodeRef>(), Array.Empty<NodeRef>(), Priority.High, true, false, true, null, null, null);
-			NodeGroup group = new NodeGroup(template.InitialAgentType ?? streamInitialAgentType ?? "Win64", new List<Node> { node });
+			NodeGroup group = new NodeGroup(template.InitialAgentType ?? "Win64", new List<Node> { node });
 
 			GraphDocument graph = new GraphDocument(new List<NodeGroup> { group }, new List<Aggregate>(), new List<Label>(), new List<GraphArtifact>());
 			await AddAsync(graph, cancellationToken);

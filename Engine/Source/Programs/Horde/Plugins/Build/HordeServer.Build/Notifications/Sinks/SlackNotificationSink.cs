@@ -14,6 +14,7 @@ using EpicGames.Horde.Agents;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Issues;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Logs;
 using EpicGames.Horde.Streams;
@@ -29,8 +30,6 @@ using HordeServer.Configuration;
 using HordeServer.Devices;
 using HordeServer.Issues;
 using HordeServer.Issues.External;
-using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
 using HordeServer.Logs;
 using HordeServer.Perforce;
 using HordeServer.Server;
@@ -66,6 +65,12 @@ namespace HordeServer.Notifications.Sinks
 
 		// The color to use for success messages.
 		const string SuccessColor = "#4db507";
+
+		// Badges to add color accents
+		const string YellowgBadge = ":large_yellow_square:";
+		const string OrangeBadge = ":large_orange_square:";
+		const string RedBadge = ":large_red_square:";
+		const string BlackBadge = ":black_square:";
 
 		class SocketResponse
 		{
@@ -1245,14 +1250,33 @@ namespace HordeServer.Notifications.Sinks
 								suspectMessage += $" (<{swarmLink}|View changes>)";
 							}
 
+							Uri? robomergeTrackChangesLink = GetRobomergeTrackChangesUrlForSpan(span);
+							if (robomergeTrackChangesLink != null)
+							{
+								suspectMessage += $" (<{robomergeTrackChangesLink}|Track changes>)";
+							}
+
 							await _slackClient.PostMessageToThreadAsync(threadId, suspectMessage, cancellationToken: cancellationToken);
 						}
 						else
 						{
+							string suspectMessage = String.Empty;
+
 							Uri? swarmLink = GetSwarmLinkForSpan(span);
 							if (swarmLink != null)
 							{
-								await _slackClient.PostMessageToThreadAsync(threadId, $"<{swarmLink}|View changes in Swarm>", cancellationToken);
+								suspectMessage += $"<{swarmLink}|View changes in Swarm>";
+							}
+
+							Uri? robomergeTrackChangesLink = GetRobomergeTrackChangesUrlForSpan(span);
+							if (robomergeTrackChangesLink != null)
+							{
+								suspectMessage += $" (<{robomergeTrackChangesLink}|Track changes>)";
+							}
+
+							if (!String.IsNullOrWhiteSpace(suspectMessage))
+							{
+								await _slackClient.PostMessageToThreadAsync(threadId, suspectMessage, cancellationToken);
 							}
 
 							notifyTriageAlias = true;
@@ -1296,6 +1320,13 @@ namespace HordeServer.Notifications.Sinks
 					{
 						string fixedEventId = $"issue_{issue.Id}_fixed_{issue.FixCommitId}";
 						string fixedMessage = $"Marked as fixed in {FormatChange(issue.FixCommitId)}";
+
+						Uri? robomergeTrackChangesLink = GetRobomergeTrackChangesUrlForSpan(span);
+						if (robomergeTrackChangesLink != null)
+						{
+							fixedMessage += $" (<{robomergeTrackChangesLink}|Track changes>)";
+						}
+
 						await PostSingleMessageToThreadAsync(triageChannel, fixedEventId, threadId, fixedMessage, cancellationToken);
 					}
 					else
@@ -1340,90 +1371,92 @@ namespace HordeServer.Notifications.Sinks
 				}
 			}
 
-			// Reactions
-			{
-				ReactionFlags reactions = ReactionFlags.None;
-				if (issue.AcknowledgedAt != null)
-				{
-					reactions |= ReactionFlags.Acknowledged;
-				}
-				if (issue.QuarantinedByUserId != null)
-				{
-					reactions |= ReactionFlags.Quarantined;
-				}
-				if (fixFailedSpan != null)
-				{
-					reactions |= ReactionFlags.FixFailed;
-				}
-				if (issue.ResolvedAt != null && fixFailedSpan == null)
-				{
-					reactions |= ReactionFlags.Resolved;
-				}
-				if (issue.AcknowledgedAt == null && issue.OwnerId != null)
-				{
-					reactions |= ReactionFlags.AssignedButNotAcknowledged;
-				}
-
-				string reactionEventId = $"{eventId}_reactions";
-				string reactionStateDigest = ((int)reactions).ToString();
-
-				MessageStateDocument? reactionState = await GetMessageStateAsync(triageChannel, reactionEventId, cancellationToken);
-				if ((reactionState == null && reactions != ReactionFlags.None) || (reactionState != null && reactionState.Digest != reactionStateDigest))
-				{
-					if ((reactions & ReactionFlags.Acknowledged) != 0)
-					{
-						await _slackClient.AddReactionAsync(threadId, "eyes", cancellationToken);
-					}
-					else
-					{
-						await _slackClient.RemoveReactionAsync(threadId, "eyes", cancellationToken);
-					}
-
-					if ((reactions & ReactionFlags.Quarantined) != 0)
-					{
-						await _slackClient.AddReactionAsync(threadId, "mask", cancellationToken);
-					}
-					else
-					{
-						await _slackClient.RemoveReactionAsync(threadId, "mask", cancellationToken);
-					}
-
-					if ((reactions & ReactionFlags.FixFailed) != 0)
-					{
-						await _slackClient.AddReactionAsync(threadId, "x", cancellationToken);
-					}
-					else
-					{
-						await _slackClient.RemoveReactionAsync(threadId, "x", cancellationToken);
-					}
-
-					if ((reactions & ReactionFlags.Resolved) != 0)
-					{
-						await _slackClient.AddReactionAsync(threadId, "tick", cancellationToken);
-					}
-					else
-					{
-						await _slackClient.RemoveReactionAsync(threadId, "tick", cancellationToken);
-					}
-
-					if ((reactions & ReactionFlags.AssignedButNotAcknowledged) != 0)
-					{
-						await _slackClient.AddReactionAsync(threadId, "mailbox", cancellationToken);
-					}
-					else
-					{
-						await _slackClient.RemoveReactionAsync(threadId, "mailbox", cancellationToken);
-					}
-
-					await AddOrUpdateMessageStateAsync(triageChannel, reactionEventId, null, reactionStateDigest, threadId, cancellationToken);
-				}
-			}
+			await UpdateReactionsAsync(triageChannel, issue, fixFailedSpan, eventId, threadId, cancellationToken);
 
 			if (issue.ExternalIssueKey != null)
 			{
 				string extIssueEventId = $"issue_{issue.Id}_ext_{issue.ExternalIssueKey}";
 				string extIssueMessage = $"Linked to issue {FormatExternalIssue(issue.ExternalIssueKey)}";
 				await PostSingleMessageToThreadAsync(triageChannel, extIssueEventId, threadId, extIssueMessage, cancellationToken);
+			}
+		}
+
+		private async Task UpdateReactionsAsync(string triageChannel, IIssue issue, IIssueSpan? fixFailedSpan, string eventId, SlackMessageId threadId, CancellationToken cancellationToken)
+		{
+			ReactionFlags reactions = ReactionFlags.None;
+			if (issue.AcknowledgedAt != null)
+			{
+				reactions |= ReactionFlags.Acknowledged;
+			}
+			if (issue.QuarantinedByUserId != null)
+			{
+				reactions |= ReactionFlags.Quarantined;
+			}
+			if (fixFailedSpan != null)
+			{
+				reactions |= ReactionFlags.FixFailed;
+			}
+			if (issue.ResolvedAt != null && fixFailedSpan == null)
+			{
+				reactions |= ReactionFlags.Resolved;
+			}
+			if (issue.AcknowledgedAt == null && issue.OwnerId != null)
+			{
+				reactions |= ReactionFlags.AssignedButNotAcknowledged;
+			}
+
+			string reactionEventId = $"{eventId}_reactions";
+			string reactionStateDigest = ((int)reactions).ToString();
+
+			MessageStateDocument? reactionState = await GetMessageStateAsync(triageChannel, reactionEventId, cancellationToken);
+			if ((reactionState == null && reactions != ReactionFlags.None) || (reactionState != null && reactionState.Digest != reactionStateDigest))
+			{
+				if ((reactions & ReactionFlags.Acknowledged) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "eyes", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "eyes", cancellationToken);
+				}
+
+				if ((reactions & ReactionFlags.Quarantined) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "mask", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "mask", cancellationToken);
+				}
+
+				if ((reactions & ReactionFlags.FixFailed) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "x", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "x", cancellationToken);
+				}
+
+				if ((reactions & ReactionFlags.Resolved) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "tick", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "tick", cancellationToken);
+				}
+
+				if ((reactions & ReactionFlags.AssignedButNotAcknowledged) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "mailbox", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "mailbox", cancellationToken);
+				}
+
+				await AddOrUpdateMessageStateAsync(triageChannel, reactionEventId, null, reactionStateDigest, threadId, cancellationToken);
 			}
 		}
 
@@ -1436,6 +1469,18 @@ namespace HordeServer.Notifications.Sinks
 			else
 			{
 				return new Uri(_settings.P4SwarmUrl, $"files/{span.StreamName.TrimStart('/')}?range=@{span.LastSuccess.CommitId.GetPerforceChange() + 1},@{span.FirstFailure.CommitId}#commits");
+			}
+		}
+
+		Uri? GetRobomergeTrackChangesUrlForSpan(IIssueSpan span)
+		{
+			if (_settings.RobomergeUrl == null || span.LastSuccess == null)
+			{
+				return null;
+			}
+			else
+			{
+				return new Uri(_settings.RobomergeUrl, $"trackchange/{span.FirstFailure.CommitId}");
 			}
 		}
 
@@ -1542,6 +1587,12 @@ namespace HordeServer.Notifications.Sinks
 				{
 					Uri fixFailedUrl = new Uri(_serverInfo.DashboardUrl, $"job/{fixFailedStep.JobId}?step={fixFailedStep.StepId}&issue={issue.Id}");
 					text = $":cross: Marked fixed in *CL {issue.FixCommitId}*, but seen again at *<{fixFailedUrl}|CL {fixFailedStep.CommitId}>*";
+
+					string rbTrackChangeText = FormatRobomergeTrackChangeLinkChange(issue.FixCommitId);
+					if (!String.IsNullOrWhiteSpace(rbTrackChangeText))
+					{
+						text += rbTrackChangeText;
+					}
 				}
 				else
 				{
@@ -1691,14 +1742,23 @@ namespace HordeServer.Notifications.Sinks
 
 		string FormatChange(CommitId change)
 		{
-			if (_settings.P4SwarmUrl != null)
+			string output = _settings.P4SwarmUrl != null
+				? $"<{new Uri(_settings.P4SwarmUrl, $"changes/{change}")}|CL {change}>"
+				: $"CL {change}";
+
+			if (_settings.RobomergeUrl != null)
 			{
-				return $"<{new Uri(_settings.P4SwarmUrl, $"changes/{change}")}|CL {change}>";
+				output += FormatRobomergeTrackChangeLinkChange(change);
 			}
-			else
-			{
-				return $"CL {change}";
-			}
+
+			return output;
+		}
+
+		string FormatRobomergeTrackChangeLinkChange(CommitId change)
+		{
+			return _settings.RobomergeUrl != null
+				? $" (<{new Uri(_settings.RobomergeUrl, $"trackchange/{change}")}|Track changes>)"
+				: String.Empty;
 		}
 
 		string FormatJobStep(IIssueStep step, string name) => $"<{GetJobUrl(step.JobId)}|{step.JobName}> / <{GetStepUrl(step.JobId, step.StepId)}|{name}>";
@@ -2353,102 +2413,107 @@ namespace HordeServer.Notifications.Sinks
 		{
 			if (report.PoolReports.Count > 0)
 			{
-				SlackMessage headerMessage = new SlackMessage();
-				headerMessage.AddHeader($"Device Pool Health Summary");
-				await SendMessageAsync(report.Channel, headerMessage, cancellationToken);
+				int count = 0;
 
 				foreach (DevicePoolReport pool in report.PoolReports)
 				{
-					List<SlackAttachment> attachments = new List<SlackAttachment>();
+					List<SectionBlock> blocks = new List<SectionBlock>();
 					foreach (DevicePoolMetrics metrics in pool.Metrics)
 					{
+						StringBuilder builder = new StringBuilder();
 
-						double totalPct = (((double)metrics.Disabled + (double)metrics.Maintenance + (double)metrics.Problems) / (double)metrics.Total) * 100.0;
+						string badge = YellowgBadge;
 
-						StringBuilder builder = new StringBuilder("   ");
-
-						string color = "#eeeeee";
-
-						if (totalPct >= 40)
+						if (metrics.AverageLoadPercentage >= 40 || metrics.MaxConcurrentProblemsPercentage >= 50)
 						{
-							color = "#ff0000";
+							badge = RedBadge;
 						}
-						else if (totalPct >= 20)
+						else if (metrics.AverageLoadPercentage >= 20 || metrics.MaxConcurrentProblemsPercentage >= 30)
 						{
-							color = "#ffff00";
+							badge = OrangeBadge;
 						}
-						else
+						else if (metrics.Total == (metrics.Disabled + metrics.Maintenance))
+						{
+							badge = BlackBadge;
+						}
+						else if (metrics.Problems == 0 && metrics.SaturationSpikes == 0)
 						{
 							continue;
 						}
+						builder.Append($"{badge} ");
 
-						builder.Append($"*{metrics.PlatformName}* - ");
+						count++;
+
+						builder.Append($"<{metrics.PlatformURL}|*{metrics.PlatformName}*>\n> ");
+						builder.Append($"Average Load: {metrics.AverageLoadPercentage}% | ");
+
+						if (metrics.SaturationSpikes > 0)
+						{
+							builder.Append($"Saturation Spikes: {metrics.SaturationSpikes} | ");
+							builder.Append($"Average Spike Duration: {metrics.SpikeDurationAverage.ToString(@"hh\:mm")}({metrics.SpikeDurationPercentage}%) | ");
+						}
 
 						if (metrics.Problems > 0)
 						{
-							builder.Append($"Problems: {metrics.Problems}, ");
+							builder.Append($"Max Concurrent Problems: {metrics.MaxConcurrentProblems}({metrics.MaxConcurrentProblemsPercentage}%) | ");
 						}
 
-						builder.Append($"Devices: {metrics.Total}, Disabled: {metrics.Disabled}, Maintenance: {metrics.Maintenance}");
+						builder.Append($"Devices: {metrics.Total} | ");
+						if (metrics.Disabled > 0)
+						{
+							builder.Append($"Disabled: {metrics.Disabled} | ");
+						}
+						if (metrics.Maintenance > 0)
+						{
+							builder.Append($"Maintenance: {metrics.Maintenance} | ");
+						}
+						builder.Append($"Streams: {metrics.Streams.Count}");
 
-						SlackAttachment attachment = new SlackAttachment();
-						attachment.FallbackText = builder.ToString();
-						attachment.Color = color;
-						attachment.AddSection(builder.ToString());
-						attachments.Add(attachment);
+						SectionBlock section = new SectionBlock(builder.ToString());
+						blocks.Add(section);
 					}
-					if (attachments.Count > 0)
+					if (blocks.Count > 0)
 					{
-						SlackMessage message = new SlackMessage();
-						message.Attachments.AddRange(attachments);
-						message.Markdown = true;
-						message.Text = $"*{pool.PoolName}*";
-						await SendMessageAsync(report.Channel, message, cancellationToken);
+						SlackMessage poolReportMessage = new SlackMessage();
+						poolReportMessage.Blocks.Add(new SectionBlock($"<{pool.PoolURL}|*{pool.PoolName}*> *| Device Pool Health*"));
+						poolReportMessage.Blocks.AddRange(blocks);
+						poolReportMessage.AddDivider();
+						await SendMessageAsync(report.Channel, poolReportMessage, cancellationToken);
 					}
 				}
 
-				SlackMessage divider = new SlackMessage();
-				divider.AddDivider();
-				await SendMessageAsync(report.Channel, divider, cancellationToken);
-
+				if (count == 0)
+				{
+					SlackMessage message = new SlackMessage();
+					message.Blocks.Add(new SectionBlock("*Device Pool Health* | no outstanding usage to report"));
+					message.AddDivider();
+					await SendMessageAsync(report.Channel, message, cancellationToken);
+				}
 			}
 
 			if (report.PlatformReports.Count > 0)
 			{
-				SlackMessage headerMessage = new SlackMessage();
-				headerMessage.AddHeader($"Device Problems Since Last Update");
-				await SendMessageAsync(report.Channel, headerMessage, cancellationToken);
-
 				foreach (DevicePlatformReport platform in report.PlatformReports)
 				{
 					SlackMessage message = new SlackMessage();
-					message.Markdown = true;
-					message.Text = $"*{platform.PlatformName}*";
-
-					SlackAttachment attachment = new SlackAttachment();
+					message.Blocks.Add(new SectionBlock($"*{platform.PlatformName} | Device Problems Since Last Update*"));
 
 					foreach (DeviceReport device in platform.DeviceReports.OrderByDescending(r => r.ProblemDelta))
 					{
-						StringBuilder builder = new StringBuilder($"   {device.DeviceName} / {device.DeviceAddress}");
-
-						builder.Append($" / Problems: {device.ProblemDelta}");
+						StringBuilder builder = new StringBuilder($"{RedBadge} <{device.DevicePoolURL}|*{device.DeviceName}*> | {device.DeviceAddress} | {device.PoolName}");
+						builder.Append($"\n> {device.ProblemDelta} Problem(s) | {device.ProblemPercent}% Rate");
 
 						if (!String.IsNullOrEmpty(device.LastProblemURL))
 						{
-							builder.Append($" - <{device.LastProblemURL}|{device.LastProblemDesc ?? "??"}>");
+							builder.Append($"\n> <{device.LastProblemURL}|{device.LastProblemDesc ?? "??"}>");
 						}
 
-						attachment.FallbackText = builder.ToString();
-						attachment.AddSection(builder.ToString());
+						message.Blocks.Add(new SectionBlock(builder.ToString()));
 					}
 
-					message.Attachments.Add(attachment);
+					message.AddDivider();
 					await SendMessageAsync(report.Channel, message, cancellationToken);
 				}
-
-				SlackMessage divider = new SlackMessage();
-				divider.AddDivider();
-				await SendMessageAsync(report.Channel, divider, cancellationToken);
 			}
 		}
 
