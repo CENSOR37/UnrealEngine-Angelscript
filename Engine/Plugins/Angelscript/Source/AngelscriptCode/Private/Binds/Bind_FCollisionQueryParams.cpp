@@ -42,6 +42,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Early(FA
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionQueryParams_, "FCollisionQueryParams");
 
+	FCollisionQueryParams_.Constructor("void f(const FCollisionQueryParams& Other)", [](FCollisionQueryParams* Address, const FCollisionQueryParams& Other)
+	{
+		new(Address) FCollisionQueryParams(Other);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionQueryParams_, "FCollisionQueryParams");
+
+	FCollisionQueryParams_.Method("FCollisionQueryParams& opAssign(const FCollisionQueryParams& Other)", METHODPR_TRIVIAL(FCollisionQueryParams&, FCollisionQueryParams, operator=, (const FCollisionQueryParams&)));
+
 	{
 		FAngelscriptBinds::FNamespace ns("FCollisionQueryParams");
 		FAngelscriptBinds::BindGlobalVariable("const FCollisionQueryParams DefaultQueryParam", &FCollisionQueryParams::DefaultQueryParam);
@@ -104,7 +113,144 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAn
 	FCollisionQueryParams_.Method("FString ToString() const", METHOD_TRIVIAL(FCollisionQueryParams, ToString));
 });
 
+struct FCollisionEnabledMaskType : TAngelscriptCppType<FCollisionEnabledMask>
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("FCollisionEnabledMask");
+	}
 
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.CppType = GetAngelscriptTypeName();
+		return true;
+	}
+};
+
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionEnabledMask_Early(FAngelscriptBinds::EOrder::Early, []
+{
+	FBindFlags Flags;
+	Flags.bPOD = true;
+
+	auto FCollisionEnabledMask_ = FAngelscriptBinds::ValueClass<FCollisionEnabledMask>("FCollisionEnabledMask", Flags);
+	FAngelscriptType::Register(MakeShared<FCollisionEnabledMaskType>());
+
+	FCollisionEnabledMask_.Constructor("void f()", [](FCollisionEnabledMask* Address)
+	{
+		new(Address) FCollisionEnabledMask();
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionEnabledMask_, "FCollisionEnabledMask");
+
+	FCollisionEnabledMask_.Constructor("void f(ECollisionEnabled CollisionEnabled)", [](FCollisionEnabledMask* Address, ECollisionEnabled::Type CollisionEnabled)
+	{
+		new(Address) FCollisionEnabledMask(CollisionEnabled);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionEnabledMask_, "FCollisionEnabledMask");
+
+	FCollisionEnabledMask_.Property("int8 Bits", &FCollisionEnabledMask::Bits);
+});
+
+struct FComponentQueryParamsType : TAngelscriptCppType<FComponentQueryParams>
+{
+	FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("FComponentQueryParams");
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.CppType = GetAngelscriptTypeName();
+		return true;
+	}
+};
+
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Early(FAngelscriptBinds::EOrder::Early, []
+{
+	FBindFlags Flags;
+
+	auto FComponentQueryParams_ = FAngelscriptBinds::ValueClass<FComponentQueryParams>("FComponentQueryParams", Flags);
+	FAngelscriptType::Register(MakeShared<FComponentQueryParamsType>());
+
+	FComponentQueryParams_.Constructor("void f()", [](FComponentQueryParams* Address)
+	{
+		new(Address) FComponentQueryParams();
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FComponentQueryParams_, "FComponentQueryParams");
+
+	FComponentQueryParams_.Constructor("void f(const FComponentQueryParams& Other)", [](FComponentQueryParams* Address, const FComponentQueryParams& Other)
+	{
+		new(Address) FComponentQueryParams(Other);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FComponentQueryParams_, "FComponentQueryParams");
+
+	FComponentQueryParams_.Method("FComponentQueryParams& opAssign(const FComponentQueryParams& Other)", METHODPR_TRIVIAL(FComponentQueryParams&, FComponentQueryParams, operator=, (const FComponentQueryParams&)));
+
+	{
+		FAngelscriptBinds::FNamespace ns("FComponentQueryParams");
+		FAngelscriptBinds::BindGlobalVariable("const FComponentQueryParams DefaultComponentQueryParams", &FComponentQueryParams::DefaultComponentQueryParams);
+	}
+});
+
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Late(FAngelscriptBinds::EOrder::Late, []
+{
+	auto FComponentQueryParams_ = FAngelscriptBinds::ExistingClass("FComponentQueryParams");
+
+	FComponentQueryParams_.Constructor("void f(FName InTraceTag, const AActor InIgnoreActor, FCollisionEnabledMask CollisionEnabledMask)", [](FComponentQueryParams* Address, FName InTraceTag, const AActor* InIgnoreActor, FCollisionEnabledMask CollisionEnabledMask)
+	{
+		new(Address) FComponentQueryParams(InTraceTag, FComponentQueryParams::GetUnknownStatId(), InIgnoreActor, CollisionEnabledMask);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FComponentQueryParams_, "FComponentQueryParams");
+
+	FComponentQueryParams_.Property("FName TraceTag", &FComponentQueryParams::TraceTag);
+	FComponentQueryParams_.Property("FName OwnerTag", &FComponentQueryParams::OwnerTag);
+	FComponentQueryParams_.Property("bool bTraceComplex", &FComponentQueryParams::bTraceComplex);
+	FComponentQueryParams_.Property("bool bFindInitialOverlaps", &FComponentQueryParams::bFindInitialOverlaps);
+	FComponentQueryParams_.Property("bool bReturnFaceIndex", &FComponentQueryParams::bReturnFaceIndex);
+	FComponentQueryParams_.Property("bool bReturnPhysicalMaterial", &FComponentQueryParams::bReturnPhysicalMaterial);
+	FComponentQueryParams_.Property("bool bIgnoreBlocks", &FComponentQueryParams::bIgnoreBlocks);
+	FComponentQueryParams_.Property("bool bIgnoreTouches", &FComponentQueryParams::bIgnoreTouches);
+	FComponentQueryParams_.Property("bool bSkipNarrowPhase", &FComponentQueryParams::bSkipNarrowPhase);
+	FComponentQueryParams_.Property("EQueryMobilityType MobilityType", &FComponentQueryParams::MobilityType);
+	FComponentQueryParams_.Property("uint8 IgnoreMask", &FComponentQueryParams::IgnoreMask);
+	FComponentQueryParams_.Property("FCollisionEnabledMask ShapeCollisionMask", &FComponentQueryParams::ShapeCollisionMask);
+
+	FComponentQueryParams_.Method("TArray<uint32> GetIgnoredComponents() const",
+		[](FComponentQueryParams* Address) -> TArray<uint32>
+		{
+			const FComponentQueryParams::IgnoreComponentsArrayType& IgnoredComponents = Address->GetIgnoredComponents();;
+			TArray<uint32> OutArray;
+			OutArray.SetNumUninitialized(IgnoredComponents.Num());
+			FMemory::Memcpy(OutArray.GetData(), IgnoredComponents.GetData(), IgnoredComponents.Num() * sizeof(IgnoredComponents[0]));
+			return OutArray;
+		});
+
+	FComponentQueryParams_.Method("TArray<uint32> GetIgnoredActors() const",
+		[](FComponentQueryParams* Address) -> TArray<uint32>
+		{
+			const FComponentQueryParams::IgnoreActorsArrayType& IgnoredActors = Address->GetIgnoredActors();
+			TArray<uint32> OutArray;
+			OutArray.SetNumUninitialized(IgnoredActors.Num());
+			FMemory::Memcpy(OutArray.GetData(), IgnoredActors.GetData(), IgnoredActors.Num() * sizeof(IgnoredActors[0]));
+			return OutArray;
+		});
+
+	FComponentQueryParams_.Method("void ClearIgnoredComponents()", METHOD_TRIVIAL(FComponentQueryParams, ClearIgnoredComponents));
+	FComponentQueryParams_.Method("void ClearIgnoredActors()", METHOD_TRIVIAL(FComponentQueryParams, ClearIgnoredActors));
+	FComponentQueryParams_.Method("void SetNumIgnoredComponents(int32 NewNum)", METHOD_TRIVIAL(FComponentQueryParams, SetNumIgnoredComponents));
+	FComponentQueryParams_.Method("void AddIgnoredActor(const AActor InIgnoreActor)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActor, (const AActor*)));
+	FComponentQueryParams_.Method("void AddIgnoredActor(const uint32 InIgnoreActorID)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActor, (const uint32)));
+	FComponentQueryParams_.Method("void AddIgnoredActors(const TArray<AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActors, (const TArray<AActor*>&)));
+	FComponentQueryParams_.Method("void AddIgnoredActors(const TArray<const AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActors, (const TArray<const AActor*>&)));
+	FComponentQueryParams_.Method("void AddIgnoredComponent(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FComponentQueryParams, AddIgnoredComponent));
+	FComponentQueryParams_.Method("void AddIgnoredComponents(const TArray<UPrimitiveComponent>& InIgnoreComponents)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredComponents, (const TArray<UPrimitiveComponent*>&)));
+	FComponentQueryParams_.Method("void AddIgnoredComponent_LikelyDuplicatedRoot(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FComponentQueryParams, AddIgnoredComponent_LikelyDuplicatedRoot));
+	FComponentQueryParams_.Method("FString ToString() const", METHOD_TRIVIAL(FComponentQueryParams, ToString));
+});
 
 struct FCollisionResponseParamsType : TAngelscriptCppType<FCollisionResponseParams>
 {
