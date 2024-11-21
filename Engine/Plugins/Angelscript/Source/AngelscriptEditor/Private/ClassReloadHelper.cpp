@@ -370,6 +370,8 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
 {
+	Super::AddReferencedObjects(InThis, Collector);
+	
 	if (InThis->HasAnyFlags(RF_ClassDefaultObject))
 		return;
 	if (GEditor == nullptr)
