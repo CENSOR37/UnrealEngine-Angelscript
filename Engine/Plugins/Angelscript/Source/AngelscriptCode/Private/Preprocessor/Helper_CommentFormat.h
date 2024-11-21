@@ -55,7 +55,7 @@ inline FString FormatCommentForToolTip(const FString& Input)
 			CommentEnd = Result.Find(TEXT("*/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, CommentStart);
 			if (CommentEnd != INDEX_NONE)
 			{
-				Result.RemoveAt(CommentStart, (CommentEnd + 2) - CommentStart, false);
+				Result.RemoveAt(CommentStart, (CommentEnd + 2) - CommentStart, EAllowShrinking::No);
 			}
 			else
 			{
@@ -69,11 +69,11 @@ inline FString FormatCommentForToolTip(const FString& Input)
 			CommentEnd = Result.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromStart, CommentStart);
 			if (CommentEnd != INDEX_NONE)
 			{
-				Result.RemoveAt(CommentStart, (CommentEnd + 1) - CommentStart, false);
+				Result.RemoveAt(CommentStart, (CommentEnd + 1) - CommentStart, EAllowShrinking::No);
 			}
 			else
 			{
-				Result.RemoveAt(CommentStart, Result.Len() - CommentStart, false);
+				Result.RemoveAt(CommentStart, Result.Len() - CommentStart, EAllowShrinking::No);
 				break;
 			}
 		}

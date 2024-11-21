@@ -1316,7 +1316,7 @@ void USceneComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 							if (ChildAttachParentWas == this)
 								Child->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
 							else
-								AttachChildren.Pop(false);
+								AttachChildren.Pop(EAllowShrinking::No);
 						}
 						else if (ChildAttachParentWas == this)
 // END AS FIX

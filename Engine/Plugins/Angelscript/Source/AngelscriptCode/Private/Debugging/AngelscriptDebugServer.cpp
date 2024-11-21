@@ -2049,7 +2049,7 @@ void FAngelscriptDebugServer::SendAssetDatabase(FSocket* Client)
 			Message.Assets.Reset();
 		}
 		return true;
-	}, true);
+	}, UE::AssetRegistry::EEnumerateAssetsFlags::OnlyOnDiskAssets);
 
 	if (Message.Assets.Num() != 0)
 	{
