@@ -2843,7 +2843,9 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder)
 			{
 				RenderMegaLights(
 					GraphBuilder,
-					SceneTextures);
+					SceneTextures,
+					LightingChannelsTexture,
+					SortedLightSet);
 			}
 
 			// Copy depth history without water and translucency for ray traced lighting denoising
