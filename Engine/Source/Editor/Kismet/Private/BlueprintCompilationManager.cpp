@@ -2689,7 +2689,9 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 			}
 
 			TArray<UObject*> ArchetypeObjects;
-			GetObjectsOfClass(OldClass, ArchetypeObjects, /*bIncludeDerivedClasses*/false, RF_NoFlags, EInternalObjectFlags::Garbage);
+// AS FIX: GetObjectsOfClass filters by ClassDefaultObject by default, this was mistakingly changed to NoFlags in CL 34548253
+			GetObjectsOfClass(OldClass, ArchetypeObjects, /*bIncludeDerivedClasses*/false, RF_ClassDefaultObject, EInternalObjectFlags::Garbage);
+// END AS FIX
 			
 			// filter out non-archetype instances, note that WidgetTrees and some component
 			// archetypes do not have RF_ArchetypeObject or RF_InheritableComponentTemplate so
