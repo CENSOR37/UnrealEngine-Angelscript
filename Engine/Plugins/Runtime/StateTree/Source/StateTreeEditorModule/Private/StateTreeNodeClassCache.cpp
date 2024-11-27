@@ -258,7 +258,10 @@ void FStateTreeNodeClassCache::CacheClasses()
 			for (TObjectIterator<UClass> It; It; ++It)
 			{
 				UClass* TestClass = *It;
-				if (TestClass->HasAnyClassFlags(CLASS_Native) && TestClass->IsChildOf(Class))
+// AS FIX: Allow using angelscript nodes in State Tree
+				const bool bValidASNode = TestClass->bIsScriptClass && !TestClass->HasAnyClassFlags(CLASS_NewerVersionExists);
+				if ((TestClass->HasAnyClassFlags(CLASS_Native) || bValidASNode) && TestClass->IsChildOf(Class))
+// END AS FIX: Allow using angelscript nodes in State Tree
 				{
 					RootClass->ClassData.Add(MakeShareable(new FStateTreeNodeClassData(TestClass)));
 					ClassNameToRootIndex.Add(TestClass->GetName(), RootClass.GetIndex());
