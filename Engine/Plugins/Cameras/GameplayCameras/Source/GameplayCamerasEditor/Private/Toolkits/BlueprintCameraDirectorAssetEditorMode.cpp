@@ -35,6 +35,11 @@ void FBlueprintCameraDirectorAssetEditorMode::OnCameraRigsChanged(UCameraAsset* 
 		return;
 	}
 
+	if (!CameraDirector->CameraRigProxyTable)
+	{
+		return;
+	}
+
 	TSet<UCameraRigAsset*> CameraRigs(InCameraAsset->GetCameraRigs());
 
 	for (FCameraRigProxyTableEntry& Entry : CameraDirector->CameraRigProxyTable->Entries)
