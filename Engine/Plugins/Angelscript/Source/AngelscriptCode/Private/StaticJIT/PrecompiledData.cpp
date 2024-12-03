@@ -507,8 +507,7 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 			Context.AddRefTo(Function->parameterTypes[i]);
 			Context.ProcessProperties(Function->parameterTypes[i].GetTypeInfo());
 
-			if (!Context.bMinimizeMemoryUsage)
-				Function->parameterNames[i] = *ParameterNames[i];
+			Function->parameterNames[i] = *ParameterNames[i];
 			Function->inOutFlags[i] = (asETypeModifiers)ParameterFlags[i];
 
 			Function->defaultArgs[i] = nullptr;
