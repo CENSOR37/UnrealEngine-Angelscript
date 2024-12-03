@@ -7,6 +7,8 @@ public class HierarchyTableBuiltinUncookedOnly : ModuleRules
 {
 	public HierarchyTableBuiltinUncookedOnly(ReadOnlyTargetRules Target) : base(Target)
 	{
+		ShortName = "HTAnimUncook";
+
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
