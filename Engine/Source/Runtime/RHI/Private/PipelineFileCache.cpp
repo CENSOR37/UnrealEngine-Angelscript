@@ -3855,7 +3855,15 @@ FPipelineStateStats* FPipelineFileCacheManager::RegisterPSOStats(uint32 RunTimeH
 	{
 		FRWScopeLock Lock(FileCacheLock, SLT_ReadOnly);
 
-		uint32 PSOHash = RunTimeToPSOUsage.FindChecked(RunTimeHash).PSOHash;
+		// May fail registration if the user cache has been closed
+		FPSOUsageData* PSOUsage = RunTimeToPSOUsage.Find(RunTimeHash);
+		if (!PSOUsage)
+		{
+			UE_LOG(LogRHI, Display, TEXT("PSO (%u) missing from cache"), RunTimeHash);
+			return nullptr;
+		}
+		
+		uint32 PSOHash = PSOUsage->PSOHash;
 		Stat = Stats.FindRef(PSOHash);
 		if (!Stat)
 		{
