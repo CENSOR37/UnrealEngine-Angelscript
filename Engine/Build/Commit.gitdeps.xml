@@ -103108,8 +103108,8 @@
     <File Name="Templates/TP_MFG_ProdConfigBP/Media/TP_MFG_ProdConfigBP_Preview.png" Hash="7c71c704fe454069ed4ef23acf6befaec0e4246f" />
     <File Name="Templates/TP_MotionDesignBP/Content/MotionDesign/Maps/2D_MotionDesign.umap" Hash="69d49ef2db3b675d1cbc80bea44577e55067a9ba" />
     <File Name="Templates/TP_MotionDesignBP/Content/MotionDesign/Maps/3D_MotionDesign.umap" Hash="01809ef2442a84e82674db770bbef1068d18e12b" />
-    <File Name="Templates/TP_MotionDesignBP/Media/TP_MotionDesign.png" Hash="0d95ef645e1ff7590f2333d60e4a05563b1dec1c" />
-    <File Name="Templates/TP_MotionDesignBP/Media/TP_MotionDesign_Preview.png" Hash="51cf0913d4ffd0cd876e579238c3e58231687cb9" />
+    <File Name="Templates/TP_MotionDesignBP/Media/TP_MotionDesignBP.png" Hash="0d95ef645e1ff7590f2333d60e4a05563b1dec1c" />
+    <File Name="Templates/TP_MotionDesignBP/Media/TP_MotionDesignBP_Preview.png" Hash="51cf0913d4ffd0cd876e579238c3e58231687cb9" />
     <File Name="Templates/TP_PhotoStudioBP/Content/ConceptCar/Car/SM_AutomotiveTP_Car.uasset" Hash="2d048fae9d946865f74709b419f4033331b2ec7d" />
     <File Name="Templates/TP_PhotoStudioBP/Content/PhotoStudio/Art/Background/InfinitSurface/MPC_InfinitSurface.uasset" Hash="cf2b73b37da059e9cba90e61d9a83afeac7436aa" />
     <File Name="Templates/TP_PhotoStudioBP/Content/PhotoStudio/Art/Background/InfinitSurface/M_IH_Background.uasset" Hash="fd28f699b83735edd96fb77d1e568463c79215d4" />
