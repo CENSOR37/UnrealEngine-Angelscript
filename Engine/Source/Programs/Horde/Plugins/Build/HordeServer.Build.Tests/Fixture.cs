@@ -5,6 +5,7 @@ using EpicGames.Horde.Agents;
 using EpicGames.Horde.Agents.Pools;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Projects;
 using EpicGames.Horde.Streams;
@@ -35,7 +36,7 @@ namespace HordeServer.Tests
 		public string Agent1Name { get; private set; } = null!;
 		public const string PoolName = "TestingPool";
 
-		public static async Task<Fixture> CreateAsync(ConfigService configService, IGraphCollection graphCollection, ITemplateCollection templateCollection, JobService jobService, AgentService agentService, IPluginCollection pluginCollection, ServerSettings serverSettings)
+		public static async Task<Fixture> CreateAsync(ConfigService configService, IGraphCollection graphCollection, ITemplateCollectionInternal templateCollection, JobService jobService, AgentService agentService, IPluginCollection pluginCollection, ServerSettings serverSettings)
 		{
 			Fixture fixture = new Fixture();
 			await fixture.PopulateAsync(configService, graphCollection, templateCollection, jobService, agentService, pluginCollection, serverSettings);
@@ -46,11 +47,11 @@ namespace HordeServer.Tests
 			return fixture;
 		}
 
-		private async Task PopulateAsync(ConfigService configService, IGraphCollection graphCollection, ITemplateCollection templateCollection, JobService jobService, AgentService agentService, IPluginCollection pluginCollection, ServerSettings serverSettings)
+		private async Task PopulateAsync(ConfigService configService, IGraphCollection graphCollection, ITemplateCollectionInternal templateCollection, JobService jobService, AgentService agentService, IPluginCollection pluginCollection, ServerSettings serverSettings)
 		{
-			GraphStub fg = new (ContentHash.Empty, 1122);
+			GraphStub fg = new(ContentHash.Empty, 1122);
 			Template = await templateCollection.GetOrAddAsync(new TemplateConfig { Name = "Test template" });
-			Graph = await graphCollection.AddAsync(Template, null);
+			Graph = await graphCollection.AddAsync(Template);
 
 			TemplateRefId1 = new TemplateId("template1");
 			TemplateRefId2 = new TemplateId("template2");
@@ -114,7 +115,7 @@ namespace HordeServer.Tests
 			Agent1 = await agentService.CreateAgentAsync(new CreateAgentOptions(new AgentId(Agent1Name), false, ""));
 		}
 	}
-	
+
 	internal class GraphStub(ContentHash id, int schema = 1) : IGraph
 	{
 		public ContentHash Id { get; set; } = id;
@@ -124,7 +125,7 @@ namespace HordeServer.Tests
 		public IReadOnlyList<ILabel> Labels { get; set; } = [];
 		public IReadOnlyList<IGraphArtifact> Artifacts { get; set; } = [];
 	}
-	
+
 	internal class TemplateStub(ContentHash hash, string name) : ITemplate
 	{
 		public ContentHash Hash { get; } = hash;
@@ -138,6 +139,6 @@ namespace HordeServer.Tests
 		public string? SubmitNewChange { get; init; } = null;
 		public string? SubmitDescription { get; init; } = null;
 		public IReadOnlyList<string> Arguments { get; init; } = [];
-		public IReadOnlyList<Parameter> Parameters { get; init; } = [];
+		public IReadOnlyList<ITemplateParameter> Parameters { get; init; } = [];
 	}
 }

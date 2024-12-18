@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Linq;
 using System.Text.Json.Serialization;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Commits;
@@ -39,44 +40,73 @@ namespace EpicGames.Horde.Jobs
 	}
 
 	/// <summary>
-	/// Options for executing a job
+	/// Read-only interface for job options
 	/// </summary>
-	public class JobOptions
+	public interface IReadOnlyJobOptions
 	{
 		/// <summary>
 		/// Name of the executor to use
 		/// </summary>
-		public string? Executor { get; set; }
+		string? Executor { get; }
 
 		/// <summary>
 		/// Whether to execute using Wine emulation on Linux
 		/// </summary>
-		public bool? UseWine { get; set; }
+		bool? UseWine { get; }
 
 		/// <summary>
 		/// Executes the job lease in a separate process
 		/// </summary>
-		public bool? RunInSeparateProcess { get; set; }
+		bool? RunInSeparateProcess { get; }
 
 		/// <summary>
 		/// What workspace materializer to use in WorkspaceExecutor. Will override any value from workspace config.
 		/// </summary>
-		public string? WorkspaceMaterializer { get; set; }
+		string? WorkspaceMaterializer { get; }
 
 		/// <summary>
 		/// Options for executing a job inside a container
 		/// </summary>
-		public JobContainerOptions Container { get; set; } = new JobContainerOptions();
+		IReadOnlyJobContainerOptions Container { get; }
 
 		/// <summary>
 		/// Number of days after which to expire jobs
 		/// </summary>
-		public int? ExpireAfterDays { get; set; }
+		int? ExpireAfterDays { get; }
 
 		/// <summary>
 		/// Name of the driver to use
 		/// </summary>
+		string? Driver { get; }
+	}
+
+	/// <summary>
+	/// Options for executing a job
+	/// </summary>
+	public class JobOptions : IReadOnlyJobOptions
+	{
+		/// <inheritdoc/>
+		public string? Executor { get; set; }
+
+		/// <inheritdoc/>
+		public bool? UseWine { get; set; }
+
+		/// <inheritdoc/>
+		public bool? RunInSeparateProcess { get; set; }
+
+		/// <inheritdoc/>
+		public string? WorkspaceMaterializer { get; set; }
+
+		/// <inheritdoc/>
+		public JobContainerOptions Container { get; set; } = new JobContainerOptions();
+
+		/// <inheritdoc/>
+		public int? ExpireAfterDays { get; set; }
+
+		/// <inheritdoc/>
 		public string? Driver { get; set; }
+
+		IReadOnlyJobContainerOptions IReadOnlyJobOptions.Container => Container;
 
 		/// <summary>
 		/// Merge defaults from another options object
@@ -94,9 +124,35 @@ namespace EpicGames.Horde.Jobs
 	}
 
 	/// <summary>
+	/// Options for a job container
+	/// </summary>
+	public interface IReadOnlyJobContainerOptions
+	{
+		/// <summary>
+		/// Whether to execute job inside a container
+		/// </summary>
+		public bool? Enabled { get; }
+
+		/// <summary>
+		/// Image URL to container, such as "quay.io/podman/hello"
+		/// </summary>
+		public string? ImageUrl { get; }
+
+		/// <summary>
+		/// Container engine executable (docker or with full path like /usr/bin/podman)
+		/// </summary>
+		public string? ContainerEngineExecutable { get; }
+
+		/// <summary>
+		/// Additional arguments to pass to container engine
+		/// </summary>
+		public string? ExtraArguments { get; }
+	}
+
+	/// <summary>
 	/// Options for executing a job inside a container
 	/// </summary>
-	public class JobContainerOptions
+	public class JobContainerOptions : IReadOnlyJobContainerOptions
 	{
 		/// <summary>
 		/// Whether to execute job inside a container
@@ -133,37 +189,45 @@ namespace EpicGames.Horde.Jobs
 	/// <summary>
 	/// Query selecting the base changelist to use
 	/// </summary>
-	public class ChangeQueryConfig
+	public class ChangeQueryMessage : IChangeQuery
 	{
-		/// <summary>
-		/// Name of this query, for display on the dashboard.
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Name { get; set; }
 
-		/// <summary>
-		/// Condition to evaluate before deciding to use this query. May query tags in a preflight.
-		/// </summary>
+		/// <inheritdoc/>
 		public Condition? Condition { get; set; }
 
-		/// <summary>
-		/// The template id to query
-		/// </summary>
+		/// <inheritdoc/>
 		public TemplateId? TemplateId { get; set; }
 
-		/// <summary>
-		/// The target to query
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Target { get; set; }
 
-		/// <summary>
-		/// Whether to match a job that produced warnings
-		/// </summary>
+		/// <inheritdoc cref="IChangeQuery.Outcomes"/>
 		public List<JobStepOutcome>? Outcomes { get; set; }
+		IReadOnlyList<JobStepOutcome>? IChangeQuery.Outcomes => Outcomes;
+
+		/// <inheritdoc/>
+		public CommitTag? CommitTag { get; set; }
 
 		/// <summary>
-		/// Finds the last commit with this tag
+		/// Constructor
 		/// </summary>
-		public CommitTag? CommitTag { get; set; }
+		public ChangeQueryMessage()
+		{ }
+
+		/// <summary>
+		/// Constructor
+		/// </summary>
+		public ChangeQueryMessage(IChangeQuery other)
+		{
+			Name = other.Name;
+			Condition = other.Condition;
+			TemplateId = other.TemplateId;
+			Target = other.Target;
+			Outcomes = other.Outcomes?.ToList();
+			CommitTag = other.CommitTag;
+		}
 	}
 
 	/// <summary>
@@ -213,16 +277,16 @@ namespace EpicGames.Horde.Jobs
 		/// Parameters to use when selecting the change to execute at.
 		/// </summary>
 		[Obsolete("Use ChangeQueries instead")]
-		public ChangeQueryConfig? ChangeQuery
+		public ChangeQueryMessage? ChangeQuery
 		{
 			get => (ChangeQueries != null && ChangeQueries.Count > 0) ? ChangeQueries[0] : null;
-			set => ChangeQueries = (value == null) ? null : new List<ChangeQueryConfig> { value };
+			set => ChangeQueries = (value == null) ? null : new List<ChangeQueryMessage> { value };
 		}
 
 		/// <summary>
 		/// List of change queries to evaluate
 		/// </summary>
-		public List<ChangeQueryConfig>? ChangeQueries { get; set; }
+		public List<ChangeQueryMessage>? ChangeQueries { get; set; }
 
 		/// <summary>
 		/// The preflight changelist number
@@ -629,6 +693,11 @@ namespace EpicGames.Horde.Jobs
 		/// Whether issues are being updated by this job
 		/// </summary>
 		public bool UpdateIssues { get; set; }
+
+		/// <summary>
+		/// Whether the current user is allowed to update this job
+		/// </summary>
+		public bool CanUpdate { get; set; } = true;
 
 		/// <summary>
 		/// Constructor

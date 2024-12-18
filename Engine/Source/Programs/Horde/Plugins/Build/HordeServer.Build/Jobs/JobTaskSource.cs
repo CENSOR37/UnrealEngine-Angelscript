@@ -10,9 +10,10 @@ using EpicGames.Horde.Agents.Leases;
 using EpicGames.Horde.Agents.Pools;
 using EpicGames.Horde.Common;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Logs;
 using EpicGames.Horde.Streams;
-using HordeCommon;
+using EpicGames.Horde.Ugs;
 using HordeCommon.Rpc.Messages;
 using HordeCommon.Rpc.Tasks;
 using HordeServer.Acls;
@@ -370,7 +371,7 @@ namespace HordeServer.Jobs
 
 			// Query all the current streams
 			BuildConfig buildConfig = _buildConfig.CurrentValue;
-			IReadOnlyList<IStream> streamsList = await _streamCollection.GetAsync(buildConfig.Streams, cancellationToken);
+			IReadOnlyList<IStream> streamsList = await _streamCollection.FindAsync(buildConfig.Streams.Select(x => x.Id).ToList(), cancellationToken);
 			Dictionary<StreamId, IStream> streams = streamsList.ToDictionary(x => x.Id, x => x);
 
 			// Find all the pools which are valid (ie. have at least one online agent)
@@ -434,7 +435,7 @@ namespace HordeServer.Jobs
 
 					// Validate the agent type and workspace settings
 					IJobStepBatch batch = newJob.Batches[batchIdx];
-					if (!stream.Config.AgentTypes.TryGetValue(graph.Groups[batch.GroupIdx].AgentType, out AgentConfig? agentType))
+					if (!stream.AgentTypes.TryGetValue(graph.Groups[batch.GroupIdx].AgentType, out IAgentType? agentType))
 					{
 						newJob = await SkipBatchAsync(newJob, batch.Id, graph, JobStepBatchError.UnknownAgentType, cancellationToken);
 					}
@@ -446,7 +447,7 @@ namespace HordeServer.Jobs
 					{
 						newJob = await SkipBatchAsync(newJob, batch.Id, graph, JobStepBatchError.NoAgentsInPool, cancellationToken);
 					}
-					else if (!stream.Config.TryGetAgentWorkspace(agentType, out AgentWorkspaceInfo? workspace, out AutoSdkConfig? autoSdkConfig))
+					else if (!buildConfig.TryGetStream(stream.Id, out StreamConfig? streamConfig) || !streamConfig.TryGetAgentWorkspace(agentType, out AgentWorkspaceInfo? workspace, out AutoSdkConfig? autoSdkConfig))
 					{
 						newJob = await SkipBatchAsync(newJob, batch.Id, graph, JobStepBatchError.UnknownWorkspace, cancellationToken);
 					}
@@ -889,7 +890,7 @@ namespace HordeServer.Jobs
 			claims.Add(new AclClaimConfig(HordeClaimTypes.LeaseStream, streamConfig.Id.ToString()));
 			claims.Add(new AclClaimConfig(HordeClaimTypes.LeaseProject, streamConfig.ProjectConfig.Id.ToString()));
 			claims.Add(new AclClaimConfig(HordeClaimTypes.LeaseTemplate, job.TemplateId.ToString()));
-			claims.AddRange(job.Claims);
+			claims.AddRange(job.Claims.ConvertAll(x => new AclClaimConfig(x.Type, x.Value)));
 
 			// Encode the payload
 			ExecuteJobTask task = new ExecuteJobTask();
@@ -1037,7 +1038,7 @@ namespace HordeServer.Jobs
 
 				// The changelist number to display the badge for
 				int change;
-				if (label.Change == RpcLabelChange.Code)
+				if (label.Change == LabelChange.Code)
 				{
 					change = job.CodeCommitId?.GetPerforceChange() ?? 0;
 				}

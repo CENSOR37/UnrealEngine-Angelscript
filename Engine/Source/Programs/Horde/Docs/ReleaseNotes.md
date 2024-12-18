@@ -1,5 +1,113 @@
 # Release Notes
 
+## 2024-11-19
+
+* Rename default GetSparseClassData accessor to GetMutableSparseClassData to make mutability more obvious and to encourage use of more explicit accessor with EGetSparseClassDataMethod parameter - deprecating old version (38208446)
+* [UBA]
+  * Changed caching code to use new uba path which shares logic with vfs
+  * Removed last parts of OutputStatsThresholdMs
+  * Removed code wrapping root path instance now when we use handles instead (38199398)
+* Fix not being able to set a device to base model if another model is set (38193884)
+* Add support for device audit logs, frontend (38192783)
+* Improve device audit messages to include the user changing properties (38192679)
+* [UBT]
+  * Removed system roots and autosdk root now when all modules should provide the roots they need (38192101)
+* Add device audit logging, server side (38189896)
+* Decrease test time for AES transport test.  Removes the largest buffer size to reduce test time. (38186094)
+* Changed the Context and LoadingNames in EditorTelemetry to be consistent with the Span Names (38183893)
+* Add TopN/BottomN sampling constraints for Horde Analytics (38181517)
+* Add download with Unreal Toolbox preference and generalized artifact button (38181432)
+* Add CLI argument for loading additional config files.  Allows specifying custom config file paths, enabling more flexible configuration in buildfarm environments instead of relying solely on built-in default locations. (38180737)
+
+
+## 2024-11-15
+
+* Prevent exceeding open file handle limit on MacOS when uploading data. (38125783)
+* Remove EC2 IMDS server availability check during startup (38123434)
+* Fix an issue where blobs uploaded out of order can cause references to be dropped. Now creates a "shadow" blob info record for any referenced blobs that don't exist, and converts that to a regular record when data is sent. (38121174)
+* Preserve type URLs in Protobuf messages for upgrades and conforms during serialization. (38119696)
+* Fix test flakiness in ComputeSocketTests. Increase test timeouts and disable parallelization to handle CPU contention better during parallel test execution. (38088741)
+* Ensure agent stopping state is reported to server (38085676)
+
+## 2024-11-14
+
+* Handle EndOfStreamException in RecvOptionalAsync. Treat EndOfStreamException same as zero bytes read, returning false to indicate no data available rather than propagating the exception. (38077833)
+* Forward completion event to inner in IdleTimeoutTransport (38077823)
+* Change back to 16 read tasks for batch reads from storage. (38057408)
+* Set maximum size of channels used for buffering data read from storage. If part of this pipeline is particularly slow (eg. I/O, network, CPU), is can cause large backlogs of buffered data which can kill performance or cause machine instability. Applying some back pressure resolves the issue without any loss in performance. (38051395)
+* Log encryption used for compute tasks in lease log (38031944)
+* Make port allocation for tests thread-safe (38016954)
+* Add explicit clear selection to template chooser (38007851)
+* Enable parallel test execution for EpicGames.Horde.Tests. Fixed race conditions by adding unique suffixes to shared test directories. (38002324)
+* Allow leases running in a stream to access artifacts in that stream by default, if not overridden elsewhere. (37996421)
+* Replace AesTransport with a new implementation. Uses random nonces for each message instead of a base nonce. Add TCP transport integration tests (37992625)
+* Add parameter for controlling inactivity timeout for compute executions. For UBA-based compute tasks this value needs to be increased as CPU or I/O can at times get starved, leading to a timeout. (37960155)
+* Job search improvements, link to related jobs from operations bar, step callout optimizations (37920079)
+* Improve symbol indexing time; perform hash calculations in parallel, and upload aliases in smaller batches. (37898457)
+* Hide agent install console window and skip uninstall registration in Windows Registry (37874147)
+* Fix agent uninstall directory path when registry path is not used (37874091)
+* Fix CLI tool upload using named blobs (37873422)
+* Show critical log levels as errors in the log view (37845567)
+* Add an IStorageWriter interface, which allows buffering and batching metadata update requests. Use this to upload artifact aliases in a single batch. (37843288)
+
+## 2024-11-06
+
+* Fix cached commit source decrementing number of remaining results to return even if commits are filtered out of the resulting list by commit tags. Prevents issues with new jobs not being able to identify code changelist to run at. (37833532)
+* Add support for parallel uploads of bundles. Bundle locators are now assigned by the client, allowing the next bundle to be assembled before the previous one has finished uploading. (37808051)
+* Include a flag in template responses indicating whether the user can run it. (37792772)
+* Show steps with issues inline when there is a label selected (37791398)
+* Fix PerforceServiceCache.SubscribeAsync() stalling out when more than 10 commits are parsed in a single iteration, due to changes being enumerated in the incorrect order. Now uses a custom query to search for commits in the correct order, and only uses cached commit metadata. (37790919)
+* Add flag for registering agent for uninstall in Windows. If the agent is installed via Unreal Toolbox but later uninstalled via Windows add/remove programs, Toolbox won't be notified. Until the uninstall command can be routed through Toolbox, this flag prevents Windows from handling uninstallation directly. (37743944)
+* Do not try to parse portable PDB files. These are not supported by symstore. (37743471)
+* [UBT] CppCompileEnvironment to use CppCompileWarning instead of raw properties (37696325)
+* Add option for using uninstall location from registry (37693256)
+* Remove EpicGames.Perforce dependency from agent (37693017)
+* Include toolbox.json in agent with process elevation (37692524)
+* Fix storage client initialization in tool upload command. (37650068)
+* Fix DI error with Horde client tool commands (37646970)
+
+## 2024-10-31
+
+* Use lowercase for processor architecture in agent property names (37575294)
+* Fix lease manager ignoring session termination requests when no lease is active (37575102)
+* Make LeaseManager testable in agent. Previously used FakeHordeServer reinstantiated and session result now contain a reason leading to the outcome. (37574891)
+* Right Click for extra Agent Info options isn't communicated in the UI, leads to support overhead. Improves UX communication by adding a Pencil Icon Button to column header which also displays the context menu when clicked. (37566738)
+* Fix issue with password not being sent when creating a new account if it is provided (37514227)
+* Add install/uninstall commands for agent (37499477)
+* Add better error message when agent IPC server cannot start (37499449)
+* Maintain order when selecting deselecting steps (37476215)
+* Fix some step retry logic (37472690)
+* Expose CPU and OS architecture as agent properties. Needed to distinguish between x86_64 and aarch64 for upcoming support in UBA. (37443665)
+* Add cluster to perforce config check (37429576)
+* Reduce size of self-contained agent. Removes unused libs from published directory, such as Linux and macOS versions accidentally making their way in. (37428045)
+
+## 2024-10-24
+
+* Fallback to normal change number for BuildGraph invocation if code change is missing (37388671)
+* Prevent send and possible exceptions in background send for ComputeSocket (37387020)
+* Fix undefined access in job vew (37350938)
+* Update dashboard install docs for Vite (37350502)
+* Device view fixes (37350192)
+* Tweaks to compact views to support hiding/showing names (37350158)
+* Slowed the read rate to avoid out of memory issues. (37323730)
+* Fix hanging chrome when missing job template, also surface job error (37322037)
+* Set agent's default setting for EC2 support to disabled
+* Adding robomerge track change messages to slack messages. (37266636)
+
+## 2024-10-17
+
+* Delete ephemeral agents that have been offline for more than X hours. This ignores checking for any outdated sessions and simply uses the last online timestamp instead. (37172088)
+* Show logs event data as generating for running steps when missing (37125109)
+* Always show the reason for why compute resources may not be available (37114936)
+* Do not retry HTTP requests which throw an HttpRequestException. These generally represent a non-transient error, unlike HTTP status responses. In the case of bad server addresses or ports, requests may take a long time to timeout. Retrying them does not make sense, and creates very long delays before the result is reported. (37093049)
+* Cloud DDC - Changed server timing metrics into a concurrent bag instead of list with locks to reduce lock time a bit. (37085986)
+* Fix for calling Remote UFUNCTIONs from other Remote UFUNCTIONs. (37066038)
+* Instrument ManagedWorkspace with OpenTelemetry tracing (37059773)
+* Remove use of resource.name in spans resource.name is Datadog concept and doesn't play well presenting traces from OpenTelemetry in the Web UI. (37051252)
+* Fix bug with OpenTelemetry settings not being base64 encoded (37049676)
+* Add Google Cloud Storage support (37048260)
+* Pass OpenTelemetry settings to agent driver subprocess (37047438)
+
 ## 2024-10-10
 
 * EpicGames.Perforce: Assume and mark workspace having untracked files prior to starting a sync (36972802)

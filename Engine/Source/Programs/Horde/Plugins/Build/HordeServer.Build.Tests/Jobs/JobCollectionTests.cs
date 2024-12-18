@@ -9,6 +9,7 @@ using EpicGames.Horde.Agents.Sessions;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Logs;
 using EpicGames.Horde.Projects;
@@ -16,8 +17,6 @@ using EpicGames.Horde.Streams;
 using EpicGames.Horde.Users;
 using HordeServer.Agents.Sessions;
 using HordeServer.Jobs;
-using HordeServer.Jobs.Graphs;
-using HordeServer.Jobs.Templates;
 using HordeServer.Logs;
 using HordeServer.Projects;
 using HordeServer.Streams;
@@ -127,7 +126,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Publish Client");
@@ -175,7 +174,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			List<NewGroup> groups = new List<NewGroup>();
 			groups.Add(new NewGroup("Test", new List<NewNode> { new NewNode("Initial Node", outputs: new List<string> { "#InitialOutput" }) }));
@@ -252,7 +251,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			List<NewGroup> groups = new List<NewGroup>();
 			groups.Add(new NewGroup("Test", new List<NewNode> { new NewNode("Initial Node", outputs: new List<string> { "#InitialOutput" }) }));
@@ -320,7 +319,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Step 1");
@@ -376,7 +375,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Step 1");
@@ -427,7 +426,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Step 1");
@@ -828,7 +827,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Step 1");
@@ -849,7 +848,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.Arguments.Add("-Target=Compile Editor");
@@ -900,7 +899,7 @@ namespace HordeServer.Tests.Jobs
 			Mock<ITemplate> templateMock = new Mock<ITemplate>(MockBehavior.Strict);
 			templateMock.SetupGet(x => x.InitialAgentType).Returns((string?)null);
 
-			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object, null);
+			IGraph baseGraph = await GraphCollection.AddAsync(templateMock.Object);
 
 			List<NewGraphArtifact> newArtifacts = new List<NewGraphArtifact>();
 			newArtifacts.Add(new NewGraphArtifact(new ArtifactName("foo"), new ArtifactType("type"), "hello world", "Engine/Source", new List<string>(), new List<string>(), null, "fileset"));
@@ -917,7 +916,7 @@ namespace HordeServer.Tests.Jobs
 		[TestMethod]
 		public async Task FindJobsAsync()
 		{
-			IGraph graph = await GraphCollection.AddAsync(_template1, null);
+			IGraph graph = await GraphCollection.AddAsync(_template1);
 
 			List<IJob> jobs = [];
 			for (int i = 0; i < 10; i++)

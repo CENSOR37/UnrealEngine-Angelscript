@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
 using System.Text.Json;
 using EpicGames.Core;
 using EpicGames.Horde;
@@ -195,9 +196,6 @@ namespace UnrealToolbox
 		readonly IHordeClientProvider _hordeClientProvider;
 		readonly ILogger _logger;
 		readonly object _workerThreadLockObject = new object();
-		readonly DirectoryReference _baseDir;
-		readonly DirectoryReference _toolsDir;
-		readonly FileReference _configFile;
 		readonly AsyncEvent _updateEvent;
 		readonly BackgroundTask _updateTask;
 		readonly AsyncEvent _cleanupEvent;
@@ -231,17 +229,17 @@ namespace UnrealToolbox
 				}
 			}
 		}
+		
+		/// <inheritdoc/>
+		public void RequestUpdate()
+		{
+			_updateEvent.Pulse();
+		}
 
 		public ToolCatalog(IHordeClientProvider hordeClientProvider, ILogger<ToolCatalog> logger)
 		{
-			DirectoryReference? toolsDir = DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.LocalApplicationData);
-			toolsDir ??= DirectoryReference.GetCurrentDirectory();
-
 			_hordeClientProvider = hordeClientProvider;
 			_logger = logger;
-			_baseDir = DirectoryReference.Combine(toolsDir, "Epic Games", "Unreal Toolbox");
-			_toolsDir = DirectoryReference.Combine(_baseDir, "Tools");
-			_configFile = FileReference.Combine(_baseDir, "Tools.json");
 			_updateEvent = new AsyncEvent();
 			_updateTask = new BackgroundTask(UpdateAsync);
 			_cleanupEvent = new AsyncEvent();
@@ -255,6 +253,9 @@ namespace UnrealToolbox
 
 			UpdateMainThread();
 		}
+		
+		public static DirectoryReference GetToolsDir() => DirectoryReference.Combine(Program.DataDir, "Tools");
+		public static FileReference GetConfigFile() => FileReference.Combine(Program.DataDir, "Tools.json");
 
 		void PostMainThreadUpdate()
 		{
@@ -346,9 +347,9 @@ namespace UnrealToolbox
 			_updateEvent.Pulse();
 		}
 
-		DirectoryReference GetToolDir(ToolId toolId, ToolDeploymentId deploymentId)
+		static DirectoryReference GetToolDir(ToolId toolId, ToolDeploymentId deploymentId)
 		{
-			return DirectoryReference.Combine(_toolsDir, toolId.ToString(), deploymentId.ToString());
+			return DirectoryReference.Combine(GetToolsDir(), toolId.ToString(), deploymentId.ToString());
 		}
 
 		ToolConfig LoadToolConfig(DirectoryReference toolDir)
@@ -378,7 +379,7 @@ namespace UnrealToolbox
 		{
 			Dictionary<ToolId, Item> items = new Dictionary<ToolId, Item>();
 
-			byte[]? data = FileTransaction.ReadAllBytes(_configFile);
+			byte[]? data = FileTransaction.ReadAllBytes(GetConfigFile());
 			if (data != null)
 			{
 				JsonState? state = JsonSerializer.Deserialize<JsonState>(data, s_jsonSerializerOptions);
@@ -422,8 +423,8 @@ namespace UnrealToolbox
 
 			byte[] data = JsonSerializer.SerializeToUtf8Bytes(state, s_jsonSerializerOptions);
 
-			DirectoryReference.CreateDirectory(_configFile.Directory);
-			await FileTransaction.WriteAllBytesAsync(_configFile, data, cancellationToken);
+			DirectoryReference.CreateDirectory(GetConfigFile().Directory);
+			await FileTransaction.WriteAllBytesAsync(GetConfigFile(), data, cancellationToken);
 		}
 
 		void CancelDeployment(Item item, ToolDeploymentInfo? deployment)
@@ -473,7 +474,7 @@ namespace UnrealToolbox
 
 					DirectoryReference toolDir = GetToolDir(item.Id, deploymentInfo.Id);
 					DirectoryReference.CreateDirectory(toolDir);
-					await deployment.Content.ExtractAsync(toolDir.ToDirectoryInfo(), _logger, cancellationToken);
+					await deployment.Content.ExtractAsync(toolDir.ToDirectoryInfo(), new ExtractOptions(), _logger, cancellationToken);
 
 					await InstallAsync(item, toolDir, deploymentInfo, cancellationToken);
 				}
@@ -506,10 +507,11 @@ namespace UnrealToolbox
 				PendingToolDeploymentInfo pending = new PendingToolDeploymentInfo(false, "Running install actions...", deploymentInfo);
 				UpdateStateAndNotify(item, state => state with { Pending = pending });
 
-				int exitCode = await RunCommandAsync(item.Id.ToString(), toolConfig.InstallCommand, toolDir.FullName, cancellationToken);
+				int exitCode = await RunCommandAsync(item.Id.ToString(), toolConfig.InstallCommand, toolDir.FullName, 
+					toolConfig.RequiresElevation, toolConfig.Hidden, cancellationToken);
 				if (exitCode != 0)
 				{
-					pending = new PendingToolDeploymentInfo(true, $"Installation failed ({exitCode}).", deploymentInfo);
+					pending = new PendingToolDeploymentInfo(true, $"Installation failed ({exitCode})", deploymentInfo, ShowLogLink: true);
 					UpdateStateAndNotify(item, state => state with { Pending = pending });
 					return;
 				}
@@ -542,7 +544,8 @@ namespace UnrealToolbox
 					ToolCommand installCommand = new ToolCommand { FileName = "msiexec.exe" };
 					installCommand.Arguments = new List<string> { "/I", msiFile.FullName };
 
-					int exitCode = await RunCommandAsync(item.Id.ToString(), installCommand, toolDir.FullName, cancellationToken);
+					int exitCode = await RunCommandAsync(item.Id.ToString(), installCommand, toolDir.FullName, 
+						toolConfig.RequiresElevation, toolConfig.Hidden, cancellationToken);
 					if (exitCode != 0 || !IsMsiInstalled(item._state.MsiProductId))
 					{
 						UpdateStateAndNotify(item, state => state with { Pending = null });
@@ -561,6 +564,11 @@ namespace UnrealToolbox
 
 		static bool IsMsiInstalled(string msiProductId)
 		{
+			if (!OperatingSystem.IsWindows())
+			{
+				return false;
+			}
+
 			string? value =
 				(Registry.GetValue($"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{{msiProductId}}}", "UninstallString", null) as string) ??
 				(Registry.GetValue($"HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{{msiProductId}}}", "UninstallString", null) as string);
@@ -589,7 +597,8 @@ namespace UnrealToolbox
 					PendingToolDeploymentInfo? pending = new PendingToolDeploymentInfo(false, $"Removing {current.Version}", null);
 					UpdateStateAndNotify(item, state => state with { Pending = pending, Current = null });
 
-					await RunCommandAsync(item.Id.ToString(), current.Config.UninstallCommand, current.Dir.FullName, cancellationToken);
+					await RunCommandAsync(item.Id.ToString(), current.Config.UninstallCommand, current.Dir.FullName, 
+						current.Config.RequiresElevation, current.Config.Hidden, cancellationToken);
 				}
 				else if (OperatingSystem.IsWindows() && !String.IsNullOrEmpty(item._state.MsiProductId) && IsMsiInstalled(item._state.MsiProductId))
 				{
@@ -613,7 +622,8 @@ namespace UnrealToolbox
 						ToolCommand uninstallCommand = new ToolCommand { FileName = "msiexec.exe" };
 						uninstallCommand.Arguments = new List<string> { "/x", $"{{{item._state.MsiProductId}}}" };
 
-						int exitCode = await RunCommandAsync(item.Id.ToString(), uninstallCommand, Directory.GetCurrentDirectory(), cancellationToken);
+						int exitCode = await RunCommandAsync(item.Id.ToString(), uninstallCommand, Directory.GetCurrentDirectory(), 
+							current.Config.RequiresElevation, current.Config.Hidden, cancellationToken);
 						if (exitCode == 1602)
 						{
 							// User cancelled (https://learn.microsoft.com/en-us/windows/win32/msi/error-codes)
@@ -636,37 +646,77 @@ namespace UnrealToolbox
 			return true;
 		}
 
-		async Task<int> RunCommandAsync(string toolName, ToolCommand command, string workingDir, CancellationToken cancellationToken)
+		async Task<int> RunCommandAsync(string toolName, ToolCommand command, string workingDir, bool elevateProcess, bool hidden, CancellationToken cancellationToken)
 		{
+			Dictionary<string, string> properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			properties.Add("ToolDir", workingDir);
+
 			string arguments = String.Empty;
 			if (command.Arguments != null)
 			{
-				arguments = CommandLineArguments.Join(command.Arguments);
+				List<string> argumentList = command.Arguments.ConvertAll(x => StringUtils.ExpandProperties(x, properties));
+				arguments = CommandLineArguments.Join(argumentList);
 			}
-
-			string fileName = Path.Combine(workingDir, command.FileName);
+			
+			string fileName = Path.Combine(workingDir, StringUtils.ExpandProperties(command.FileName, properties));
 			if (!File.Exists(fileName))
 			{
 				fileName = command.FileName;
 			}
-
+			
 			_logger.LogInformation("{ToolName}> Running {FileName} {Arguments}", toolName, CommandLineArguments.Quote(fileName), arguments);
-
-			using (ManagedProcessGroup newProcessGroup = new ManagedProcessGroup())
-			using (ManagedProcess newProcess = new ManagedProcess(newProcessGroup, fileName, arguments, workingDir, null, null, ProcessPriorityClass.Normal))
+			
+			using Process process = new Process();
+			process.StartInfo = new ProcessStartInfo
 			{
-				for (; ; )
-				{
-					string? line = await newProcess.ReadLineAsync(cancellationToken);
-					if (line == null)
-					{
-						await newProcess.WaitForExitAsync(cancellationToken);
-						_logger.LogInformation("{ToolName}> Exit code {ExitCode}", toolName, newProcess.ExitCode);
-						return newProcess.ExitCode;
-					}
-					_logger.LogInformation("{ToolName}> {Line}", toolName, line);
-				}
+				FileName = fileName,
+				Arguments = arguments,
+				WorkingDirectory = workingDir,
+				CreateNoWindow = true
+			};
+			
+			if (hidden)
+			{
+				process.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
 			}
+			
+			if (elevateProcess)
+			{
+				// When elevating the process, IO cannot be redirected in this process
+				process.StartInfo.UseShellExecute = true;
+				process.StartInfo.Verb = "runas"; // "runas" triggers the UAC prompt
+				_logger.LogInformation("Tool install runs as an elevated process. To read process output, check installer's own logging mechanism.");
+			}
+			else
+			{
+				process.StartInfo.RedirectStandardOutput = true;
+				process.StartInfo.RedirectStandardError = true;
+				process.StartInfo.UseShellExecute = false;
+				
+				DataReceivedEventHandler onDataReceived = (sender, args) =>
+				{
+					if (args.Data != null)
+					{
+						_logger.LogInformation("{ToolName}> {Line}", toolName, args.Data);
+					}
+				};
+				
+				process.OutputDataReceived += onDataReceived;
+				process.ErrorDataReceived += onDataReceived;
+			}
+			
+			process.Start();
+			if (!elevateProcess)
+			{
+				process.BeginOutputReadLine();
+				process.BeginErrorReadLine();
+			}
+			
+			await process.WaitForExitAsync(cancellationToken);
+			int exitCode = process.ExitCode;
+			_logger.LogInformation("{ToolName}> Exit code {ExitCode}", toolName, exitCode);
+			
+			return exitCode;
 		}
 
 		void UpdateStateAndNotify(Item item, Func<ItemState, ItemState> update)
@@ -753,7 +803,7 @@ namespace UnrealToolbox
 			List<DirectoryInfo> deleteToolDirs = new List<DirectoryInfo>();
 			List<DirectoryInfo> deleteDeploymentDirs = new List<DirectoryInfo>();
 
-			DirectoryInfo baseDirInfo = _toolsDir.ToDirectoryInfo();
+			DirectoryInfo baseDirInfo = GetToolsDir().ToDirectoryInfo();
 			if (baseDirInfo.Exists)
 			{
 				foreach (DirectoryInfo toolDir in baseDirInfo.EnumerateDirectories())
@@ -906,14 +956,22 @@ namespace UnrealToolbox
 					catch (OperationCanceledException)
 					{
 					}
+					catch (InvalidCredentialException)
+					{
+						// Briefly wait and try again as missing access token check is cheap and in-memory.
+						await Task.WhenAny(updateTask, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken));
+						continue; 
+					}
 					catch (Exception ex)
 					{
 						_logger.LogError(ex, "Exception while checking for tool updates: {Message}", ex.Message);
 					}
-
-					lock (cancellationSource)
+					finally
 					{
-						complete = true;
+						lock (cancellationSource)
+						{
+							complete = true;
+						}
 					}
 				}
 
@@ -923,12 +981,21 @@ namespace UnrealToolbox
 
 		async Task PollForUpdatesOnceAsync(CancellationToken cancellationToken)
 		{
-			using IHordeClientRef hordeClientRef = _hordeClientProvider.GetClientRef();
+			using IHordeClientRef? hordeClientRef = _hordeClientProvider.GetClientRef();
+			if (hordeClientRef == null)
+			{
+				return;
+			}
 
 			if (_serverUri != hordeClientRef.Client.ServerUrl)
 			{
 				SetTools(Enumerable.Empty<ITool>());
 				_serverUri = hordeClientRef.Client.ServerUrl;
+			}
+			
+			if (!hordeClientRef.Client.HasValidAccessToken())
+			{
+				throw new InvalidCredentialException("No access token available. Auth via Toolbox UI is required.");
 			}
 
 			IEnumerable<ITool> tools = await hordeClientRef.Client.Tools.GetAllAsync(cancellationToken);

@@ -11,6 +11,8 @@ using EpicGames.Horde.Agents.Sessions;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
+using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Logs;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -20,7 +22,6 @@ using HordeServer.Agents;
 using HordeServer.Agents.Pools;
 using HordeServer.Artifacts;
 using HordeServer.Jobs.Graphs;
-using HordeServer.Jobs.Templates;
 using HordeServer.Jobs.TestData;
 using HordeServer.Logs;
 using HordeServer.Perforce;
@@ -122,8 +123,8 @@ namespace HordeServer.Jobs
 							{
 								AgentWorkspaceInfo? prevWorkspace = currentWorkspaces.FirstOrDefault(x => x.Identifier.Equals(identifier, StringComparison.OrdinalIgnoreCase));
 								AgentWorkspaceInfo? nextWorkspace = conformWorkspaces.FirstOrDefault(x => x.Identifier.Equals(identifier, StringComparison.OrdinalIgnoreCase));
-								string prevWorkspaceText = (prevWorkspace == null)? "(does not exist)" : JsonSerializer.Serialize(prevWorkspace);
-								string nextWorkspaceText = (nextWorkspace == null)? "(does not exist)" : JsonSerializer.Serialize(nextWorkspace);
+								string prevWorkspaceText = (prevWorkspace == null) ? "(does not exist)" : JsonSerializer.Serialize(prevWorkspace);
+								string nextWorkspaceText = (nextWorkspace == null) ? "(does not exist)" : JsonSerializer.Serialize(nextWorkspace);
 
 								if (!String.Equals(prevWorkspaceText, nextWorkspaceText, StringComparison.Ordinal))
 								{
@@ -161,7 +162,13 @@ namespace HordeServer.Jobs
 				throw new StructuredRpcException(StatusCode.PermissionDenied, "Not authenticated to access job {JobId}", request.JobId);
 			}
 
-			return job.ToRpcResponse();
+			RpcGetJobResponse response = new RpcGetJobResponse();
+			response.StreamId = job.StreamId.ToString();
+			response.Change = job.CommitId.GetPerforceChange();
+			response.CodeChange = job.CodeCommitId?.GetPerforceChange() ?? 0;
+			response.PreflightChange = job.PreflightCommitId?.GetPerforceChange() ?? 0;
+			response.Arguments.Add(job.Arguments);
+			return response;
 		}
 
 		/// <summary>
@@ -687,7 +694,7 @@ namespace HordeServer.Jobs
 					newLabel.DashboardCategory = String.IsNullOrEmpty(label.DashboardCategory) ? null : label.DashboardCategory;
 					newLabel.UgsName = String.IsNullOrEmpty(label.UgsName) ? null : label.UgsName;
 					newLabel.UgsProject = String.IsNullOrEmpty(label.UgsProject) ? null : label.UgsProject;
-					newLabel.Change = label.Change;
+					newLabel.Change = (LabelChange)label.Change;
 					newLabel.RequiredNodes = label.RequiredNodes.ToList();
 					newLabel.IncludedNodes = label.IncludedNodes.ToList();
 					newLabels.Add(newLabel);

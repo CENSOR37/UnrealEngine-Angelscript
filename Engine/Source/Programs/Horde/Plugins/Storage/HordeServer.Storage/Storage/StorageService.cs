@@ -38,6 +38,43 @@ namespace HordeServer.Storage
 	}
 
 	/// <summary>
+	/// Stats across the storage system
+	/// </summary>
+	public interface IStorageStats
+	{
+		/// <summary>
+		/// Time that the stats apply to
+		/// </summary>
+		public DateTime Time { get; }
+
+		/// <summary>
+		/// Amount of time that it took to gather these stats
+		/// </summary>
+		public long ScanTimeSecs { get; }
+
+		/// <summary>
+		/// Per-namespace stats
+		/// </summary>
+		public IReadOnlyDictionary<NamespaceId, IStorageStatsForNamespace> Namespaces { get; }
+	}
+
+	/// <summary>
+	/// Stats for a particular namespace
+	/// </summary>
+	public interface IStorageStatsForNamespace
+	{
+		/// <summary>
+		/// Number of blobs
+		/// </summary>
+		long Count { get; }
+
+		/// <summary>
+		/// Total size of the namespace
+		/// </summary>
+		long Size { get; }
+	}
+
+	/// <summary>
 	/// Functionality related to the storage service
 	/// </summary>
 	public sealed class StorageService : IHostedService, IStorageService, IAsyncDisposable
@@ -151,14 +188,6 @@ namespace HordeServer.Storage
 			#region Aliases
 
 			/// <inheritdoc/>
-			public Task AddAliasAsync(string name, BlobLocator locator, int rank = 0, ReadOnlyMemory<byte> data = default, CancellationToken cancellationToken = default)
-				=> _outer.AddAliasAsync(NamespaceId, name, locator, rank, data, cancellationToken);
-
-			/// <inheritdoc/>
-			public Task RemoveAliasAsync(string name, BlobLocator locator, CancellationToken cancellationToken = default)
-				=> _outer.RemoveAliasAsync(NamespaceId, name, locator, cancellationToken);
-
-			/// <inheritdoc/>
 			public async Task<BlobAliasLocator[]> FindAliasesAsync(string alias, int? maxResults, CancellationToken cancellationToken = default)
 			{
 				List<(BlobLocator, AliasInfo)> aliases = await _outer.FindAliasesAsync(NamespaceId, alias, cancellationToken);
@@ -186,13 +215,52 @@ namespace HordeServer.Storage
 
 			/// <inheritdoc/>
 			public Task WriteRefAsync(RefName name, HashedBlobRefValue value, RefOptions? options = null, CancellationToken cancellationToken = default)
-				=> _outer.WriteRefAsync(NamespaceId, name, value, options, cancellationToken);
+				=> _outer.AddRefAsync(NamespaceId, name, value, options, cancellationToken);
 
 			/// <inheritdoc/>
 			public Task<bool> DeleteRefAsync(RefName name, CancellationToken cancellationToken = default)
-				=> _outer.DeleteRefAsync(NamespaceId, name, cancellationToken);
+				=> _outer.RemoveRefAsync(NamespaceId, name, cancellationToken);
 
 			#endregion
+
+			/// <inheritdoc/>
+			public async Task UpdateMetadataAsync(UpdateMetadataRequest request, CancellationToken cancellationToken = default)
+			{
+				if (request.AddAliases.Count > 0)
+				{
+					await _outer.AddAliasesAsync(NamespaceId, request.AddAliases, cancellationToken);
+				}
+				if (request.RemoveAliases.Count > 0)
+				{
+					await _outer.RemoveAliasesAsync(NamespaceId, request.RemoveAliases, cancellationToken);
+				}
+
+				List<Func<CancellationToken, Task>> actions = new List<Func<CancellationToken, Task>>();
+				foreach (AddRefRequest addRef in request.AddRefs)
+				{
+					actions.Add(ctx => _outer.AddRefAsync(NamespaceId, addRef.RefName, new HashedBlobRefValue(addRef.Hash, addRef.Target), addRef.Options, ctx));
+				}
+				foreach (RemoveRefRequest removeRef in request.RemoveRefs)
+				{
+					actions.Add(ctx => _outer.RemoveRefAsync(NamespaceId, removeRef.RefName, ctx));
+				}
+
+				await Parallel.ForEachAsync(actions, cancellationToken, (action, cancellationToken)
+					=> WrapAsync(() => action(cancellationToken)));
+			}
+
+			async ValueTask WrapAsync(Func<Task> func)
+			{
+				try
+				{
+					await func();
+				}
+				catch (Exception ex)
+				{
+					_outer._logger.LogError(ex, "Error during metadata update: {Message}", ex.Message);
+					throw;
+				}
+			}
 
 			/// <inheritdoc/>
 			public void GetStats(StorageStats stats) => _store.GetStats(stats);
@@ -282,11 +350,17 @@ namespace HordeServer.Storage
 			[BsonElement("ali"), BsonIgnoreIfNull]
 			public List<AliasInfo>? Aliases { get; set; }
 
+			[BsonElement("shd"), BsonIgnoreIfDefault]
+			public bool Shadow { get; set; } // Blob has not been added yet, but is referenced by something else
+
 			[BsonElement("del"), BsonIgnoreIfDefault]
 			public int GcVersion { get; set; }
 
 			[BsonElement("len"), BsonIgnoreIfDefault]
 			public long Length { get; set; }
+
+			[BsonElement("idx"), BsonIgnoreIfDefault]
+			public int? UpdateIndex { get; set; }
 
 			[BsonIgnore]
 			public BlobLocator Locator => new BlobLocator(Path);
@@ -369,6 +443,44 @@ namespace HordeServer.Storage
 			}
 		}
 
+		class Stats : IStorageStats
+		{
+			[BsonElement("tm")]
+			public DateTime Time { get; set; }
+
+			[BsonElement("st")]
+			public long ScanTimeSecs { get; set; }
+
+			[BsonElement("ns")]
+			public Dictionary<NamespaceId, StatsForNamespace> Namespaces { get; set; } = new Dictionary<NamespaceId, StatsForNamespace>();
+
+			IReadOnlyDictionary<NamespaceId, IStorageStatsForNamespace>? _cachedNamespaces;
+			IReadOnlyDictionary<NamespaceId, IStorageStatsForNamespace> IStorageStats.Namespaces
+				=> _cachedNamespaces ??= Namespaces.ToDictionary(x => x.Key, x => (IStorageStatsForNamespace)x.Value);
+		}
+
+		class StatsForNamespace : IStorageStatsForNamespace
+		{
+			[BsonElement("ct")]
+			public long Count { get; set; }
+
+			[BsonElement("sz")]
+			public long Size { get; set; }
+		}
+
+		[SingletonDocument("stats-state")]
+		class StatsState : SingletonBase
+		{
+			[BsonElement("st")]
+			public DateTime? StartTime { get; set; }
+
+			[BsonElement("blob")]
+			public ObjectId LastBlobId { get; set; }
+
+			[BsonElement("ns")]
+			public Dictionary<NamespaceId, StatsForNamespace> Namespaces { get; set; } = new Dictionary<NamespaceId, StatsForNamespace>();
+		}
+
 		[SingletonDocument("gc-state")]
 		class GcState : SingletonBase
 		{
@@ -425,9 +537,13 @@ namespace HordeServer.Storage
 
 		readonly IMongoCollection<BlobInfo> _blobCollection;
 		readonly IMongoCollection<RefInfo> _refCollection;
+		readonly IMongoCollection<Stats> _statsCollection;
 
 		readonly ITicker _blobTicker;
 		readonly ITicker _refTicker;
+
+		readonly SingletonDocument<StatsState> _statsState;
+		readonly ITicker _statsTicker;
 
 		readonly SingletonDocument<GcState> _gcState;
 		readonly ITicker _gcTicker;
@@ -486,8 +602,15 @@ namespace HordeServer.Storage
 			refIndexes.Add(keys => keys.Descending(x => x.ExpiresAtUtc), sparse: true);
 			_refCollection = mongoService.GetCollection<RefInfo>("Storage.Refs", refIndexes);
 
+			List<MongoIndex<Stats>> statsIndexes = new List<MongoIndex<Stats>>();
+			statsIndexes.Add(keys => keys.Ascending(x => x.Time));
+			_statsCollection = mongoService.GetCollection<Stats>("Storage.Stats");
+
 			_blobTicker = clock.AddSharedTicker("Storage:Blobs", TimeSpan.FromMinutes(5.0), TickBlobsAsync, _logger);
 			_refTicker = clock.AddSharedTicker("Storage:Refs", TimeSpan.FromMinutes(5.0), TickRefsAsync, _logger);
+
+			_statsState = new SingletonDocument<StatsState>(mongoService);
+			_statsTicker = clock.AddSharedTicker("Storage:Stats", TimeSpan.FromMinutes(10.0), TickStatsAsync, _logger);
 
 			_gcState = new SingletonDocument<GcState>(mongoService);
 			_gcTicker = clock.AddTicker("Storage:GC", TimeSpan.FromMinutes(5.0), TickGcAsync, logger);
@@ -508,6 +631,7 @@ namespace HordeServer.Storage
 		{
 			await _blobTicker.DisposeAsync();
 			await _refTicker.DisposeAsync();
+			await _statsTicker.DisposeAsync();
 			await _gcTicker.DisposeAsync();
 			await _lengthScanTicker.DisposeAsync();
 		}
@@ -540,6 +664,7 @@ namespace HordeServer.Storage
 		{
 			await _blobTicker.StartAsync();
 			await _refTicker.StartAsync();
+			await _statsTicker.StartAsync();
 			await _gcTicker.StartAsync();
 			await _lengthScanTicker.StartAsync();
 		}
@@ -548,6 +673,7 @@ namespace HordeServer.Storage
 		public async Task StopAsync(CancellationToken cancellationToken)
 		{
 			await _lengthScanTicker.StopAsync();
+			await _statsTicker.StopAsync();
 			await _gcTicker.StopAsync();
 			await _refTicker.StopAsync();
 			await _blobTicker.StopAsync();
@@ -658,30 +784,61 @@ namespace HordeServer.Storage
 		#region Blobs
 
 		/// <inheritdoc/>
-		async Task AddBlobAsync(NamespaceId namespaceId, BlobLocator locator, IReadOnlyCollection<BlobLocator> imports, List<AliasInfo>? exports = null, CancellationToken cancellationToken = default)
+		internal async Task<BlobInfo> AddBlobAsync(NamespaceId namespaceId, BlobLocator locator, IReadOnlyCollection<BlobLocator> imports, List<AliasInfo>? exports = null, CancellationToken cancellationToken = default)
 		{
-			ObjectId id = ObjectId.GenerateNewId(_clock.UtcNow);
-			BlobInfo blobInfo = new BlobInfo(id, namespaceId, locator);
-			blobInfo.Aliases = exports;
-
-			if (imports.Count == 0)
+			List<ObjectId> importIds = new List<ObjectId>();
+			if (imports.Count > 0)
 			{
-				blobInfo.Imports = new List<ObjectId>();
-			}
-			else
-			{
-				List<string> paths = imports.Select(x => x.BaseLocator.ToString()).ToList();
-
-				FilterDefinition<BlobInfo> filter =
-					Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
-					Builders<BlobInfo>.Filter.In(x => x.Path, paths);
-
-				blobInfo.Imports = await _blobCollection.Find(filter).Project(x => x.Id).ToListAsync(cancellationToken);
-				blobInfo.Imports.Sort();
+				foreach (BlobLocator import in imports)
+				{
+					ObjectId importId = await FindOrAddShadowBlobAsync(namespaceId, import, cancellationToken);
+					importIds.Add(importId);
+				}
 			}
 
-			await _blobCollection.InsertOneAsync(blobInfo, new InsertOneOptions { }, cancellationToken);
-			_logger.LogDebug("Created blob {BlobId} at {Path} ({NumImports} imports)", blobInfo.Id, blobInfo.Path, blobInfo.Imports.Count);
+			FilterDefinition<BlobInfo> insertFilter =
+				Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
+				Builders<BlobInfo>.Filter.Eq(x => x.Path, locator.ToString()) &
+				Builders<BlobInfo>.Filter.Eq(x => x.Shadow, true);
+
+			UpdateDefinition<BlobInfo> insertUpdate = Builders<BlobInfo>.Update
+				.Unset(x => x.Shadow);
+
+			if (importIds.Count > 0)
+			{
+				insertUpdate = insertUpdate.Set(x => x.Imports, importIds);
+			}
+			if (exports != null && exports.Count > 0)
+			{
+				insertUpdate = insertUpdate.Set(x => x.Aliases, exports);
+			}
+
+			BlobInfo blobInfo = await _blobCollection.FindOneAndUpdateAsync(insertFilter, insertUpdate, new FindOneAndUpdateOptions<BlobInfo, BlobInfo> { IsUpsert = true, ReturnDocument = ReturnDocument.After }, cancellationToken);
+			_logger.LogDebug("Created blob {BlobId} at {Path} ({NumImports} imports)", blobInfo.Id, blobInfo.Path, imports.Count);
+			return blobInfo;
+		}
+
+		async Task<ObjectId> FindOrAddShadowBlobAsync(NamespaceId namespaceId, BlobLocator locator, CancellationToken cancellationToken = default)
+		{
+			FilterDefinition<BlobInfo> filter =
+				Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
+				Builders<BlobInfo>.Filter.Eq(x => x.Path, locator.ToString());
+
+			UpdateDefinition<BlobInfo> update =
+				Builders<BlobInfo>.Update.SetOnInsert(x => x.Shadow, true);
+
+			BlobInfo result = await _blobCollection.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<BlobInfo, BlobInfo> { IsUpsert = true, ReturnDocument = ReturnDocument.After }, cancellationToken);
+			return result.Id;
+		}
+
+		internal async Task<BlobInfo?> GetBlobAsync(ObjectId id, CancellationToken cancellationToken = default)
+		{
+			return await _blobCollection.Find(x => x.Id == id).FirstOrDefaultAsync(cancellationToken);
+		}
+
+		internal async Task<BlobInfo?> FindBlobAsync(NamespaceId namespaceId, BlobLocator locator, CancellationToken cancellationToken = default)
+		{
+			return await _blobCollection.Find(x => x.NamespaceId == namespaceId && x.Path == locator.ToString()).FirstOrDefaultAsync(cancellationToken);
 		}
 
 		async ValueTask CheckBlobExistsAsync(NamespaceId namespaceId, BlobLocator locator, CancellationToken cancellationToken)
@@ -730,7 +887,7 @@ namespace HordeServer.Storage
 		/// Finds blobs at least 30 minutes old and computes import metadata for them. Done with a delay to allow write redirects.
 		/// </summary>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		async ValueTask TickBlobsAsync(CancellationToken cancellationToken)
+		internal async ValueTask TickBlobsAsync(CancellationToken cancellationToken)
 		{
 			using TelemetrySpan span = _tracer.StartActiveSpan($"{nameof(StorageService)}.{nameof(TickBlobsAsync)}");
 
@@ -745,7 +902,7 @@ namespace HordeServer.Storage
 
 			// Compute missing import info, by searching for blobs with an ObjectId timestamp after the last import compute cycle
 			ObjectId latestInfoId = ObjectId.GenerateNewId(ingestTimeUtc);
-			for(; ;)
+			for (; ; )
 			{
 				// Check for the reset flag being set
 				if (gcState.Reset)
@@ -773,6 +930,10 @@ namespace HordeServer.Storage
 				_logger.LogDebug("Adding {NumBlobs} blobs for GC consideration ({FirstId} to {LastId})", current.Count, current[0].Id, current[^1].Id);
 				foreach (BlobInfo blobInfo in current)
 				{
+					if (blobInfo.Shadow)
+					{
+						_logger.LogWarning("Referenced blob {NamespaceId} {Path} was never uploaded.", blobInfo.NamespaceId, blobInfo.Path); 
+					}
 					AddGcCheckRecord(blobInfo.NamespaceId, blobInfo.Id, latestInfoId);
 				}
 
@@ -806,52 +967,126 @@ namespace HordeServer.Storage
 
 		#region Nodes
 
-		/// <summary>
-		/// Adds a node alias
-		/// </summary>
-		/// <param name="namespaceId">Namespace to search</param>
-		/// <param name="name">Alias for the node</param>
-		/// <param name="target">Target node for the alias</param>
-		/// <param name="rank">Rank for the alias. Higher ranked aliases are preferred by default.</param>
-		/// <param name="data">Inline data to store with this alias</param>
-		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		/// <returns>Sequence of thandles</returns>
-		async Task AddAliasAsync(NamespaceId namespaceId, string name, BlobLocator target, int rank, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+		async Task AddAliasesAsync(NamespaceId namespaceId, IEnumerable<AddAliasRequest> addAliases, CancellationToken cancellationToken)
 		{
-			string blobPath = target.BaseLocator.ToString();
-			string blobFragment = target.Fragment.ToString();
-
-			BlobInfo? blobInfo = await _blobCollection.Find(x => x.NamespaceId == namespaceId && x.Path == blobPath).FirstOrDefaultAsync(cancellationToken);
-			if (blobInfo == null)
+			foreach (IGrouping<BlobLocator, AddAliasRequest> group in addAliases.GroupBy(x => x.Target.BaseLocator))
 			{
-				throw new KeyNotFoundException($"Missing blob {blobPath}");
-			}
-			if (blobInfo.Aliases != null && blobInfo.Aliases.Any(x => x.Name.Equals(name, StringComparison.Ordinal) && x.Fragment.Equals(blobFragment, StringComparison.Ordinal)))
-			{
-				return;
-			}
+				string path = group.Key.ToString();
+				for (; ; )
+				{
+					// Get the existing blob definition
+					BlobInfo? blobInfo = await _blobCollection.Find(x => x.NamespaceId == namespaceId && x.Path == path).FirstOrDefaultAsync(cancellationToken);
+					if (blobInfo == null)
+					{
+						break;
+					}
 
-			FilterDefinition<BlobInfo> filter = Builders<BlobInfo>.Filter.Expr(x => x.NamespaceId == blobInfo.NamespaceId && x.Path == blobPath);
-			UpdateDefinition<BlobInfo> update = Builders<BlobInfo>.Update.Push(x => x.Aliases, new AliasInfo(name, blobFragment, data.ToArray(), rank));
-			await _blobCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+					// Create all the new alises
+					List<AliasInfo> aliases = new List<AliasInfo>();
+					foreach (AddAliasRequest addAlias in group)
+					{
+						string fragment = addAlias.Target.Fragment.ToString();
+						aliases.Add(new AliasInfo(addAlias.Name, fragment, addAlias.Data, addAlias.Rank));
+					}
+
+					// Add all the current aliases that haven't been replaced
+					if (blobInfo.Aliases != null)
+					{
+						HashSet<(string Name, string Fragment)> excludeAliases = aliases.Select(x => (x.Name, x.Fragment)).ToHashSet();
+						foreach (AliasInfo aliasInfo in blobInfo.Aliases)
+						{
+							if (!excludeAliases.Contains((aliasInfo.Name, aliasInfo.Fragment)))
+							{
+								aliases.Add(aliasInfo);
+							}
+						}
+					}
+
+					// Update the blob info
+					FilterDefinition<BlobInfo> filter = Builders<BlobInfo>.Filter.Eq(x => x.Id, blobInfo.Id);
+					if (blobInfo.UpdateIndex == null)
+					{
+						filter &= Builders<BlobInfo>.Filter.Exists(x => x.UpdateIndex, false);
+					}
+					else
+					{
+						filter &= Builders<BlobInfo>.Filter.Eq(x => x.UpdateIndex, blobInfo.UpdateIndex);
+					}
+
+					UpdateDefinition<BlobInfo> update = Builders<BlobInfo>.Update.Set(x => x.Aliases, aliases).Set(x => x.UpdateIndex, (blobInfo.UpdateIndex ?? 0) + 1);
+
+					UpdateResult result = await _blobCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+					if (result.MatchedCount > 0)
+					{
+						break;
+					}
+				}
+
+				foreach (AddAliasRequest addAlias in group)
+				{
+					_logger.LogDebug("Added alias {Name} to {Target}", addAlias.Name, addAlias.Target);
+				}
+			}
 		}
 
-		/// <summary>
-		/// Removes a node alias
-		/// </summary>
-		/// <param name="namespaceId">Namespace to search</param>
-		/// <param name="name">Alias for the node</param>
-		/// <param name="target">Target node for the alias</param>
-		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		/// <returns>Sequence of thandles</returns>
-		async Task RemoveAliasAsync(NamespaceId namespaceId, string name, BlobLocator target, CancellationToken cancellationToken = default)
+		async Task RemoveAliasesAsync(NamespaceId namespaceId, IEnumerable<RemoveAliasRequest> removeAliases, CancellationToken cancellationToken)
 		{
-			string blobPath = target.BaseLocator.ToString();
-			string blobFragment = target.Fragment.ToString();
+			foreach (IGrouping<BlobLocator, RemoveAliasRequest> group in removeAliases.GroupBy(x => x.Target.BaseLocator))
+			{
+				string path = group.Key.ToString();
+				for (; ; )
+				{
+					// Get the existing blob definition
+					BlobInfo? blobInfo = await _blobCollection.Find(x => x.NamespaceId == namespaceId && x.Path == path).FirstOrDefaultAsync(cancellationToken);
+					if (blobInfo == null || blobInfo.Aliases == null)
+					{
+						break;
+					}
 
-			FilterDefinition<BlobInfo> filter = Builders<BlobInfo>.Filter.Expr(x => x.NamespaceId == namespaceId && x.Path == blobPath);
-			UpdateDefinition<BlobInfo> update = Builders<BlobInfo>.Update.PullFilter(x => x.Aliases, Builders<AliasInfo>.Filter.Expr(x => x.Name == name && x.Fragment == blobFragment));
-			await _blobCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+					// Build a set of aliases to remove
+					HashSet<(string Name, string Fragment)> excludeAliases = new();
+					foreach (RemoveAliasRequest removeAlias in group)
+					{
+						string fragment = removeAlias.Target.Fragment.ToString();
+						excludeAliases.Add((removeAlias.Name, fragment));
+					}
+
+					// Remove them from the blob
+					List<AliasInfo> aliases = blobInfo.Aliases.Where(x => !excludeAliases.Contains((x.Name, x.Fragment))).ToList();
+
+					// Update the blob info
+					FilterDefinition<BlobInfo> filter = Builders<BlobInfo>.Filter.Eq(x => x.Id, blobInfo.Id);
+					if (blobInfo.UpdateIndex == null)
+					{
+						filter &= Builders<BlobInfo>.Filter.Exists(x => x.UpdateIndex, false);
+					}
+					else
+					{
+						filter &= Builders<BlobInfo>.Filter.Eq(x => x.UpdateIndex, blobInfo.UpdateIndex);
+					}
+
+					UpdateDefinition<BlobInfo> update = Builders<BlobInfo>.Update.Set(x => x.UpdateIndex, (blobInfo.UpdateIndex ?? 0) + 1);
+					if (aliases.Count == 0)
+					{
+						update = update.Unset(x => x.Aliases);
+					}
+					else
+					{
+						update = update.Set(x => x.Aliases, aliases);
+					}
+
+					UpdateResult result = await _blobCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+					if (result.MatchedCount > 0)
+					{
+						break;
+					}
+				}
+
+				foreach (RemoveAliasRequest removeAlias in group)
+				{
+					_logger.LogDebug("Removed alias {Name} from {Target}", removeAlias.Name, removeAlias.Target);
+				}
+			}
 		}
 
 		/// <summary>
@@ -948,25 +1183,27 @@ namespace HordeServer.Storage
 		}
 
 		/// <inheritdoc/>
-		async Task<bool> DeleteRefAsync(NamespaceId namespaceId, RefName name, CancellationToken cancellationToken = default)
+		async Task<bool> RemoveRefAsync(NamespaceId namespaceId, RefName name, CancellationToken cancellationToken = default)
 		{
 			FilterDefinition<RefInfo> filter = Builders<RefInfo>.Filter.Expr(x => x.NamespaceId == namespaceId && x.Name == name);
-			return await DeleteRefInternalAsync(namespaceId, name, filter, cancellationToken);
+			return await RemoveRefInternalAsync(namespaceId, name, filter, cancellationToken);
 		}
 
 		/// <summary>
 		/// Deletes a ref document that has reached its expiry time
 		/// </summary>
-		async Task DeleteExpiredRefAsync(RefInfo refDocument, CancellationToken cancellationToken = default)
+		async Task RemoveExpiredRefAsync(RefInfo refDocument, CancellationToken cancellationToken = default)
 		{
 			FilterDefinition<RefInfo> filter = Builders<RefInfo>.Filter.Expr(x => x.Id == refDocument.Id && x.ExpiresAtUtc == refDocument.ExpiresAtUtc);
-			await DeleteRefInternalAsync(refDocument.NamespaceId, refDocument.Name, filter, cancellationToken);
+			await RemoveRefInternalAsync(refDocument.NamespaceId, refDocument.Name, filter, cancellationToken);
 		}
 
-		async Task<bool> DeleteRefInternalAsync(NamespaceId namespaceId, RefName name, FilterDefinition<RefInfo> filter, CancellationToken cancellationToken = default)
+		async Task<bool> RemoveRefInternalAsync(NamespaceId namespaceId, RefName name, FilterDefinition<RefInfo> filter, CancellationToken cancellationToken = default)
 		{
 			RefInfo? oldRefInfo = await _refCollection.FindOneAndDeleteAsync<RefInfo>(filter, cancellationToken: cancellationToken);
 			AddRefToCache(namespaceId, name, default);
+
+			_logger.LogDebug("Removed ref {Name} from {Target}", name, oldRefInfo?.Target);
 
 			if (oldRefInfo != null)
 			{
@@ -999,7 +1236,7 @@ namespace HordeServer.Storage
 				DateTime utcNow = _clock.UtcNow;
 				if (entry.Value.HasExpired(utcNow))
 				{
-					await DeleteExpiredRefAsync(entry.Value, cancellationToken);
+					await RemoveExpiredRefAsync(entry.Value, cancellationToken);
 					return default;
 				}
 				if (entry.Value.RequiresTouch(utcNow))
@@ -1012,7 +1249,7 @@ namespace HordeServer.Storage
 		}
 
 		/// <inheritdoc/>
-		async Task WriteRefAsync(NamespaceId namespaceId, RefName name, HashedBlobRefValue value, RefOptions? options = null, CancellationToken cancellationToken = default)
+		async Task AddRefAsync(NamespaceId namespaceId, RefName name, HashedBlobRefValue value, RefOptions? options = null, CancellationToken cancellationToken = default)
 		{
 			string path = value.Locator.BaseLocator.ToString();
 
@@ -1040,8 +1277,108 @@ namespace HordeServer.Storage
 				AddGcCheckRecord(namespaceId, oldRefInfo.TargetBlobId, gcState.LastImportBlobInfoId);
 			}
 
-			_logger.LogInformation("Updated ref {NamespaceId}:{RefName}", namespaceId, name);
+			_logger.LogDebug("Added ref {NamespaceId}:{Name} to {Target}", namespaceId, name, value);
 			AddRefToCache(namespaceId, name, newRefInfo);
+		}
+
+		#endregion
+
+		#region Stats
+
+		/// <summary>
+		/// Find stats for a range of time
+		/// </summary>
+		/// <param name="startTime">Start time for the search</param>
+		/// <param name="finishTime">Finish time for the search</param>
+		/// <param name="count">Number of elements to return</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>Stats objects</returns>
+		public async Task<IReadOnlyList<IStorageStats>> FindStatsAsync(DateTime? startTime = null, DateTime? finishTime = null, int count = 10, CancellationToken cancellationToken = default)
+		{
+			List<FilterDefinition<Stats>> filters = new List<FilterDefinition<Stats>>();
+			if (startTime != null)
+			{
+				filters.Add(Builders<Stats>.Filter.Gte(x => x.Time, startTime.Value));
+			}
+			if (finishTime != null)
+			{
+				filters.Add(Builders<Stats>.Filter.Lte(x => x.Time, finishTime.Value));
+			}
+
+			FilterDefinition<Stats> filter = (filters.Count == 0)? FilterDefinition<Stats>.Empty : Builders<Stats>.Filter.And(filters);
+			return await _statsCollection.Find(filter).SortByDescending(x => x.Time).Limit(count).ToListAsync(cancellationToken);
+		}
+
+		internal async ValueTask TickStatsAsync(CancellationToken cancellationToken)
+		{
+			using TelemetrySpan span = _tracer.StartActiveSpan($"{nameof(StorageService)}.{nameof(TickStatsAsync)}");
+
+			StatsState? statsState = null;
+			for (; ; )
+			{
+				// Make sure we have a current state
+				statsState ??= await _statsState.GetAsync(cancellationToken);
+
+				// Reset the start time
+				if (statsState.StartTime == null)
+				{
+					statsState.StartTime = _clock.UtcNow;
+					statsState.LastBlobId = ObjectId.Empty;
+				}
+
+				// If we're not meant to start yet, skip this iteration
+				if (_clock.UtcNow < statsState.StartTime)
+				{
+					_logger.LogDebug("Next stats update will begin at {StartTime}", statsState.StartTime);
+					break;
+				}
+
+				// Fetch up to the blob referenced by the start time
+				ObjectId latestInfoId = ObjectId.GenerateNewId(statsState.StartTime.Value);
+
+				// Fetch the next batch of blobs
+				List<BlobInfo> current = await _blobCollection.Find(x => x.Id > statsState.LastBlobId && x.Id < latestInfoId).SortBy(x => x.Id).Limit(500).ToListAsync(cancellationToken);
+				if (current.Count == 0)
+				{
+					_logger.LogInformation("Publishing storage stats for {Time}", statsState.StartTime.Value);
+
+					// Publish the current stats
+					Stats stats = new Stats();
+					stats.Time = statsState.StartTime.Value;
+					stats.ScanTimeSecs = (long)(_clock.UtcNow - stats.Time).TotalSeconds;
+					stats.Namespaces = statsState.Namespaces;
+					await _statsCollection.InsertOneAsync(stats, null, cancellationToken);
+
+					// Reset the current stats
+					DateTime nextStartTime = new DateTime(DateOnly.FromDateTime(statsState.StartTime.Value).AddDays(1), new TimeOnly());
+					statsState = new StatsState { StartTime = nextStartTime, Revision = statsState.Revision };
+					await _statsState.TryUpdateAsync(statsState, cancellationToken);
+					break;
+				}
+				statsState.LastBlobId = current[^1].Id;
+
+				// Add a check record for each new blob
+				_logger.LogDebug("Adding {NumBlobs} blobs for stats ({FirstId} to {LastId})", current.Count, current[0].Id, current[^1].Id);
+				foreach (BlobInfo blobInfo in current)
+				{
+					StatsForNamespace? namespaceStats;
+					if (!statsState.Namespaces.TryGetValue(blobInfo.NamespaceId, out namespaceStats))
+					{
+						namespaceStats = new StatsForNamespace();
+						statsState.Namespaces.Add(blobInfo.NamespaceId, namespaceStats);
+					}
+
+					namespaceStats.Count++;
+					namespaceStats.Size += blobInfo.Length;
+				}
+
+				// Update the last imported blob id
+				if (!await _statsState.TryUpdateAsync(statsState, cancellationToken))
+				{
+					_logger.LogInformation("Unable to update stats; resetting scan.");
+					statsState = null;
+				}
+			}
 		}
 
 		#endregion
@@ -1355,7 +1692,7 @@ namespace HordeServer.Storage
 		/// Scan new blobs for their sizes
 		/// </summary>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		async ValueTask TickLengthsAsync(CancellationToken cancellationToken)
+		internal async ValueTask TickLengthsAsync(CancellationToken cancellationToken)
 		{
 			using TelemetrySpan span = _tracer.StartActiveSpan($"{nameof(StorageService)}.{nameof(TickLengthsAsync)}");
 
@@ -1377,7 +1714,7 @@ namespace HordeServer.Storage
 			long scannedCount = 0;
 			LengthScanState lengthScanState = await _lengthScanState.GetAsync(cancellationToken);
 
-			for(; ;)
+			for (; ; )
 			{
 				// Reset the state
 				if (lengthScanState.Reset)
