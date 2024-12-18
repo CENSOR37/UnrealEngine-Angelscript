@@ -530,7 +530,11 @@ bool FMacWindow::IsRegularWindow() const
 
 float FMacWindow::GetDPIScaleFactor() const
 {
-	return FPlatformApplicationMisc::IsHighDPIModeEnabled() ? (float)WindowHandle.backingScaleFactor : 1.0f;
+	if (WindowHandle && FPlatformApplicationMisc::IsHighDPIModeEnabled())
+	{
+		return (float)WindowHandle.backingScaleFactor;
+	}
+	return 1.0f;
 }
 
 void FMacWindow::SetNativeWindowButtonsVisibility(bool bVisible)
