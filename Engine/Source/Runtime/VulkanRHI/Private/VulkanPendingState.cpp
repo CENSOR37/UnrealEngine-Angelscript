@@ -349,7 +349,7 @@ void FVulkanPendingComputeState::PrepareForDispatch(FVulkanCmdBuffer* InCmdBuffe
 
 	VkCommandBuffer CmdBuffer = InCmdBuffer->GetHandle();
 
-	if (Device->SupportsBindless())
+	if (CurrentPipeline->UsesBindless())
 	{
 		CurrentState->UpdateBindlessDescriptors(&Context, InCmdBuffer);
 		CurrentPipeline->Bind(CmdBuffer);
@@ -389,7 +389,7 @@ void FVulkanPendingGfxState::PrepareForDraw(FVulkanCmdBuffer* CmdBuffer)
 
 	check(CmdBuffer->bHasPipeline);
 
-	if (Device->SupportsBindless())
+	if (CurrentPipeline->UsesBindless())
 	{
 		check(!CurrentPipeline->bHasInputAttachments); // todo-jn: bindless + InputAttachments
 		UpdateDynamicStates(CmdBuffer);
