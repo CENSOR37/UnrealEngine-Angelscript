@@ -538,6 +538,7 @@ void SInteractiveCurveEditorView::DrawGridLines(TSharedRef<FCurveEditor> CurveEd
 	// Now draw the minor vertical lines which are drawn with a lighter color.
 	for (float PosX : MinorGridLines)
 	{
+		PosX = HorizontalGridSpace.SecondsToScreen(PosX);
 		if (PosX < 0 || PosX > Width)
 		{
 			continue;
@@ -754,6 +755,7 @@ void SInteractiveCurveEditorView::DrawGridLines(TSharedRef<FCurveEditor> CurveEd
 	// Draw our minor horizontal lines
 	for (float PosY : MinorGridLines)
 	{
+		PosY = VerticalGridSpace.ValueToScreen(PosY);
 		if (PosY < 0 || PosY > Height)
 		{
 			continue;
