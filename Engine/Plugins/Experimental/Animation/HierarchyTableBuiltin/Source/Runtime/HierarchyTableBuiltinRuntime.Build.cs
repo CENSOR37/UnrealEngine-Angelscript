@@ -6,6 +6,8 @@ public class HierarchyTableBuiltinRuntime : ModuleRules
 {
 	public HierarchyTableBuiltinRuntime(ReadOnlyTargetRules Target) : base(Target)
 	{
+		ShortName = "HTAnimRun";
+
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
