@@ -1977,7 +1977,15 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				{
 					using UhtMacroBlockEmitter blockEmitter = new(builder, UhtDefineScopeNames.WithEditor, functions.SoleScope);
 					builder.Append("\tUClass* Class = ").Append(classObj.SourceName).Append("::StaticClass();\r\n");
-					builder.Append("\tstatic const FNameNativePtrPair Funcs[] = {\r\n");
+
+					if (functions.Instances.All(s => s.FunctionFlags.HasFlag(EFunctionFlags.Static)))
+					{
+						builder.Append("\tstatic constexpr FNameNativePtrPair Funcs[] = {\r\n");
+					}
+					else
+					{
+						builder.Append("\tstatic const FNameNativePtrPair Funcs[] = {\r\n");
+					}
 
 					foreach (UhtFunction function in functions.Instances)
 					{
