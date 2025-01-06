@@ -2229,28 +2229,37 @@ FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, 
 	JITContext.ParmStructSize = Align(JITContext.ParmStructSize, DataType.GetAlignment());
 	int32 ParmOffset = JITContext.ParmStructSize;
 
-	FStaticJITContext::FPropertyInParm PropInParm;
+	FStaticJITContext::FPropertyInParm& PropInParm = JITContext.PropertiesInParm.AddDefaulted_GetRef();
 	PropInParm.Offset = ParmOffset;
 	PropInParm.TypeId = TypeId;
 	PropInParm.bIsRef = bIsRef;
-	PropInParm.SourceExpr = Context.ArgumentValues[0];
-	JITContext.PropertiesInParm.Add(PropInParm);
+
+	if (bIsRef)
+	{
+		// if the arg we're pushing is a reference, copy the original argument address into a local variable
+		PropInParm.SourceExpr = FString::Printf(TEXT("l_ParmStructOutAddr_%d"), ParmOffset);
+
+		JITContext.AddStateVar("void*", PropInParm.SourceExpr);
+		JITContext.Line("{0} = (void*){1};", PropInParm.SourceExpr, Context.ArgumentValues[0]);
+	}
+
+	const FString Source = bIsRef ? PropInParm.SourceExpr : Context.ArgumentValues[0];
 
 	if (DataType.IsPrimitive() || DataType.IsEnumType())
 	{
 		switch (DataType.GetSizeInMemoryBytes())
 		{
 		case 1:
-			JITContext.Line("(asBYTE&)l_ParmStruct[{0}] = *(asBYTE*){1};", ParmOffset, Context.ArgumentValues[0]);
+			JITContext.Line("(asBYTE&)l_ParmStruct[{0}] = *(asBYTE*){1};", ParmOffset, Source);
 		break;
 		case 2:
-			JITContext.Line("(asWORD&)l_ParmStruct[{0}] = *(asWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+			JITContext.Line("(asWORD&)l_ParmStruct[{0}] = *(asWORD*){1};", ParmOffset, Source);
 		break;
 		case 4:
-			JITContext.Line("(asDWORD&)l_ParmStruct[{0}] = *(asDWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+			JITContext.Line("(asDWORD&)l_ParmStruct[{0}] = *(asDWORD*){1};", ParmOffset, Source);
 		break;
 		case 8:
-			JITContext.Line("(asQWORD&)l_ParmStruct[{0}] = *(asQWORD*){1};", ParmOffset, Context.ArgumentValues[0]);
+			JITContext.Line("(asQWORD&)l_ParmStruct[{0}] = *(asQWORD*){1};", ParmOffset, Source);
 		break;
 		}
 
@@ -2262,7 +2271,7 @@ FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, 
 
 	if (DataType.IsReferenceType())
 	{
-		JITContext.Line("(UObject*&)l_ParmStruct[{0}] = *(UObject**){1};", ParmOffset, Context.ArgumentValues[0]);
+		JITContext.Line("(UObject*&)l_ParmStruct[{0}] = *(UObject**){1};", ParmOffset, Source);
 		JITContext.ParmStructSize += 8;
 		return FNativeFunctionCall();
 	}
@@ -2270,7 +2279,7 @@ FNativeFunctionCall GenerateCustomCall_PushArg(FNativeFunctionContext& Context, 
 	FCopyConstructCall CopyConstr((asCObjectType*)DataType.GetTypeInfo());
 	CopyConstr.CallCopyConstruct(JITContext,
 		FString::Printf(TEXT("(void*)&l_ParmStruct[%d]"), ParmOffset),
-		Context.ArgumentValues[0]);
+		Source);
 	JITContext.ParmStructSize += DataType.GetSizeInMemoryBytes();
 
 	return FNativeFunctionCall();
