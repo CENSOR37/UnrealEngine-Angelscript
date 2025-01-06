@@ -2295,6 +2295,7 @@ void CleanupPropertiesInParm(FNativeFunctionContext& Context, FStaticJITContext&
 		// Copy the value back into the original reference
 		if (PropInParm.bIsRef)
 		{
+			check(!PropInParm.SourceExpr.IsEmpty());
 			if (DataType.IsPrimitive() || DataType.IsEnumType())
 			{
 				switch (DataType.GetSizeInMemoryBytes())
