@@ -9,7 +9,7 @@ class ANGELSCRIPTCODE_API UObjectInWorld : public UObject
 
 public:
 	UPROPERTY(ScriptReadWrite)
-	UWorld* World;
+	TObjectPtr<UWorld> World;
 
 	virtual UWorld* GetWorld() const override;
 

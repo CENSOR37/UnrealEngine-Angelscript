@@ -112,7 +112,7 @@ private:
 	FString Description;
 
 	UPROPERTY(Replicated)
-	ULatentAutomationCommand* LatentCommand;
+	TObjectPtr<ULatentAutomationCommand> LatentCommand;
 
 	// Server-Client synchronization data
 	UPROPERTY(Replicated)

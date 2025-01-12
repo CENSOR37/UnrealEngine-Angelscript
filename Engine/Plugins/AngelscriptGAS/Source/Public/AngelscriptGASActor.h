@@ -18,7 +18,7 @@ public:
 
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AbilitySystem")
-	UAngelscriptAbilitySystemComponent* AbilitySystem;
+	TObjectPtr<UAngelscriptAbilitySystemComponent> AbilitySystem;
 
 	/************************************************************************/
 	/* IAbilitySystemInterface                                              */

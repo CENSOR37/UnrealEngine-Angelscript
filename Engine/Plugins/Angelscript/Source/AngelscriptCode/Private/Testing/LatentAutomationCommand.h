@@ -60,7 +60,7 @@ public:
 
 private:
 	UPROPERTY()
-	UWorld* World;
+	TObjectPtr<UWorld> World;
 
 	UPROPERTY(Replicated, EditDefaultsOnly, Category=Settings)
 	bool bAllowTimeout = false;

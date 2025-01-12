@@ -10,7 +10,7 @@ class ANGELSCRIPTCODE_API UObjectTickable : public UObject, public FTickableGame
 
 public:
 	UPROPERTY(ScriptReadWrite)
-	UWorld* World;
+	TObjectPtr<UWorld> World;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Tickable Object")
 	bool bTickWhilePaused = false;
