@@ -1032,6 +1032,8 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 			return false;
 		if (Struct == TBaseStructure<FQuat>::Get())
 			return false;
+		if (Struct == TBaseStructure<FIntPoint>::Get())
+            return false;
 		if (Struct == TVariantStructure<FQuat4f>::Get())
 			return false;
 		if (Struct == TBaseStructure<FTransform>::Get())
