@@ -18,6 +18,7 @@ static const FName NAME_Signature_DeterminesOutputType("DeterminesOutputType");
 static const FName NAME_Signature_ScriptGlobalScope("ScriptGlobalScope");
 static const FName NAME_Signature_ToolTip("ToolTip");
 static const FName NAME_Signature_Category("Category");
+static const FName NAME_Signature_ScriptMethod("ScriptMethod");
 static const FName NAME_Signature_ScriptMixin("ScriptMixin");
 static const FName NAME_Signature_ScriptTrivial("ScriptTrivial");
 static const FName NAME_Signature_NotAngelscriptProperty("NotAngelscriptProperty");
@@ -76,14 +77,18 @@ struct FAngelscriptFunctionSignature
 		// Determine the actual name of the function to bind
 		FString OutScriptName = InFunction->GetName();
 
-		if (InFunction->HasMetaData(NAME_Signature_ScriptName))
-		{
-			OutScriptName = InFunction->GetMetaData(NAME_Signature_ScriptName);
+		const FString* ScriptName = InFunction->FindMetaData(NAME_Signature_ScriptName);
+		const FString* ScriptMethod = InFunction->FindMetaData(NAME_Signature_ScriptMethod);
+		const FString* ScriptAlias = ScriptName != nullptr ? ScriptName : ScriptMethod;
 
+		if (ScriptAlias != nullptr && !ScriptAlias->IsEmpty())
+		{
 			// Multiple function names might be indicated with semicolons. Take the first one.
 			int SemicolonIndex;
-			if (OutScriptName.FindChar(';', SemicolonIndex))
-				OutScriptName = OutScriptName.Mid(0, SemicolonIndex);
+			if (ScriptAlias->FindChar(';', SemicolonIndex))
+				OutScriptName = ScriptAlias->Left(SemicolonIndex);
+			else
+				OutScriptName = *ScriptAlias;
 		}
 		else
 		{
@@ -267,37 +272,50 @@ struct FAngelscriptFunctionSignature
 			FString Namespace = GetScriptNamespaceForClass(InType, Function);
 			bGlobalScope = Function->HasMetaData(NAME_Signature_ScriptGlobalScope);
 
-			// If our class is marked as a 'script mixin', and our argument matches, bind it as a member
 			bool bFoundMixin = false;
-			const FString& MixinClasses = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
-			if (MixinClasses.Len() != 0 && ArgumentTypes.Num() > 0
-				&& (ArgumentTypes[0].IsObjectPointer() || ArgumentTypes[0].bIsReference))
+			// If our class is marked as `ScriptMixin` or function as `ScriptMethod`, and our argument matches, bind it as a member
+			if (ArgumentTypes.Num() > 0 && (ArgumentTypes[0].IsObjectPointer() || ArgumentTypes[0].bIsReference))
 			{
-				TArray<FString> MixinList;
-				MixinClasses.ParseIntoArray(MixinList, TEXT(" "));
+				const FString FirstParamType = ArgumentTypes[0].Type->GetAngelscriptTypeName();
+				const FString& MixinClasses = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
 
-				FString FirstParamType = ArgumentTypes[0].Type->GetAngelscriptTypeName();
-				for (const FString& Mixin : MixinList)
+				FString FoundMixin;
+				if (MixinClasses.Len() != 0)
 				{
-					if (FirstParamType == Mixin)
+					TArray<FString> MixinList;
+					MixinClasses.ParseIntoArray(MixinList, TEXT(" "));
+
+					for (const FString& Mixin : MixinList)
 					{
-						if (ArgumentTypes[0].bIsConst)
-							bForceConst = true;
+						if (FirstParamType != Mixin)
+							continue;
 
-						ArgumentTypes.RemoveAt(0);
-						ArgumentNames.RemoveAt(0);
-						ArgumentDefaults.RemoveAt(0);
-						ClassName = Mixin;
-
-						bStaticInScript = false;
-						bFoundMixin = true;
-
-						if (WorldContextArgument >= 0)
-							WorldContextArgument -= 1;
-						if (DeterminesOutputTypeArgument >= 0)
-							DeterminesOutputTypeArgument -= 1;
+						FoundMixin = Mixin;
 						break;
 					}
+				}
+				else if (Function->HasMetaData(NAME_Signature_ScriptMethod))
+				{
+					FoundMixin = FirstParamType;
+				}
+
+				if (!FoundMixin.IsEmpty())
+				{
+					if (ArgumentTypes[0].bIsConst)
+						bForceConst = true;
+
+					ArgumentTypes.RemoveAt(0);
+					ArgumentNames.RemoveAt(0);
+					ArgumentDefaults.RemoveAt(0);
+					ClassName = FoundMixin;
+
+					bStaticInScript = false;
+					bFoundMixin = true;
+
+					if (WorldContextArgument >= 0)
+						WorldContextArgument -= 1;
+					if (DeterminesOutputTypeArgument >= 0)
+						DeterminesOutputTypeArgument -= 1;
 				}
 			}
 
