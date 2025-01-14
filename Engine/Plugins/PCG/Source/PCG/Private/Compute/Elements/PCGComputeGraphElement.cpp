@@ -371,7 +371,7 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 					continue;
 				}
 
-				if (!InBinding->GetAttributeLookupTable().Find(AttributeName) && !InBinding->GetInputAttributeTable().Find(AttributeName))
+				if (!InBinding->GetAttributeLookupTable().Find(AttributeName))
 				{
 					PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
 						FText::Format(LOCTEXT("InstanceDataAttributeNotFound", "Instance data attribute '{0}' not found."), FText::FromName(AttributeName)));
@@ -394,11 +394,6 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 			const FName SelectedName = SelectorByAttribute->AttributeName;
 
 			const FPCGKernelAttributeIDAndType* FoundAttribute = InBinding->GetAttributeLookupTable().Find(SelectedName);
-
-			if (!FoundAttribute)
-			{
-				FoundAttribute = InBinding->GetInputAttributeTable().Find(SelectedName);
-			}
 
 			if (!FoundAttribute)
 			{
