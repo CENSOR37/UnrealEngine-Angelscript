@@ -392,7 +392,11 @@ void FMacWindow::SetWindowMode(EWindowMode::Type NewWindowMode)
 
 EWindowMode::Type FMacWindow::GetWindowMode() const
 {
-	return [WindowHandle windowMode];
+	if (WindowHandle)
+	{
+		return [WindowHandle windowMode];
+	}
+	return EWindowMode::Windowed;
 }
 
 bool FMacWindow::IsMaximized() const
@@ -403,7 +407,7 @@ bool FMacWindow::IsMaximized() const
 bool FMacWindow::IsMinimized() const
 {
 	SCOPED_AUTORELEASE_POOL;
-	return WindowHandle.miniaturized;
+	return WindowHandle == nullptr || WindowHandle.miniaturized;
 }
 
 bool FMacWindow::IsVisible() const
@@ -502,7 +506,11 @@ int32 FMacWindow::GetWindowBorderSize() const
 
 bool FMacWindow::IsForegroundWindow() const
 {
-	return WindowHandle.keyWindow;
+	if (WindowHandle)
+	{
+		return WindowHandle.keyWindow;
+	}
+	return false;
 }
 
 void FMacWindow::SetText(const TCHAR* const Text)
