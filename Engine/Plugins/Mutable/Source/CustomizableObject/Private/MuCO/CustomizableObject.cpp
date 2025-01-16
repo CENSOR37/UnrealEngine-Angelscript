@@ -1135,9 +1135,9 @@ bool UCustomizableObject::ConditionalAutoCompile()
 	{
 		// Sync/Async compilation
 		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*this, !System->IsAutoCompilationSync());
-		CompileRequest->GetCompileOptions().bSilentCompilation = true;
-		EditorModule->CompileCustomizableObject(CompileRequest);
-	}
+			CompileRequest->GetCompileOptions().bSilentCompilation = true;
+			EditorModule->CompileCustomizableObject(CompileRequest);
+		}
 
 	return IsCompiled();
 }
@@ -1284,15 +1284,20 @@ void UCustomizableObjectPrivate::AddUncompiledCOWarning(const FString& Additiona
 	System->AddUncompiledCOWarning(*GetPublic(), &AdditionalLoggingInfo);
 }
 
-
 USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const FName& ComponentName) const
 {
 #if WITH_EDITORONLY_DATA
-	if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
+	if (!IsRunningGame())
 	{
-		return Module->GetReferenceSkeletalMesh(*this, ComponentName);
+		if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
+		{
+			return Module->GetReferenceSkeletalMesh(*this, ComponentName);
+		}
+		
+		return nullptr;
 	}
-#else
+#endif
+
 	const FModelResources& ModelResources = Private->GetModelResources();
 	int32 ObjectComponentIndex = ModelResources.ComponentNames.IndexOfByKey(ComponentName);
 	if (ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
@@ -1300,10 +1305,9 @@ USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const 
 		// Can be nullptr if RefSkeletalMeshes are not loaded yet.
 		return ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex].SkeletalMesh;
 	}
-#endif
+	
 	return nullptr;
 }
-
 
 int32 UCustomizableObject::FindState( const FString& Name ) const
 {
@@ -2043,7 +2047,7 @@ void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(int32 State,
 	{
 		return;
 	}
-	
+
 	for (const TPair<FString, FString>& ForcedParameter : StateData->ForcedParameterValues)
 	{
 		int32 ForcedParameterIndex = FindParameter(ForcedParameter.Key);
@@ -2061,23 +2065,23 @@ void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(int32 State,
 			{
 				FString StringValue = ForcedParameter.Value;
 				if (StringValue.IsNumeric())
-				{
+			{
 					Parameters->SetIntValue(ForcedParameterIndex, FCString::Atoi(*StringValue));
-				}
+			}
 				else
 				{
 					int32 IntParameterIndex = FindIntParameterValue(ForcedParameterIndex, StringValue);
 					Parameters->SetIntValue(ForcedParameterIndex, IntParameterIndex);
-				}
+		}
 				break;
-			}
+	}
 			case EMutableParameterType::Bool:
-			{
+	{
 				Parameters->SetBoolValue(ForcedParameterIndex, ForcedParameter.Value.ToBool());
 				break;
 			}
 			default:
-			{
+		{
 				UE_LOG(LogMutable, Warning, TEXT("Forced parameter type not supported."));
 				break;
 			}
@@ -2123,7 +2127,7 @@ int32 UCustomizableObjectPrivate::GetMinLODIndex() const
 	}
 
 	return FMath::Max(MinLODIdx, static_cast<int32>(GetModelResources().FirstLODAvailable));
-}
+	}
 
 
 //-------------------------------------------------------------------------------------------------
@@ -2542,21 +2546,21 @@ namespace MutablePrivate
 			SourceData = PlatformData->MorphData.GetData();
 		}
 		else if (DataType == EDataType::Clothing)
-		{
+			{
 			SourceData = PlatformData->ClothingData.GetData();
-		}
+			}
 		else
 		{
 			checkf(false, TEXT("Unknown file DataType found."));
 		}
 
-		for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
-		{
-			const FBlock& Block = Blocks[BlockIndex];
-			check(Block.Offset + Block.Size <= DestSize);
+			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
+			{
+				const FBlock& Block = Blocks[BlockIndex];
+				check(Block.Offset + Block.Size <= DestSize);
 			FMemory::Memcpy(DestData.GetData() + Block.Offset, SourceData + Block.Offset, Block.Size);
 		}
-	}
+		}
 
 	FFileCategoryID::FFileCategoryID(EDataType InDataType, uint16 InResourceType, uint16 InFlags)
 	{
@@ -2878,7 +2882,7 @@ namespace MutablePrivate
 				const uint32 BlockSize = Model->GetRomSize(RomIndex);
 				const uint16 BlockResourceType = IgnoreMask & Model->GetRomType(RomIndex);
 				const mu::ERomFlags BlockFlags = (mu::ERomFlags)(IgnoreMask & (uint16)Model->GetRomFlags(RomIndex));
-
+				
 				FFileCategoryID CurrentCategory = { EDataType::Model, BlockResourceType, uint16(BlockFlags) };
 				FBlock CurrentBlock = { BlockId, SourceBlockId, BlockSize, 0 };
 				AddNode(RootNode, NumRoms, CurrentCategory, CurrentBlock);

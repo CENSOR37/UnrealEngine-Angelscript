@@ -1233,7 +1233,7 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 				Context->bOptimizedUpdate = true;
 				Context->UpdateResult = EUpdateResult::ErrorOptimized;
 				FinishUpdateGlobal(Context);			
-				return; // The the requested update is equal to the last enqueued update.
+				return; // The requested update is equal to the last enqueued update.
 			}
 		}	
 
@@ -1255,8 +1255,8 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 			{
 				Context->bOptimizedUpdate = true;
 
-				// The user may have changed the AttachParent and we need to recustomize it.
-				// In case nothing need to be recustomized, the update will be considered ErrorOptimized.
+				// The user may have changed the AttachParent and we need to re-customize it.
+				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
 				UpdateSkeletalMesh(Context);
 				Context->UpdateResult = Context->AttachedParentUpdated.IsEmpty() ? EUpdateResult::ErrorOptimized : EUpdateResult::Success;
 
@@ -1266,8 +1266,8 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 			{
 				Context->bOptimizedUpdate = false;
 
-				// The user may have changed the AttachParent and we need to recustomize it.
-				// In case nothing need to be recustomized, the update will be considered ErrorOptimized.
+				// The user may have changed the AttachParent and we need to re-customize it.
+				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
 				UpdateSkeletalMesh(Context);
 				Context->UpdateResult = EUpdateResult::Success;
 
