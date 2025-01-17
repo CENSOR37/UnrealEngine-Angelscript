@@ -4,6 +4,7 @@
 
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
+#include "MuCOE/PinCategory.h"
 
 class UCustomizableObjectNodeRemapPins;
 
@@ -29,7 +30,7 @@ void UCustomizableObjectNodeVariation::AllocateDefaultPins(UCustomizableObjectNo
 	const bool bIsInputPinArray = IsInputPinArray();
 
 	{
-		const FName PinName = FName(UEdGraphSchema_CustomizableObject::GetPinCategoryName(GetCategory()).ToString());
+		const FName PinName = FName(GetPinCategoryName(GetCategory()).ToString());
 		UEdGraphPin* Pin = CustomCreatePin(EGPD_Output, Category, PinName);
 		Pin->PinFriendlyName = UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(GetCategory());
 	}

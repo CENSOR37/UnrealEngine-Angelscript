@@ -1459,13 +1459,95 @@ FText UEdGraphSchema_CustomizableObject::GetPinCategoryName(const FName& PinCate
 
 FText UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(const FName& PinCategory)
 {
-	if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Material)
+if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
 	{
-		return LOCTEXT("MeshSection_Pin_Category_Friendly", "Mesh Section");
+		return LOCTEXT("Object_Pin_Category", "Object");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Component)
+	{
+		return LOCTEXT("Component_Pin_Category", "Component");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Material)
+	{
+		return LOCTEXT("MeshSection_Pin_Category", "Mesh Section");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Modifier)
+	{
+		return LOCTEXT("Modifier_Pin_Category", "Modifier");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Mesh)
+	{
+		return LOCTEXT("Mesh_Pin_Category", "Mesh");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Layout)
+	{
+		return LOCTEXT("Layout_Pin_Category", "Layout");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Image)
+	{
+		return LOCTEXT("Image_Pin_Category", "Texture");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_PassThroughImage)
+	{
+		return LOCTEXT("PassThrough_Image_Pin_Category", "PassThrough Texture");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Projector)
+	{
+		return LOCTEXT("Projector_Pin_Category", "Projector");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_GroupProjector)
+	{
+		return LOCTEXT("Group_Projector_Pin_Category", "Group Projector");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Color)
+	{
+		return LOCTEXT("Color_Pin_Category", "Color");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Float)
+	{
+		return LOCTEXT("Float_Pin_Category", "Float");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Bool)
+	{
+		return LOCTEXT("Bool_Pin_Category", "Bool");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Enum)
+	{
+		return LOCTEXT("Enum_Pin_Category", "Enum");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Stack)
+	{
+		return LOCTEXT("Stack_Pin_Category", "Stack");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_MaterialAsset)
+	{
+		return LOCTEXT("Material_Asset_Pin_Category", "Table Material");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Wildcard)
+	{
+		return LOCTEXT("Wildcard_Pin_Category", "Wildcard");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_PoseAsset)
+	{
+		return LOCTEXT("Pose_Pin_Category", "PoseAsset");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Transform)
+	{
+		return LOCTEXT("Transform_Pin_Category", "Transform");
 	}
 	else
 	{
-		return GetPinCategoryName(PinCategory);
+		for (const FRegisteredCustomizableObjectPinType& PinType : ICustomizableObjectModule::Get().GetExtendedPinTypes())
+		{
+			if (PinType.PinType.Name == PinCategory)
+			{
+				return PinType.PinType.DisplayName;
+			}
+		}
+
+		// Need to fail gracefully here in case a plugin that was active when this graph was
+		// created is no longer loaded.
+		return LOCTEXT("Unknown_Pin_Category", "Unknown");
 	}
 }
 
