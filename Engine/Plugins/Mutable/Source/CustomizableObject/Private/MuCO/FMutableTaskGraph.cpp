@@ -3,6 +3,7 @@
 #include "MuCO/FMutableTaskGraph.h"
 
 #include "MuCO/CustomizableObject.h"
+#include "MuCO/CustomizableObjectSystem.h"
 #include "MuR/MutableTrace.h"
 
 
@@ -21,13 +22,15 @@ static TAutoConsoleVariable<bool> CVarEnableMutableTaskLowPriority(
 	ECVF_Scalability);
 
 
-UE::Tasks::FTask FMutableTaskGraph::AddMutableThreadTask(const TCHAR* DebugName, TUniqueFunction<void()>&& TaskBody)
+UE::Tasks::FTask FMutableTaskGraph::AddMutableThreadTask(const TCHAR* DebugName, TUniqueFunction<void()>&& TaskBody, const TArray<UE::Tasks::FTask>& InPrerequisites)
 {
 	FScopeLock Lock(&MutableTaskLock);
 
-	TArray<UE::Tasks::FTask, TFixedAllocator<1>> Prerequisites = LastMutableTask.IsValid() 
-			? TArray<UE::Tasks::FTask, TFixedAllocator<1>>{LastMutableTask} 
-			: TArray<UE::Tasks::FTask, TFixedAllocator<1>>{};
+	TArray<UE::Tasks::FTask, TInlineAllocator<1>> Prerequisites = LastMutableTask.IsValid()
+		? TArray<UE::Tasks::FTask, TInlineAllocator<1>>{LastMutableTask}
+		: TArray<UE::Tasks::FTask, TInlineAllocator<1>>{};
+
+	Prerequisites.Append(InPrerequisites);
 
 	LastMutableTask = UE::Tasks::Launch(DebugName, MoveTemp(TaskBody), Prerequisites, TASKGRAPH_PRIORITY);	
 	
@@ -156,20 +159,46 @@ void FMutableTaskGraph::TryLaunchMutableTaskLowPriority(bool bFromMutableTask)
 			return;
 		}
 
-		LastMutableTaskLowPriorityID = NextTask.Id;
-		LastMutableTaskLowPriority = AddMutableThreadTask(*NextTask.DebugName, [this, Task = MoveTemp(NextTask)]() // Moves the task, not the pointer.
+		if (CVarFixLowPriorityTasksOverlap.GetValueOnAnyThread())
 		{
-			MUTABLE_CPUPROFILER_SCOPE(LowPriorityTaskBody)
-			Task.Body();
-
+			LastMutableTaskLowPriorityID = NextTask.Id;
+			LastMutableTaskLowPriority = AddMutableThreadTask(*NextTask.DebugName, [this, Task = MoveTemp(NextTask)]() // Moves the task, not the pointer.
 			{
+				MUTABLE_CPUPROFILER_SCOPE(LowPriorityTaskBody)
+				Task.Body();
+			});
+
+			const FString TaskName = NextTask.DebugName + TEXT(" End");
+			AddMutableThreadTask(*TaskName, [this]()
+			{
+				MUTABLE_CPUPROFILER_SCOPE(LowPriorityTaskBodyEnd)
+
 				FScopeLock Lock(&MutableTaskLock);
 				LastMutableTaskLowPriorityID = INVALID_ID;
 				LastMutableTaskLowPriority = {};
-				
+
 				TryLaunchMutableTaskLowPriority(true);
-			}
-		});
+			},
+			{ LastMutableTaskLowPriority });
+
+		}
+		else
+		{
+			LastMutableTaskLowPriorityID = NextTask.Id;
+			LastMutableTaskLowPriority = AddMutableThreadTask(*NextTask.DebugName, [this, Task = MoveTemp(NextTask)]() // Moves the task, not the pointer.
+			{
+				MUTABLE_CPUPROFILER_SCOPE(LowPriorityTaskBody)
+				Task.Body();
+
+				{
+					FScopeLock Lock(&MutableTaskLock);
+					LastMutableTaskLowPriorityID = INVALID_ID;
+					LastMutableTaskLowPriority = {};
+				
+					TryLaunchMutableTaskLowPriority(true);
+				}
+			});
+		}
 
 		QueueMutableTasksLowPriority.RemoveAt(0);
 	}
