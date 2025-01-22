@@ -2,6 +2,7 @@
 
 #include "Engine/ActorChannel.h"
 #include "Engine/NetDriver.h"
+#include "GameFramework/Actor.h"
 #include "Net/UnrealNetwork.h"
 
 ULatentAutomationCommand::ULatentAutomationCommand() :

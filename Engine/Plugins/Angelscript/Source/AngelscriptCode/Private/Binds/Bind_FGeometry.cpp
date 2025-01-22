@@ -1,6 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
+#include "Layout/Geometry.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGeometry(FAngelscriptBinds::EOrder::Late, []
 {

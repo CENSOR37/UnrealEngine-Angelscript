@@ -8,10 +8,14 @@
 #include "Serialization/JsonSerializer.h"
 #include "Policies/CondensedJsonPrintPolicy.h" 
 
-#include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/AssetData.h"
 #include "AngelscriptSettings.h"
 #include "ClassGenerator/ASClass.h"
+
+#include "Blueprint/BlueprintSupport.h"
+#include "Misc/PackageName.h"
+#include "Misc/MessageDialog.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "AngelscriptInclude.h"

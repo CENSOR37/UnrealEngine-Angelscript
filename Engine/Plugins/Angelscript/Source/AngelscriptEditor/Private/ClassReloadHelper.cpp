@@ -2,6 +2,7 @@
 #include "AngelscriptManager.h"
 
 #include "Serialization/ArchiveReplaceObjectRef.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/StructureEditorUtils.h"
 #include "BlueprintCompilationManager.h"

@@ -40,6 +40,9 @@
 #define ANGELSCRIPT_H
 
 #include "CoreMinimal.h"
+#include "UObject/Class.h"
+#include "UObject/Object.h"
+
 #include <stddef.h>
 #ifndef _MSC_VER
 #include <stdint.h>

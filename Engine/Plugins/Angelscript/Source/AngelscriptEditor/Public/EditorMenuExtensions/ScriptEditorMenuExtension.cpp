@@ -4,6 +4,7 @@
 #include "ClassGenerator/ASClass.h"
 #include "AngelscriptCodeModule.h"
 #include "IStructureDetailsView.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -19,6 +20,7 @@
 #include "ToolMenus.h"
 #include "ToolMenuSection.h"
 #include "ScopedTransaction.h"
+#include "UObject/UObjectIterator.h"
 
 void UScriptEditorMenuExtension::InitializeExtensions()
 {

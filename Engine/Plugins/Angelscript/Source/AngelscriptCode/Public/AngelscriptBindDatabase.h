@@ -136,7 +136,7 @@ public:
 	TArray<FAngelscriptStructBind> Structs;
 	TArray<FAngelscriptClassBind> Classes;
 	TArray<UEnum*> BoundEnums;
-	TArray<UDelegateFunction*> BoundDelegateFunctions;
+	TArray<class UDelegateFunction*> BoundDelegateFunctions;
 
 	TMap<UObject*, FString> HeaderLinks;
 

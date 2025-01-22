@@ -4,6 +4,7 @@
 #include "Tickable.h"
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/CoreNetTypes.h"
+#include "Misc/CoreDelegates.h"
 #include "ClassGenerator/AngelscriptAdditionalCompileChecks.h"
 
 #include "AngelscriptType.h"
@@ -441,7 +442,7 @@ public:
 	}
 
 	static void FindScriptFiles(
-		IFileManager& FileManager,
+		class IFileManager& FileManager,
 		const FString& RelativeRoot,
 		const FString& SearchDirectory,
 		const TCHAR* Pattern,

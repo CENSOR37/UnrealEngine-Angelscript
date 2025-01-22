@@ -10,6 +10,7 @@
 #include "Slate/SlateBrushAsset.h"
 #include "Brushes/SlateNoResource.h"
 #include "Rendering/DrawElements.h"
+#include "Styling/CoreStyle.h"
 
 static const FName NAME_Slate_WhiteBrush("WhiteBrush");
 

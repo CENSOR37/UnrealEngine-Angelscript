@@ -79,7 +79,7 @@ public:
 
 	/** The game instance class to use for unit tests. */
 	UPROPERTY(EditAnywhere, config, Category = UnitTests)
-	const TSoftClassPtr<UGameInstance> UnitTestGameInstanceClass;
+	const TSoftClassPtr<class UGameInstance> UnitTestGameInstanceClass;
 
 	/** Turn on code coverage measurements. Reports are written to Saved/CodeCoverage/. */
 	UPROPERTY(EditAnywhere, config, Category = CodeCoverage, Meta = (ConfigRestartRequired = true))

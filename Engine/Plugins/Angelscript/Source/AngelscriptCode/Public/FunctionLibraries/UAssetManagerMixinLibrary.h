@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "AssetRegistry/AssetData.h"
 #include "Engine/AssetManager.h"
 #include "UAssetManagerMixinLibrary.generated.h"
 

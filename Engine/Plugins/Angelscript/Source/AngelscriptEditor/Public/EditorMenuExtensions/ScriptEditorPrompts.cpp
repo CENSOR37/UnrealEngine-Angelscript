@@ -11,6 +11,11 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Editor.h"
 
+#include "DetailsViewArgs.h"
+#include "PropertyEditorModule.h"
+#include "Modules/ModuleManager.h"
+#include "EdGraphSchema_K2.h"
+
 class SScriptEditorPromptDialog : public SCompoundWidget
 {
 	SLATE_BEGIN_ARGS(SScriptEditorPromptDialog) {}

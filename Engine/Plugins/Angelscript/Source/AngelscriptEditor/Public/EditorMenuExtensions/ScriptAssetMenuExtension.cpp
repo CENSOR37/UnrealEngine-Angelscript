@@ -1,5 +1,6 @@
 #include "ScriptAssetMenuExtension.h"
 #include "ScriptEditorPrompts.h"
+#include "Templates/SubclassOf.h"
 
 TArray<UFunction*> UScriptAssetMenuExtension::GatherExtensionFunctions() const
 {

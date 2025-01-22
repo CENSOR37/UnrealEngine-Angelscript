@@ -1,11 +1,17 @@
 #include "CoreMinimal.h"
+
 #include "AngelscriptBinds.h"
 #include "AngelscriptType.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptDocs.h"
+
 #include "FunctionLibraries/SoftReferenceStatics.h"
-#include "UObject/UnrealType.h"
 #include "Binds/Helper_StructType.h"
+
+#include "Components/ActorComponent.h"
+#include "GameFramework/Actor.h"
+#include "Misc/PackageName.h"
+#include "UObject/UnrealType.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"

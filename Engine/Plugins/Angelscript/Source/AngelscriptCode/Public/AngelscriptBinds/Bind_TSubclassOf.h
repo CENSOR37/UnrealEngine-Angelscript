@@ -2,6 +2,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "ClassGenerator/ASClass.h"
+#include "Templates/SubclassOf.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"

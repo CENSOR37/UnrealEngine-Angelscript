@@ -3,6 +3,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptSettings.h"
 #include "Kismet/KismetMathLibrary.h"
+#include "Runtime/Launch/Resources/Version.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 {

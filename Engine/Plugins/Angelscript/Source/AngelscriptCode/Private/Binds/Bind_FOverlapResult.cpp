@@ -2,6 +2,7 @@
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/OverlapResult.h"
+#include "Components/PrimitiveComponent.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapResult(FAngelscriptBinds::EOrder::Late, []
 {

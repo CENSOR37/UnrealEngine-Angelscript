@@ -1,6 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
+#include "PhysicsEngine/BodyInstance.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBodyInstance(FAngelscriptBinds::EOrder::Late, []
 {

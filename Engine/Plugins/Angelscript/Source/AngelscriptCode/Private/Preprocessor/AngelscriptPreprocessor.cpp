@@ -8,7 +8,10 @@
 #include "AngelscriptSettings.h"
 #include "AngelscriptType.h"
 
+#include "Async/Async.h"
+#include "Async/AsyncFileHandle.h"
 #include "Internationalization/Regex.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
 
 #include "AngelscriptCodeModule.h"
@@ -22,7 +25,6 @@
 #include "EditorSubsystem.h"
 #endif
 
-#define XXH_PRIVATE_API
 #include "Hash/xxhash.h"
 
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
@@ -293,7 +295,7 @@ bool FAngelscriptPreprocessor::Preprocess()
 
 		if (File.ProcessedCode.Len() > 0)
 		{
-			Section.CodeHash = XXH64(&File.ProcessedCode[0], File.ProcessedCode.Len() * sizeof(TCHAR), 0);
+			Section.CodeHash = FXxHash64::HashBuffer(&File.ProcessedCode[0], File.ProcessedCode.Len() * sizeof(TCHAR)).Hash;
 			File.Module->CodeHash ^= Section.CodeHash;
 		}
 

@@ -91,14 +91,14 @@ private:
 	{
 		EScriptEditorMenuExtensionLocation Location;
 		FDelegateHandle DelegateHandle;
-		TSharedPtr<FExtender> Extender;
+		TSharedPtr<class FExtender> Extender;
 		FName ExtensionPoint;
 		FName SectionName;
 	};
 
 	static TArray<FRegisteredExtender> RegisteredExtensions;
 
-	TSharedRef<FExtender> Extend(const TSharedRef<FUICommandList> CommandList, FExtenderSelection Selection) const;
+	TSharedRef<class FExtender> Extend(const TSharedRef<FUICommandList> CommandList, FExtenderSelection Selection) const;
 	void BuildMenu(class FMenuBuilder& MenuBuilder, TArray<UFunction*> Functions, FExtenderSelection Selection) const;
 	void AddMenuEntry(class FMenuBuilder& MenuBuilder, UFunction* Function, FExtenderSelection Selection) const;
 

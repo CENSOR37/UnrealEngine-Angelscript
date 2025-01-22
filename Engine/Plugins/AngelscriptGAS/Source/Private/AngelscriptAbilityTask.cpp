@@ -1,4 +1,5 @@
 #include "AngelscriptAbilityTask.h"
+#include "UObject/Package.h"
 
 UAngelscriptAbilityTask::UAngelscriptAbilityTask(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)

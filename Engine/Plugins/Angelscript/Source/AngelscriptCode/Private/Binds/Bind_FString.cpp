@@ -5,6 +5,10 @@
 #include "Containers/UnrealString.h"
 #include "Engine/UserDefinedEnum.h"
 
+#if WITH_EDITOR
+#include "GameFramework/Actor.h"
+#endif
+
 #include "Helper_CppType.h"
 #include "Helper_GetTypeInfo.h"
 #include "Helper_ToString.h"

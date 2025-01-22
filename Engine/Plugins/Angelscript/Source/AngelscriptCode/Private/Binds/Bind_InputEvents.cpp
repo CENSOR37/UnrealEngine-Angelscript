@@ -8,8 +8,8 @@
 #include "Input/Events.h"
 
 #include "Components/Widget.h"
-
 #include "Components/SlateWrapperTypes.h"
+#include "Framework/Commands/InputChord.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds::EOrder::Late, []
 {

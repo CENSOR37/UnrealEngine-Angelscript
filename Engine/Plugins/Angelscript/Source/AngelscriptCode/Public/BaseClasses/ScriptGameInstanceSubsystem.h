@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Tickable.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "ScriptGameInstanceSubsystem.generated.h"
 

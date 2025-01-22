@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Tickable.h"
 #include "UObjectTickable.generated.h"
 
 UCLASS(Blueprintable)

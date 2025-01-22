@@ -20,6 +20,10 @@
 #include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
+#if WITH_EDITOR
+#include "Engine/World.h"
+#endif
+
 UActorComponent* FAngelscriptActorBinds::CreateComponent(AActor* InActor, const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName)
 {
 	if (InActor == nullptr)

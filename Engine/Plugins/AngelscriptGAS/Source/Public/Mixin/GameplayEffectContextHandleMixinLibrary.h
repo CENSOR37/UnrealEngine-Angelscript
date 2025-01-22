@@ -1,8 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-
 #include "GameplayEffectTypes.h"
+#include "Engine/HitResult.h"
 
 #include "GameplayEffectContextHandleMixinLibrary.generated.h"
 

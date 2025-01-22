@@ -2,9 +2,14 @@
 
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameModeBase.h"
+#include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
+
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
 
 #include "AngelscriptManager.h"
 

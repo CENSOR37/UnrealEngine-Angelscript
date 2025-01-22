@@ -2,6 +2,7 @@
 #include "CodeCoverage/CoverageReportGenerator.h"
 #include "CodeCoverage/LineCoverage.h"
 #include "GenericPlatform/GenericPlatformFile.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"

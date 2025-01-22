@@ -1,7 +1,14 @@
 #pragma once
+
+#include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Components/SceneComponent.h"
 #include "AngelscriptManager.h"
+
+#if WITH_EDITOR
+#include "UObject/UObjectThreadContext.h"
+#endif
+
 #include "AngelscriptComponentLibrary.generated.h"
 
 UCLASS(Meta = (ScriptMixin = "USceneComponent"))

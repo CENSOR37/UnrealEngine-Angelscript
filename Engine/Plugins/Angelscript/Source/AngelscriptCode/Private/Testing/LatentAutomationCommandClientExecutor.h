@@ -1,6 +1,6 @@
 #pragma once
 #include "LatentAutomationCommand.h"
-
+#include "GameFramework/Actor.h"
 #include "LatentAutomationCommandClientExecutor.generated.h"
 
 // Contains the execution phases of the client latent command
@@ -59,7 +59,7 @@ public:
 
 	// Allows replication for properties and subobjects
 	bool IsSupportedForNetworking() const override;
-	bool ReplicateSubobjects(UActorChannel* Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags) override;
+	bool ReplicateSubobjects(class UActorChannel* Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags) override;
 	void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	// Client functions

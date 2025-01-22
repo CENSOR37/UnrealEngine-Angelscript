@@ -1,4 +1,5 @@
 #include "Engine/Engine.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 
 #include "AngelscriptManager.h"

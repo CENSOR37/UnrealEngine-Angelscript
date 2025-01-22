@@ -42,6 +42,8 @@
 #include "as_config.h"
 #include "as_tokendef.h"
 
+#include "Misc/MemStack.h"
+
 BEGIN_AS_NAMESPACE
 
 enum eScriptNode

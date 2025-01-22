@@ -1,5 +1,6 @@
 #include "ScriptActorMenuExtension.h"
 #include "ScriptEditorPrompts.h"
+#include "GameFramework/Actor.h"
 
 TArray<UFunction*> UScriptActorMenuExtension::GatherExtensionFunctions() const
 {

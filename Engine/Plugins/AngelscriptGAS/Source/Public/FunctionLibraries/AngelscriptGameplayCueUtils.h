@@ -5,6 +5,7 @@
 #include "AbilitySystemGlobals.h"
 #include "GameplayCueManager.h"
 #include "GameplayCueSet.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 
 #if WITH_EDITOR
 #include "Engine/AssetManager.h"

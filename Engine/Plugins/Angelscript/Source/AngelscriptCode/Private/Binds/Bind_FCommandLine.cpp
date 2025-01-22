@@ -1,7 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Engine/EngineTypes.h"
-#include "Runtime/Core/Public/Misc/CommandLine.h"
+#include "Misc/CommandLine.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCommandLine(FAngelscriptBinds::EOrder::Late, []
 {

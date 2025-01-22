@@ -39,6 +39,7 @@
 #include "as_module.h"
 #include "as_builder.h"
 #include "EndAngelscriptHeaders.h"
+
 #include "Engine/Level.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWindow.h"

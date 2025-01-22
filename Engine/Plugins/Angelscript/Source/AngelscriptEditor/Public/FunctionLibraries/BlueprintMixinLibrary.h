@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CoreMinimal.h"
+#include "Engine/BlueprintCore.h"
 #include "BlueprintMixinLibrary.generated.h"
 
 UCLASS(MinimalAPI, Meta = (ScriptMixin = "UBlueprintCore UBlueprint"))

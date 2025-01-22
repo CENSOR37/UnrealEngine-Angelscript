@@ -1,6 +1,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 #include "Internationalization/StringTableRegistry.h"
+#include "Misc/Paths.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_EStringTableLoadingPolicy(FAngelscriptBinds::EOrder::Early, []
 {

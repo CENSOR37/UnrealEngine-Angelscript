@@ -11,6 +11,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "GameMapsSettings.h"
 #include "GenericPlatform/GenericPlatformMath.h"
 #include "HAL/Platform.h"
@@ -18,6 +19,8 @@
 #include "Misc/FeedbackContext.h"
 #include "NavigationSystem.h"
 #include "Templates/Models.h"
+#include "UObject/UObjectGlobals.h"
+#include "Widgets/SOverlay.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -25,6 +28,7 @@
 #include "EndAngelscriptHeaders.h"
 
 #if WITH_EDITOR
+#include "Editor.h"
 #include "Misc/ScopedSlowTask.h"
 #endif
 

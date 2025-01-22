@@ -1,7 +1,9 @@
 #include "AngelscriptCodeCoverage.h"
 
 #include "CoverageReportGenerator.h"
+#include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
+#include "Misc/Parse.h"
 #include "Testing/AngelscriptTestSettings.h"
 
 #include "StartAngelscriptHeaders.h"

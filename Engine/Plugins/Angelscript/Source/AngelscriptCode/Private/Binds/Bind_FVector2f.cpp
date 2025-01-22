@@ -6,6 +6,8 @@
 #include "Helper_StructType.h"
 #include "Helper_ToString.h"
 
+#include "Types/SlateVector2.h"
+
 struct FVector2fType : TAngelscriptVariantStructType<FVector2f>
 {
 	FString GetAngelscriptTypeName() const override

@@ -1,5 +1,6 @@
 #pragma once
 #include "ScriptEditorMenuExtension.h"
+#include "Templates/SubclassOf.h"
 #include "ScriptActorMenuExtension.generated.h"
 
 UCLASS(BlueprintType)

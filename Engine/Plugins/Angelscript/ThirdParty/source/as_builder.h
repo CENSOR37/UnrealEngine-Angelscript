@@ -49,6 +49,8 @@
 #include "as_datatype.h"
 #include "as_property.h"
 
+#include "Misc/MemStack.h"
+
 BEGIN_AS_NAMESPACE
 
 #ifdef AS_NO_COMPILER

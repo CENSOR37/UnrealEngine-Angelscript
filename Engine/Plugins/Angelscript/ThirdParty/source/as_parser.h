@@ -45,6 +45,8 @@
 #include "as_builder.h"
 #include "as_tokenizer.h"
 
+#include "Misc/MemStack.h"
+
 BEGIN_AS_NAMESPACE
 
 class asCParser

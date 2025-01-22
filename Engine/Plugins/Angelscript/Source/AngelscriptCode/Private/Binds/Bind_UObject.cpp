@@ -1,5 +1,6 @@
 #include "Engine/Engine.h"
 
+#include "UObject/LinkerLoad.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/ObjectRedirector.h"
@@ -12,7 +13,6 @@
 #include "AngelscriptSettings.h"
 #include "ClassGenerator/AngelscriptClassGenerator.h"
 
-#include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 
 #include "ClassGenerator/ASClass.h"

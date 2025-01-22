@@ -2,6 +2,7 @@
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
 
+#include "UObject/LinkerLoad.h"
 #include "UObject/Package.h"
 #include "UObject/MetaData.h"
 #include "UObject/UObjectHash.h"
@@ -17,6 +18,7 @@
 #include "Subsystems/SubsystemCollection.h"
 #include "Subsystems/WorldSubsystem.h"
 
+#include "Engine/Engine.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/UserDefinedEnum.h"
 
