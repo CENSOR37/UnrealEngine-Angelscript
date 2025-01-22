@@ -23,6 +23,7 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptDocs.h"
 #include "AngelscriptBindDatabase.h"
+#include "AngelscriptSettings.h"
 
 #include "StaticJIT/PrecompiledData.h"
 #include "StaticJIT/AngelscriptStaticJIT.h"
@@ -282,6 +283,16 @@ void FAngelscriptManager::Initialize_AnyThread()
 	FAngelscriptManager::bSimulateCooked = FParse::Param(FCommandLine::Get(), TEXT("as-simulate-cooked"));
 	FAngelscriptManager::bTestErrors = FParse::Param(FCommandLine::Get(), TEXT("as-test-errors"));
 	FAngelscriptManager::bForcePreprocessEditorCode = FParse::Param(FCommandLine::Get(), TEXT("as-force-preprocess-editor-code"));
+#if WITH_EDITOR
+	if (!FAngelscriptManager::bForcePreprocessEditorCode && !FAngelscriptManager::bSimulateCooked)
+	{
+		const UAngelscriptSettings* AngelscriptSettings = GetDefault<UAngelscriptSettings>();
+		if (AngelscriptSettings->bAlwaysPreprocessEditorScriptInEditor)
+		{
+			FAngelscriptManager::bForcePreprocessEditorCode = !FParse::Param(FCommandLine::Get(), TEXT("as-force-disable-editor-code"));
+		}
+	}
+#endif // WITH_EDITOR
 	FAngelscriptManager::bUseEditorScripts = WITH_EDITOR
 		&& ((GIsEditor && !IsRunningCommandlet()) || FAngelscriptManager::bForcePreprocessEditorCode)
 		&& !FAngelscriptManager::bSimulateCooked;

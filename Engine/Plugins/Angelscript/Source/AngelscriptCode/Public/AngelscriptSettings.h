@@ -134,6 +134,16 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript")
 	float EditorMaximumScriptExecutionTime = 1.f;
 
+#if WITH_EDITORONLY_DATA
+	/**
+	 * If true, always preprocess editor-only script when running the Editor
+	 * This precludes the use of -as-force-preprocess-editor-code commandline switch
+	 * If this option is enabled in config, you can opt out of it by using the -as-force-disable-editor-code command line switch
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	bool bAlwaysPreprocessEditorScriptInEditor = false;
+#endif // WITH_EDITORONLY_DATA
+
 	/* In order to avoid confusion with blueprints, make the 'float' type in script resolve to 'float64'. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bScriptFloatIsFloat64 = true;
