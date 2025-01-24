@@ -20,12 +20,15 @@
 #include "NavigationSystem.h"
 #include "Templates/Models.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/Package.h"
 #include "Widgets/SOverlay.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
 #include "as_module.h"
 #include "EndAngelscriptHeaders.h"
+
+#include "TimerManager.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
