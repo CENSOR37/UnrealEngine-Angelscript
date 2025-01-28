@@ -15,6 +15,7 @@ using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Issues;
 using EpicGames.Horde.Jobs;
+using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Replicators;
 using EpicGames.Horde.Streams;
@@ -27,7 +28,7 @@ using HordeServer.Configuration;
 using HordeServer.Issues;
 using HordeServer.Jobs;
 using HordeServer.Jobs.Bisect;
-using HordeServer.Jobs.Graphs;
+using HordeServer.Jobs.Schedules;
 using HordeServer.Jobs.Templates;
 using HordeServer.Notifications;
 using HordeServer.Projects;
@@ -272,7 +273,7 @@ namespace HordeServer.Streams
 		{
 			Id = id;
 			ProjectConfig = projectConfig;
-			
+
 			AclAction[] aclActions = AclConfig.GetActions(
 				[
 					typeof(BisectTaskAclAction),
@@ -313,7 +314,7 @@ namespace HordeServer.Streams
 			foreach (TemplateRefConfig template in Templates)
 			{
 				HashSet<ParameterId> parameterIds = new HashSet<ParameterId>();
-				foreach (ParameterData parameter in template.Parameters)
+				foreach (TemplateParameterConfig parameter in template.Parameters)
 				{
 					parameter.PostLoad(parameterIds);
 				}
@@ -324,6 +325,22 @@ namespace HordeServer.Streams
 				ScheduleConfig? schedule = template.Schedule;
 				if (schedule != null)
 				{
+#pragma warning disable CS0618 // Type or member is obsolete
+					List<ChangeContentFlags>? filter = schedule.Filter;
+					if (filter != null && filter.Count > 0)
+					{
+						List<CommitTag> commits = schedule.Commits;
+						if (filter.Contains(ChangeContentFlags.ContainsCode) && !commits.Contains(CommitTag.Code))
+						{
+							commits.Add(CommitTag.Code);
+						}
+						if (filter.Contains(ChangeContentFlags.ContainsContent) && !commits.Contains(CommitTag.Content))
+						{
+							commits.Add(CommitTag.Content);
+						}
+					}
+#pragma warning restore CS0618 // Type or member is obsolete
+
 					foreach (CommitTag commitTag in schedule.Commits)
 					{
 						if (!TryGetCommitTag(commitTag, out _))
@@ -551,45 +568,21 @@ namespace HordeServer.Streams
 	}
 
 	/// <summary>
-	/// Style for rendering a tab
-	/// </summary>
-	public enum TabStyle
-	{
-		/// <summary>
-		/// Regular job list
-		/// </summary>
-		Normal,
-
-		/// <summary>
-		/// Omit job names, show condensed view
-		/// </summary>
-		Compact,
-	}
-
-	/// <summary>
 	/// Information about a page to display in the dashboard for a stream
 	/// </summary>
-	public class TabConfig
+	public class TabConfig : IStreamTab
 	{
-		/// <summary>
-		/// Title of this page
-		/// </summary>
+		/// <inheritdoc/>
 		[Required]
 		public string Title { get; set; } = null!;
 
-		/// <summary>
-		/// Type of this tab
-		/// </summary>
+		/// <inheritdoc/>
 		public string Type { get; set; } = "Jobs";
 
-		/// <summary>
-		/// Presentation style for this page
-		/// </summary>
+		/// <inheritdoc/>
 		public TabStyle Style { get; set; }
 
-		/// <summary>
-		/// Whether to show job names on this page
-		/// </summary>
+		/// <inheritdoc/>
 		public bool ShowNames
 		{
 			get => _showNames ?? (Style != TabStyle.Compact);
@@ -597,79 +590,48 @@ namespace HordeServer.Streams
 		}
 		bool? _showNames;
 
-		/// <summary>
-		/// Whether to show all user preflights 
-		/// </summary>
+		/// <inheritdoc/>
 		public bool? ShowPreflights { get; set; }
 
-		/// <summary>
-		/// Names of jobs to include on this page. If there is only one name specified, the name column does not need to be displayed.
-		/// </summary>
+		/// <inheritdoc cref="IStreamTab.JobNames"/>
 		public List<string>? JobNames { get; set; }
+		IReadOnlyList<string>? IStreamTab.JobNames => JobNames;
 
-		/// <summary>
-		/// List of job template names to show on this page.
-		/// </summary>
+		/// <inheritdoc cref="IStreamTab.Templates"/>
 		public List<TemplateId>? Templates { get; set; }
+		IReadOnlyList<TemplateId>? IStreamTab.Templates => Templates;
 
-		/// <summary>
-		/// Columns to display for different types of aggregates
-		/// </summary>
+		/// <inheritdoc cref="IStreamTab.Columns"/>
 		public List<TabColumnConfig>? Columns { get; set; }
-	}
-
-	/// <summary>
-	/// Type of a column in a jobs tab
-	/// </summary>
-	public enum TabColumnType
-	{
-		/// <summary>
-		/// Contains labels
-		/// </summary>
-		Labels,
-
-		/// <summary>
-		/// Contains parameters
-		/// </summary>
-		Parameter
+		IReadOnlyList<IStreamTabColumn>? IStreamTab.Columns => Columns;
 	}
 
 	/// <summary>
 	/// Describes a column to display on the jobs page
 	/// </summary>
-	public class TabColumnConfig
+	public class TabColumnConfig : IStreamTabColumn
 	{
-		/// <summary>
-		/// The type of column
-		/// </summary>
+		/// <inheritdoc/>
 		public TabColumnType Type { get; set; } = TabColumnType.Labels;
 
-		/// <summary>
-		/// Heading for this column
-		/// </summary>
+		/// <inheritdoc/>
 		[Required]
 		public string Heading { get; set; } = null!;
 
-		/// <summary>
-		/// Category of aggregates to display in this column. If null, includes any aggregate not matched by another column.
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Category { get; set; }
 
-		/// <summary>
-		/// Parameter to show in this column
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Parameter { get; set; }
 
-		/// <summary>
-		/// Relative width of this column.
-		/// </summary>
+		/// <inheritdoc/>
 		public int? RelativeWidth { get; set; }
 	}
 
 	/// <summary>
 	/// Mapping from a BuildGraph agent type to a set of machines on the farm
 	/// </summary>
-	public class AgentConfig
+	public class AgentConfig : IAgentType
 	{
 		/// <summary>
 		/// Base agent config to inherit settings from
@@ -695,6 +657,7 @@ namespace HordeServer.Streams
 		/// Environment variables to be set when executing the job
 		/// </summary>
 		public Dictionary<string, string>? Environment { get; set; }
+		IReadOnlyDictionary<string, string>? IAgentType.Environment => Environment;
 
 		/// <summary>
 		/// Tokens to allocate for this agent type
@@ -724,87 +687,59 @@ namespace HordeServer.Streams
 	/// <summary>
 	/// Information about a workspace type
 	/// </summary>
-	public class WorkspaceConfig
+	public class WorkspaceConfig : IWorkspaceType
 	{
-		/// <summary>
-		/// Base workspace to derive from
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Base { get; set; }
 
-		/// <summary>
-		/// Name of the Perforce server cluster to use
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Cluster { get; set; }
 
-		/// <summary>
-		/// The Perforce server and port (eg. perforce:1666)
-		/// </summary>
+		/// <inheritdoc/>
 		public string? ServerAndPort { get; set; }
 
-		/// <summary>
-		/// User to log into Perforce with (defaults to buildmachine)
-		/// </summary>
+		/// <inheritdoc/>
 		public string? UserName { get; set; }
 
-		/// <summary>
-		/// Password to use to log into the workspace
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Password { get; set; }
 
-		/// <summary>
-		/// Identifier to distinguish this workspace from other workspaces. Defaults to the workspace type name.
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Identifier { get; set; }
 
-		/// <summary>
-		/// Override for the stream to sync
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Stream { get; set; }
 
-		/// <summary>
-		/// Custom view for the workspace
-		/// </summary>
+		/// <inheritdoc cref="IWorkspaceType.View"/>
 		[ConfigMergeStrategy(ConfigMergeStrategy.Append)]
 		public List<string>? View { get; set; }
+		IReadOnlyList<string>? IWorkspaceType.View => View;
 
-		/// <summary>
-		/// Whether to use an incrementally synced workspace
-		/// </summary>
+		/// <inheritdoc/>
 		public bool? Incremental { get; set; }
 
-		/// <summary>
-		/// Whether to use the AutoSDK
-		/// </summary>
+		/// <inheritdoc/>
 		public bool? UseAutoSdk { get; set; }
 
-		/// <summary>
-		/// View for the AutoSDK paths to sync. If null, the whole thing will be synced.
-		/// </summary>
+		/// <inheritdoc cref="IWorkspaceType.AutoSdkView"/>
 		[ConfigMergeStrategy(ConfigMergeStrategy.Append)]
 		public List<string>? AutoSdkView { get; set; }
+		IReadOnlyList<string>? IWorkspaceType.AutoSdkView => AutoSdkView;
 
-		/// <summary>
-		/// Method to use when syncing/materializing data from Perforce
-		/// </summary>
+		/// <inheritdoc/>
 		public string? Method { get; set; } = null;
 
-		/// <summary>
-		/// Minimum disk space that must be available *after* syncing this workspace (in megabytes)
-		/// If not available, the job will be aborted.
-		/// </summary>
+		/// <inheritdoc/>
 		public long? MinScratchSpace { get; set; } = null;
 
-		/// <summary>
-		/// Threshold for when to trigger an automatic conform of agent. Measured in megabytes free on disk.
-		/// Set to null or 0 to disable.
-		/// </summary>
+		/// <inheritdoc/>
 		public long? ConformDiskFreeSpace { get; set; } = null;
 	}
 
 	/// <summary>
 	/// Specifies defaults for running a preflight
 	/// </summary>
-	public class DefaultPreflightConfig
+	public class DefaultPreflightConfig : IDefaultPreflight
 	{
 		/// <summary>
 		/// The template id to query
@@ -816,28 +751,25 @@ namespace HordeServer.Streams
 		/// </summary>
 		[Obsolete("Set on template instead")]
 		public ChangeQueryConfig? Change { get; set; }
+
+		[Obsolete("Set on template instead")]
+		IChangeQuery? IDefaultPreflight.Change => Change;
 	}
 
 	/// <summary>
 	/// Trigger for another template
 	/// </summary>
-	public class ChainedJobTemplateConfig
+	public class ChainedJobTemplateConfig : IChainedJobTemplate
 	{
-		/// <summary>
-		/// Name of the target that needs to complete before starting the other template
-		/// </summary>
+		/// <inheritdoc/>
 		[Required]
 		public string Trigger { get; set; } = String.Empty;
 
-		/// <summary>
-		/// Id of the template to trigger
-		/// </summary>
+		/// <inheritdoc/>
 		[Required]
 		public TemplateId TemplateId { get; set; }
 
-		/// <summary>
-		/// Whether to use the default change for the template rather than the change for the parent job.
-		/// </summary>
+		/// <inheritdoc/>
 		public bool UseDefaultChangeForTemplate { get; set; }
 	}
 
@@ -932,6 +864,8 @@ namespace HordeServer.Streams
 		{
 			StreamConfig = streamConfig;
 
+			InitialAgentType ??= streamConfig.InitialAgentType;
+
 			if (Id.IsEmpty)
 			{
 				Id = new TemplateId(StringId.Sanitize(Name));
@@ -939,298 +873,6 @@ namespace HordeServer.Streams
 
 			Acl.PostLoad(streamConfig.Acl, $"template:{Id}", []);
 			Acl.LegacyScopeNames = streamConfig.Acl.LegacyScopeNames?.Select(x => x.Append($"t:{Id}")).ToArray();
-		}
-	}
-
-	/// <summary>
-	/// Parameters to create a new schedule
-	/// </summary>
-	public class SchedulePatternConfig
-	{
-		/// <summary>
-		/// Days of the week to run this schedule on. If null, the schedule will run every day.
-		/// </summary>
-		public List<DayOfWeek>? DaysOfWeek { get; set; }
-
-		/// <summary>
-		/// Time during the day for the first schedule to trigger. Measured in minutes from midnight.
-		/// </summary>
-		public ScheduleTimeOfDay MinTime { get; set; } = new ScheduleTimeOfDay(0);
-
-		/// <summary>
-		/// Time during the day for the last schedule to trigger. Measured in minutes from midnight.
-		/// </summary>
-		public ScheduleTimeOfDay? MaxTime { get; set; }
-
-		/// <summary>
-		/// Interval between each schedule triggering
-		/// </summary>
-		public ScheduleInterval? Interval { get; set; }
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		public SchedulePatternConfig()
-		{
-		}
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="daysOfWeek">Which days of the week the schedule should run</param>
-		/// <param name="minTime">Time during the day for the first schedule to trigger. Measured in minutes from midnight.</param>
-		/// <param name="maxTime">Time during the day for the last schedule to trigger. Measured in minutes from midnight.</param>
-		/// <param name="interval">Interval between each schedule triggering</param>
-		public SchedulePatternConfig(List<DayOfWeek>? daysOfWeek, int minTime, int? maxTime, int? interval)
-		{
-			DaysOfWeek = daysOfWeek;
-			MinTime = new ScheduleTimeOfDay(minTime);
-			MaxTime = (maxTime != null) ? new ScheduleTimeOfDay(maxTime.Value) : null;
-			Interval = (interval != null) ? new ScheduleInterval(interval.Value) : null;
-		}
-
-		/// <summary>
-		/// Calculates the trigger index based on the given time in minutes
-		/// </summary>
-		/// <param name="lastTimeUtc">Time for the last trigger</param>
-		/// <param name="timeZone">The timezone for running the schedule</param>
-		/// <returns>Index of the trigger</returns>
-		public DateTime GetNextTriggerTimeUtc(DateTime lastTimeUtc, TimeZoneInfo timeZone)
-		{
-			// Convert last time into the correct timezone for running the scheule
-			DateTimeOffset lastTime = TimeZoneInfo.ConvertTime((DateTimeOffset)lastTimeUtc, timeZone);
-
-			// Get the base time (ie. the start of this day) for anchoring the schedule
-			DateTimeOffset baseTime = new DateTimeOffset(lastTime.Year, lastTime.Month, lastTime.Day, 0, 0, 0, lastTime.Offset);
-			for (; ; )
-			{
-				if (DaysOfWeek == null || DaysOfWeek.Contains(baseTime.DayOfWeek))
-				{
-					// Get the last time in minutes from the start of this day
-					int lastTimeMinutes = (int)(lastTime - baseTime).TotalMinutes;
-
-					// Get the time of the first trigger of this day. If the last time is less than this, this is the next trigger.
-					if (lastTimeMinutes < MinTime.Minutes)
-					{
-						return baseTime.AddMinutes(MinTime.Minutes).UtcDateTime;
-					}
-
-					// Otherwise, get the time for the last trigger in the day.
-					if (Interval != null && Interval.Minutes > 0)
-					{
-						int actualMaxTime = MaxTime?.Minutes ?? ((24 * 60) - 1);
-						if (lastTimeMinutes < actualMaxTime)
-						{
-							int lastIndex = (lastTimeMinutes - MinTime.Minutes) / Interval.Minutes;
-							int nextIndex = lastIndex + 1;
-
-							int nextTimeMinutes = MinTime.Minutes + (nextIndex * Interval.Minutes);
-							if (nextTimeMinutes <= actualMaxTime)
-							{
-								return baseTime.AddMinutes(nextTimeMinutes).UtcDateTime;
-							}
-						}
-					}
-				}
-				baseTime = baseTime.AddDays(1.0);
-			}
-		}
-	}
-
-	/// <summary>
-	/// Time of day value for a schedule
-	/// </summary>
-	[JsonSchemaString]
-	[JsonConverter(typeof(ScheduleTimeOfDayJsonConverter))]
-	public record class ScheduleTimeOfDay(int Minutes)
-	{
-		/// <summary>
-		/// Parse a string as a time of day
-		/// </summary>
-		[return: NotNullIfNotNull("text")]
-		public static ScheduleTimeOfDay? Parse(string? text)
-			=> (text != null) ? new ScheduleTimeOfDay((int)TimeOfDayJsonConverter.Parse(text).TotalMinutes) : null;
-	}
-
-	class ScheduleTimeOfDayJsonConverter : JsonConverter<ScheduleTimeOfDay>
-	{
-		/// <inheritdoc/>
-		public override ScheduleTimeOfDay? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-		{
-			if (reader.TokenType == JsonTokenType.Number)
-			{
-				return new ScheduleTimeOfDay(reader.GetInt32());
-			}
-			else
-			{
-				return ScheduleTimeOfDay.Parse(reader.GetString());
-			}
-		}
-
-		/// <inheritdoc/>
-		public override void Write(Utf8JsonWriter writer, ScheduleTimeOfDay value, JsonSerializerOptions options)
-		{
-			writer.WriteNumberValue(value.Minutes);
-		}
-	}
-
-	/// <summary>
-	/// Time of day value for a schedule
-	/// </summary>
-	[JsonSchemaString]
-	[JsonConverter(typeof(ScheduleIntervalJsonConverter))]
-	public record class ScheduleInterval(int Minutes)
-	{
-		/// <summary>
-		/// Parse a string as a time of day
-		/// </summary>
-		[return: NotNullIfNotNull("text")]
-		public static ScheduleInterval? Parse(string? text)
-			=> (text != null) ? new ScheduleInterval((int)IntervalJsonConverter.Parse(text).TotalMinutes) : null;
-	}
-
-	class ScheduleIntervalJsonConverter : JsonConverter<ScheduleInterval>
-	{
-		/// <inheritdoc/>
-		public override ScheduleInterval? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-		{
-			if (reader.TokenType == JsonTokenType.Number)
-			{
-				return new ScheduleInterval(reader.GetInt32());
-			}
-			else
-			{
-				return ScheduleInterval.Parse(reader.GetString());
-			}
-		}
-
-		/// <inheritdoc/>
-		public override void Write(Utf8JsonWriter writer, ScheduleInterval value, JsonSerializerOptions options)
-		{
-			writer.WriteNumberValue(value.Minutes);
-		}
-	}
-
-	/// <summary>
-	/// Gate allowing a schedule to trigger.
-	/// </summary>
-	public class ScheduleGateConfig
-	{
-		/// <summary>
-		/// The template containing the dependency
-		/// </summary>
-		[Required]
-		public TemplateId TemplateId { get; set; }
-
-		/// <summary>
-		/// Target to wait for
-		/// </summary>
-		[Required]
-		public string Target { get; set; } = String.Empty;
-	}
-
-	/// <summary>
-	/// Parameters to create a new schedule
-	/// </summary>
-	public class ScheduleConfig
-	{
-		/// <summary>
-		/// Roles to impersonate for this schedule
-		/// </summary>
-		public List<AclClaimConfig>? Claims { get; set; }
-
-		/// <summary>
-		/// Whether the schedule should be enabled
-		/// </summary>
-		public bool Enabled { get; set; } = true;
-
-		/// <summary>
-		/// Maximum number of builds that can be active at once
-		/// </summary>
-		public int MaxActive { get; set; }
-
-		/// <summary>
-		/// Maximum number of changes the schedule can fall behind head revision. If greater than zero, builds will be triggered for every submitted changelist until the backlog is this size.
-		/// </summary>
-		public int MaxChanges { get; set; }
-
-		/// <summary>
-		/// Whether the build requires a change to be submitted
-		/// </summary>
-		public bool RequireSubmittedChange { get; set; } = true;
-
-		/// <summary>
-		/// Gate allowing the schedule to trigger
-		/// </summary>
-		public ScheduleGateConfig? Gate { get; set; }
-
-		/// <summary>
-		/// Commit tags for this schedule
-		/// </summary>
-		public List<CommitTag> Commits { get; set; } = new List<CommitTag>();
-
-		/// <summary>
-		/// The types of changes to run for
-		/// </summary>
-		[Obsolete("Use Commits instead")]
-		public List<ChangeContentFlags>? Filter { get; set; }
-
-		/// <summary>
-		/// Merges the list of commit tags with the legacy filter field
-		/// </summary>
-#pragma warning disable CS0618 // Type or member is obsolete
-		internal List<CommitTag> GetAllCommitTags()
-		{
-			List<CommitTag> commits = Commits;
-			if (Filter != null && Filter.Count > 0)
-			{
-				commits = new List<CommitTag>(commits);
-				if (Filter.Contains(ChangeContentFlags.ContainsCode))
-				{
-					commits.Add(CommitTag.Code);
-				}
-				if (Filter.Contains(ChangeContentFlags.ContainsContent))
-				{
-					commits.Add(CommitTag.Content);
-				}
-			}
-			return commits;
-		}
-#pragma warning restore CS0618 // Type or member is obsolete
-
-		/// <summary>
-		/// Files that should cause the job to trigger
-		/// </summary>
-		public List<string>? Files { get; set; }
-
-		/// <summary>
-		/// Parameters for the template
-		/// </summary>
-		public Dictionary<string, string> TemplateParameters { get; set; } = new Dictionary<string, string>();
-
-		/// <summary>
-		/// New patterns for the schedule
-		/// </summary>
-		public List<SchedulePatternConfig> Patterns { get; set; } = new List<SchedulePatternConfig>();
-
-		/// <summary>
-		/// Get the next time that the schedule will trigger
-		/// </summary>
-		/// <param name="lastTimeUtc">Last time at which the schedule triggered</param>
-		/// <param name="timeZone">Timezone to evaluate the trigger</param>
-		/// <returns>Next time at which the schedule will trigger</returns>
-		public DateTime? GetNextTriggerTimeUtc(DateTime lastTimeUtc, TimeZoneInfo timeZone)
-		{
-			DateTime? nextTriggerTimeUtc = null;
-			foreach (SchedulePatternConfig pattern in Patterns)
-			{
-				DateTime patternTriggerTime = pattern.GetNextTriggerTimeUtc(lastTimeUtc, timeZone);
-				if (nextTriggerTimeUtc == null || patternTriggerTime < nextTriggerTimeUtc)
-				{
-					nextTriggerTimeUtc = patternTriggerTime;
-				}
-			}
-			return nextTriggerTimeUtc;
 		}
 	}
 

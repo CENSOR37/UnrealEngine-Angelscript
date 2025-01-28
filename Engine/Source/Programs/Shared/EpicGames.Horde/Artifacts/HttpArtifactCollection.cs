@@ -63,9 +63,12 @@ namespace EpicGames.Horde.Artifacts
 
 		class ArtifactBuilder : IArtifactBuilder
 		{
+			record class AliasInfo(string Name, IBlobRef BlobRef, int Rank, ReadOnlyMemory<byte> Data);
+
 			readonly Artifact _artifact;
 			readonly CreateArtifactResponse _response;
 			readonly IStorageNamespace _namespace;
+			readonly List<AliasInfo> _aliases = new List<AliasInfo>();
 
 			public ArtifactId Id => _artifact.Id;
 			public ArtifactName Name => _artifact.Name;
@@ -87,12 +90,22 @@ namespace EpicGames.Horde.Artifacts
 
 			/// <inheritdoc/>
 			public Task AddAliasAsync(string name, IBlobRef handle, int rank = 0, ReadOnlyMemory<byte> data = default, CancellationToken cancellationToken = default)
-				=> _namespace.AddAliasAsync(name, handle, rank, data, cancellationToken);
+			{
+				_aliases.Add(new AliasInfo(name, handle, rank, data.ToArray()));
+				return Task.CompletedTask;
+			}
 
 			/// <inheritdoc/>
 			public async Task<IArtifact> CompleteAsync(IHashedBlobRef blobRef, CancellationToken cancellationToken = default)
 			{
-				await _namespace.WriteRefAsync(_response.RefName, blobRef, cancellationToken: cancellationToken);
+				await using (IStorageWriter writer = _namespace.CreateWriter(cancellationToken))
+				{
+					foreach (AliasInfo aliasInfo in _aliases)
+					{
+						await writer.AddAliasAsync(aliasInfo.Name, aliasInfo.BlobRef, aliasInfo.Rank, aliasInfo.Data, cancellationToken);
+					}
+					await writer.AddRefAsync(_artifact.RefName, blobRef, cancellationToken: cancellationToken);
+				}
 				return _artifact;
 			}
 
@@ -122,11 +135,11 @@ namespace EpicGames.Horde.Artifacts
 		}
 
 		/// <inheritdoc/>
-		public async IAsyncEnumerable<IArtifact> FindAsync(StreamId? streamId = null, CommitId? minCommitId = null, CommitId? maxCommitId = null, ArtifactName? name = null, ArtifactType? type = null, IEnumerable<string>? keys = null, int maxResults = 100, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+		public async IAsyncEnumerable<IArtifact> FindAsync(ArtifactId[]? ids = null, StreamId? streamId = null, CommitId? minCommitId = null, CommitId? maxCommitId = null, ArtifactName? name = null, ArtifactType? type = null, IEnumerable<string>? keys = null, int maxResults = 100, [EnumeratorCancellation] CancellationToken cancellationToken = default)
 		{
 			HordeHttpClient hordeHttpClient = _hordeClient.CreateHttpClient();
 
-			List<GetArtifactResponse> responses = await hordeHttpClient.FindArtifactsAsync(streamId, minCommitId, maxCommitId, name, type, keys, maxResults, cancellationToken);
+			List<GetArtifactResponse> responses = await hordeHttpClient.FindArtifactsAsync(ids, streamId, minCommitId, maxCommitId, name, type, keys, maxResults, cancellationToken);
 			foreach (GetArtifactResponse response in responses)
 			{
 				yield return new Artifact(this, response);

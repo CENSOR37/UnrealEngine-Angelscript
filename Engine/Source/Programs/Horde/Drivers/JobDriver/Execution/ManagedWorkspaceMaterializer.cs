@@ -85,7 +85,7 @@ public sealed class ManagedWorkspaceMaterializer : IWorkspaceMaterializer
 	public static async Task<ManagedWorkspaceMaterializer> CreateAsync(RpcAgentWorkspace agentWorkspace, DirectoryReference workingDir, bool useCacheFile, bool cleanDuringFinalize, Tracer tracer, ILogger logger, CancellationToken cancellationToken)
 	{
 		ManagedWorkspaceOptions options = WorkspaceInfo.GetMwOptions(agentWorkspace);
-		WorkspaceInfo workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(agentWorkspace, workingDir, options, logger, cancellationToken);
+		WorkspaceInfo workspace = await WorkspaceInfo.CreateWorkspaceInfoAsync(agentWorkspace, workingDir, options, tracer, logger, cancellationToken);
 		return new ManagedWorkspaceMaterializer(agentWorkspace, useCacheFile, cleanDuringFinalize, workspace, tracer, logger);
 	}
 
@@ -148,9 +148,9 @@ public sealed class ManagedWorkspaceMaterializer : IWorkspaceMaterializer
 	private TelemetrySpan CreateTraceSpan(string operationName)
 	{
 		TelemetrySpan span = _tracer.StartActiveSpan(operationName);
-		span.SetAttribute("resource.name", _agentWorkspace.Identifier);
 		span.SetAttribute("horde.use_have_table", WorkspaceInfo.ShouldUseHaveTable(_agentWorkspace.Method));
 		span.SetAttribute("horde.cluster", _agentWorkspace.Cluster);
+		span.SetAttribute("horde.identifier", _agentWorkspace.Identifier);
 		span.SetAttribute("horde.incremental", _agentWorkspace.Incremental);
 		span.SetAttribute("horde.method", _agentWorkspace.Method);
 		span.SetAttribute("horde.stream", _agentWorkspace.Stream);

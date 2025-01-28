@@ -63,18 +63,14 @@ namespace EpicGames.Horde.Compute
 			using CancellationTokenSource cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			ExceptionDispatchInfo? exceptionInfo = null;
 
-			async Task PostException(Exception ex)
+			async Task PostExceptionAsync(Exception ex)
 			{
 				// Capture stack from call site
 				Interlocked.CompareExchange(ref exceptionInfo, ExceptionDispatchInfo.Capture(ex), null);
-#if NET8_0_OR_GREATER
 				await cancellationSource.CancelAsync();
-#else
-				await Task.Run(() => cancellationSource.Cancel(), CancellationToken.None);
-#endif
 			}
 
-			await RunAsync(socket, 0, 4 * 1024 * 1024, PostException, cancellationSource.Token);
+			await RunAsync(socket, 0, 4 * 1024 * 1024, PostExceptionAsync, cancellationSource.Token);
 
 			// Throw the regular cancellation exception if requested
 			cancellationToken.ThrowIfCancellationRequested();
@@ -201,7 +197,7 @@ namespace EpicGames.Horde.Compute
 				throw new InvalidOperationException("Cannot write files outside sandbox");
 			}
 
-			await directoryRef.ExtractAsync(outputDir.ToDirectoryInfo(), _logger, cancellationToken);
+			await directoryRef.ExtractAsync(outputDir.ToDirectoryInfo(), new ExtractOptions(), _logger, cancellationToken);
 			await VerifyFilesAsync(outputDir, directoryRef, cancellationToken);
 
 			using (IAgentMessageBuilder message = await channel.CreateMessageAsync(AgentMessageType.WriteFilesResponse, cancellationToken))

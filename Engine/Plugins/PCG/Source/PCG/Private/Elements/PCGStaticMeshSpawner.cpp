@@ -75,15 +75,7 @@ bool UPCGStaticMeshSpawnerSettings::IsKernelValid(FPCGContext* InContext, bool b
 			}
 		}
 	}
-	else if (UPCGMeshSelectorByAttribute* SelectorByAttribute = Cast<UPCGMeshSelectorByAttribute>(MeshSelectorParameters))
-	{
-		if (SelectorByAttribute->AttributeName == NAME_None)
-		{
-			PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, LOCTEXT("NoMeshAttribute", "Mesh selector attribute name is 'None'."));
-			return false;
-		}
-	}
-	else
+	else if (!MeshSelectorParameters || !MeshSelectorParameters->IsA<UPCGMeshSelectorByAttribute>())
 	{
 		PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, LOCTEXT("InvalidMeshSelector", "Currently GPU Static Mesh Spawner nodes must use PCGMeshSelectorWeighted or UPCGMeshSelectorByAttribute as the mesh selector type."));
 		return false;
@@ -183,25 +175,6 @@ bool UPCGStaticMeshSpawnerSettings::ComputeOutputPinDataDesc(const UPCGPin* Outp
 
 void UPCGStaticMeshSpawnerSettings::GetKernelAttributeKeys(TArray<FPCGKernelAttributeKey>& OutKeys) const
 {
-	if (InstanceDataPackerParameters)
-	{
-		TArray<FName> AttributeNames;
-		if (ensure(InstanceDataPackerParameters->GetAttributeNames(&AttributeNames)))
-		{
-			for (const FName& AttributeName : AttributeNames)
-			{
-				// We don't know the type statically before execution, leave unset.
-				OutKeys.AddUnique(FPCGKernelAttributeKey(AttributeName, EPCGKernelAttributeType::None));
-			}
-		}
-	}
-
-	if (const UPCGMeshSelectorByAttribute* Selector = Cast<UPCGMeshSelectorByAttribute>(MeshSelectorParameters))
-	{
-		// Add an attribute key for the given attribute so we register it as being read.
-		OutKeys.AddUnique(FPCGKernelAttributeKey(Selector->AttributeName, EPCGKernelAttributeType::None));
-	}
-
 	// Write out attribute.
 	OutKeys.AddUnique(FPCGKernelAttributeKey(OutAttributeName, EPCGKernelAttributeType::StringKey));
 }

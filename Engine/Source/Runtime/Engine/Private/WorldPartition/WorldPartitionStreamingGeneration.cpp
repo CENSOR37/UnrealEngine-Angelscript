@@ -780,27 +780,23 @@ class FWorldPartitionStreamingGenerator
 				{
 					*OutActor = Actor;
 				}
+				return !Actor->IsEditorOnly();
 			}
 
-			return true;
+			return !InActorDescInstance->GetActorIsEditorOnly();
 		};
 
 		// Register the actor descriptor view
-		auto RegisterActorDescView = [this, &OutActorDescViewMap, &OutContainerInstances](FStreamingGenerationActorDescView&& InActorDescView, TSet<FGuid>* OutEditorOnlyActorDescSet = nullptr, AActor* InActor = nullptr)
+		auto RegisterActorDescView = [this, &OutActorDescViewMap, &OutContainerInstances](FStreamingGenerationActorDescView&& InActorDescView)
 		{
 			if (InActorDescView.IsChildContainerInstance())
 			{
 				OutContainerInstances.Add(InActorDescView);
 			}
-
-			if (!InActorDescView.GetActorIsEditorOnly() || (InActor && !InActor->IsEditorOnly()))
+			else
 			{
 				const FGuid ActorGuid = InActorDescView.GetGuid();
 				OutActorDescViewMap.Emplace(ActorGuid, MoveTemp(InActorDescView));
-			}
-			else if (OutEditorOnlyActorDescSet)
-			{
-				OutEditorOnlyActorDescSet->Add(InActorDescView.GetGuid());
 			}
 		};
 
@@ -835,13 +831,17 @@ class FWorldPartitionStreamingGenerator
 					{
 						// Dirty, unsaved actor for PIE
 						TUniquePtr<FStreamingGenerationUnsavedDirtyActorDescInstance>& UnsavedDirtyRef = OutUnsavedDirtyInstances.Add_GetRef(FStreamingGenerationUnsavedDirtyActorDescInstance::Create(Actor, InActorDescCollection));
-						RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, UnsavedDirtyRef.Get(), true), &OutEditorOnlyActorDescSet, Actor);
+						RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, UnsavedDirtyRef.Get(), true));
 						continue;
 					}
 				}
 
 				// Non-dirty actor
-				RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, *Iterator), &OutEditorOnlyActorDescSet);
+				RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, *Iterator));
+			}
+			else
+			{
+				OutEditorOnlyActorDescSet.Add(Iterator->GetGuid());
 			}
 		}
 
@@ -877,7 +877,7 @@ class FWorldPartitionStreamingGenerator
 				// Here, FindHandlingContainer is used to make sure that the actor is handled by the collection
 				// The main reason is that UWorldPartition::CheckForErrors currently builds a collection per ActorDescContainer of the WorldPartition.
 				// This is probably a limitation introduced by ContentBundles. 
-				if (IsValid(Actor) && Actor->IsPackageExternal() && Actor->IsMainPackageActor()
+				if (IsValid(Actor) && Actor->IsPackageExternal() && Actor->IsMainPackageActor() && !Actor->IsEditorOnly()
 					&& InActorDescCollection.FindHandlingContainerInstance(Actor)
 					&& !InActorDescCollection.GetActorDescInstance(Actor->GetActorGuid()))
 				{

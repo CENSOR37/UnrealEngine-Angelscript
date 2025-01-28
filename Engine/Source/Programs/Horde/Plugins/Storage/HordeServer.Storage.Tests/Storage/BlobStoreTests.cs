@@ -132,7 +132,7 @@ namespace HordeServer.Tests.Storage
 			for (int idx = 0; idx < 2; idx++)
 			{
 				RefName refName = new RefName("hello");
-				await store.WriteRefAsync(refName, store.CreateBlobRef(locator3));
+				await store.AddRefAsync(refName, store.CreateBlobRef(locator3));
 				IHashedBlobRef refTarget = await store.ReadRefAsync(refName);
 				Assert.AreEqual(locator3.Locator, refTarget.GetLocator());
 			}
@@ -146,9 +146,9 @@ namespace HordeServer.Tests.Storage
 			Blob blob1 = new Blob(new byte[] { 1, 2, 3 }, Array.Empty<HashedBlobRefValue>());
 			HashedBlobRefValue target = await WriteBlobAsync(store, blob1);
 
-			await store.WriteRefAsync("test-ref-1", store.CreateBlobRef(target));
-			await store.WriteRefAsync("test-ref-2", store.CreateBlobRef(target), new RefOptions { Lifetime = TimeSpan.FromMinutes(30.0), Extend = true });
-			await store.WriteRefAsync("test-ref-3", store.CreateBlobRef(target), new RefOptions { Lifetime = TimeSpan.FromMinutes(30.0), Extend = false });
+			await store.AddRefAsync("test-ref-1", store.CreateBlobRef(target));
+			await store.AddRefAsync("test-ref-2", store.CreateBlobRef(target), new RefOptions { Lifetime = TimeSpan.FromMinutes(30.0), Extend = true });
+			await store.AddRefAsync("test-ref-3", store.CreateBlobRef(target), new RefOptions { Lifetime = TimeSpan.FromMinutes(30.0), Extend = false });
 
 			Assert.AreEqual(target, await TryReadRefValueAsync(store, "test-ref-1"));
 			Assert.AreEqual(target, await TryReadRefValueAsync(store, "test-ref-2"));
@@ -181,6 +181,62 @@ namespace HordeServer.Tests.Storage
 				return default;
 			}
 			return handle.GetRefValue();
+		}
+
+		[TestMethod]
+		public async Task AliasTestAsync()
+		{
+			IStorageNamespace store = GetStorageNamespace();
+
+			BlobType type = new BlobType(Guid.Empty, 0);
+
+			IBlobRef blobRef;
+			await using (IBlobWriter writer = store.CreateBlobWriter())
+			{
+				byte[] data = [1, 2, 3];
+				writer.WriteVariableLengthBytes(data);
+				blobRef = await writer.CompleteAsync(type);
+			}
+
+			await store.AddAliasAsync("hello", blobRef, rank: 4);
+			await store.AddAliasAsync("world", blobRef, rank: 4);
+			await store.AddAliasAsync("hello", blobRef, rank: 3);
+			await store.AddAliasAsync("world", blobRef, rank: 3);
+
+			BlobAlias[] aliases1 = await store.FindAliasesAsync("hello", 10);
+			Assert.AreEqual(1, aliases1.Length);
+			Assert.AreEqual(3, aliases1[0].Rank);
+
+			BlobAlias[] aliases2 = await store.FindAliasesAsync("world", 10);
+			Assert.AreEqual(1, aliases2.Length);
+			Assert.AreEqual(3, aliases2[0].Rank);
+		}
+
+		[TestMethod]
+		public async Task MultipleAliasTestsAsync()
+		{
+			IStorageNamespace store = GetStorageNamespace();
+
+			BlobType type = new BlobType(Guid.Empty, 0);
+
+			List<IBlobRef> blobRefs = new List<IBlobRef>();
+			await using (IBlobWriter writer = store.CreateBlobWriter())
+			{
+				byte[] data = [1, 2, 3];
+				for (int idx = 0; idx < 1000; idx++)
+				{
+					writer.WriteVariableLengthBytes(data);
+					blobRefs.Add(await writer.CompleteAsync(type));
+				}
+			}
+
+			await using (IStorageWriter writer = store.CreateWriter())
+			{
+				for (int idx = 0; idx < blobRefs.Count; idx++)
+				{
+					await writer.AddAliasAsync("test", blobRefs[idx]);
+				}
+			}
 		}
 	}
 }

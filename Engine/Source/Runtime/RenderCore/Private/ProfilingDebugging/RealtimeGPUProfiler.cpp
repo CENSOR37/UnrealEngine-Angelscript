@@ -6,6 +6,7 @@
 #include "RenderCore.h"
 #include "RenderingThread.h"
 #include "GPUProfiler.h"
+#include "RenderGraphBuilder.h"
 #include "Misc/ScopeRWLock.h"
 
 #if RHI_NEW_GPU_PROFILER
@@ -840,6 +841,8 @@ FRealtimeGPUProfiler::FRealtimeGPUProfiler()
 
 void FRealtimeGPUProfiler::Cleanup()
 {
+	CleanUpTask.Wait();
+
 	ActiveFrame.Reset();
 	PendingFrames.Empty();
 
@@ -939,6 +942,15 @@ void FRealtimeGPUProfiler::EndFrame(FRHICommandListImmediate& RHICmdList)
 #endif
 		))
 		{
+			// Launch an inline async task that will free the frame once RDG async deletion is complete
+			// since RDG scopes reference the profiler events by raw pointer.
+			CleanUpTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Frame = MoveTemp(*FramePtr)] () mutable
+			{
+				FOptionalTaskTagScope TaskTag(ETaskTag::EParallelRenderingThread);
+				Frame = {};
+
+			}, MakeArrayView({ CleanUpTask, FRDGBuilder::GetAsyncDeleteTask() }), UE::Tasks::ETaskPriority::High, UE::Tasks::EExtendedTaskPriority::Inline);
+
 			PendingFrames.Pop();
 		}
 	}

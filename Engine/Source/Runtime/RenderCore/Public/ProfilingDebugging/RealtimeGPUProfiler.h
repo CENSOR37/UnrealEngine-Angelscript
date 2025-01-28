@@ -330,6 +330,8 @@ private:
 	/** Deinitialize of the object*/
 	void Cleanup();
 
+	UE::Tasks::FTask CleanUpTask;
+
 	TUniquePtr<FRealtimeGPUProfilerFrame> ActiveFrame;
 	TQueue<TUniquePtr<FRealtimeGPUProfilerFrame>> PendingFrames;
 

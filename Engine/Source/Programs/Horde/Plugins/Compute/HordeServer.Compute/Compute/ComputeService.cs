@@ -44,15 +44,16 @@ namespace HordeServer.Compute
 		public bool ShowToUser { get; init; } = false;
 
 		/// <inheritdoc/>
-		public ComputeServiceException(string? message, Exception? innerException = null) : base(message, innerException)
+		public ComputeServiceException(string? message, Exception? innerException = null, bool showToUser = false) : base(message, innerException)
 		{
+			ShowToUser = showToUser;
 		}
 	}
 	
 	/// <summary>
 	/// Exception when no compute resources available
 	/// </summary>
-	public class NoComputeResourcesException(string? message, Exception? innerException = null) : ComputeServiceException(message, innerException)
+	public class NoComputeResourcesException(string? message, Exception? innerException = null) : ComputeServiceException(message, innerException, true)
 	{
 		internal const string AllResourcesInUse = "Matching resources available but all are in use";
 		internal const string NoMatchingResources = "No matching resources available (in use or not)";
@@ -128,6 +129,9 @@ namespace HordeServer.Compute
 
 		/// <inheritdoc cref="ConnectionMetadataRequest.Encryption" />
 		public ComputeEncryption Encryption { get; init; }
+		
+		/// <inheritdoc cref="ConnectionMetadataRequest.InactivityTimeoutMs" />
+		public int? InactivityTimeoutMs { get; init; }
 
 		/// <summary>
 		/// Constructor
@@ -369,6 +373,7 @@ namespace HordeServer.Compute
 			span.SetAttribute("connectionMode", arp.ConnectionMode?.ToString());
 			span.SetAttribute("usePublicIp", arp.UsePublicIp.ToString());
 			span.SetAttribute("encryption", arp.Encryption.ToString());
+			span.SetAttribute("inactivityTimeout", arp.InactivityTimeoutMs);
 			span.SetAttribute("parentLeaseId", arp.ParentLeaseId?.ToString());
 			span.SetAttribute("req.pool", arp.Requirements.Pool);
 			span.SetAttribute("req.condition", arp.Requirements.Condition?.ToString());
@@ -436,7 +441,7 @@ namespace HordeServer.Compute
 
 						using TelemetrySpan createTaskSpan = _tracer.StartActiveSpan("CreateComputeTask");
 
-						ComputeTask computeTask = CreateComputeTask(assignedResources, log?.Id, arp.Encryption, certificate, arp.ParentLeaseId, protocol);
+						ComputeTask computeTask = CreateComputeTask(assignedResources, log?.Id, arp.Encryption, certificate, arp.ParentLeaseId, protocol, arp.InactivityTimeoutMs);
 
 						CreateLeaseOptions createLeaseOptions = new CreateLeaseOptions(leaseId, arp.ParentLeaseId, "Compute task", null, null, log?.Id, assignedResources, arp.Requirements.Exclusive, computeTask);
 
@@ -849,7 +854,8 @@ namespace HordeServer.Compute
 			return relayIps[0];
 		}
 
-		static ComputeTask CreateComputeTask(Dictionary<string, int> assignedResources, LogId? logId, ComputeEncryption encryption, byte[] certificateData, LeaseId? parentLeaseId, ComputeProtocol protocol)
+		static ComputeTask CreateComputeTask(Dictionary<string, int> assignedResources, LogId? logId, ComputeEncryption encryption,
+			byte[] certificateData, LeaseId? parentLeaseId, ComputeProtocol protocol, int? inactivityTimeoutMs)
 		{
 			ComputeTask computeTask = new ComputeTask();
 			computeTask.Encryption = encryption;
@@ -860,6 +866,7 @@ namespace HordeServer.Compute
 			computeTask.LogId = logId?.ToString();
 			computeTask.ParentLeaseId = parentLeaseId?.ToString() ?? String.Empty;
 			computeTask.Protocol = (int)protocol;
+			computeTask.InactivityTimeoutMs = inactivityTimeoutMs ?? 30000;
 			return computeTask;
 		}
 

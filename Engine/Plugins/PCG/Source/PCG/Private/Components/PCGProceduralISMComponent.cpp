@@ -45,7 +45,8 @@ UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreate
 
 			if (UPCGManagedProceduralISMComponent* Resource = Cast<UPCGManagedProceduralISMComponent>(InResource))
 			{
-				if (Resource->GetSettingsUID() != InSettingsUID || !Resource->CanBeUsed())
+				// Note: Contrary to other managed resources, PISMCs can't be extended after being used so only allow each PISMC to be used once.
+				if (!Resource->CanBeUsed() || !Resource->IsMarkedUnused() || Resource->GetSettingsUID() != InSettingsUID)
 				{
 					return;
 				}
@@ -109,6 +110,8 @@ UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreate
 }
 
 FPCGProceduralISMComponentDescriptor::FPCGProceduralISMComponentDescriptor()
+	: NumInstances(0)
+	, NumCustomFloats(0)
 {
 	*this = FPCGSoftISMComponentDescriptor();
 }
@@ -120,6 +123,28 @@ FPCGProceduralISMComponentDescriptor& FPCGProceduralISMComponentDescriptor::oper
 	OverlayMaterial = Other.OverlayMaterial.LoadSynchronous();
 	StaticMesh = Other.StaticMesh.LoadSynchronous();
 	ComponentTags = Other.ComponentTags;
+	Mobility = Other.Mobility;
+	VirtualTextureRenderPassType = Other.VirtualTextureRenderPassType;
+	LightingChannels = Other.LightingChannels;
+	CustomDepthStencilWriteMask = Other.CustomDepthStencilWriteMask;
+	VirtualTextureCullMips = Other.VirtualTextureCullMips;
+	TranslucencySortPriority = Other.TranslucencySortPriority;
+	CustomDepthStencilValue = Other.CustomDepthStencilValue;
+	bCastShadow = Other.bCastShadow;
+	bEmissiveLightSource = Other.bEmissiveLightSource;
+	bCastDynamicShadow = Other.bCastDynamicShadow;
+	bCastStaticShadow = Other.bCastStaticShadow;
+	bCastContactShadow = Other.bCastContactShadow;
+	bCastShadowAsTwoSided = Other.bCastShadowAsTwoSided;
+	bCastHiddenShadow = Other.bCastHiddenShadow;
+	bReceivesDecals = Other.bReceivesDecals;
+	bUseAsOccluder = Other.bUseAsOccluder;
+	bRenderCustomDepth = Other.bRenderCustomDepth;
+	bEvaluateWorldPositionOffset = Other.bEvaluateWorldPositionOffset;
+	bReverseCulling = Other.bReverseCulling;
+	WorldPositionOffsetDisableDistance = Other.WorldPositionOffsetDisableDistance;
+	ShadowCacheInvalidationBehavior = Other.ShadowCacheInvalidationBehavior;
+	DetailMode = Other.DetailMode;
 
 	Algo::Transform(Other.OverrideMaterials, OverrideMaterials, [](const TSoftObjectPtr<UMaterialInterface>& OverrideMaterial)
 	{
@@ -145,6 +170,28 @@ void FPCGProceduralISMComponentDescriptor::InitComponent(UPCGProceduralISMCompon
 	InProceduralISMComponent->SetLocalBounds(LocalBounds);
 	InProceduralISMComponent->SetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
 	InProceduralISMComponent->ComponentTags = ComponentTags;
+	InProceduralISMComponent->Mobility = Mobility;
+	InProceduralISMComponent->VirtualTextureRenderPassType = VirtualTextureRenderPassType;
+	InProceduralISMComponent->LightingChannels = LightingChannels;
+	InProceduralISMComponent->CustomDepthStencilWriteMask = CustomDepthStencilWriteMask;
+	InProceduralISMComponent->VirtualTextureCullMips = VirtualTextureCullMips;
+	InProceduralISMComponent->TranslucencySortPriority = TranslucencySortPriority;
+	InProceduralISMComponent->CustomDepthStencilValue = CustomDepthStencilValue;
+	InProceduralISMComponent->CastShadow = bCastShadow;
+	InProceduralISMComponent->bEmissiveLightSource = bEmissiveLightSource;
+	InProceduralISMComponent->bCastDynamicShadow = bCastDynamicShadow;
+	InProceduralISMComponent->bCastStaticShadow = bCastStaticShadow;
+	InProceduralISMComponent->bCastContactShadow = bCastContactShadow;
+	InProceduralISMComponent->bCastShadowAsTwoSided = bCastShadowAsTwoSided;
+	InProceduralISMComponent->bCastHiddenShadow = bCastHiddenShadow;
+	InProceduralISMComponent->bReceivesDecals = bReceivesDecals;
+	InProceduralISMComponent->bUseAsOccluder = bUseAsOccluder;
+	InProceduralISMComponent->bRenderCustomDepth = bRenderCustomDepth;
+	InProceduralISMComponent->bEvaluateWorldPositionOffset = bEvaluateWorldPositionOffset;
+	InProceduralISMComponent->bReverseCulling = bReverseCulling;
+	InProceduralISMComponent->WorldPositionOffsetDisableDistance = WorldPositionOffsetDisableDistance;
+	InProceduralISMComponent->ShadowCacheInvalidationBehavior = ShadowCacheInvalidationBehavior;
+	InProceduralISMComponent->DetailMode = DetailMode;
 }
 
 void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* InProceduralISMComponent)
@@ -157,6 +204,29 @@ void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* 
 	NumCustomFloats = InProceduralISMComponent->GetNumCustomDataFloats();
 	InProceduralISMComponent->GetLocalBounds(LocalBounds);
 	InProceduralISMComponent->GetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
+	ComponentTags = InProceduralISMComponent->ComponentTags;
+	Mobility = InProceduralISMComponent->Mobility;
+	VirtualTextureRenderPassType = InProceduralISMComponent->VirtualTextureRenderPassType;
+	LightingChannels = InProceduralISMComponent->LightingChannels;
+	CustomDepthStencilWriteMask = InProceduralISMComponent->CustomDepthStencilWriteMask;
+	VirtualTextureCullMips = InProceduralISMComponent->VirtualTextureCullMips;
+	TranslucencySortPriority = InProceduralISMComponent->TranslucencySortPriority;
+	CustomDepthStencilValue = InProceduralISMComponent->CustomDepthStencilValue;
+	bCastShadow = InProceduralISMComponent->CastShadow;
+	bEmissiveLightSource = InProceduralISMComponent->bEmissiveLightSource;
+	bCastDynamicShadow = InProceduralISMComponent->bCastDynamicShadow;
+	bCastStaticShadow = InProceduralISMComponent->bCastStaticShadow;
+	bCastContactShadow = InProceduralISMComponent->bCastContactShadow;
+	bCastShadowAsTwoSided = InProceduralISMComponent->bCastShadowAsTwoSided;
+	bCastHiddenShadow = InProceduralISMComponent->bCastHiddenShadow;
+	bReceivesDecals = InProceduralISMComponent->bReceivesDecals;
+	bUseAsOccluder = InProceduralISMComponent->bUseAsOccluder;
+	bRenderCustomDepth = InProceduralISMComponent->bRenderCustomDepth;
+	bEvaluateWorldPositionOffset = InProceduralISMComponent->bEvaluateWorldPositionOffset;
+	bReverseCulling = InProceduralISMComponent->bReverseCulling;
+	WorldPositionOffsetDisableDistance = InProceduralISMComponent->WorldPositionOffsetDisableDistance;
+	ShadowCacheInvalidationBehavior = InProceduralISMComponent->ShadowCacheInvalidationBehavior;
+	DetailMode = InProceduralISMComponent->DetailMode;
 }
 
 uint32 FPCGProceduralISMComponentDescriptor::ComputeHash() const
@@ -185,7 +255,30 @@ bool FPCGProceduralISMComponentDescriptor::operator==(const FPCGProceduralISMCom
 		&& NumCustomFloats == Other.NumCustomFloats
 		&& LocalBounds == Other.LocalBounds
 		&& InstanceStartCullDistance == Other.InstanceStartCullDistance
-		&& InstanceEndCullDistance == Other.InstanceEndCullDistance;
+		&& InstanceEndCullDistance == Other.InstanceEndCullDistance
+		&& ComponentTags == Other.ComponentTags
+		&& Mobility == Other.Mobility
+		&& VirtualTextureRenderPassType == Other.VirtualTextureRenderPassType
+		&& GetLightingChannelMaskForStruct(LightingChannels) == GetLightingChannelMaskForStruct(Other.LightingChannels)
+		&& CustomDepthStencilWriteMask == Other.CustomDepthStencilWriteMask
+		&& VirtualTextureCullMips == Other.VirtualTextureCullMips
+		&& TranslucencySortPriority == Other.TranslucencySortPriority
+		&& CustomDepthStencilValue == Other.CustomDepthStencilValue
+		&& bCastShadow == Other.bCastShadow
+		&& bEmissiveLightSource == Other.bEmissiveLightSource
+		&& bCastDynamicShadow == Other.bCastDynamicShadow
+		&& bCastStaticShadow == Other.bCastStaticShadow
+		&& bCastContactShadow == Other.bCastContactShadow
+		&& bCastShadowAsTwoSided == Other.bCastShadowAsTwoSided
+		&& bCastHiddenShadow == Other.bCastHiddenShadow
+		&& bReceivesDecals == Other.bReceivesDecals
+		&& bUseAsOccluder == Other.bUseAsOccluder
+		&& bRenderCustomDepth == Other.bRenderCustomDepth
+		&& bEvaluateWorldPositionOffset == Other.bEvaluateWorldPositionOffset
+		&& bReverseCulling == Other.bReverseCulling
+		&& WorldPositionOffsetDisableDistance == Other.WorldPositionOffsetDisableDistance
+		&& ShadowCacheInvalidationBehavior == Other.ShadowCacheInvalidationBehavior
+		&& DetailMode == Other.DetailMode;
 }
 
 UPCGProceduralISMComponent::UPCGProceduralISMComponent(const FObjectInitializer& ObjectInitializer)

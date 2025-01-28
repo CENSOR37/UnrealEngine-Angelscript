@@ -8,7 +8,6 @@ using EpicGames.Horde.Streams;
 using EpicGames.Horde.Users;
 using EpicGames.Perforce;
 using EpicGames.Redis;
-using HordeServer.Commits;
 using HordeServer.Server;
 using HordeServer.Streams;
 using HordeServer.Users;
@@ -697,7 +696,13 @@ namespace HordeServer.Perforce
 						// Expand the range of cached changes if necessary
 						if ((maxResults == null || maxResults.Value > 0) && maxChange > 0)
 						{
-							await foreach (ICommit commit in base.FindAsync(minChange, true, maxChange, true, maxResults, null, cancellationToken))
+							int? maxUnfilteredResults = null;
+							if (tags == null || tags.Count == 0)
+							{
+								maxUnfilteredResults = maxResults;
+							}
+
+							await foreach (ICommit commit in base.FindAsync(minChange, true, maxChange, true, maxUnfilteredResults, null, cancellationToken))
 							{
 								CachedCommitDoc cachedCommit = await CachedCommitDoc.FromCommitAsync(commit, cancellationToken);
 								await _owner.AddCachedCommitAsync(cachedCommit, cancellationToken);
@@ -707,16 +712,16 @@ namespace HordeServer.Perforce
 								if (tags == null || tags.Any(x => cachedCommit.CommitTags.Contains(x)))
 								{
 									yield return cachedCommit;
+
+									if (maxResults != null)
+									{
+										maxResults = maxResults.Value - 1;
+										if (maxResults.Value == 0)
+										{
+											break;
+										}
+									}
 								}
-
-								maxResults = maxResults.HasValue ? maxResults.Value - 1 : null;
-							}
-
-							if (maxResults == null || maxResults.Value > 0)
-							{
-								int newMinChange = minChange ?? 0;
-								_owner._logger.LogDebug("Extending range for {StreamId} cache to {Change}..", StreamConfig.Id, newMinChange);
-								await _owner._mongoService.UpdateSingletonAsync<CacheState>(x => TryUpdateRange(x, StreamConfig, newMinChange, maxChange), cancellationToken);
 							}
 						}
 					}
@@ -784,18 +789,10 @@ namespace HordeServer.Perforce
 
 						Task task = updateEvent.Task;
 
-						int numResults = 10;
-						await foreach (ICommit commit in FindAsync(minChange, includeMinChange: false, maxResults: numResults, tags: tags, cancellationToken: cancellationToken))
+						await foreach (ICommit commit in FindCachedCommitsInAscendingOrderAsync(minChange, tags, cancellationToken))
 						{
 							yield return commit;
 							minChange = commit.Id.GetPerforceChange();
-							numResults--;
-						}
-
-						if (numResults == 0)
-						{
-							// Query again; received the max requested number of changes.
-							continue;
 						}
 
 						if (subscription == null)
@@ -812,6 +809,36 @@ namespace HordeServer.Perforce
 					if (subscription != null)
 					{
 						await subscription.DisposeAsync();
+					}
+				}
+			}
+
+			async IAsyncEnumerable<ICommit> FindCachedCommitsInAscendingOrderAsync(int minChange, IReadOnlyList<CommitTag>? tags, [EnumeratorCancellation] CancellationToken cancellationToken)
+			{
+				FilterDefinition<CachedCommitDoc> filter = Builders<CachedCommitDoc>.Filter.Eq(x => x.StreamId, StreamConfig.Id);
+				filter &= Builders<CachedCommitDoc>.Filter.Gt(x => x.Number, minChange);
+
+				if (tags != null && tags.Count > 0)
+				{
+					if (tags.Count == 1)
+					{
+						filter &= Builders<CachedCommitDoc>.Filter.AnyEq(x => x.CommitTags, tags[0]);
+					}
+					else
+					{
+						filter &= Builders<CachedCommitDoc>.Filter.AnyIn(x => x.CommitTags, tags);
+					}
+				}
+
+				using (IAsyncCursor<CachedCommitDoc> cursor = await _owner._commits.Find(filter).SortBy(x => x.Number).ToCursorAsync(cancellationToken))
+				{
+					while (await cursor.MoveNextAsync(cancellationToken))
+					{
+						foreach (CachedCommitDoc commit in cursor.Current)
+						{
+							commit.PostLoad(_owner, StreamConfig);
+							yield return commit;
+						}
 					}
 				}
 			}

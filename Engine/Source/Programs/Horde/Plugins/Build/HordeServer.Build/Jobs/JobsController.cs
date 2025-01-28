@@ -6,7 +6,9 @@ using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
 using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Jobs.Templates;
+using EpicGames.Horde.Jobs.Timing;
 using EpicGames.Horde.Logs;
+using EpicGames.Horde.Notifications;
 using EpicGames.Horde.Streams;
 using EpicGames.Horde.Users;
 using HordeServer.Acls;
@@ -14,7 +16,6 @@ using HordeServer.Agents;
 using HordeServer.Commits;
 using HordeServer.Jobs.Graphs;
 using HordeServer.Jobs.Templates;
-using HordeServer.Jobs.Timing;
 using HordeServer.Notifications;
 using HordeServer.Perforce;
 using HordeServer.Server;
@@ -25,7 +26,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using MongoDB.Bson;
 
 namespace HordeServer.Jobs
 {
@@ -41,7 +41,7 @@ namespace HordeServer.Jobs
 		private readonly ICommitService _commitService;
 		private readonly IPerforceService _perforce;
 		private readonly JobService _jobService;
-		private readonly ITemplateCollection _templateCollection;
+		private readonly ITemplateCollectionInternal _templateCollection;
 		private readonly IArtifactCollection _artifactCollection;
 		private readonly IUserCollection _userCollection;
 		private readonly INotificationService _notificationService;
@@ -52,7 +52,7 @@ namespace HordeServer.Jobs
 		/// <summary>
 		/// Constructor
 		/// </summary>
-		public JobsController(IGraphCollection graphs, ICommitService commitService, IPerforceService perforce, JobService jobService, ITemplateCollection templateCollection, IArtifactCollection artifactCollection, IUserCollection userCollection, INotificationService notificationService, AgentService agentService, IOptionsSnapshot<BuildConfig> buildConfig, ILogger<JobsController> logger)
+		public JobsController(IGraphCollection graphs, ICommitService commitService, IPerforceService perforce, JobService jobService, ITemplateCollectionInternal templateCollection, IArtifactCollection artifactCollection, IUserCollection userCollection, INotificationService notificationService, AgentService agentService, IOptionsSnapshot<BuildConfig> buildConfig, ILogger<JobsController> logger)
 		{
 			_graphs = graphs;
 			_commitService = commitService;
@@ -163,7 +163,7 @@ namespace HordeServer.Jobs
 			Priority priority = create.Priority ?? template.Priority ?? Priority.Normal;
 
 			// New groups for the job
-			IGraph graph = await _graphs.AddAsync(template, streamConfig.InitialAgentType, cancellationToken);
+			IGraph graph = await _graphs.AddAsync(template, cancellationToken);
 
 			// Get the commits for this stream
 			ICommitCollection commits = _commitService.GetCollection(streamConfig);
@@ -382,7 +382,7 @@ namespace HordeServer.Jobs
 				return Forbid(NotificationAclAction.CreateSubscription, jobId);
 			}
 
-			ObjectId triggerId = job.NotificationTriggerId ?? ObjectId.GenerateNewId();
+			NotificationTriggerId triggerId = job.NotificationTriggerId ?? new NotificationTriggerId(BinaryIdUtils.CreateNew());
 
 			job = await _jobService.UpdateJobAsync(job, null, null, null, null, triggerId, null, null, cancellationToken: cancellationToken);
 			if (job == null)
@@ -516,7 +516,13 @@ namespace HordeServer.Jobs
 				abortedByUserInfo = (await _userCollection.GetCachedUserAsync(job.AbortedByUserId.Value, cancellationToken))?.ToThinApiResponse();
 			}
 
-			GetJobResponse response = CreateGetJobResponse(job, startedByUserInfo, abortedByUserInfo);
+			bool canUpdate = false;
+			if (_buildConfig.Value.TryGetStream(job.StreamId, out StreamConfig? streamConfig))
+			{
+				canUpdate = streamConfig.Authorize(JobAclAction.UpdateJob, User);
+			}
+
+			GetJobResponse response = CreateGetJobResponse(job, startedByUserInfo, abortedByUserInfo, canUpdate);
 			if (includeBatches || includeLabels)
 			{
 				if (includeBatches)
@@ -601,7 +607,7 @@ namespace HordeServer.Jobs
 				&& artifact.Type != ArtifactType.StepTestData;
 		}
 
-		static GetJobResponse CreateGetJobResponse(IJob job, GetThinUserInfoResponse? startedByUserInfo, GetThinUserInfoResponse? abortedByUserInfo)
+		static GetJobResponse CreateGetJobResponse(IJob job, GetThinUserInfoResponse? startedByUserInfo, GetThinUserInfoResponse? abortedByUserInfo, bool canUpdate)
 		{
 			GetJobResponse response = new GetJobResponse(job.Id, job.StreamId, job.TemplateId, job.Name);
 			response.CommitId = job.CommitId;
@@ -631,6 +637,7 @@ namespace HordeServer.Jobs
 			response.UpdateTime = new DateTimeOffset(job.UpdateTimeUtc);
 			response.UseArtifactsV2 = true;
 			response.UpdateIssues = job.UpdateIssues;
+			response.CanUpdate = canUpdate;
 			return response;
 		}
 
@@ -1706,10 +1713,10 @@ namespace HordeServer.Jobs
 				return NotFound(jobId, batchId, stepId);
 			}
 
-			ObjectId? triggerId = step.NotificationTriggerId;
+			NotificationTriggerId? triggerId = step.NotificationTriggerId;
 			if (triggerId == null)
 			{
-				triggerId = ObjectId.GenerateNewId();
+				triggerId = new NotificationTriggerId(BinaryIdUtils.CreateNew());
 				if (await _jobService.UpdateStepAsync(job, batchId, stepId, streamConfig, JobStepState.Unspecified, JobStepOutcome.Unspecified, newNotificationTriggerId: triggerId, cancellationToken: cancellationToken) == null)
 				{
 					return NotFound(jobId, batchId, stepId);
@@ -1781,7 +1788,7 @@ namespace HordeServer.Jobs
 		[Route("/api/v1/jobs/{jobId}/labels/{labelIndex}/notifications")]
 		public async Task<ActionResult> UpdateLabelNotificationsAsync(JobId jobId, int labelIndex, [FromBody] UpdateNotificationsRequest request, CancellationToken cancellationToken)
 		{
-			ObjectId triggerId;
+			NotificationTriggerId triggerId;
 			for (; ; )
 			{
 				IJob? job = await _jobService.GetJobAsync(jobId, cancellationToken);
@@ -1800,16 +1807,16 @@ namespace HordeServer.Jobs
 					return Forbid(NotificationAclAction.CreateSubscription, jobId);
 				}
 
-				ObjectId newTriggerId;
+				NotificationTriggerId newTriggerId;
 				if (job.LabelIdxToTriggerId.TryGetValue(labelIndex, out newTriggerId))
 				{
 					triggerId = newTriggerId;
 					break;
 				}
 
-				newTriggerId = ObjectId.GenerateNewId();
+				newTriggerId = new NotificationTriggerId(BinaryIdUtils.CreateNew());
 
-				IJob? newJob = await _jobService.UpdateJobAsync(job, labelIdxToTriggerId: new KeyValuePair<int, ObjectId>(labelIndex, newTriggerId), cancellationToken: cancellationToken);
+				IJob? newJob = await _jobService.UpdateJobAsync(job, labelIdxToTriggerId: new KeyValuePair<int, NotificationTriggerId>(labelIndex, newTriggerId), cancellationToken: cancellationToken);
 				if (newJob != null)
 				{
 					triggerId = newTriggerId;

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -10,6 +10,8 @@ using Avalonia.Threading;
 using EpicGames.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32;
+using UnrealToolbox.Plugins.Artifacts;
 using UnrealToolbox.Plugins.HordeAgent;
 using UnrealToolbox.Plugins.HordeProxy;
 
@@ -18,7 +20,7 @@ namespace UnrealToolbox
 	/// <summary>
 	/// Main application class
 	/// </summary>
-	public sealed partial class App : Application, ITrayAppHost, IAsyncDisposable
+	public sealed partial class App : Application, IToolboxPluginHost, IAsyncDisposable
 	{
 		readonly ServiceProvider _serviceProvider;
 		readonly ILogger _logger;
@@ -44,13 +46,14 @@ namespace UnrealToolbox
 			serviceCollection.AddSingleton<IHordeClientProvider, HordeClientProvider>();
 			serviceCollection.AddSingleton<ToolCatalog>();
 			serviceCollection.AddSingleton<IToolCatalog, ToolCatalog>(sp => sp.GetRequiredService<ToolCatalog>());
-			serviceCollection.AddSingleton<ITrayAppHost>(this);
+			serviceCollection.AddSingleton<IToolboxPluginHost>(this);
 			serviceCollection.AddSingleton<SelfUpdateService>();
 			serviceCollection.AddSingleton<ToolboxNotificationManager>();
 
 			// Configure plugins
-			serviceCollection.AddSingleton<ITrayAppPlugin, HordeAgentPlugin>();
-			serviceCollection.AddSingleton<ITrayAppPlugin, HordeProxyPlugin>();
+			serviceCollection.AddSingleton<IToolboxPlugin, ArtifactsPlugin>();
+			serviceCollection.AddSingleton<IToolboxPlugin, HordeAgentPlugin>();
+			serviceCollection.AddSingleton<IToolboxPlugin, HordeProxyPlugin>();
 
 			_serviceProvider = serviceCollection.BuildServiceProvider();
 			_logger = _serviceProvider.GetRequiredService<ILogger<App>>();
@@ -96,16 +99,56 @@ namespace UnrealToolbox
 			_settingsThreadStop = new ManualResetEvent(false);
 			_settingsThread = new Thread(WaitForEvents);
 			_settingsThread.Start();
+
+			RegisterProtocolHandlers();
+		}
+
+		void RegisterProtocolHandlers()
+		{
+			List<string> protocols = new List<string>();
+			foreach (IToolboxPlugin plugin in _serviceProvider.GetServices<IToolboxPlugin>())
+			{
+				protocols.AddRange(plugin.UrlProtocols);
+			}
+
+			if (OperatingSystem.IsWindows())
+			{
+				string exeFile = Path.ChangeExtension(Assembly.GetExecutingAssembly().Location, ".exe");
+				foreach (string protocol in protocols)
+				{
+					using (RegistryKey baseKey = Registry.CurrentUser.CreateSubKey("SOFTWARE\\Classes\\horde-artifact"))
+					{
+						baseKey.SetValue(null, $"URL:{protocol} protocol");
+						baseKey.SetValue("URL Protocol", "");
+
+						using (RegistryKey iconKey = baseKey.CreateSubKey("DefaultIcon"))
+						{
+							iconKey.SetValue(null, $"\"{exeFile}\",0");
+						}
+
+						using (RegistryKey commandKey = baseKey.CreateSubKey("shell\\open\\command"))
+						{
+							commandKey.SetValue(null, $"\"{exeFile}\" -url=\"%1\" -quiet");
+						}
+					}
+				}
+			}
 		}
 
 		private void WaitForEvents()
 		{
+			if (!OperatingSystem.IsWindows())
+			{
+				return; // Named global events are not currently supported on other platforms
+			}
+
 			using EventWaitHandle closeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.CloseEventName);
 			using EventWaitHandle refreshEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.RefreshEventName);
 			using EventWaitHandle settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.SettingsEventName);
+			using EventWaitHandle commandEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.CommandEventName);
 			for (; ; )
 			{
-				int index = WaitHandle.WaitAny(new[] { closeEvent, refreshEvent, settingsEvent, _settingsThreadStop! });
+				int index = WaitHandle.WaitAny(new[] { closeEvent, refreshEvent, settingsEvent, commandEvent, _settingsThreadStop! });
 				if (index == 0)
 				{
 					Dispatcher.UIThread.Post(() => CloseMainThread());
@@ -118,6 +161,10 @@ namespace UnrealToolbox
 				{
 					Dispatcher.UIThread.Post(() => OpenSettings());
 				}
+				else if (index == 3)
+				{
+					Dispatcher.UIThread.Post(() => ExecuteCommands());
+				}
 				else
 				{
 					break;
@@ -128,6 +175,37 @@ namespace UnrealToolbox
 		void CloseMainThread()
 		{
 			((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!).Shutdown();
+		}
+
+		void ExecuteCommands()
+		{
+			List<Command> commands = CommandHelper.DequeueAll();
+			foreach (Command command in commands)
+			{
+				try
+				{
+					ExecuteCommand(command);
+				}
+				catch (Exception ex)
+				{
+					_logger.LogError(ex, "Error executing command: {Message}", ex.Message);
+				}
+			}
+		}
+
+		void ExecuteCommand(Command command)
+		{
+			if (command.Type == CommandType.OpenUrl)
+			{
+				Uri url = new Uri(command.Argument!);
+				foreach (IToolboxPlugin plugin in _serviceProvider.GetServices<IToolboxPlugin>())
+				{
+					if (plugin.HandleUrl(url))
+					{
+						break;
+					}
+				}
+			}
 		}
 
 		private void UpdateReady()
@@ -162,7 +240,7 @@ namespace UnrealToolbox
 			TrayIcon trayIcon = TrayIcon.GetIcons(this)![0];
 			trayIcon.Menu = contextMenu;
 
-			foreach (ITrayAppPlugin plugin in _serviceProvider.GetServices<ITrayAppPlugin>())
+			foreach (IToolboxPlugin plugin in _serviceProvider.GetServices<IToolboxPlugin>())
 			{
 				plugin.PopulateContextMenu(contextMenu);
 			}
@@ -238,7 +316,7 @@ namespace UnrealToolbox
 		private void RefreshPlugins()
 		{
 			bool update = false;
-			foreach (ITrayAppPlugin plugin in _serviceProvider.GetServices<ITrayAppPlugin>())
+			foreach (IToolboxPlugin plugin in _serviceProvider.GetServices<IToolboxPlugin>())
 			{
 				update |= plugin.Refresh();
 			}
@@ -260,36 +338,15 @@ namespace UnrealToolbox
 			OpenSettings();
 		}
 
-		[DllImport("user32.dll")]
-		static extern uint SetForegroundWindow(nint hWnd);
-
 		private void OpenSettings()
 		{
-			if (_settingsWindow != null)
-			{
-				_settingsWindow.WindowState &= ~WindowState.Minimized;
-				_settingsWindow.BringIntoView();
-			}
-			else
+			if (_settingsWindow == null)
 			{
 				_settingsWindow = new SettingsWindow(_serviceProvider);
 				_settingsWindow.Closed += SettingsWindow_Closed;
 			}
 
-			_settingsWindow.Activate();
-			_settingsWindow.Show();
-
-			if (OperatingSystem.IsWindows())
-			{
-				// Avalonia doesn't seem to activate the window despite the call above, so fall back to pinvoke
-				nint? handle = _settingsWindow.TryGetPlatformHandle()?.Handle;
-				if (handle.HasValue)
-				{
-#pragma warning disable CA1806
-					SetForegroundWindow(handle.Value);
-#pragma warning restore CA1806
-				}
-			}
+			Program.BringWindowToFront(_settingsWindow);
 		}
 
 		private void SettingsWindow_Closed(object? sender, EventArgs e)
@@ -319,9 +376,9 @@ namespace UnrealToolbox
 			TrayAppPluginState state = TrayAppPluginState.Undefined;
 			List<string> messages = new List<string>();
 
-			foreach (ITrayAppPlugin plugin in _serviceProvider.GetServices<ITrayAppPlugin>())
+			foreach (IToolboxPlugin plugin in _serviceProvider.GetServices<IToolboxPlugin>())
 			{
-				TrayAppPluginStatus status = plugin.GetStatus();
+				ToolboxPluginStatus status = plugin.GetStatus();
 
 				if (status.State >= state)
 				{

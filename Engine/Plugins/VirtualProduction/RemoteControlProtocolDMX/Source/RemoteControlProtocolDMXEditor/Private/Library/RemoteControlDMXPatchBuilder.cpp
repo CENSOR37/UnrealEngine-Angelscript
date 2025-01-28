@@ -5,6 +5,7 @@
 #include "Algo/AnyOf.h"
 #include "Algo/Find.h"
 #include "Algo/MaxElement.h"
+#include "DMXRuntimeUtils.h"
 #include "GameFramework/Actor.h"
 #include "Library/DMXEntityFixturePatch.h"
 #include "Library/DMXLibrary.h"
@@ -335,9 +336,11 @@ namespace UE::RemoteControl::DMX
 							return MaxFunctionPtr ? MaxFunctionPtr->GetLastChannel() + 1 : 1;
 						}();
 
-					const int32 AttributeCount = AttributeNameToCountMap.FindOrAdd(DMXEntity->ExtraSetting.AttributeName, 1)++;
-					const FName AttributeName = AttributeCount > 1 ?
-						*FString::Printf(TEXT("%s%i"), *DMXEntity->ExtraSetting.AttributeName.ToString(), AttributeCount) :
+					const FName CleanAttributeName = *DMXEntity->ExtraSetting.AttributeName.GetPlainNameString();
+
+					const int32 AttributeCount = AttributeNameToCountMap.FindOrAdd(CleanAttributeName, 1)++;
+					FName AttributeName = AttributeCount > 1 ?
+						FName(CleanAttributeName, AttributeCount) :
 						DMXEntity->ExtraSetting.AttributeName;
 
 					// Update the attribute name of the entity
@@ -430,7 +433,7 @@ namespace UE::RemoteControl::DMX
 				FixturePatch = UDMXEntityFixturePatch::CreateFixturePatchInLibrary(FixturePatchConstructionParams);
 				check(FixturePatch);
 
-				FixturePatch->Name = GetDesiredName();
+				FixturePatch->Name = FDMXRuntimeUtils::FindUniqueEntityName(&DMXLibrary, UDMXEntityFixturePatch::StaticClass(), GetDesiredName());
 			}
 
 			if (FixturePatch && FixtureType)

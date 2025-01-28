@@ -40,6 +40,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Rendering/SkeletalMeshLODImporterData.h"
 #include "Rendering/SkeletalMeshLODModel.h"
@@ -376,6 +377,19 @@ namespace UE
 					CommonPipelineDataFactoryNode->GetCustomGlobalOffsetTransform(GlobalOffsetTransform);
 				}
 
+				//If we use transform, some scaling are not well supported, so we must do all the math with matrix
+				FMatrix SceneNodeMatrixInverse = SceneNodeTransform.ToMatrixWithScale().Inverse();
+				FMatrix GeometricMatrix = FMatrix::Identity;
+
+				//Scope any transform variable to be sure they are not use to create the vertex transformation matrix
+				{
+					FTransform GeometricTransform;
+					if (SceneNode->GetCustomGeometricTransform(GeometricTransform))
+					{
+						GeometricMatrix = GeometricTransform.ToMatrixWithScale();
+					}
+				}
+
 				const int32 JointCount = JointNames.Num();
 				for (int32 JointIndex = 0; JointIndex < JointCount; ++JointIndex)
 				{
@@ -387,35 +401,48 @@ namespace UE
 						continue;
 					}
 
-					FTransform BindPose;
-					if (!ensure(JointNode->GetCustomBindPoseGlobalTransform(NodeContainer, FTransform::Identity, BindPose)))
-					{
-						//BindPose will fall back on LocalTransform in case its not present.
-						//If neither is present: No Value to convert from, skip this joint.
-						continue;
-					}
+					FMatrix JointBindPoseMatrix = FMatrix::Identity;;
+					FMatrix JointT0Matrix = FMatrix::Identity;;
+					FMatrix JointReferenceMatrix = FMatrix::Identity;;
 
-					FTransform T0;
-					if (!JointNode->GetCustomTimeZeroGlobalTransform(NodeContainer, FTransform::Identity, T0))
+					//Scope any transform variable to be sure they are not use to create the vertex transformation matrix
 					{
-						//If there is no time zero global transform we cannot set the bind pose to time zero.
-						//We must skip this joint.
-						continue;
-					}
+						FString AttributeKey = TEXT("JointBindPosePerMesh_") + MeshNode->GetUniqueID();
+						if (!JointNode->GetAttribute<FMatrix>(AttributeKey, JointBindPoseMatrix))
+						{
+							FTransform JointBindPose;
+							if (!ensure(JointNode->GetCustomBindPoseGlobalTransform(NodeContainer, FTransform::Identity, JointBindPose)))
+							{
+								//BindPose will fall back on LocalTransform in case its not present.
+								//If neither is present: No Value to convert from, skip this joint.
+								continue;
+							}
+							JointBindPoseMatrix = JointBindPose.ToMatrixWithScale();
+						}
+					
+						FTransform JointT0;
+						if (!JointNode->GetCustomTimeZeroGlobalTransform(NodeContainer, FTransform::Identity, JointT0))
+						{
+							//If there is no time zero global transform we cannot set the bind pose to time zero.
+							//We must skip this joint.
+							continue;
+						}
+						JointT0Matrix = JointT0.ToMatrixWithScale();
 
-					FMatrix TransformMatrix = FMatrix::Identity;
-					JointNode->GetGlobalBindPoseReferenceForMeshUID(MeshNode->GetUniqueID(), TransformMatrix);
-					FTransform TransformMatrixTransform;
-					TransformMatrixTransform.SetFromMatrix(TransformMatrix);
+						if (!JointNode->GetGlobalBindPoseReferenceForMeshUID(MeshNode->GetUniqueID(), JointReferenceMatrix))
+						{
+							//Skip this joint
+							continue;
+						}
 
-					FTransform GeometricTransform;
-					if (SceneNode->GetCustomGeometricTransform(GeometricTransform))
-					{
 						//We must add the geometric node transform
-						TransformMatrixTransform = GeometricTransform * TransformMatrixTransform;
+						JointReferenceMatrix = GeometricMatrix * JointReferenceMatrix;
 					}
-
-					FMatrix VertexTransformMatrix = (SceneNodeTransform.Inverse() * ((TransformMatrixTransform * BindPose.Inverse()) * (T0 * SceneNodeTransform.Inverse()))).ToMatrixWithScale();
+					
+					FMatrix ReferenceMatrixRelativeToBindPose = JointReferenceMatrix * JointBindPoseMatrix.Inverse();
+					FMatrix jointTimeZeroRelativeToMeshNodeMatrix = JointT0Matrix * SceneNodeMatrixInverse;
+					//Compute the transform to apply to vertex to change the bind pose from the existing one to use time zero pose instead
+					FMatrix VertexTransformMatrix = SceneNodeMatrixInverse * (ReferenceMatrixRelativeToBindPose * jointTimeZeroRelativeToMeshNodeMatrix);
 
 					//Iterate all bone vertices
 					for (FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
@@ -1036,6 +1063,15 @@ namespace UE
 					UE::Interchange::Private::FSkeletonHelper::RecursiveBoneHasBindPose(Arguments.NodeContainer, RootJointNodeId, bHasBoneWithoutBindPose);
 					if (bHasBoneWithoutBindPose)
 					{
+						if (!GIsAutomationTesting && Arguments.Translator)
+						{
+							FString Filename = Arguments.SourceData ? Arguments.SourceData->GetFilename() : TEXT("No specified file");
+							UInterchangeResultWarning_Generic* Message = Arguments.Translator->AddMessage<UInterchangeResultWarning_Generic>();
+							Message->Text = NSLOCTEXT("InterchangeSkeletalMeshFactory", "CreatePayloadTasks_ForceRebindOfSkinWithTimeZeroPose", "Imported skeletal mesh has some invalid bind poses. Skeletal mesh skinning has been rebind using the time zero pose.");
+							Message->SourceAssetName = Filename;
+							Message->AssetFriendlyName = Arguments.AssetName;
+							Message->AssetType = USkeletalMesh::StaticClass();
+						}
 						ImportAssetObjectLODDataRef.bUseTimeZeroAsBindPose = true;
 					}
 				}
@@ -1058,6 +1094,20 @@ namespace UE
 				ensure(RootJointNode->GetCustomLocalTransform(RootJointNodeLocalTransform));
 				FTransform BakeToRootJointTransfromModifier = RootJointNodeGlobalTransform.Inverse() * RootJointNodeLocalTransform; //It is used for !bBakeMeshes, and so the GlobalTransform will be inversed out when multiplied into the CustomBindPoseGlobalTransform
 				FTransform BakeFromRootJointTransfromModifier = RootJointNodeLocalTransform.Inverse() * RootJointNodeGlobalTransform * GlobalOffsetTransform.Inverse(); //GlobalOffseTransform will be added by the BindPoseGlobalTransform when bBakeMeshes && !bRootAncestorOfMeshDependency is used
+
+				{
+					// Temporary 5.5.2: fbx legacy has a special way to bake the skeletal mesh that do not fit the interchange standard.
+					// This fix the issue with blender armature bone skip if the armature has transform not identity.
+					if(const UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::GetUniqueInstance(Arguments.NodeContainer))
+					{
+						bool bUseSceneNodeGlobalTransform = false;
+						SourceNode->GetBooleanAttribute(TEXT("SkeletalMesh-Bake-UseSceneNodeGlobalTransform"), bUseSceneNodeGlobalTransform);
+						if (bUseSceneNodeGlobalTransform)
+						{
+							BakeFromRootJointTransfromModifier.SetIdentity();
+						}
+					}
+				}
 
 				//Scope to query the mesh node
 				{
@@ -1229,7 +1279,6 @@ void UInterchangeSkeletalMeshFactory::CreatePayloadTasks(const FImportAssetObjec
 		FImportAssetObjectLODData& ImportAssetObjectLODData = ImportAssetObjectData.LodDatas.AddDefaulted_GetRef();
 		ImportAssetObjectLODData.LodIndex = CurrentLodIndex;
 
-		bool bUseTimeZeroAsBindPose = false;
 		SkeletonNode->GetCustomUseTimeZeroForBindPose(ImportAssetObjectLODData.bUseTimeZeroAsBindPose);
 		
 		Private::BuildMeshReferences(
