@@ -64,7 +64,12 @@ public class Kismet : ModuleRules
 			}
 			);
 
-        DynamicallyLoadedModuleNames.AddRange(
+		if (Target.bWithLiveCoding)
+		{
+			PrivateDependencyModuleNames.Add("LiveCoding");
+		}
+
+		DynamicallyLoadedModuleNames.AddRange(
             new string[] {
                 "BlueprintRuntime",
                 "ClassViewer",
