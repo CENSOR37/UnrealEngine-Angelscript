@@ -424,7 +424,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 				AssetsPackage,
 				AssetClass,
 				*AssetName,
-				RF_Public | RF_Standalone | RF_MarkAsRootSet | RF_WasLoaded | RF_LoadCompleted);
+				RF_Public | RF_Standalone | RF_MarkAsRootSet);
 
 #if WITH_EDITOR
 			// Add a redirector from the old location where these assets used to live
