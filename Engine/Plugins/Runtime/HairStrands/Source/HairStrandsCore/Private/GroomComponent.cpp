@@ -82,7 +82,7 @@ static int32 GHairStrands_ForceVelocityOutput = 0;
 static FAutoConsoleVariableRef CVarHairStrands_ForceVelocityOutput(TEXT("r.HairStrands.ForceVelocityOutput"), GHairStrands_ForceVelocityOutput, TEXT("When enabled, force the cards/meshes to write velocity vectors."));
 
 static int32 GHairStrands_GroomBindingValidationOnComponent = 1;
-static FAutoConsoleVariableRef CVarHairStrands_GroomBindingValidationOnComponent(TEXT("r.HairStrands.ForceVelocityOutput"), GHairStrands_GroomBindingValidationOnComponent, TEXT("When enabled, force groom binding validation on the groom component to ensure they are compatible."));
+static FAutoConsoleVariableRef CVarHairStrands_GroomBindingValidationOnComponent(TEXT("r.HairStrands.GroomBindingValidationOnComponent"), GHairStrands_GroomBindingValidationOnComponent, TEXT("When enabled, force groom binding validation on the groom component to ensure they are compatible."));
 
 #define LOCTEXT_NAMESPACE "GroomComponent"
 
