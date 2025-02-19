@@ -1219,45 +1219,46 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 			}
 		}
 
-		FSlateViewportInfo* ViewportInfo = WindowToViewportInfo.FindRef(Window);
-
-		if (Window->IsViewportSizeDrivenByWindow())
+		if (FSlateViewportInfo* ViewportInfo = WindowToViewportInfo.FindRef(Window))
 		{
-			ResizeViewportIfNeeded(ViewportInfo, ViewportInfo->ExtentToResizeTo, IsViewportFullscreen(*Window), Window);
+			if (Window->IsViewportSizeDrivenByWindow())
+			{
+				ResizeViewportIfNeeded(ViewportInfo, ViewportInfo->ExtentToResizeTo, IsViewportFullscreen(*Window), Window);
+			}
+
+			Window->SetIsHDR(ViewportInfo->bDisplayFormatIsHDR);
+			Window->ResetViewportScaleUIOverride();
+
+			ElementBatcher->SetCompositeHDRViewports(ViewportInfo->bDisplayFormatIsHDR && CompositeUIWithSceneHDR());
+			ElementBatcher->AddElements(*WindowElementList);
+
+			const bool bWindowCanRenderPostProcess       = bAppCanRender && ViewportExtent != FIntPoint::ZeroValue;
+			const ESlatePostRT PostProcessUsedBits       = bWindowCanRenderPostProcess ? ElementBatcher->GetUsedSlatePostBuffers() : ESlatePostRT::None;
+			const ESlatePostRT PostProcessCustomDrawBits = bWindowCanRenderPostProcess ? ElementBatcher->GetResourceUpdatingPostBuffers() : ESlatePostRT::None;
+			const ESlatePostRT PostProcessSkipUpdateBits = bWindowCanRenderPostProcess ? ElementBatcher->GetSkipDefaultUpdatePostBuffers() : ESlatePostRT::None;
+			const bool bLockToVsync                      = IsVSyncRequired(*ElementBatcher);
+
+			ElementBatcher->ResetBatches();
+			ElementBatcher->SetCompositeHDRViewports(false);
+
+			WindowsToRender.Emplace(FWindowToRender
+			{
+				  .Window                    = Window
+				, .WindowElementList         = WindowElementList
+				, .ViewportInfo              = ViewportInfo
+				, .ViewportOffset            = ViewportOffset
+				, .ViewportExtent            = ViewportExtent
+				, .ViewportRect              = ViewportRect
+				, .ViewportScaleUI           = ViewportScaleUI
+				, .PostProcessUsedBits       = PostProcessUsedBits
+				, .PostProcessCustumDrawBits = PostProcessCustomDrawBits
+				, .PostProcessSkipUpdateBits = PostProcessSkipUpdateBits
+				, .CursorPosition            = FIntPoint(ViewportCursorPosition.X, ViewportCursorPosition.Y)
+				, .bLockToVsync              = bLockToVsync
+			});
+
+			PostProcessAnyUsedBits |= PostProcessUsedBits;
 		}
-
-		Window->SetIsHDR(ViewportInfo->bDisplayFormatIsHDR);
-		Window->ResetViewportScaleUIOverride();
-
-		ElementBatcher->SetCompositeHDRViewports(ViewportInfo->bDisplayFormatIsHDR && CompositeUIWithSceneHDR());
-		ElementBatcher->AddElements(*WindowElementList);
-
-		const bool bWindowCanRenderPostProcess       = bAppCanRender && ViewportExtent != FIntPoint::ZeroValue;
-		const ESlatePostRT PostProcessUsedBits       = bWindowCanRenderPostProcess ? ElementBatcher->GetUsedSlatePostBuffers() : ESlatePostRT::None;
-		const ESlatePostRT PostProcessCustomDrawBits = bWindowCanRenderPostProcess ? ElementBatcher->GetResourceUpdatingPostBuffers() : ESlatePostRT::None;
-		const ESlatePostRT PostProcessSkipUpdateBits = bWindowCanRenderPostProcess ? ElementBatcher->GetSkipDefaultUpdatePostBuffers() : ESlatePostRT::None;
-		const bool bLockToVsync                      = IsVSyncRequired(*ElementBatcher);
-
-		ElementBatcher->ResetBatches();
-		ElementBatcher->SetCompositeHDRViewports(false);
-
-		WindowsToRender.Emplace(FWindowToRender
-		{
-			  .Window                    = Window
-			, .WindowElementList         = WindowElementList
-			, .ViewportInfo              = ViewportInfo
-			, .ViewportOffset            = ViewportOffset
-			, .ViewportExtent            = ViewportExtent
-			, .ViewportRect              = ViewportRect
-			, .ViewportScaleUI           = ViewportScaleUI
-			, .PostProcessUsedBits       = PostProcessUsedBits
-			, .PostProcessCustumDrawBits = PostProcessCustomDrawBits
-			, .PostProcessSkipUpdateBits = PostProcessSkipUpdateBits
-			, .CursorPosition            = FIntPoint(ViewportCursorPosition.X, ViewportCursorPosition.Y)
-			, .bLockToVsync              = bLockToVsync
-		});
-
-		PostProcessAnyUsedBits |= PostProcessUsedBits;
 	}
 
 	// Update the font cache now that all element batches were processed.
