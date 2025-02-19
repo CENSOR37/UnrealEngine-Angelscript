@@ -2543,24 +2543,27 @@ namespace MutablePrivate
 		}
 		else if (DataType == EDataType::RealTimeMorph)
 		{
-			SourceData = PlatformData->MorphData.GetData();
-		}
-		else if (DataType == EDataType::Clothing)
-			{
-			SourceData = PlatformData->ClothingData.GetData();
-			}
-		else
-		{
-			checkf(false, TEXT("Unknown file DataType found."));
-		}
-
 			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
 			{
 				const FBlock& Block = Blocks[BlockIndex];
 				check(Block.Offset + Block.Size <= DestSize);
-			FMemory::Memcpy(DestData.GetData() + Block.Offset, SourceData + Block.Offset, Block.Size);
+				PlatformData->MorphStreamableData.Get(Block.Id, TArrayView64<uint8>(DestData.GetData() + Block.Offset, Block.Size), bDropData);
+			}
 		}
+		else if (DataType == EDataType::Clothing)
+		{
+			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
+			{
+				const FBlock& Block = Blocks[BlockIndex];
+				check(Block.Offset + Block.Size <= DestSize);
+				PlatformData->ClothingStreamableData.Get(Block.Id, TArrayView64<uint8>(DestData.GetData() + Block.Offset, Block.Size), bDropData);
+			}
 		}
+		else
+		{
+			checkf(false, TEXT("Unknown file DataType found."));
+		}
+	}
 
 	FFileCategoryID::FFileCategoryID(EDataType InDataType, uint16 InResourceType, uint16 InFlags)
 	{
@@ -2884,14 +2887,19 @@ namespace MutablePrivate
 				const mu::ERomFlags BlockFlags = (mu::ERomFlags)(IgnoreMask & (uint16)Model->GetRomFlags(RomIndex));
 				
 				FFileCategoryID CurrentCategory = { EDataType::Model, BlockResourceType, uint16(BlockFlags) };
-				FBlock CurrentBlock = { BlockId, SourceBlockId, BlockSize, 0 };
+				FBlock CurrentBlock = 
+				{ 
+					.Id = BlockId, 
+					.SourceId = SourceBlockId, 
+					.Size = BlockSize, 
+					.Offset = 0 
+				};
+
 				AddNode(RootNode, NumRoms, CurrentCategory, CurrentBlock);
 			}
 		}
 
 		{
-			uint64 SourceOffset = 0;
-
 			const TMap<uint32, FRealTimeMorphStreamable>& RealTimeMorphStreamables = ModelStreamableBulkData.RealTimeMorphStreamables;
 
 			const FFileCategoryID RealTimeMorphCategory = { EDataType::RealTimeMorph, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
@@ -2900,16 +2908,19 @@ namespace MutablePrivate
 			{
 				const uint32 BlockSize = MorphStreamable.Value.Size;
 
-				FBlock CurrentBlock = { MorphStreamable.Key, MorphStreamable.Value.SourceId, BlockSize, SourceOffset };
-				AddNode(RootNode, NumRoms, RealTimeMorphCategory, CurrentBlock);
+				FBlock CurrentBlock = 
+				{ 
+					.Id = MorphStreamable.Key, 
+					.SourceId = MorphStreamable.Value.SourceId, 
+					.Size = BlockSize,
+					.Offset = 0 
+				};
 
-				SourceOffset += BlockSize;
+				AddNode(RootNode, NumRoms, RealTimeMorphCategory, CurrentBlock);
 			}
 		}
 
 		{
-			uint64 SourceOffset = 0;
-
 			const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData.ClothingStreamables;
 
 			const FFileCategoryID ClothingCategory = { EDataType::Clothing, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
@@ -2918,10 +2929,15 @@ namespace MutablePrivate
 			{
 				const uint32 BlockSize = ClothStreamable.Value.Size;
 
-				FBlock CurrentBlock = { ClothStreamable.Key, ClothStreamable.Value.SourceId, BlockSize, SourceOffset };
-				AddNode(RootNode, NumRoms, ClothingCategory, CurrentBlock);
+				FBlock CurrentBlock = 
+				{ 
+					.Id = ClothStreamable.Key, 
+					.SourceId = ClothStreamable.Value.SourceId, 
+					.Size = BlockSize, 
+					.Offset = 0 
+				};
 
-				SourceOffset += BlockSize;
+				AddNode(RootNode, NumRoms, ClothingCategory, CurrentBlock);
 			}
 		}
 
@@ -3328,29 +3344,17 @@ void UCustomizableObjectPrivate::LoadCompiledDataFromDDC(FCompilationOptions Opt
 							}
 							case MutablePrivate::EDataType::RealTimeMorph:
 							{
-								// Store the MorphData in a single array.
-								uint64 Offset = CachedData.MorphData.Num();
-								CachedData.MorphData.Append(TempData.GetData(), RawSize);
-
-								// Fix offsets
 								for (const MutablePrivate::FBlock& Block : File->Blocks)
 								{
-									ModelStreamables->RealTimeMorphStreamables[Block.Id].Block.Offset = Offset;
-									Offset += Block.Size;
+									CachedData.MorphStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 								}
 								break;
 							}
 							case MutablePrivate::EDataType::Clothing:
 							{
-								// Store the ClothingData in a single array.
-								uint64 Offset = CachedData.ClothingData.Num();
-								CachedData.ClothingData.Append(TempData.GetData(), RawSize);
-
-								// Fix offsets
 								for (const MutablePrivate::FBlock& Block : File->Blocks)
 								{
-									ModelStreamables->ClothingStreamables[Block.Id].Block.Offset = Offset;
-									Offset += Block.Size;
+									CachedData.ClothingStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 								}
 								break;
 							}
