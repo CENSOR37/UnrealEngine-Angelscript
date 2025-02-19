@@ -89,39 +89,51 @@ void UPCGDataBinding::InitializeInputData(const FPCGDataCollection& InComputeGra
 
 	BuildStringTable();
 
-	BuildInputAttributeTable(InComputeGraphElementInputData);
+	AddInputDataAttributesToTable(InComputeGraphElementInputData);
 }
 
-void UPCGDataBinding::BuildInputAttributeTable(const FPCGDataCollection& InComputeGraphElementInputData)
+void UPCGDataBinding::AddInputDataAttributesToTable(const FPCGDataCollection& InComputeGraphElementInputData)
 {
 	const UEnum* PCGKernelAttributeTypeEnum = StaticEnum<EPCGKernelAttributeType>();
 	check(PCGKernelAttributeTypeEnum);
 
-	const FPCGDataCollectionDesc Desc = FPCGDataCollectionDesc::BuildFromDataCollection(InComputeGraphElementInputData, GetAttributeLookupTable(), GetStringTable());
-	for (const FPCGDataDesc& DataDesc : Desc.DataDescs)
-	{
-		for (const FPCGKernelAttributeDesc& AttrDesc : DataDesc.AttributeDescs)
-		{
-			// Skip non-attributes like point properties.
-			if (AttrDesc.Name == NAME_None)
-			{
-				continue;
-			}
+	int32 LargestExistingId = PCGComputeConstants::NUM_RESERVED_ATTRS - 1;
 
-			if (FPCGKernelAttributeIDAndType* AttrIDAndType = InputAttributeTable.Find(AttrDesc.Name))
+	for (TPair<FName /* Attribute name */, FPCGKernelAttributeIDAndType>& Pair : GlobalAttributeLookupTable)
+	{
+		LargestExistingId = FMath::Max(LargestExistingId, Pair.Value.Id);
+	}
+
+	for (const FPCGTaggedData& Data : InComputeGraphElementInputData.TaggedData)
+	{
+		const UPCGMetadata* Metadata = Data.Data ? Data.Data->ConstMetadata() : nullptr;
+
+		if (!Metadata)
+		{
+			continue;
+		}
+
+		TArray<FName> AttributeNames;
+		TArray<EPCGMetadataTypes> AttributeTypes;
+		Metadata->GetAttributes(AttributeNames, AttributeTypes);
+
+		for (int Index = 0; Index < AttributeNames.Num(); ++Index)
+		{
+			const FName AttributeName = AttributeNames[Index];
+			const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[Index]);
+
+			FPCGKernelAttributeIDAndType* KernelAttribute = GlobalAttributeLookupTable.Find(AttributeName);
+
+			if (!KernelAttribute)
 			{
-				if (AttrIDAndType->Type != AttrDesc.Type)
-				{
-					UE_LOG(LogPCG, Warning, TEXT("Encountered attribute '%s' multiple times in input data with different types (%s vs %s). Attributes currently must have a single type in compute graphs."),
-						*AttrDesc.Name.ToString(),
-						*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttrDesc.Type)),
-						*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttrIDAndType->Type)));
-				}
+				GlobalAttributeLookupTable.Add(AttributeName, FPCGKernelAttributeIDAndType(++LargestExistingId, AttributeType));
 			}
-			else
+			else if (KernelAttribute->Type != AttributeType)
 			{
-				const FPCGKernelAttributeIDAndType IDAndType(AttrDesc.Index, AttrDesc.Type);
-				InputAttributeTable.Add(AttrDesc.Name, IDAndType);
+				UE_LOG(LogPCG, Warning, TEXT("Encountered attribute '%s' multiple times with different types (%s vs %s). Attributes currently must have a single type in compute graphs."),
+					*AttributeName.ToString(),
+					*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttributeType)),
+					*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(KernelAttribute->Type)));
 			}
 		}
 	}
