@@ -939,7 +939,6 @@ void FCompositeNavModifier::CreateAreaModifiers(const UPrimitiveComponent* PrimC
 		if (AreaClassToReplace)
 		{
 			AreaMod.SetAreaClassToReplace(AreaClassToReplace);
-			AreaMod.SetApplyMode(ENavigationAreaMode::Replace);
 		}
 		Add(AreaMod);
 	}
@@ -953,7 +952,6 @@ void FCompositeNavModifier::CreateAreaModifiers(const UPrimitiveComponent* PrimC
 		if (AreaClassToReplace)
 		{
 			AreaMod.SetAreaClassToReplace(AreaClassToReplace);
-			AreaMod.SetApplyMode(ENavigationAreaMode::Replace);
 		}
 		Add(AreaMod);
 	}
@@ -967,7 +965,6 @@ void FCompositeNavModifier::CreateAreaModifiers(const UPrimitiveComponent* PrimC
 			if (AreaClassToReplace)
 			{
 				AreaMod.SetAreaClassToReplace(AreaClassToReplace);
-				AreaMod.SetApplyMode(ENavigationAreaMode::Replace);
 			}
 			Add(AreaMod);
 		}
@@ -986,7 +983,6 @@ void FCompositeNavModifier::CreateAreaModifiers(const UPrimitiveComponent* PrimC
 		if (AreaClassToReplace)
 		{
 			AreaMod.SetAreaClassToReplace(AreaClassToReplace);
-			AreaMod.SetApplyMode(ENavigationAreaMode::Replace);
 		}
 		Add(AreaMod);
 	}
