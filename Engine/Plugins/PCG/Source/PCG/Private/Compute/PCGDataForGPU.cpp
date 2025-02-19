@@ -329,6 +329,11 @@ namespace PCGDataForGPUHelpers
 
 	bool UnpackAttributeHelper(FPCGContext* InContext, const void* InPackedData, const FPCGKernelAttributeDesc& InAttributeDesc, const TArray<FString>& InStringTable, uint32 InAddressUints, uint32 InNumElements, UPCGData* OutData)
 	{
+		if (InNumElements == 0)
+		{
+			return true;
+		}
+
 		check(InPackedData);
 		check(OutData);
 
@@ -1253,9 +1258,17 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			OutTaggedData.Data = OutPointData;
 			OutTaggedData.Pin = InPin;
 
-			// No work to do if there are no elements to process.
-			if (NumElements <= 0)
+			// If there are no elements, just initialize the metadata attributes and skip further work.
+			if (NumElements == 0)
 			{
+				for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
+				{
+					if (AttributeDesc.Index >= NUM_RESERVED_ATTRS)
+					{
+						PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
+					}
+				}
+
 				continue;
 			}
 
@@ -1263,7 +1276,6 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
 			{
 				const uint32 AttributeId = AttributeDesc.Index;
-				const uint32 AttributeStrideUints = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.Type) >> 2;
 				const uint32 AddressUints = GetElementDataStartAddressUints(DataAsUint, DataIndex, AttributeId);
 
 				if (AttributeId < NUM_RESERVED_ATTRS)
@@ -1437,9 +1449,14 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			OutTaggedData.Data = OutParamData;
 			OutTaggedData.Pin = InPin;
 
-			// No work to do if there are no elements to process.
-			if (NumElements <= 0)
+			// If there are no elements, just initialize the metadata attributes and skip further work.
+			if (NumElements == 0)
 			{
+				for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
+				{
+					PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
+				}
+
 				continue;
 			}
 
