@@ -43,7 +43,7 @@ namespace PCGHLSLElement
 	constexpr int AttributeNameCaptureGroup = 4;
 
 	/** Regex pattern used to detect and parse attribute function usage in kernels. */
-	constexpr TCHAR AttributeFunctionPattern[] = { TEXT("([a-zA-Z0-9]+)_(Get|Set)(.*)\\(.*'([a-zA-Z0-9 -_\\/]+)'.*") };
+	constexpr TCHAR AttributeFunctionPattern[] = { TEXT("([a-zA-Z0-9]+)_(Get|Set)(.*?)[\\s]*?\\(.*?,.*?,.*?'([a-zA-Z0-9 -_\\/]*?)'") };
 
 	constexpr TCHAR AttributeFunctionGet[] = { TEXT("Get") };
 	constexpr TCHAR AttributeFunctionSet[] = { TEXT("Set") };
@@ -787,7 +787,7 @@ void UPCGCustomHLSLSettings::UpdateInputDeclarations()
 			"float3 {0}_GetScale(uint DataIndex, uint ElementIndex);\n"
 			"float3 {0}_GetBoundsMin(uint DataIndex, uint ElementIndex);\n"
 			"float3 {0}_GetBoundsMax(uint DataIndex, uint ElementIndex);\n"
-			"float3 {0}_GetColor(uint DataIndex, uint ElementIndex);\n"
+			"float4 {0}_GetColor(uint DataIndex, uint ElementIndex);\n"
 			"float {0}_GetDensity(uint DataIndex, uint ElementIndex);\n"
 			"int {0}_GetSeed(uint DataIndex, uint ElementIndex);\n"
 			"float {0}_GetSteepness(uint DataIndex, uint ElementIndex);\n"
@@ -1450,15 +1450,15 @@ bool UPCGCustomHLSLSettings::IsKernelValid(FPCGContext* InContext, bool bQuiet) 
 	// Validate attributes
 	for (const FPCGKernelAttributeKey& AttributeKey : KernelAttributeKeys)
 	{
-		if (AttributeKey.Name == NAME_None)
+		if (AttributeKey.Type == EPCGKernelAttributeType::None || AttributeKey.Type == EPCGKernelAttributeType::Invalid)
 		{
-			PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, LOCTEXT("InvalidAttributeNameNone", "'None' is not a valid GPU attribute name, check the 'Attributes to Create' array on your pins."));
-			return false;
-		}
+			const UEnum* AttributeTypeEnum = StaticEnum<EPCGKernelAttributeType>();
+			check(AttributeTypeEnum);
 
-		if (AttributeKey.Type == EPCGKernelAttributeType::None)
-		{
-			PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, LOCTEXT("InvalidAttributeTypeNone", "'None' is not a valid GPU attribute type, check the 'Attributes to Create' array on your pins."));
+			PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, FText::Format(
+				LOCTEXT("InvalidAttributeTypeNone", "Attribute '{0}' has invalid GPU attribute type '{1}', check the 'Attributes to Create' array on your pins."),
+				FText::FromName(AttributeKey.Name),
+				FText::FromString(AttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttributeKey.Type)))));
 			return false;
 		}
 	}

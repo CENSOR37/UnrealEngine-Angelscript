@@ -530,7 +530,11 @@ bool FMacWindow::IsRegularWindow() const
 
 float FMacWindow::GetDPIScaleFactor() const
 {
-	return FPlatformApplicationMisc::IsHighDPIModeEnabled() ? (float)WindowHandle.backingScaleFactor : 1.0f;
+	if (WindowHandle && FPlatformApplicationMisc::IsHighDPIModeEnabled())
+	{
+		return (float)WindowHandle.backingScaleFactor;
+	}
+	return 1.0f;
 }
 
 void FMacWindow::SetNativeWindowButtonsVisibility(bool bVisible)
@@ -561,22 +565,20 @@ void FMacWindow::SetNativeWindowButtonsVisibility(bool bVisible)
 
 void FMacWindow::OnDisplayReconfiguration(CGDirectDisplayID Display, CGDisplayChangeSummaryFlags Flags)
 {
+	SCOPED_AUTORELEASE_POOL;
 	if(WindowHandle)
 	{
-		MainThreadCall(^{
-			SCOPED_AUTORELEASE_POOL;
-			if(Flags & kCGDisplayBeginConfigurationFlag)
-			{
-				[WindowHandle setMovable: YES];
-				[WindowHandle setMovableByWindowBackground: NO];
-				
-				[WindowHandle setDisplayReconfiguring: true];
-			}
-			else if(Flags & kCGDisplayDesktopShapeChangedFlag)
-			{
-				[WindowHandle setDisplayReconfiguring: false];
-			}
-		});
+		if(Flags & kCGDisplayBeginConfigurationFlag)
+		{
+			[WindowHandle setMovable: YES];
+			[WindowHandle setMovableByWindowBackground: NO];
+			
+			[WindowHandle setDisplayReconfiguring: true];
+		}
+		else if(Flags & kCGDisplayDesktopShapeChangedFlag)
+		{
+			[WindowHandle setDisplayReconfiguring: false];
+		}
 	}
 }
 

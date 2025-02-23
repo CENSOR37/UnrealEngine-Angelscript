@@ -9,6 +9,7 @@ using EpicGames.Horde.Acls;
 using EpicGames.Horde.Agents.Pools;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Common;
+using EpicGames.Horde.Jobs;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Projects;
 using EpicGames.Horde.Streams;
@@ -182,6 +183,25 @@ namespace HordeServer
 		}
 
 		/// <summary>
+		/// Determines if the user is authorized to perform an action on a particular stream
+		/// </summary>
+		/// <param name="job">Job to authorize for</param>
+		/// <param name="action">The action being performed</param>
+		/// <param name="user">The principal to authorize</param>
+		/// <returns>True if the action is authorized</returns>
+		public bool Authorize(IJob? job, AclAction action, ClaimsPrincipal user)
+		{
+			if (job != null && TryGetStream(job.StreamId, out StreamConfig? streamConfig))
+			{
+				return streamConfig.Authorize(action, user);
+			}
+			else
+			{
+				return Authorize(action, user);
+			}
+		}
+
+		/// <summary>
 		/// Authorize an action to perform on an artifact
 		/// </summary>
 		public bool AuthorizeArtifact(ArtifactType type, StreamId streamId, AclAction action, ClaimsPrincipal user)
@@ -204,7 +224,7 @@ namespace HordeServer
 			}
 
 			auth ??= AuthorizeArtifactType(ArtifactTypes, type, action, user);
-			return auth ?? Acl.Authorize(action, user);
+			return auth ?? Acl.TryAuthorize(action, user) ?? user.HasClaim(HordeClaimTypes.LeaseStream, streamId.ToString());
 		}
 
 		static bool? AuthorizeArtifactType(IReadOnlyList<ArtifactTypeConfig> artifactTypes, ArtifactType artifactType, AclAction action, ClaimsPrincipal user)

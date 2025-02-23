@@ -51,6 +51,8 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GroomComponent)
 LLM_DECLARE_TAG(Groom);
 
+#define GROOMBINDING_SKELMESH_VALIDATION 0
+
 static int32 GHairEnableAdaptiveSubsteps = 0;  
 static FAutoConsoleVariableRef CVarHairEnableAdaptiveSubsteps(TEXT("r.HairStrands.EnableAdaptiveSubsteps"), GHairEnableAdaptiveSubsteps, TEXT("Enable adaptive solver substeps"));
 bool IsHairAdaptiveSubstepsEnabled() { return (GHairEnableAdaptiveSubsteps == 1); }
@@ -1136,15 +1138,21 @@ private:
 	UMaterialInterface* Strands_DebugMaterial = nullptr;
 };
 
-FHairGroupInstance* GetHairGroupInstance(UGroomComponent* In, int32 InGroupIndex)
+// Return a ref counted hair group instance. Will be removed/modified when we will switch to use PrimitiveId instead of components
+TRefCountPtr<FHairGroupInstance> GetRefCountedHairGroupInstance(const UGroomComponent* GroomComponent, const int32 GroupIndex)
 {
-	check(In);
-	FHairStrandsSceneProxy* Proxy = (FHairStrandsSceneProxy*)In->GetSceneProxy();
-	if (Proxy && Proxy->HairGroupInstances.IsValidIndex(InGroupIndex))
+	const FHairStrandsSceneProxy* GroomProxy = GroomComponent ? static_cast<FHairStrandsSceneProxy*>(GroomComponent->GetSceneProxy()) : nullptr;
+	if (GroomProxy && GroomProxy->HairGroupInstances.IsValidIndex(GroupIndex))
 	{
-		return Proxy->HairGroupInstances[InGroupIndex];
+		return GroomProxy->HairGroupInstances[GroupIndex];
 	}
 	return nullptr;
+}
+
+// @todo: deprecate this function in 5.6 to use GetRefCountedHairGroupInstance
+FHairGroupInstance* GetHairGroupInstance(UGroomComponent* GroomComponent, int32 GroupIndex)
+{
+	return GetRefCountedHairGroupInstance(GroomComponent, GroupIndex).GetReference();
 }
 
 /** GroomCacheBuffers implementation that hold copies of the GroomCacheAnimationData needed for playback */
@@ -2883,10 +2891,12 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				check(RegisteredMeshComponent);
 				check(LocalBindingAsset);
 				check(GroupIt < LocalBindingAsset->GetHairGroupResources().Num());
+				#if GROOMBINDING_SKELMESH_VALIDATION
 				if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(RegisteredMeshComponent))
 				{
 					check(SkeletalMeshComponent->GetSkeletalMeshAsset() ? SkeletalMeshComponent->GetSkeletalMeshAsset()->GetLODNum() == LocalBindingAsset->GetHairGroupResources()[GroupIt].SimRootResources->GetLODCount() : false);
 				}
+				#endif
 
 				HairGroupInstance->Guides.RestRootResource = LocalBindingAsset->GetHairGroupResources()[GroupIt].SimRootResources;
 				HairGroupInstance->Guides.DeformedRootResource = new FHairStrandsDeformedRootResource(HairGroupInstance->Guides.RestRootResource, EHairStrandsResourcesType::Guides, ResourceName, OwnerName);
@@ -3007,10 +3017,12 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				check(LocalBindingAsset);
 				check(RegisteredMeshComponent);
 				check(GroupIt < LocalBindingAsset->GetHairGroupResources().Num());
+				#if GROOMBINDING_SKELMESH_VALIDATION
 				if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(RegisteredMeshComponent))
 				{
 					check(SkeletalMeshComponent->GetSkeletalMeshAsset() ? SkeletalMeshComponent->GetSkeletalMeshAsset()->GetLODNum() == LocalBindingAsset->GetHairGroupResources()[GroupIt].RenRootResources->GetLODCount() : false);
 				}
+				#endif
 
 				HairGroupInstance->Strands.RestRootResource = LocalBindingAsset->GetHairGroupResources()[GroupIt].RenRootResources;
 				HairGroupInstance->Strands.DeformedRootResource = new FHairStrandsDeformedRootResource(HairGroupInstance->Strands.RestRootResource, EHairStrandsResourcesType::Strands, ResourceName, OwnerName);
@@ -3110,11 +3122,12 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 					{
 						check(LocalBindingAsset);
 						check(GroupIt < LocalBindingAsset->GetHairGroupResources().Num());
+						#if GROOMBINDING_SKELMESH_VALIDATION
 						if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(RegisteredMeshComponent))
 						{
 							check(SkeletalMeshComponent->GetSkeletalMeshAsset() ? SkeletalMeshComponent->GetSkeletalMeshAsset()->GetLODNum() == LocalBindingAsset->GetHairGroupResources()[GroupIt].CardsRootResources[CardsLODIndex]->GetLODCount() : false);
 						}
-
+						#endif
 						InstanceLOD.Guides.RestRootResource = LocalBindingAsset->GetHairGroupResources()[GroupIt].CardsRootResources[CardsLODIndex];
 						InstanceLOD.Guides.DeformedRootResource = new FHairStrandsDeformedRootResource(InstanceLOD.Guides.RestRootResource, EHairStrandsResourcesType::Cards, LODResourceName, LODOwnerName);
 					}

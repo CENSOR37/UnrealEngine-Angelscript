@@ -27,6 +27,12 @@
 
 #define LOCTEXT_NAMESPACE "PCGComputeGraphElement"
 
+namespace PCGComputeGraphElement
+{
+	static const FText CouldNotLoadStaticMeshFormat = LOCTEXT("CouldNotLoadStaticMesh", "Could not load static mesh from path '{0}'.");
+	static const FText TooManyPrimitivesFormat = LOCTEXT("TooManyPrimitives", "Attempted to emit too many primitive components, terminated after creating '{0}'.");
+}
+
 void FPCGComputeGraphContext::AddExtraStructReferencedObjects(FReferenceCollector& Collector)
 {
 	Collector.AddPropertyReferences(FComputeGraphInstance::StaticStruct(), &ComputeGraphInstance);
@@ -355,6 +361,25 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 			TArray<FName> AttributeNames;
 			SpawnerSettings->InstanceDataPackerParameters->GetAttributeNames(&AttributeNames);
 
+			for (FName AttributeName : AttributeNames)
+			{
+				if (AttributeName == NAME_None)
+				{
+					PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(LOCTEXT("InstanceDataAttributeInvalid", "Invalid instance data attribute specified '{0}'."), FText::FromName(AttributeName)));
+
+					continue;
+				}
+
+				if (!InBinding->GetAttributeLookupTable().Find(AttributeName) && !InBinding->GetInputAttributeTable().Find(AttributeName))
+				{
+					PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(LOCTEXT("InstanceDataAttributeNotFound", "Instance data attribute '{0}' not found."), FText::FromName(AttributeName)));
+
+					continue;
+				}
+			}
+
 			PCGDataForGPUHelpers::ComputeCustomFloatPacking(AttributeNames, InBinding, InputDataDesc, CustomFloatCount, AttributeIdOffsetStrides);
 		}
 
@@ -367,16 +392,27 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 		if (const UPCGMeshSelectorByAttribute* SelectorByAttribute = Cast<UPCGMeshSelectorByAttribute>(SpawnerSettings->MeshSelectorParameters))
 		{
 			const FName SelectedName = SelectorByAttribute->AttributeName;
-			if (SelectedName == NAME_None)
+
+			const FPCGKernelAttributeIDAndType* FoundAttribute = InBinding->GetAttributeLookupTable().Find(SelectedName);
+
+			if (!FoundAttribute)
 			{
-				UE_LOG(LogPCG, Error, TEXT("Invalid mesh selector attribute specified '%s'."), *SelectedName.ToString());
+				FoundAttribute = InBinding->GetInputAttributeTable().Find(SelectedName);
+			}
+
+			if (!FoundAttribute)
+			{
+				PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+					FText::Format(LOCTEXT("MeshSelectorAttributeNotFound", "Mesh selector attribute '{0}' not found."), FText::FromName(SelectedName)));
+
 				continue;
 			}
 
-			const FPCGKernelAttributeIDAndType* FoundAttribute = InBinding->GetAttributeLookupTable().Find(SelectedName);
-			if (!FoundAttribute)
+			if (FoundAttribute->Type != EPCGKernelAttributeType::StringKey)
 			{
-				UE_LOG(LogPCG, Error, TEXT("Mesh selector attribute '%s' not found."), *SelectedName.ToString());
+				PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+					FText::Format(LOCTEXT("MeshSelectorAttributeInvalidType", "Mesh selector attribute '{0}' must be of type String Key."), FText::FromName(SelectedName)));
+
 				continue;
 			}
 
@@ -396,7 +432,11 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 						}
 						else
 						{
-							UE_LOG(LogPCG, Error, TEXT("Attribute '%s' not usable for mesh selection, only attributes of type String Key are supported."), *AttributeDesc.Name.ToString())
+							// Currently only a single type per attribute name is supported (the name/type in the attribute table). It's possible to wire a graph
+							// for which an attribute is present with multiple types. Warn if this is encountered.
+							PCG_KERNEL_VALIDATION_WARN(Context, SpawnerSettings, /*bQuiet=*/false, FText::Format(
+								LOCTEXT("MeshSelectorAttributeNotUsable", "Attribute '{0}' not usable for mesh selection, only attributes of type String Key are supported."),
+								FText::FromName(SelectedName)));
 						}
 					}
 				}
@@ -417,14 +457,18 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 
 				if (ComponentsToCreate.Num() >= PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER)
 				{
-					UE_LOG(LogPCG, Warning, TEXT("Attempted to emit too many primitive components, terminated after creating %d."), PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER);
+					PCG_KERNEL_VALIDATION_WARN(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(PCGComputeGraphElement::TooManyPrimitivesFormat, FText::FromString(FString::FromInt(PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER))));
+
 					break;
 				}
 
 				UStaticMesh* StaticMesh = Cast<UStaticMesh>(FSoftObjectPath(MeshPathString).TryLoad());
 				if (!StaticMesh)
 				{
-					UE_LOG(LogPCG, Error, TEXT("Could not load static mesh from path '%s'."), *MeshPathString);
+					PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(PCGComputeGraphElement::CouldNotLoadStaticMeshFormat, FText::FromString(MeshPathString)));
+
 					continue;
 				}
 
@@ -450,7 +494,8 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 		{
 			if (SelectorWeighted->MeshEntries.IsEmpty())
 			{
-				UE_LOG(LogPCG, Error, TEXT("No mesh entries provided."));
+				PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false, LOCTEXT("NoMeshEntries", "No mesh entries provided."));
+
 				continue;
 			}
 
@@ -478,7 +523,9 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 
 				if (ComponentsToCreate.Num() >= PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER)
 				{
-					UE_LOG(LogPCG, Warning, TEXT("Attempted to emit too many primitive components, terminated after creating %d."), PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER);
+					PCG_KERNEL_VALIDATION_WARN(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(PCGComputeGraphElement::TooManyPrimitivesFormat, FText::FromString(FString::FromInt(PCGComputeConstants::MAX_PRIMITIVE_COMPONENTS_PER_SPAWNER))));
+
 					break;
 				}
 
@@ -495,9 +542,24 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 					Descriptor.NumCustomFloats = CustomFloatCount;
 					Descriptor.StaticMesh = StaticMesh;
 
-					// Heuristic: The random draw can produce more or less values than expectation. 4% buffer was sufficient to cover a test case in the PCG test graph.
-					constexpr float VarianceFactor = 1.04f;
-					Descriptor.NumInstances = FMath::CeilToInt(InputPointCount * Weight * VarianceFactor);
+					uint32 InstanceCount = FMath::CeilToInt(InputPointCount * Weight);
+
+					if (SelectorWeighted->MeshEntries.Num() > 1)
+					{
+						// Since we'll be selecting meshes based on random draws using the point random seeds which we don't have on CPU,
+						// we may pick more or less than the expected number of instances for each mesh. Use binomial variance to calculate
+						// the overallocation that gives 99.7% confidence (3 sigma).
+						const double Variance = double(InputPointCount) * Weight * (1.0f - Weight);
+						const double Sigma = FMath::Sqrt(Variance);
+						const uint32 AdditionalAllocation = FMath::CeilToInt(3.0f * Sigma);
+
+						// Useful for debugging instance counts.
+						//UE_LOG(LogPCG, Warning, TEXT("Over allocation, N = %d, P = %.2f, NP = %d, 3sig = %f, Extra = %d (%.2f%%), Calculated = %d, Final = %d"), InputPointCount, Weight, InstanceCount, float(3.0f * Sigma), AdditionalAllocation, float(AdditionalAllocation) / InputPointCount, InstanceCount + AdditionalAllocation, FMath::Min(InstanceCount + AdditionalAllocation, InputPointCount));
+
+						InstanceCount += AdditionalAllocation;
+					}
+
+					Descriptor.NumInstances = FMath::Min(InstanceCount, InputPointCount);
 
 					ComponentsToCreate.Add(MoveTemp(Descriptor));
 
@@ -508,7 +570,8 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 				}
 				else
 				{
-					UE_LOG(LogPCG, Error, TEXT("Could not load static mesh from path '%s'."), *Entry.Descriptor.StaticMesh.ToString())
+					PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false,
+						FText::Format(PCGComputeGraphElement::CouldNotLoadStaticMeshFormat, FText::FromString(Entry.Descriptor.StaticMesh.ToString())));
 				}
 			}
 		}
@@ -523,7 +586,10 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 
 			if (TotalInstanceCount >= MAX_INSTANCE_ID)
 			{
-				UE_LOG(LogPCG, Error, TEXT("Tried to spawn too many instances (%lu), procedural ISM component creation skipped and instances will not be rendered."), TotalInstanceCount);
+				PCG_KERNEL_VALIDATION_ERR(Context, SpawnerSettings, /*bQuiet=*/false, FText::Format(
+					LOCTEXT("TooManyInstances", "Tried to spawn too many instances ({0}), procedural ISM component creation skipped and instances will not be rendered."), 
+					FText::FromString(FString::FromInt(TotalInstanceCount))));
+
 				return false;
 			}
 		}
@@ -552,8 +618,13 @@ bool FPCGComputeGraphElement::SetupProceduralISMComponents(FPCGContext* InContex
 
 			Primitives.Primitives.Add(MISMC->GetComponent());
 
+			Primitives.NumInstancesAllPrimitives += Desc.NumInstances;
+
 			bAnyComponentsSetup = true;
 		}
+
+		// Useful for debugging instance counts.
+		//UE_LOG(LogPCG, Log, TEXT("Input points %d, total instance count %d (+ %.2f%%)"), InputPointCount, Primitives.NumInstancesAllPrimitives, (float(Primitives.NumInstancesAllPrimitives - InputPointCount) / InputPointCount) * 100.0f);
 	}
 
 	return bAnyComponentsSetup;

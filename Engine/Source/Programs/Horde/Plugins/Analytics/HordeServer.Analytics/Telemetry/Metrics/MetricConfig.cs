@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using EpicGames.Core;
 using EpicGames.Horde.Telemetry;
 using EpicGames.Horde.Telemetry.Metrics;
+using EpicGames.Horde.Utilities;
 using HordeServer.Acls;
 using HordeServer.Configuration;
 using HordeServer.Utilities;
@@ -112,6 +113,16 @@ namespace HordeServer.Telemetry.Metrics
 		/// For the percentile function, specifies the percentile to measure
 		/// </summary>
 		public int Percentile { get; set; } = 95;
+
+		/// <summary>
+		/// 
+		/// </summary>
+		public int TopN { get; set; } = 0;
+
+		/// <summary>
+		/// 
+		/// </summary>
+		public int BottomN { get; set; } = 0;
 
 		/// <summary>
 		/// Interval for each metric. Supports times such as "2d", "1h", "1h30m", "20s".

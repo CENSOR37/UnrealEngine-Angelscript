@@ -148,8 +148,19 @@ namespace UE
 				UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(&NodeContainer);
 				SourceNode->SetCustomAxisConversionInverseTransform(AxisConversionInverseTransform);
 
-				FrameRate = FbxTime::GetFrameRate(SDKScene->GetGlobalSettings().GetTimeMode());
-				FileDetails.FrameRate = FString::Printf(TEXT("%.2f"), FrameRate);
+				//Store the fbx frame rate
+				{
+					FrameRate = FbxTime::GetFrameRate(SDKScene->GetGlobalSettings().GetTimeMode());
+					FileDetails.FrameRate = FString::Printf(TEXT("%.2f"), FrameRate);
+					SourceNode->SetCustomSourceFrameRateNumerator(FrameRate);
+					constexpr double Denominator = 1.0;
+					SourceNode->SetCustomSourceFrameRateDenominator(Denominator);
+				}
+
+				// Temporary 5.5.2: fbx legacy has a special way to bake the skeletal mesh that do not fit the interchange standard
+				// The interchange skeletal mesh factory will read this to use the proper bake transform so it match legacy behavior.
+				// This fix the issue with blender armature bone skip
+				SourceNode->AddBooleanAttribute(TEXT("SkeletalMesh-Bake-UseSceneNodeGlobalTransform"), true);
 
 				// Get the version number of the FBX file format.
 				int32 FileMajor, FileMinor, FileRevision;

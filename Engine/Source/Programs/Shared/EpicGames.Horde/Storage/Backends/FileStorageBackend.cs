@@ -137,15 +137,9 @@ namespace EpicGames.Horde.Storage.Backends
 		#region Refs
 
 		/// <inheritdoc/>
-		public Task<bool> DeleteRefAsync(RefName name, CancellationToken cancellationToken = default)
+		public void DeleteRef(RefName name)
 		{
-			FileInfo file = GetRefFile(name).ToFileInfo();
-			if (file.Exists)
-			{
-				file.Delete();
-				return Task.FromResult(true);
-			}
-			return Task.FromResult(false);
+			FileReference.Delete(GetRefFile(name));
 		}
 
 		/// <inheritdoc/>
@@ -167,7 +161,7 @@ namespace EpicGames.Horde.Storage.Backends
 		}
 
 		/// <inheritdoc/>
-		public async Task WriteRefAsync(RefName name, HashedBlobRefValue value, RefOptions? options = null, CancellationToken cancellationToken = default)
+		public async Task WriteRefAsync(RefName name, HashedBlobRefValue value, CancellationToken cancellationToken = default)
 		{
 			FileReference file = GetRefFile(name);
 			DirectoryReference.CreateDirectory(file.Directory);
@@ -189,6 +183,27 @@ namespace EpicGames.Horde.Storage.Backends
 		}
 
 		#endregion
+
+		/// <inheritdoc/>
+		public async Task UpdateMetadataAsync(UpdateMetadataRequest request, CancellationToken cancellationToken = default)
+		{
+			foreach (AddAliasRequest addAlias in request.AddAliases)
+			{
+				await AddAliasAsync(addAlias.Name, addAlias.Target, addAlias.Rank, addAlias.Data, cancellationToken);
+			}
+			foreach (RemoveAliasRequest removeAlias in request.RemoveAliases)
+			{
+				await RemoveAliasAsync(removeAlias.Name, removeAlias.Target, cancellationToken);
+			}
+			foreach (AddRefRequest addRef in request.AddRefs)
+			{
+				await WriteRefAsync(addRef.RefName, new HashedBlobRefValue(addRef.Hash, addRef.Target), cancellationToken);
+			}
+			foreach (RemoveRefRequest removeRef in request.RemoveRefs)
+			{
+				DeleteRef(removeRef.RefName);
+			}
+		}
 
 		/// <inheritdoc/>
 		public void GetStats(StorageStats stats)

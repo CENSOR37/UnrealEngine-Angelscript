@@ -22,24 +22,34 @@ using AddressFamily = System.Net.Sockets.AddressFamily;
 
 namespace HordeAgent.Services
 {
+	internal interface ICapabilitiesService
+	{
+		/// <summary>
+		/// Gets the hardware capabilities of this worker
+		/// </summary>
+		/// <param name="workingDir">Working directory for the agent</param>
+		/// <returns>Worker object for advertising to the server</returns>
+		Task<RpcAgentCapabilities> GetCapabilitiesAsync(DirectoryReference? workingDir);
+	}
+	
 	/// <summary>
 	/// Implements the message handling loop for an agent. Runs asynchronously until disposed.
 	/// </summary>
-	class CapabilitiesService
+	class CapabilitiesService : ICapabilitiesService
 	{
 		static readonly DateTimeOffset s_startTime = DateTimeOffset.Now;
 		static readonly DateTimeOffset s_bootTime = DateTimeOffset.Now - TimeSpan.FromTicks(Environment.TickCount64 * TimeSpan.TicksPerMillisecond);
 
-		readonly AgentSettings _settings;
+		readonly IOptionsMonitor<AgentSettings> _settings;
 		readonly Tracer _tracer;
 		readonly ILogger _logger;
 
 		/// <summary>
 		/// Constructor
 		/// </summary>
-		public CapabilitiesService(IOptions<AgentSettings> settings, Tracer tracer, ILogger<CapabilitiesService> logger)
+		public CapabilitiesService(IOptionsMonitor<AgentSettings> settings, Tracer tracer, ILogger<CapabilitiesService> logger)
 		{
-			_settings = settings.Value;
+			_settings = settings;
 			_tracer = tracer;
 			_logger = logger;
 		}
@@ -207,7 +217,7 @@ namespace HordeAgent.Services
 				}
 
 				// Add EC2 properties if needed
-				if (_settings.EnableAwsEc2Support)
+				if (_settings.CurrentValue.EnableAwsEc2Support)
 				{
 					await AddAwsPropertiesAsync(capabilities.Properties, logger);
 				}
@@ -230,12 +240,12 @@ namespace HordeAgent.Services
 				capabilities.Properties.Add($"{KnownPropertyNames.OsFamilyCompatibility}=Linux");
 
 				// Add EC2 properties if needed
-				if (_settings.EnableAwsEc2Support)
+				if (_settings.CurrentValue.EnableAwsEc2Support)
 				{
 					await AddAwsPropertiesAsync(capabilities.Properties, logger);
 				}
 				
-				if (_settings.WineExecutablePath != null)
+				if (_settings.CurrentValue.WineExecutablePath != null)
 				{
 					capabilities.Properties.Add($"{KnownPropertyNames.OsFamilyCompatibility}=Windows");
 					capabilities.Properties.Add($"{KnownPropertyNames.WineEnabled}=true");
@@ -400,13 +410,13 @@ namespace HordeAgent.Services
 			}
 			
 			IPAddress? ip;
-			if (_settings.ComputeIp != null)
+			if (_settings.CurrentValue.ComputeIp != null)
 			{
-				ip = IPAddress.Parse(_settings.ComputeIp);
+				ip = IPAddress.Parse(_settings.CurrentValue.ComputeIp);
 			}
 			else
 			{
-				ip = await GetLocalIpAddressAsync(_settings.GetCurrentServerProfile().Url.Host);
+				ip = await GetLocalIpAddressAsync(_settings.CurrentValue.GetCurrentServerProfile().Url.Host);
 			}
 			 
 			if (ip == null)
@@ -415,10 +425,10 @@ namespace HordeAgent.Services
 			}
 
 			// Add the compute configuration
-			if (ip != null && _settings.ComputePort != 0)
+			if (ip != null && _settings.CurrentValue.ComputePort != 0)
 			{
 				capabilities.Properties.Add($"ComputeIp={ip}");
-				capabilities.Properties.Add($"ComputePort={_settings.ComputePort}");
+				capabilities.Properties.Add($"ComputePort={_settings.CurrentValue.ComputePort}");
 			}
 
 			// Get the time that the machine booted
@@ -469,9 +479,13 @@ namespace HordeAgent.Services
 			// Used during the transition period over from multi-platform, non-self-contained agent packages.
 			capabilities.Properties.Add($"SelfContained={AgentApp.IsSelfContained}");
 			capabilities.Properties.Add($"DotNetFramework={RuntimeInformation.FrameworkDescription}");
+#pragma warning disable CA1308 // Normalize strings to uppercase
+			capabilities.Properties.Add($"ProcessArch={RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+			capabilities.Properties.Add($"OsArch={RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}");
+#pragma warning restore CA1308
 
 			// Add any additional properties from the config file
-			capabilities.Properties.AddRange(_settings.Properties.Select(kvp => $"{kvp.Key}={kvp.Value}"));
+			capabilities.Properties.AddRange(_settings.CurrentValue.Properties.Select(kvp => $"{kvp.Key}={kvp.Value}"));
 			return capabilities;
 		}
 
@@ -508,7 +522,7 @@ namespace HordeAgent.Services
 		/// <param name="hostname">A hostname to test against</param>
 		/// <param name="timeoutMs">Max time to wait for a connect, in milliseconds</param>
 		/// <returns>Local IP address of this machine</returns>
-		public async Task<IPAddress?> GetLocalIpAddressAsync(string hostname, int timeoutMs = 2000)
+		private async Task<IPAddress?> GetLocalIpAddressAsync(string hostname, int timeoutMs = 2000)
 		{
 			using TelemetrySpan _ = _tracer.StartActiveSpan(nameof(GetLocalIpAddressAsync));
 			try

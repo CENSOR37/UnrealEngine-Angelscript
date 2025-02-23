@@ -48,7 +48,7 @@ namespace UE::Interchange::Private
 	bool AreAllValuesZero(const TArray<ValueType>& Values, TFunctionRef<bool(const ValueType& Value)> CompareValueToZeroFunction)
 	{
 		const int32 KeyCount = Values.Num();
-		for (int32 KeyIndex = 1; KeyIndex < KeyCount; ++KeyIndex)
+		for (int32 KeyIndex = 0; KeyIndex < KeyCount; ++KeyIndex)
 		{
 			//Only add the not equal keys
 			if (!CompareValueToZeroFunction(Values[KeyIndex]))
@@ -1220,6 +1220,9 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeAnimSequenceFactory::Imp
 				//Where Curve is null the LocalTransform should be used for the Baked Transform generation.
 				FTransform LocalTransform;
 				SkeletonSceneNode->GetCustomLocalTransform(LocalTransform);
+
+				//As non-baked transforms do not have BakeFrequency concept we set the BakeFrequency here, in order for the CalculateDataFor can pick it up correctly.
+				AnimationTransformPayload.BakeFrequency = SampleRate;
 
 				//Currently only Curve -> Baked conversion (for LevelSequence->AnimSequence conversion by ForceMeshType Skeletal use case)
 				//and Curve -> Step Curve conversion (for custom attributes)

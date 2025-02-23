@@ -33,6 +33,7 @@
 #include "Engine/LevelScriptBlueprint.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "AnimStateConduitNode.h"
+#include "AnimationStateMachineGraph.h"
 #include "AnimStateNode.h"
 #include "K2Node_Event.h"
 #include "K2Node_CustomEvent.h"
@@ -766,7 +767,7 @@ static void GenerateBlueprintAPIUtils::DumpPalette(uint32 Indent, UBlueprint* Bl
 //------------------------------------------------------------------------------
 static void GenerateBlueprintAPIUtils::DumpActionList(uint32 Indent, FGraphActionListBuilderBase& ActionList, FArchive* FileOutWriter)
 {
-	TArray< TSharedPtr<FEdGraphSchemaAction> const* > SortedActions;
+	TArray< TSharedPtr<FEdGraphSchemaAction> const > SortedActions;
 	const TArray<FString>& CategoryFilter = GenerateBlueprintAPIUtils::CommandOptions.CategoryFilter;
 	bool HasCategoryFilter = CategoryFilter.Num() > 0;
 
@@ -780,7 +781,7 @@ static void GenerateBlueprintAPIUtils::DumpActionList(uint32 Indent, FGraphActio
 
 		if (!HasCategoryFilter)
 		{
-			SortedActions.Add(&Action);
+			SortedActions.Add(Action);
 		}
 		else
 		{
@@ -789,7 +790,7 @@ static void GenerateBlueprintAPIUtils::DumpActionList(uint32 Indent, FGraphActio
 			{
 				if (ActionCategory.Contains(filter, ESearchCase::CaseSensitive, ESearchDir::FromStart))
 				{
-					SortedActions.Add(&Action);
+					SortedActions.Add(Action);
 					break;
 				}
 			}
@@ -822,10 +823,10 @@ static void GenerateBlueprintAPIUtils::DumpActionList(uint32 Indent, FGraphActio
 	SortedActions.Sort(ActionSortFunctor());
 
 	FString LineEnding("\n");
-	for (TSharedPtr<FEdGraphSchemaAction> const* Action : SortedActions)
+	for (const TSharedPtr<FEdGraphSchemaAction>& Action : SortedActions)
 	{
 		FileOutWriter->Serialize(TCHAR_TO_ANSI(*LineEnding), LineEnding.Len());
-		DumpActionMenuItem(Indent + 2, *Action, ActionList, FileOutWriter);
+		DumpActionMenuItem(Indent + 2, Action, ActionList, FileOutWriter);
 		LineEnding = TEXT(",\n");
 	}
 

@@ -42,8 +42,8 @@ namespace HordeServer.Ddc
 		{
 			using TelemetrySpan scope = _tracer.StartActiveSpan("put_blob")
 				.SetAttribute("operation.name", "put_blob")
-				.SetAttribute("resource.name", identifier.ToString())
-				.SetAttribute("Content-Length", payload.Length.ToString());
+				.SetAttribute("blob.id", identifier.ToString())
+				.SetAttribute("blob.length", payload.Length.ToString());
 
 			await using Stream hashStream = payload.GetStream();
 			await VerifyContentMatchesHashAsync(hashStream, identifier, cancellationToken);
@@ -177,7 +177,7 @@ namespace HordeServer.Ddc
 			IStorageNamespace storageNamespace = _storageClient.GetNamespace(ns);
 
 			IHashedBlobRef blobRef;
-			await using (IBlobWriter writer = storageNamespace.CreateBlobWriter())
+			await using (IBlobWriter writer = storageNamespace.CreateBlobWriter(cancellationToken: cancellationToken))
 			{
 				int contentLength = (int)content.Length;
 				Memory<byte> memory = writer.GetMemory(contentLength).Slice(0, contentLength);

@@ -3,6 +3,9 @@
 using System.Diagnostics.CodeAnalysis;
 using EpicGames.Core;
 using EpicGames.Horde.Artifacts;
+using EpicGames.Horde.Devices;
+using EpicGames.Horde.Jobs.Templates;
+using EpicGames.Horde.Streams;
 using HordeServer.Acls;
 using HordeServer.Agents;
 using HordeServer.Agents.Fleet;
@@ -34,11 +37,12 @@ using HordeServer.Ugs;
 using HordeServer.Users;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson.Serialization;
 
 namespace HordeServer
 {
 	/// <summary>
-	/// Entry point for the storage plugin
+	/// Entry point for the build plugin
 	/// </summary>
 	[Plugin("Build", GlobalConfigType = typeof(BuildConfig), ServerConfigType = typeof(BuildServerConfig))]
 	public class BuildPlugin : IPluginStartup
@@ -53,6 +57,14 @@ namespace HordeServer
 		{
 			_serverInfo = serverInfo;
 			_staticConfig = staticConfig;
+		}
+
+		/// <summary>
+		/// Static constructor
+		/// </summary>
+		static BuildPlugin()
+		{
+			BsonSerializer.RegisterSerializer(new JobStepRefIdSerializer());
 		}
 
 		/// <inheritdoc/>
@@ -84,7 +96,9 @@ namespace HordeServer
 			services.AddSingleton<IUgsMetadataCollection, UgsMetadataCollection>();
 			services.AddSingleton<ISubscriptionCollection, SubscriptionCollection>();
 			services.AddSingleton<IStreamCollection, StreamCollection>();
-			services.AddSingleton<ITemplateCollection, TemplateCollection>();
+			services.AddSingleton<TemplateCollection>();
+			services.AddSingleton<ITemplateCollection>(sp => sp.GetRequiredService<TemplateCollection>());
+			services.AddSingleton<ITemplateCollectionInternal>(sp => sp.GetRequiredService<TemplateCollection>());
 			services.AddSingleton<ITestDataCollection, TestDataCollection>();
 			services.AddSingleton<IUtilizationDataCollection, UtilizationDataCollection>();
 			services.AddSingleton<ITemplateCollection, TemplateCollection>();
@@ -94,6 +108,7 @@ namespace HordeServer
 			services.AddSingleton<ICommitService, CommitService>();
 
 			services.AddSingleton<DeviceService>();
+			services.AddSingleton<IAuditLog<DeviceId>>(sp => sp.GetRequiredService<IAuditLogFactory<DeviceId>>().Create("Devices.Log", "DeviceId"));
 			services.AddSingleton<IBlockCache>(sp => CreateBlockCache());
 			services.AddSingleton<TestDataService>();
 
@@ -225,7 +240,7 @@ namespace HordeServer
 	}
 
 	/// <summary>
-	/// Helper methods for storage config
+	/// Helper methods for build config
 	/// </summary>
 	public static class BuildPluginExtensions
 	{
