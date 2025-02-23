@@ -9,8 +9,13 @@ bool UStructToJsonObjectString(const void* Data, int TypeId, FString& Result, in
 	const UStruct* StructDef = Usage.GetUnrealStruct();
 	if (StructDef == nullptr)
 	{
-		UE_LOG(LogJson, Warning, TEXT("UStructToJsonObjectString - not a valid USTRUCT"));
-		return false;
+		StructDef = Usage.GetClass();
+		if (StructDef == nullptr)
+		{
+			UE_LOG(LogJson, Warning, TEXT("UStructToJsonObjectString - not a valid USTRUCT"));
+			return false;
+		}
+		Data = *(UObject**)Data;
 	}
 
 	return FJsonObjectConverter::UStructToJsonObjectString(
@@ -48,8 +53,13 @@ bool JsonObjectStringToUStruct(const FString& JsonString, void* Data, int TypeId
 	const UStruct* StructDef = Usage.GetUnrealStruct();
 	if (StructDef == nullptr)
 	{
-		UE_LOG(LogJson, Warning, TEXT("JsonObjectStringToUStruct - not a valid USTRUCT"));
-		return false;
+		StructDef = Usage.GetClass();
+		if (StructDef == nullptr)
+		{
+			UE_LOG(LogJson, Warning, TEXT("JsonObjectStringToUStruct - not a valid USTRUCT"));
+			return false;
+		}
+		Data = *(UObject**)Data;
 	}
 
 	// This part is copied verbatim from FJsonObjectConverter::JsonObjectStringToUStruct
