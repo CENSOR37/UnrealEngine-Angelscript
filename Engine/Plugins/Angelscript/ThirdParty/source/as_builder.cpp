@@ -3491,6 +3491,7 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 	else
 		ot->size = 0;
 
+	// Calculate property layouts and final alignment
 	for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
 	{
 		asCObjectProperty* prop = ot->properties[p];
@@ -3505,6 +3506,16 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 				EnsureClassLayouted(TypeInfo);
 			}
 		}
+
+		ot->alignment = FMath::Max(ot->alignment, prop->type.GetAlignment());
+	}
+
+	// Calculate property offsets and final size
+	for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
+	{
+		asCObjectProperty* prop = ot->properties[p];
+		if (prop->byteOffset != -1)
+			continue;
 
 		// How big is the property?
 		int propSize;
