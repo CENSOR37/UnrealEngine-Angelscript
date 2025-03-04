@@ -651,6 +651,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 		JsonValueArray.Method("void AddString(const FString& Str)", &FJsonValueArrayContainer::AddString);
 		JsonValueArray.Method("void AddNumber(int32 I)", &FJsonValueArrayContainer::AddNumberInt);
 		JsonValueArray.Method("void AddNumber(float64 D)", &FJsonValueArrayContainer::AddNumberDouble);
+		JsonValueArray.Method("void AddBoolean(bool B)", &FJsonValueArrayContainer::AddBoolean);
+		JsonValueArray.Method("void AddArray(FJsonArray Array)", &FJsonValueArrayContainer::AddArray);
 		JsonValueArray.Method("int32 Num() const", &FJsonValueArrayContainer::Num);
 		JsonValueArray.Method("FJsonValue GetValueAt(int32 Index) const", &FJsonValueArrayContainer::GetValueAt);
 
@@ -799,6 +801,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 		// Binds that depend on arrays and objects for values
 		JsonValue.Method("bool TryGetArray(FJsonArray& OutArray) const", &FJsonValueContainer::TryGetArray);
 		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", &FJsonValueContainer::TryGetObject);
+	
+		JsonValueArray.Method("void AddObject(FJsonObject Object)", &FJsonValueArrayContainer::AddObject);
 
 		{
 			FAngelscriptBinds::FNamespace ns("Json");
