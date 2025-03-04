@@ -34,6 +34,17 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 		return ElementRef;
 	}
 
+#if DO_CHECK
+	FORCEINLINE static void CheckAddress(FScriptArray& Arr, asCObjectType* Meta, void* Addr)
+	{
+		auto* Ops = GetArrayOperations(Meta);
+		if ((SIZE_T)Addr >= (SIZE_T)Arr.GetData() && (SIZE_T)Addr < ((SIZE_T)Arr.GetData() + (SIZE_T)Arr.ArrayMax * Ops->NumBytesPerElement))
+		{
+			FAngelscriptManager::Throw("Attempting to use a container element which already comes from the container being modified.");
+		}
+	}
+#endif
+
 	FORCEINLINE static FArrayOperations* GetArrayOperations(asCObjectType* Meta)
 	{
 		return (FArrayOperations*)Meta->plainUserData;
@@ -43,7 +54,6 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	{
 		new(Address) FScriptArray();
 	}
-
 	static void Destruct(FScriptArray& Arr, asCObjectType* Meta)
 	{
 		// Sometimes destructors get called directly, outside of a script context

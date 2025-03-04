@@ -690,6 +690,9 @@ void FArrayOperations::Add(FScriptArray& Arr, asCObjectType* Meta, void* Value)
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
+#if DO_CHECK
+	CheckAddress(Arr, Meta, Value);
+#endif
 	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 	void* DestinationAddr = Ops->Get(Arr, AddIndex);
 	if (Ops->bNeedConstruct)
@@ -838,6 +841,9 @@ void FArrayOperations::Insert(FScriptArray& Arr, asCObjectType* Meta, void* Valu
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
+#if DO_CHECK
+	CheckAddress(Arr, Meta, Value);
+#endif
 	const int32 ElementSize = Ops->NumBytesPerElement;
 	Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
 
@@ -1127,6 +1133,9 @@ int32 FArrayOperations::Remove(FScriptArray& Arr, asCObjectType* Meta, void* Val
 		return 0;
 	}
 
+#if DO_CHECK
+	CheckAddress(Arr, Meta, Value);
+#endif
 	int NumRemoved = 0;
 	for (int32 i = Arr.Num() - 1; i >= 0; --i)
 	{
@@ -1194,6 +1203,9 @@ int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void*
 		return 0;
 	}
 
+#if DO_CHECK
+	CheckAddress(Arr, Meta, Value);
+#endif
 	int32 NumRemoved = 0;
 	for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
 	{
