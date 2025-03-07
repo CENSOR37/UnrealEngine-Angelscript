@@ -802,7 +802,7 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 
 		const TArray<FString> CustomAttributeNamesToImport = UAnimationSettings::Get()->GetBoneCustomAttributeNamesToImport();
 
-		BaseNodeContainer->IterateNodeChildren(RootJointUid, [&AnimSequenceFactoryNode, &CustomAttributeNamesToImport, &TrackNode](const UInterchangeBaseNode* Node)
+		BaseNodeContainer->IterateNodeChildren(RootJointUid, [&AnimSequenceFactoryNode, &CustomAttributeNamesToImport](const UInterchangeBaseNode* Node)
 			{
 				if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(Node))
 				{
@@ -817,44 +817,19 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 					{
 						if (AttributeInfo.PayloadKey.IsSet())
 						{
-							const bool bForceImportBoneCustomAttribute = CustomAttributeNamesToImport.Contains(AttributeInfo.Name);
-
 							bool bDecimalType = AttributeInfo.Type == EAttributeTypes::Float ||
 								AttributeInfo.Type == EAttributeTypes::Float16 ||
 								AttributeInfo.Type == EAttributeTypes::Double;
 
-							//TODO: Remove the direct attribute setting/getting solution. Create setter/getter instead.
-							const FString CurveTypeAttributeKey = AttributeInfo.Name + TEXT("_AnimationPayloadType");
-							int32 PayloadTypeInt = -1;
-
-							bool bAttributeProcessed = false;
-							if (!bForceImportBoneCustomAttribute && !bImportAllAttributesOnBone
-								&& SceneNode->GetInt32Attribute(CurveTypeAttributeKey, PayloadTypeInt))
+							const bool bForceImportBoneCustomAttribute = CustomAttributeNamesToImport.Contains(AttributeInfo.Name);
+							//Material attribute curve
+							if (!bImportAllAttributesOnBone && bDecimalType && !bForceImportBoneCustomAttribute)
 							{
-								EInterchangeAnimationPayLoadType AnimationPayloadType = EInterchangeAnimationPayLoadType((uint8)PayloadTypeInt);
-								if (AnimationPayloadType == EInterchangeAnimationPayLoadType::CURVE)
-								{
-									AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
-									bAttributeProcessed = true;
-								}
-								else if (AnimationPayloadType == EInterchangeAnimationPayLoadType::STEPCURVE)
-								{
-									AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
-									bAttributeProcessed = true;
-								}
+								AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
 							}
-
-							if (!bAttributeProcessed)
+							else if (bForceImportBoneCustomAttribute || bImportAllAttributesOnBone)
 							{
-								//Material attribute curve
-								if (!bImportAllAttributesOnBone && bDecimalType && !bForceImportBoneCustomAttribute)
-								{
-									AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
-								}
-								else if (bForceImportBoneCustomAttribute || bImportAllAttributesOnBone)
-								{
-									AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
-								}
+								AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
 							}
 						}
 					}

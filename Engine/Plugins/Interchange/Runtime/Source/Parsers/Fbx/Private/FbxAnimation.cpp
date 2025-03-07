@@ -27,35 +27,6 @@
 
 namespace UE::Interchange::Private
 {
-	bool IsStepCurve(FbxAnimCurveNode* AnimCurveNode)
-	{
-		const uint32 ChannelCount = AnimCurveNode->GetChannelsCount();
-		for (uint32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
-		{
-			const uint32 ChannelCurveCount = AnimCurveNode->GetCurveCount(ChannelIndex);
-			for (uint32 CurveIndex = 0; CurveIndex < ChannelCurveCount; ++CurveIndex)
-			{
-				if (FbxAnimCurve* CurrentAnimCurve = AnimCurveNode->GetCurve(ChannelIndex, CurveIndex))
-				{
-					int32 KeyCount = CurrentAnimCurve->KeyGetCount();
-					for (int32 KeyIndex = 0; KeyIndex < KeyCount; ++KeyIndex)
-					{
-						FbxAnimCurveKey Key = CurrentAnimCurve->KeyGet(KeyIndex);
-
-						FbxAnimCurveDef::EInterpolationType KeyInterpMode = Key.GetInterpolation();
-
-						if (KeyInterpMode != FbxAnimCurveDef::EInterpolationType::eInterpolationConstant)
-						{
-							return false;
-						}
-					}
-				}
-			}
-		}
-
-		return true;
-	}
-
 	bool ImportCurve(const FbxAnimCurve* SourceFloatCurves, const float ScaleValue, TArray<FInterchangeCurveKey>& DestinationFloatCurve)
 	{
 		if (!SourceFloatCurves)
@@ -870,8 +841,8 @@ namespace UE::Interchange::Private
 			FetchPayloadData.Node = Node;
 			FetchPayloadData.AnimCurves = AnimCurveNode;
 			
-			//Only curves with Constant interpolation on all keys are deemed as StepCurves.
-			FetchPayloadData.bAttributeTypeIsStepCurveAnimation = !IsFbxPropertyTypeDecimal(PropertyType) && IsStepCurve(AnimCurveNode);
+			//Any property that is not decimal should import with step curve
+			FetchPayloadData.bAttributeTypeIsStepCurveAnimation = !IsFbxPropertyTypeDecimal(PropertyType);
 			FetchPayloadData.PropertyType = PropertyType;
 			FetchPayloadData.Property = Property;
 			AnimPayload->AttributeFetchPayloadData = FetchPayloadData;

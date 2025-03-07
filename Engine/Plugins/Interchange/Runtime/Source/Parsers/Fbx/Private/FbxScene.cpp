@@ -396,6 +396,30 @@ namespace UE
 					NodeContainer.AddNode(AnimTrackNode);
 				};
 
+				//Bool/Enum/Integer curves are treated as StepCurves, otherwise it's a floating point curve
+				auto GetPropertyPayloadType = [](EFbxType FbxType)
+				{
+					switch(FbxType)
+					{
+					case EFbxType::eFbxBool:
+					case EFbxType::eFbxChar:
+					case EFbxType::eFbxUChar:
+					case EFbxType::eFbxShort:
+					case EFbxType::eFbxUShort:
+					case EFbxType::eFbxInt:
+					case EFbxType::eFbxUInt:
+					case EFbxType::eFbxLongLong:
+					case EFbxType::eFbxULongLong:
+					case EFbxType::eFbxEnum:
+					case EFbxType::eFbxEnumM:
+					case EFbxType::eFbxString:
+						return EInterchangeAnimationPayLoadType::STEPCURVE;
+
+					default:
+						return EInterchangeAnimationPayLoadType::CURVE;
+					}
+				};
+
 				const UInterchangeFbxSettings* InterchangeFbxSettings = GetDefault<UInterchangeFbxSettings>();
 
 				//Add all Node Attributes for the node
@@ -417,22 +441,9 @@ namespace UE
 							if(PayloadKey.IsSet())
 							{
 								const char* CurveNodeName = CurveNode->GetName();								
-								
-								const FString& PayloadKeyString = *PayloadKey;
-								TSharedPtr<FPayloadContextBase> PayloadContext = PayloadContexts.FindChecked(*PayloadKey);
-								if (FAnimationPayloadContext* AnimationPayloadContext = static_cast<FAnimationPayloadContext*>(PayloadContext.Get()))
+								if(EInterchangePropertyTracks PropertyTrack = InterchangeFbxSettings->GetPropertyTrack(CurveNodeName); PropertyTrack != EInterchangePropertyTracks::None)
 								{
-									if (AnimationPayloadContext->AttributeFetchPayloadData.IsSet())
-									{
-										EInterchangeAnimationPayLoadType PayloadType = AnimationPayloadContext->AttributeFetchPayloadData->bAttributeTypeIsStepCurveAnimation ? EInterchangeAnimationPayLoadType::STEPCURVE : EInterchangeAnimationPayLoadType::CURVE;
-
-										if (EInterchangePropertyTracks PropertyTrack = InterchangeFbxSettings->GetPropertyTrack(CurveNodeName); PropertyTrack != EInterchangePropertyTracks::None)
-										{
-											AddAnimationTrackNode(PropertyTrack, CurveNodeName, *PayloadKey, PayloadType);
-										}
-
-										UnrealNode->AddInt32Attribute(FString(CurveNodeName) + TEXT("_AnimationPayloadType"), (int32)PayloadType);
-									}
+									AddAnimationTrackNode(PropertyTrack, CurveNodeName, *PayloadKey, GetPropertyPayloadType(PropertyType));
 								}
 							}
 						}
@@ -459,22 +470,9 @@ namespace UE
 							if(PayloadKey.IsSet())
 							{
 								const char* CurveNodeName = CurveNode->GetName();
-								
-								const FString& PayloadKeyString = *PayloadKey;
-								TSharedPtr<FPayloadContextBase> PayloadContext = PayloadContexts.FindChecked(*PayloadKey);
-								if (FAnimationPayloadContext* AnimationPayloadContext = static_cast<FAnimationPayloadContext*>(PayloadContext.Get()))
+								if(EInterchangePropertyTracks PropertyTrack = InterchangeFbxSettings->GetPropertyTrack(CurveNodeName); PropertyTrack != EInterchangePropertyTracks::None)
 								{
-									if (AnimationPayloadContext->AttributeFetchPayloadData.IsSet())
-									{
-										EInterchangeAnimationPayLoadType PayloadType = AnimationPayloadContext->AttributeFetchPayloadData->bAttributeTypeIsStepCurveAnimation ? EInterchangeAnimationPayLoadType::STEPCURVE : EInterchangeAnimationPayLoadType::CURVE;
-
-										if (EInterchangePropertyTracks PropertyTrack = InterchangeFbxSettings->GetPropertyTrack(CurveNodeName); PropertyTrack != EInterchangePropertyTracks::None)
-										{
-											AddAnimationTrackNode(PropertyTrack, CurveNodeName, *PayloadKey, PayloadType);
-										}
-
-										UnrealNode->AddInt32Attribute(FString(CurveNodeName) + TEXT("_AnimationPayloadType"), (int32)PayloadType);
-									}
+									AddAnimationTrackNode(PropertyTrack, CurveNodeName, *PayloadKey, GetPropertyPayloadType(PropertyType));
 								}
 							}
 						}
