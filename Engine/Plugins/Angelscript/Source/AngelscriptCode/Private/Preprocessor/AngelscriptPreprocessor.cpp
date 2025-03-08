@@ -2946,6 +2946,11 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifdef "), 7) == 0)
 			{
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 7);
+				if (!PreprocessorFlagsFromIni.Contains(Identifier) && PreprocessorFlags.Contains(Identifier))
+				{
+					LineError(File, LineNumber, FString::Printf(TEXT("#ifdef %s is always true, you probably want #if/#elif"), *Identifier));
+					bHasError = true;
+				}
 				const bool bValue = PreprocessorFlags.Find(Identifier) != nullptr;
 				KillRawLine(File, ChunkEnd);
 				IfDefStack.Push({bValue, bValue, false, Identifier});
@@ -2956,6 +2961,11 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("#ifndef "), 8) == 0)
 			{
 				FString Identifier = ReadIdentifier(File, ChunkEnd + 8);
+				if (!PreprocessorFlagsFromIni.Contains(Identifier) && PreprocessorFlags.Contains(Identifier))
+				{
+					LineError(File, LineNumber, FString::Printf(TEXT("#ifndef %s is always false, you probably want #if/#elif"), *Identifier));
+					bHasError = true;
+				}
 				const bool bValue = PreprocessorFlags.Find(Identifier) == nullptr;
 				KillRawLine(File, ChunkEnd);
 				IfDefStack.Push({bValue, bValue, false, Identifier});
