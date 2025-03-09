@@ -2913,6 +2913,12 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				}
 			}
 
+			// mark as hashable
+			if (PropDesc->PropertyType.CanHashValue())
+			{
+				NewProperty->SetPropertyFlags(CPF_HasGetValueTypeHash);
+			}
+
 			// Add property to class children
 			NewProperty->Next = InStruct->ChildProperties;
 			InStruct->ChildProperties = NewProperty;

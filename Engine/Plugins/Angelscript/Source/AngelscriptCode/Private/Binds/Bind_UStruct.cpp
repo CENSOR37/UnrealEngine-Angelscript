@@ -222,7 +222,17 @@ struct FUStructType : FAngelscriptType
 	bool CanHashValue(const FAngelscriptTypeUsage& Usage) const override
 	{
 		auto* Ops = GetOps(Usage);
-		return Ops != nullptr && Ops->HasGetTypeHash();
+		if (Ops != nullptr)
+			return Ops->HasGetTypeHash();
+
+		// although we updated ASStruct to record and report its hash ability via ICppStructOps,
+		// when this function is called by CanCreateProperty(), Ops will still be null. so duplicate
+		// the same inner check here.
+		if (Usage.ScriptClass == nullptr)
+			return false;
+		const FString HashDecl = TEXT("uint32 Hash() const");
+		asIScriptFunction* HashFunction = Usage.ScriptClass->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl));
+		return HashFunction != nullptr;
 	}
 
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
@@ -230,6 +240,7 @@ struct FUStructType : FAngelscriptType
 		auto* Ops = GetOps(Usage);
 		if (Ops == nullptr)
 			return 0;
+
 		return Ops->GetStructTypeHash(Address);
 	}
 

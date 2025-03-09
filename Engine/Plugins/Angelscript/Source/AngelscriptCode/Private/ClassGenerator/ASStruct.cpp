@@ -21,6 +21,7 @@ struct FASStructOps : UASStruct::ICppStructOps
 	asIScriptFunction* EqualsFunction;
 	asIScriptFunction* ConstructFunction;
 	asIScriptFunction* ToStrFunction;
+	asIScriptFunction* HashFunction;
 
 	FASStructOps(UASStruct* InStruct, int32 InSize, int32 InAlignment)
 		: UASStruct::ICppStructOps(InSize, InAlignment)
@@ -37,6 +38,9 @@ struct FASStructOps : UASStruct::ICppStructOps
 		Capabilities.HasDestructor = true;
 		Capabilities.HasCopy = true;
 		Capabilities.HasIdentical = (EqualsFunction != nullptr);
+		Capabilities.HasGetTypeHash = (HashFunction != nullptr);
+		// used by blueprint
+		Capabilities.ComputedPropertyFlags |= (HashFunction != nullptr) ? CPF_HasGetValueTypeHash : CPF_None;
 
 		return Capabilities;
 	}
@@ -73,12 +77,23 @@ struct FASStructOps : UASStruct::ICppStructOps
 			{
 				ToStrFunction = nullptr;
 			}
+
+			if (ScriptType->GetFirstMethod("Hash") != nullptr)
+			{
+				const FString HashDecl = TEXT("uint32 Hash() const");
+				HashFunction = ScriptType->GetMethodByDecl(TCHAR_TO_ANSI(*HashDecl));
+			}
+			else
+			{
+				HashFunction = nullptr;
+			}
 		}
 		else
 		{
 			EqualsFunction = nullptr;
 			ConstructFunction = nullptr;
 			ToStrFunction = nullptr;
+			HashFunction = nullptr;
 		}
 	}
 
@@ -166,7 +181,17 @@ struct FASStructOps : UASStruct::ICppStructOps
 	virtual void PostScriptConstruct(void *Data) {}
 	virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) {}
 
-	virtual uint32 GetStructTypeHash(const void* Src) { return 0; }
+	virtual uint32 GetStructTypeHash(const void* Src)
+	{
+		if (HashFunction == nullptr)
+			return 0;
+
+		FAngelscriptContext Context;
+		Context->Prepare(HashFunction);
+		Context->SetObject(const_cast<void*>(Src));
+		Context->Execute();
+		return Context->GetReturnDWord();
+	}
 
 	virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() { return nullptr; }
 
