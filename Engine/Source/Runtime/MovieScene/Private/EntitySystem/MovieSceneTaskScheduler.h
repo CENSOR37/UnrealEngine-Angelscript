@@ -20,7 +20,274 @@ namespace UE::MovieScene
 struct FTaskExecutionFlags;
 class FEntitySystemScheduler;
 
-using FTaskBitSet = TSparseBitSet<uint64, TDynamicSparseBitSetBucketStorage<uint16, 4>>;
+
+
+
+template<typename HashType, typename BucketStorage = TDynamicSparseBitSetBucketStorage<uint8, 4>>
+struct TDynamicSparseBitSet;
+
+/**
+ * NOTE: This class is currently considered internal only, and should only be used by engine code.
+ * A dynamically sized sparse bitset comprising multiple TSparseBitSets.
+ * 
+ * In theory this class supports the full integer range, it is optimized for small numbers of set bits within a large range, ideally when they occupy the same adjacent space.
+ */
+template<typename HashType, typename BucketStorage>
+struct TDynamicSparseBitSet
+{
+	/**
+	 * Get the maximum number of bits that this bitset supports
+	 */
+	uint32 GetMaxNumBits() const
+	{
+		return MAX_uint32;
+	}
+
+
+	/**
+	 * Set the bit at the specified index.
+	 * Any bits between Num and BitIndex will be considered 0.
+	 *
+	 * @return true if the bit was previously considered 0 and is now set, false if it was already set.
+	 */
+	ESparseBitSetBitResult SetBit(uint32 Bit)
+	{
+		const uint32 Bucket = Bit / NumBitsInBucket;
+
+		Bit -= Bucket*NumBitsInBucket;
+
+		FEntry* EntrPtr = Entries.GetData();
+
+		const int32 Num = Entries.Num();
+		for (int32 EntryIndex = 0; EntryIndex < Num; ++EntryIndex)
+		{
+			if (EntrPtr[EntryIndex].Offset == Bucket)
+			{
+				return EntrPtr[EntryIndex].Bits.SetBit(Bit);
+			}
+			else if (EntrPtr[EntryIndex].Offset > Bucket)
+			{
+				Entries.InsertUninitialized(EntryIndex);
+				new(&Entries[EntryIndex]) FEntry(Bucket, Bit);
+				return ESparseBitSetBitResult::NewlySet;
+			}
+		}
+
+		Entries.Emplace(Bucket, Bit);
+		return ESparseBitSetBitResult::NewlySet;
+	}
+
+
+	/**
+	 * Check whether this container has any bits set
+	 */
+	bool IsEmpty() const
+	{
+		return Entries.Num() == 0;
+	}
+
+
+	/**
+	 * Check whether the specified bit index is set
+	 */
+	bool IsBitSet(uint32 Bit) const
+	{
+		const uint32 Bucket = Bit / NumBitsInBucket;
+
+		const FEntry* EntrPtr = Entries.GetData();
+
+		const int32 Num = Entries.Num();
+		for (int32 EntryIndex = 0; EntryIndex < Num; ++EntryIndex)
+		{
+			if (EntrPtr[EntryIndex].Offset == Bucket)
+			{
+				return EntrPtr[EntryIndex].Bits.IsBitSet(Bit);
+			}
+			if (EntrPtr[EntryIndex].Offset > Bucket)
+			{
+				return false;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Count the total number of set bits in this container
+	 */
+	uint32 CountSetBits() const
+	{
+		uint32 SetBits = 0;
+		for (const FEntry& Entry : Entries)
+		{
+			SetBits += Entry.Bits.CountSetBits();
+		}
+		return SetBits;
+	}
+
+
+	TDynamicSparseBitSet<HashType, BucketStorage>& operator|=(const TDynamicSparseBitSet<HashType, BucketStorage>& Other)
+	{
+		if (Other.Entries.Num() == 0)
+		{
+			return *this;
+		}
+
+		if (Entries.Num() == 0)
+		{
+			*this = Other;
+			return *this;
+		}
+
+
+		int32 ThisIndex = 0;
+		int32 OtherIndex = 0;
+
+		while (OtherIndex < Other.Entries.Num() && Other.Entries[OtherIndex].Offset < Entries[0].Offset)
+		{
+			++OtherIndex;
+		}
+
+		if (OtherIndex > 0)
+		{
+			Entries.Insert(Other.Entries.GetData(), OtherIndex, 0);
+		}
+
+		while (OtherIndex < Other.Entries.Num() && ThisIndex < Entries.Num())
+		{
+			if (Other.Entries[OtherIndex].Offset < Entries[ThisIndex].Offset)
+			{
+				Entries.Insert(Other.Entries[OtherIndex], ThisIndex);
+				++OtherIndex;
+			}
+			else if (Other.Entries[OtherIndex].Offset == Entries[ThisIndex].Offset)
+			{
+				Entries[ThisIndex].Bits |= Other.Entries[OtherIndex].Bits;
+				++OtherIndex;
+				++ThisIndex;
+			}
+			else
+			{
+				++ThisIndex;
+			}
+		}
+
+		return *this;
+	}
+
+
+private:
+
+	using FBucketBitSet = TSparseBitSet<HashType, BucketStorage>;
+
+	static constexpr uint32 NumBitsInBucket = FBucketBitSet::MaxNumBits;
+
+	struct FEntry
+	{
+		FEntry(uint32 InOffset)
+			: Offset(InOffset)
+		{
+		}
+		FEntry(uint32 InOffset, uint32 InBit)
+			: Offset(InOffset)
+		{
+			checkSlow(InBit < FBucketBitSet::MaxNumBits);
+			Bits.SetBit(InBit);
+		}
+
+		FBucketBitSet Bits;
+		uint32 Offset;
+	};
+
+public:
+
+	struct FIterator
+	{
+		static FIterator Begin(const TDynamicSparseBitSet<HashType, BucketStorage>* InBitSet)
+		{
+			FIterator It;
+			It.Entries = InBitSet->Entries.GetData();
+			It.NumEntries = InBitSet->Entries.Num();
+			It.EntryIndex = 0;
+			It.CurrentOffsetInBits = 0;
+
+			if (It.NumEntries != 0)
+			{
+				It.CurrentOffsetInBits = It.Entries[0].Offset * NumBitsInBucket;
+				It.BucketIt = BucketIterator::Begin(&It.Entries[0].Bits);
+			}
+			return It;
+		}
+		static FIterator End(const TDynamicSparseBitSet<HashType, BucketStorage>* InBitSet)
+		{
+			FIterator It;
+			It.Entries = InBitSet->Entries.GetData();
+			It.NumEntries = InBitSet->Entries.Num();
+			It.EntryIndex = It.NumEntries;
+			It.CurrentOffsetInBits = 0;
+			return It;
+		}
+
+		void operator++()
+		{
+			using namespace Private;
+
+			++BucketIt.GetValue();
+			if (!BucketIt.GetValue())
+			{
+				++EntryIndex;
+				if (EntryIndex < NumEntries)
+				{
+					CurrentOffsetInBits = Entries[EntryIndex].Offset * NumBitsInBucket;
+					BucketIt = BucketIterator::Begin(&Entries[EntryIndex].Bits);
+				}
+				else
+				{
+					CurrentOffsetInBits = 0;
+					BucketIt.Reset();
+				}
+			}
+		}
+
+		int32 operator*() const
+		{
+			return CurrentOffsetInBits + *(BucketIt.GetValue());
+		}
+
+		explicit operator bool() const
+		{
+			return EntryIndex < NumEntries;
+		}
+
+		friend bool operator==(const FIterator& A, const FIterator& B)
+		{
+			return A.Entries == B.Entries && A.EntryIndex == B.EntryIndex && A.BucketIt == B.BucketIt;
+		}
+		friend bool operator!=(const FIterator& A, const FIterator& B)
+		{
+			return !(A == B);
+		}
+private:
+		FIterator() = default;
+
+		using BucketIterator = typename TSparseBitSet<HashType, BucketStorage>::FIterator;
+
+		const typename TDynamicSparseBitSet<HashType, BucketStorage>::FEntry* Entries;
+		TOptional<BucketIterator> BucketIt;
+		int32 NumEntries;
+		int32 EntryIndex;
+		int32 CurrentOffsetInBits;
+	};
+
+	friend FIterator begin(const TDynamicSparseBitSet<HashType, BucketStorage>& In) { return FIterator::Begin(&In); }
+	friend FIterator end(const TDynamicSparseBitSet<HashType, BucketStorage>& In)   { return FIterator::End(&In); }
+
+	TArray<FEntry> Entries;
+};
+
+
+
+using FTaskBitSet = TDynamicSparseBitSet<uint32, TDynamicSparseBitSetBucketStorage<uint16, 0>>; // Buckets of 512 task bits
 
 /**
  * Structure used for tracking task dependencies that must be propagated from system to system
@@ -106,9 +373,7 @@ struct FScheduledTask
 	struct FLockedComponentData
 	{
 		/** Relative pointer to the start of our prelocked data inside FEntitySystemScheduler::PreLockedComponentData */
-		TRelativePtr<FPreLockedDataPtr> PreLockedDataStart;
-		/** Number of entries within our prelocked data */
-		uint16 PrelockedDataSize = 0;
+		TArray<FPreLockedDataPtr> PreLockedComponentData;
 		/** Allocation index within FEntityManager::EntityAllocations */
 		uint16 AllocationIndex = MAX_uint16;
 	};
@@ -287,11 +552,6 @@ public:
 		return EntityManager;
 	}
 
-	const FPreLockedDataPtr* GetPrelockedDataBuffer() const
-	{
-		return PreLockedComponentData.GetData();
-	}
-
 	FEntityAllocationWriteContext GetWriteContextOffset() const
 	{
 		return WriteContextBase;
@@ -315,6 +575,7 @@ public:
 	 * @param OptRunInlineIndex    (Optional) When non-null, can be assigned a new task to run inline after this function call to avoid scheduling overhead
 	 */
 	void PrerequisiteCompleted(FTaskID TaskID, int32* OptRunInlineIndex) const;
+	void PrerequisiteCompleted(const FScheduledTask* Task, int32* OptRunInlineIndex) const;
 
 	/**
 	 * Called when all tasks have been completed
@@ -330,9 +591,6 @@ public:
 private:
 	/** Array of task data. Constant once EndConstruction has been called */
 	TArray<FScheduledTask> Tasks;
-
-	/** Array of pre-locked component data for each individual task. FLockedComponentData::PreLockedDataStart defines the start ptr relative to GetData, and PrelockedDataSize denotes the size */
-	TArray<FPreLockedDataPtr> PreLockedComponentData;
 
 	/** Pointer to the current node's system prerequisites if any. Only valid during construction. */
 	FTaskPrerequisiteCache* CurrentPrerequisites = nullptr;

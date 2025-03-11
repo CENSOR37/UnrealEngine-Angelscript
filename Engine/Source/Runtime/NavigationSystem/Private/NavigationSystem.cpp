@@ -174,6 +174,34 @@ CSV_DEFINE_CATEGORY(NavTasksDelays, true);
 CSV_DEFINE_CATEGORY(NavTasks, true);
 CSV_DEFINE_CATEGORY(NavInvokers, true);
 
+namespace UE::Navigation::Private
+{
+static bool bComponentShouldWaitForActorToRegister = true;
+static FAutoConsoleVariableRef CVarRollbackNavigationComponentShouldWaitForActorToRegister(
+	TEXT("UE.Rollback.Navigation.ComponentShouldWaitForActorToRegister"), bComponentShouldWaitForActorToRegister,
+	TEXT("Components registration to navigation octree will be postponed until owning actor is registered to the octree."
+		"\nCategory: [Navigation]"),
+	ECVF_Default);
+
+bool ShouldComponentWaitForActorToRegister(const UActorComponent* Comp)
+{
+	if (bComponentShouldWaitForActorToRegister)
+	{
+		// Ignore operations on components until the actor has registered all its components to the scene.
+		// Then, Actor registration to the navigation octree will also registers its components to the octree.
+		if (const AActor* Owner = Comp->GetOwner())
+		{
+			if (!Owner->HasActorRegisteredAllComponents())
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+} // UE::Navigation::Private
+
 //----------------------------------------------------------------------//
 // consts
 //----------------------------------------------------------------------//
@@ -1153,14 +1181,29 @@ bool UNavigationSystemV1::ConditionalPopulateNavOctree()
 #endif // WITH_RECAST
 			}
 
-			if (!DefaultOctreeController.IsNavigationOctreeLocked()
-				&& Repository != nullptr)
+			if (!DefaultOctreeController.IsNavigationOctreeLocked())
 			{
-				// Register all elements registered in the repository world subsystem.
-				Repository->ForEachNavigationElement([this](const TSharedRef<const FNavigationElement>& Element)
+				UWorld* World = GetWorld();
+				check(World);
+
+				// Register level collisions
+				for (int32 LevelIndex = 0; LevelIndex < World->GetNumLevels(); ++LevelIndex)
 				{
-					RegisterNavigationElementWithNavOctree(Element, FNavigationOctreeController::OctreeUpdate_Default);
-				});
+					ULevel* Level = World->GetLevel(LevelIndex);
+					if (ensure(Level) && Level->bIsVisible)
+					{
+						AddLevelToOctree(*Level);
+					}
+				}
+
+				if (Repository != nullptr)
+				{
+					// Register all elements registered in the repository world subsystem.
+					Repository->ForEachNavigationElement([this](const TSharedRef<const FNavigationElement>& Element)
+						{
+							RegisterNavigationElementWithNavOctree(Element, FNavigationOctreeController::OctreeUpdate_Default);
+						});
+				}
 			}
 		}
 	}
@@ -3315,6 +3358,11 @@ void UNavigationSystemV1::RegisterComponentToNavOctree(UActorComponent* Comp)
 		return;
 	}
 
+	if (UE::Navigation::Private::ShouldComponentWaitForActorToRegister(Comp))
+	{
+		return;
+	}
+
 	if (INavRelevantInterface* NavInterface = Cast<INavRelevantInterface>(Comp))
 	{
 		const AActor* OwnerActor = Comp->GetOwner();
@@ -3370,6 +3418,11 @@ void UNavigationSystemV1::UnregisterComponentToNavOctree(UActorComponent* Comp)
 	// skip IsComponentRelevantForNavigation check, it's only for adding new stuff
 	if (Comp)
 	{
+		if (UE::Navigation::Private::ShouldComponentWaitForActorToRegister(Comp))
+		{
+			return;
+		}
+
 		UnregisterNavRelevantObjectStatic(*Comp);
 	}
 }
@@ -3663,6 +3716,11 @@ void UNavigationSystemV1::UpdateComponentInNavOctree(UActorComponent& Comp)
 	SCOPE_CYCLE_COUNTER(STAT_NavOctreeBookkeeping);
 
 	if (ShouldUpdateNavOctreeOnComponentChange() == false)
+	{
+		return;
+	}
+
+	if (UE::Navigation::Private::ShouldComponentWaitForActorToRegister(&Comp))
 	{
 		return;
 	}
@@ -3994,9 +4052,27 @@ void UNavigationSystemV1::OnActorRegistered(AActor* Actor)
 		return;
 	}
 
-	if (const INavRelevantInterface* NavInterface = Cast<INavRelevantInterface>(Actor))
+	if (UE::Navigation::Private::bComponentShouldWaitForActorToRegister)
 	{
-		RegisterNavRelevantObjectStatic(*NavInterface, *Actor);
+		checkf(Actor && Actor->HasActorRegisteredAllComponents()
+			, TEXT("Actor is expected to be valid and all its components registered."));
+
+		// Tell all components they need to update their navigation bounds before getting registered to the navigation octree.
+		UpdateNavOctreeBounds(Actor);
+
+		// Register actor and all its components to the navigation octree.
+		// i.e., equivalent to:
+		// RegisterNavRelevantObjectStatic(Actor)
+		// For (Component C : Actor->GetComponents())
+		//    RegisterNavRelevantObjectStatic(C)
+		UpdateActorAndComponentsInNavOctree(*Actor);
+	}
+	else
+	{
+		if (const INavRelevantInterface* NavInterface = Cast<INavRelevantInterface>(Actor))
+		{
+			RegisterNavRelevantObjectStatic(*NavInterface, *Actor);
+		}
 	}
 }
 
@@ -4935,18 +5011,9 @@ void UNavigationSystemV1::OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWor
 
 void UNavigationSystemV1::AddLevelToOctree(ULevel& Level)
 {
+	// We only need to add level collision (BSP)
+	// Actors and components are handled by the navigation element repository.
 	AddLevelCollisionToOctree(&Level);
-
-	for (int32 ActorIndex = 0; ActorIndex < Level.Actors.Num(); ActorIndex++)
-	{
-		AActor* Actor = Level.Actors[ActorIndex];
-
-		const bool bLegalActor = IsValid(Actor);
-		if (bLegalActor)
-		{
-			UpdateActorAndComponentsInNavOctree(*Actor);
-		}
-	}
 }
 
 void UNavigationSystemV1::AddLevelCollisionToOctree(ULevel* Level)

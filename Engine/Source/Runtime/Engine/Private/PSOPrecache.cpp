@@ -11,6 +11,8 @@
 #include "Materials/MaterialInterface.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveSceneInfo.h"
+#include "PSOPrecacheValidation.h"
+#include "GlobalPSOPrecache.h"
 
 static TAutoConsoleVariable<int32> CVarPrecacheGlobalComputeShaders(
 	TEXT("r.PSOPrecache.GlobalShaders"),
@@ -74,6 +76,8 @@ static FAutoConsoleVariableRef CVarPSOPrecacheMode(
 	TEXT(" 1: Preload shaders\n"),
 	ECVF_Default
 );
+
+CSV_DECLARE_CATEGORY_EXTERN(PSOPrecache);
 
 EPSOPrecacheMode GetPSOPrecacheMode()
 {
@@ -167,4 +171,24 @@ void AddMaterialInterfacePSOPrecacheParamsToList(const FMaterialInterfacePSOPrec
 	{
 		List.Add(EntryToAdd);
 	}
+}
+
+FGlobalPSOCollectorManager::FPSOCollectorData FGlobalPSOCollectorManager::PSOCollectors[FGlobalPSOCollectorManager::MaxPSOCollectorCount] = {};
+
+int32 FGlobalPSOCollectorManager::GetIndex(const TCHAR* Name)
+{
+	#if PSO_PRECACHING_VALIDATE
+	if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+	{
+		for (int32 Index = 0; Index < PSOCollectorCount; ++Index)
+		{
+			if (FCString::Strcmp(PSOCollectors[Index].Name, Name) == 0)
+			{
+				return Index;
+			}
+		}
+	}
+	#endif
+
+	return INDEX_NONE;
 }

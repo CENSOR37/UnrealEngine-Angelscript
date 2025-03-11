@@ -128,6 +128,8 @@ struct FOptionalVulkanDeviceExtensionProperties
 		FMemory::Memzero(*this);
 	}
 
+	VkPhysicalDeviceDriverPropertiesKHR PhysicalDeviceDriverProperties;
+
 	VkPhysicalDeviceDescriptorBufferPropertiesEXT DescriptorBufferProps;
 	VkPhysicalDeviceSubgroupSizeControlPropertiesEXT SubgroupSizeControlProperties;
 
@@ -162,6 +164,7 @@ private:
 	VkPhysicalDeviceVulkan13Features Core_1_3;
 
 	friend class FVulkanDevice;
+	friend FVulkanDynamicRHI;
 };
 
 

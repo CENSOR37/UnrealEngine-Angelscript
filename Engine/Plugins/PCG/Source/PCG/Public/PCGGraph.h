@@ -34,6 +34,7 @@ enum class EPCGGraphParameterEvent
 	ValueModifiedLocally,
 	ValueModifiedByParent,
 	MultiplePropertiesAdded,
+	UndoRedo,
 	None
 };
 
@@ -247,6 +248,7 @@ public:
 #if WITH_EDITOR
 	virtual void PreEditChange(FProperty* InProperty) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditUndo() override;
 #endif
 	/** ~End UObject interface */
 

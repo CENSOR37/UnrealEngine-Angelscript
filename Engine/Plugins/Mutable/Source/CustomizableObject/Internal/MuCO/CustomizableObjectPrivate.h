@@ -914,10 +914,10 @@ namespace MutablePrivate
 		FModelStreamableData ModelStreamableData;
 
 		/** */
-		TArray64<uint8> MorphData;
+		FModelStreamableData MorphStreamableData;
 
 		/** */
-		TArray64<uint8> ClothingData;
+		FModelStreamableData ClothingStreamableData;
 
 		/** List of files to serialize. Each file has a list of binary blocks to be serialized. */
 		TArray<FFile> BulkDataFiles;
@@ -1575,6 +1575,6 @@ public:
 	
 	static constexpr int32 CurrentSupportedVersion = ECustomizableObjectVersions::LastCustomizableObjectVersion;
 	
-	static constexpr int32 DerivedDataVersion = 1;
+	static constexpr int32 DerivedDataVersion = 2;
 };
 

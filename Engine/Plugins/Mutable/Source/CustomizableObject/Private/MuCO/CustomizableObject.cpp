@@ -1135,9 +1135,9 @@ bool UCustomizableObject::ConditionalAutoCompile()
 	{
 		// Sync/Async compilation
 		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*this, !System->IsAutoCompilationSync());
-		CompileRequest->GetCompileOptions().bSilentCompilation = true;
-		EditorModule->CompileCustomizableObject(CompileRequest);
-	}
+			CompileRequest->GetCompileOptions().bSilentCompilation = true;
+			EditorModule->CompileCustomizableObject(CompileRequest);
+		}
 
 	return IsCompiled();
 }
@@ -1284,15 +1284,20 @@ void UCustomizableObjectPrivate::AddUncompiledCOWarning(const FString& Additiona
 	System->AddUncompiledCOWarning(*GetPublic(), &AdditionalLoggingInfo);
 }
 
-
 USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const FName& ComponentName) const
 {
 #if WITH_EDITORONLY_DATA
-	if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
+	if (!IsRunningGame())
 	{
-		return Module->GetReferenceSkeletalMesh(*this, ComponentName);
+		if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
+		{
+			return Module->GetReferenceSkeletalMesh(*this, ComponentName);
+		}
+		
+		return nullptr;
 	}
-#else
+#endif
+
 	const FModelResources& ModelResources = Private->GetModelResources();
 	int32 ObjectComponentIndex = ModelResources.ComponentNames.IndexOfByKey(ComponentName);
 	if (ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
@@ -1300,10 +1305,9 @@ USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const 
 		// Can be nullptr if RefSkeletalMeshes are not loaded yet.
 		return ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex].SkeletalMesh;
 	}
-#endif
+	
 	return nullptr;
 }
-
 
 int32 UCustomizableObject::FindState( const FString& Name ) const
 {
@@ -2043,7 +2047,7 @@ void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(int32 State,
 	{
 		return;
 	}
-	
+
 	for (const TPair<FString, FString>& ForcedParameter : StateData->ForcedParameterValues)
 	{
 		int32 ForcedParameterIndex = FindParameter(ForcedParameter.Key);
@@ -2061,23 +2065,23 @@ void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(int32 State,
 			{
 				FString StringValue = ForcedParameter.Value;
 				if (StringValue.IsNumeric())
-				{
+			{
 					Parameters->SetIntValue(ForcedParameterIndex, FCString::Atoi(*StringValue));
-				}
+			}
 				else
 				{
 					int32 IntParameterIndex = FindIntParameterValue(ForcedParameterIndex, StringValue);
 					Parameters->SetIntValue(ForcedParameterIndex, IntParameterIndex);
-				}
+		}
 				break;
-			}
+	}
 			case EMutableParameterType::Bool:
-			{
+	{
 				Parameters->SetBoolValue(ForcedParameterIndex, ForcedParameter.Value.ToBool());
 				break;
 			}
 			default:
-			{
+		{
 				UE_LOG(LogMutable, Warning, TEXT("Forced parameter type not supported."));
 				break;
 			}
@@ -2123,7 +2127,7 @@ int32 UCustomizableObjectPrivate::GetMinLODIndex() const
 	}
 
 	return FMath::Max(MinLODIdx, static_cast<int32>(GetModelResources().FirstLODAvailable));
-}
+	}
 
 
 //-------------------------------------------------------------------------------------------------
@@ -2539,22 +2543,25 @@ namespace MutablePrivate
 		}
 		else if (DataType == EDataType::RealTimeMorph)
 		{
-			SourceData = PlatformData->MorphData.GetData();
+			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
+			{
+				const FBlock& Block = Blocks[BlockIndex];
+				check(Block.Offset + Block.Size <= DestSize);
+				PlatformData->MorphStreamableData.Get(Block.Id, TArrayView64<uint8>(DestData.GetData() + Block.Offset, Block.Size), bDropData);
+			}
 		}
 		else if (DataType == EDataType::Clothing)
 		{
-			SourceData = PlatformData->ClothingData.GetData();
+			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
+			{
+				const FBlock& Block = Blocks[BlockIndex];
+				check(Block.Offset + Block.Size <= DestSize);
+				PlatformData->ClothingStreamableData.Get(Block.Id, TArrayView64<uint8>(DestData.GetData() + Block.Offset, Block.Size), bDropData);
+			}
 		}
 		else
 		{
 			checkf(false, TEXT("Unknown file DataType found."));
-		}
-
-		for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
-		{
-			const FBlock& Block = Blocks[BlockIndex];
-			check(Block.Offset + Block.Size <= DestSize);
-			FMemory::Memcpy(DestData.GetData() + Block.Offset, SourceData + Block.Offset, Block.Size);
 		}
 	}
 
@@ -2878,16 +2885,21 @@ namespace MutablePrivate
 				const uint32 BlockSize = Model->GetRomSize(RomIndex);
 				const uint16 BlockResourceType = IgnoreMask & Model->GetRomType(RomIndex);
 				const mu::ERomFlags BlockFlags = (mu::ERomFlags)(IgnoreMask & (uint16)Model->GetRomFlags(RomIndex));
-
+				
 				FFileCategoryID CurrentCategory = { EDataType::Model, BlockResourceType, uint16(BlockFlags) };
-				FBlock CurrentBlock = { BlockId, SourceBlockId, BlockSize, 0 };
+				FBlock CurrentBlock = 
+				{ 
+					.Id = BlockId, 
+					.SourceId = SourceBlockId, 
+					.Size = BlockSize, 
+					.Offset = 0 
+				};
+
 				AddNode(RootNode, NumRoms, CurrentCategory, CurrentBlock);
 			}
 		}
 
 		{
-			uint64 SourceOffset = 0;
-
 			const TMap<uint32, FRealTimeMorphStreamable>& RealTimeMorphStreamables = ModelStreamableBulkData.RealTimeMorphStreamables;
 
 			const FFileCategoryID RealTimeMorphCategory = { EDataType::RealTimeMorph, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
@@ -2896,16 +2908,19 @@ namespace MutablePrivate
 			{
 				const uint32 BlockSize = MorphStreamable.Value.Size;
 
-				FBlock CurrentBlock = { MorphStreamable.Key, MorphStreamable.Value.SourceId, BlockSize, SourceOffset };
-				AddNode(RootNode, NumRoms, RealTimeMorphCategory, CurrentBlock);
+				FBlock CurrentBlock = 
+				{ 
+					.Id = MorphStreamable.Key, 
+					.SourceId = MorphStreamable.Value.SourceId, 
+					.Size = BlockSize,
+					.Offset = 0 
+				};
 
-				SourceOffset += BlockSize;
+				AddNode(RootNode, NumRoms, RealTimeMorphCategory, CurrentBlock);
 			}
 		}
 
 		{
-			uint64 SourceOffset = 0;
-
 			const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData.ClothingStreamables;
 
 			const FFileCategoryID ClothingCategory = { EDataType::Clothing, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
@@ -2914,10 +2929,15 @@ namespace MutablePrivate
 			{
 				const uint32 BlockSize = ClothStreamable.Value.Size;
 
-				FBlock CurrentBlock = { ClothStreamable.Key, ClothStreamable.Value.SourceId, BlockSize, SourceOffset };
-				AddNode(RootNode, NumRoms, ClothingCategory, CurrentBlock);
+				FBlock CurrentBlock = 
+				{ 
+					.Id = ClothStreamable.Key, 
+					.SourceId = ClothStreamable.Value.SourceId, 
+					.Size = BlockSize, 
+					.Offset = 0 
+				};
 
-				SourceOffset += BlockSize;
+				AddNode(RootNode, NumRoms, ClothingCategory, CurrentBlock);
 			}
 		}
 
@@ -3324,29 +3344,17 @@ void UCustomizableObjectPrivate::LoadCompiledDataFromDDC(FCompilationOptions Opt
 							}
 							case MutablePrivate::EDataType::RealTimeMorph:
 							{
-								// Store the MorphData in a single array.
-								uint64 Offset = CachedData.MorphData.Num();
-								CachedData.MorphData.Append(TempData.GetData(), RawSize);
-
-								// Fix offsets
 								for (const MutablePrivate::FBlock& Block : File->Blocks)
 								{
-									ModelStreamables->RealTimeMorphStreamables[Block.Id].Block.Offset = Offset;
-									Offset += Block.Size;
+									CachedData.MorphStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 								}
 								break;
 							}
 							case MutablePrivate::EDataType::Clothing:
 							{
-								// Store the ClothingData in a single array.
-								uint64 Offset = CachedData.ClothingData.Num();
-								CachedData.ClothingData.Append(TempData.GetData(), RawSize);
-
-								// Fix offsets
 								for (const MutablePrivate::FBlock& Block : File->Blocks)
 								{
-									ModelStreamables->ClothingStreamables[Block.Id].Block.Offset = Offset;
-									Offset += Block.Size;
+									CachedData.ClothingStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 								}
 								break;
 							}

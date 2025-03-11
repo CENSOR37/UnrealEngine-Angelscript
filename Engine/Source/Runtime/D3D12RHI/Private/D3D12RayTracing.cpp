@@ -1492,9 +1492,9 @@ public:
 
 		for (uint32 WorkerIndex = 1; WorkerIndex < MaxBindingWorkers; ++WorkerIndex)
 		{
-			for (FD3D12Resource* Resource : WorkerData[WorkerIndex].ReferencedD3D12Resources)
+			for (FD3D12BaseShaderResource* BaseShaderResource : WorkerData[WorkerIndex].ReferencedD3D12BaseShaderResources)
 			{
-				AddResourceReference(Resource, 0);
+				AddBaseShaderResourceReference(BaseShaderResource, 0);
 			}
 
 			for (FD3D12ShaderResourceView* SRV : WorkerData[WorkerIndex].TransitionSRVs)
@@ -1507,7 +1507,10 @@ public:
 				AddResourceTransition(UAV, 0);
 			}
 
+			WorkerData[WorkerIndex].ReferencedD3D12ResourceSet.Empty();
 			WorkerData[WorkerIndex].ReferencedD3D12Resources.Empty();
+			WorkerData[WorkerIndex].ReferencedD3D12BaseShaderResourceSet.Empty();
+			WorkerData[WorkerIndex].ReferencedD3D12BaseShaderResources.Empty();
 			WorkerData[WorkerIndex].TransitionSRVs.Empty();
 			WorkerData[WorkerIndex].TransitionUAVs.Empty();
 			WorkerData[WorkerIndex].TransitionViewSet.Empty();
@@ -1656,13 +1659,27 @@ public:
 		}
 	};
 	
-	void AddResourceReference(FD3D12Resource* D3D12Resource, uint32 WorkerIndex)
+	void AddBaseShaderResourceReference(FD3D12BaseShaderResource* D3D12BaseShaderResource, uint32 WorkerIndex)
 	{
-		bool bIsAlreadyInSet = false;
-		WorkerData[WorkerIndex].ReferencedD3D12ResourceSet.Add(D3D12Resource, &bIsAlreadyInSet);
-		if (!bIsAlreadyInSet)
 		{
-			WorkerData[WorkerIndex].ReferencedD3D12Resources.Add(D3D12Resource);
+			bool bIsAlreadyInSet = false;
+			WorkerData[WorkerIndex].ReferencedD3D12BaseShaderResourceSet.Add(D3D12BaseShaderResource, &bIsAlreadyInSet);
+			if (!bIsAlreadyInSet)
+			{
+				WorkerData[WorkerIndex].ReferencedD3D12BaseShaderResources.Add(D3D12BaseShaderResource);
+			}
+		}
+
+		// For index 0 (main worker index) also extract and merge the actual referenced d3d12 resources used for residency tracking
+		if (WorkerIndex == 0)
+		{
+			FD3D12Resource* D3D12Resource = D3D12BaseShaderResource->GetResource();
+			bool bIsAlreadyInSet = false;
+			WorkerData[WorkerIndex].ReferencedD3D12ResourceSet.Add(D3D12Resource, &bIsAlreadyInSet);
+			if (!bIsAlreadyInSet)
+			{
+				WorkerData[WorkerIndex].ReferencedD3D12Resources.Add(D3D12Resource);
+			}
 		}
 	}
 
@@ -1723,6 +1740,10 @@ public:
 	struct alignas(PLATFORM_CACHE_LINE_SIZE) FWorkerThreadData
 	{
 		Experimental::TSherwoodMap<FShaderRecordCacheKey, uint32> ShaderRecordCache;
+
+		// A set of all resources referenced by this shader table to keep alive as long as the SBT is alive
+		Experimental::TSherwoodSet<void*> ReferencedD3D12BaseShaderResourceSet;
+		TArray<TRefCountPtr<FD3D12BaseShaderResource>> ReferencedD3D12BaseShaderResources;
 
 		// A set of all resources referenced by this shader table for the purpose of updating residency before ray tracing work dispatch.
 		Experimental::TSherwoodSet<void*> ReferencedD3D12ResourceSet;
@@ -3041,12 +3062,21 @@ void FD3D12RayTracingGeometry::AllocateBufferSRVs(uint32 InGPUIndex)
 
 		FD3D12Buffer* IndexBuffer = FD3D12DynamicRHI::ResourceCast(Initializer.IndexBuffer.GetReference());
 
+		// Initializer.TotalPrimitiveCount currently just accumulated the num primitives of the segments
+		// but can be invalid if multiple segments overlap/share the same index buffer range
+		uint32 MaxPrimitiveCount = 0;
+		for (const FRayTracingGeometrySegment& Segment : Initializer.Segments)
+		{
+			MaxPrimitiveCount = FMath::Max(MaxPrimitiveCount, Segment.FirstPrimitive + Segment.NumPrimitives);
+		}
+		ensure(MaxPrimitiveCount <= Initializer.TotalPrimitiveCount);
+
 		D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
 		SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
 		SRVDesc.Format = DXGI_FORMAT_R32_TYPELESS;
 		SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		SRVDesc.Buffer.FirstElement = (Initializer.IndexBufferOffset + IndexBuffer->ResourceLocation.GetOffsetFromBaseOfResource()) >> 2u;
-		SRVDesc.Buffer.NumElements = FMath::Max((uint32)1, ((Initializer.TotalPrimitiveCount * 3 * IndexBuffer->GetStride()) + 3) >> 2u);
+		SRVDesc.Buffer.NumElements = FMath::Max((uint32)1, ((MaxPrimitiveCount * 3 * IndexBuffer->GetStride()) + 3) >> 2u);
 		SRVDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 		SRVDesc.Buffer.StructureByteStride = 0;
 
@@ -4157,9 +4187,9 @@ struct FD3D12RayTracingGlobalResourceBinder
 		return nullptr;
 	}
 
-	void AddResourceReference(FD3D12Resource* D3D12Resource)
+	void AddBaseShaderResourceReference(FD3D12BaseShaderResource* BaseShaderResource)
 	{
-		CommandContext.UpdateResidency(D3D12Resource);
+		CommandContext.UpdateResidency(BaseShaderResource->GetResource());
 	}
 
 	void AddResourceTransition(FD3D12ShaderResourceView* SRV)
@@ -4267,14 +4297,15 @@ struct FD3D12RayTracingLocalResourceBinder
 
 		FMemory::Memcpy(MappedData, Data, DataSize);
 
-		ShaderTable.AddResourceReference(ResourceLocation.GetResource(), WorkerIndex);
+		// No residency tracking for constant buffers because allocated as upload memory
+		check(ResourceLocation.GetResource()->GetResidencyHandles().IsEmpty());
 
 		return ConstantBufferView;
 	}
 
-	void AddResourceReference(FD3D12Resource* D3D12Resource)
+	void AddBaseShaderResourceReference(FD3D12BaseShaderResource* BaseShaderResource)
 	{
-		ShaderTable.AddResourceReference(D3D12Resource, WorkerIndex);
+		ShaderTable.AddBaseShaderResourceReference(BaseShaderResource, WorkerIndex);
 	}
 
 	void AddResourceTransition(FD3D12ShaderResourceView* SRV)
@@ -4371,7 +4402,7 @@ static bool SetRayTracingShaderResources(
 		uint32 UAVVersions[MAX_SRVS];
 		uint32 SamplerVersions[MAX_SRVS];
 
-		TArray<FD3D12Resource*, TInlineAllocator<MAX_CBS + MAX_SRVS + MAX_UAVS>> ReferencedResources;
+		TArray<FD3D12BaseShaderResource*, TInlineAllocator<MAX_CBS + MAX_SRVS + MAX_UAVS>> ReferencedBaseShaderResources;
 		TArray<FD3D12RayTracingScene*, TInlineAllocator<1>> ReferencedRayTracingScenes;
 
 		uint64 BoundSRVMask = 0;
@@ -4394,7 +4425,7 @@ static bool SetRayTracingShaderResources(
 				BoundUAVMask |= 1ull << Index;
 			}
 
-			ReferencedResources.Add(UAV->GetResource());
+			ReferencedBaseShaderResources.Add(UAV->GetBaseShaderResource());
 			Binder.AddResourceTransition(UAV);
 		}
 
@@ -4413,7 +4444,7 @@ static bool SetRayTracingShaderResources(
 				BoundSRVMask |= 1ull << Index;
 			}
 
-			ReferencedResources.Add(SRV->GetResource());
+			ReferencedBaseShaderResources.Add(SRV->GetBaseShaderResource());
 			Binder.AddResourceTransition(SRV);
 
 			FD3D12RayTracingScene* ReferencedRayTracingScene = SRV->GetRayTracingScene();
@@ -4442,7 +4473,7 @@ static bool SetRayTracingShaderResources(
 				BoundSRVMask |= 1ull << Index;
 			}
 
-			ReferencedResources.Add(SRV->GetResource());
+			ReferencedBaseShaderResources.Add(SRV->GetBaseShaderResource());			
 			Binder.AddResourceTransition(SRV);
 		}
 
@@ -4464,7 +4495,7 @@ static bool SetRayTracingShaderResources(
 
 			BoundSRVMask |= 1ull << Index;
 
-			ReferencedResources.Add(SRV->GetResource());
+			ReferencedBaseShaderResources.Add(SRV->GetBaseShaderResource());
 			Binder.AddResourceTransition(SRV);
 		}
 
@@ -4543,7 +4574,8 @@ static bool SetRayTracingShaderResources(
 			Bindings.RemoteCBVs[CBVIndex] = CBV->ResourceLocation.GetGPUVirtualAddress();
 			Bindings.BoundCBVMask |= 1ull << CBVIndex;
 
-			Bindings.ReferencedResources.Add(CBV->ResourceLocation.GetResource());
+			// CBV don't require residency tracking because they are allocated in upload memory
+			check(CBV->ResourceLocation.GetResource()->GetResidencyHandles().IsEmpty());
 		}
 	}
 
@@ -4698,9 +4730,9 @@ static bool SetRayTracingShaderResources(
 		Binder.SetRootDescriptorTable(BindSlot, ResourceDescriptorTableBaseGPU);
 	}
 
-	for (FD3D12Resource* Resource : Bindings.ReferencedResources)
+	for (FD3D12BaseShaderResource* BaseShaderResource : Bindings.ReferencedBaseShaderResources)
 	{
-		Binder.AddResourceReference(Resource);
+		Binder.AddBaseShaderResourceReference(BaseShaderResource);
 	}
 
 	for (FD3D12RayTracingScene* RayTracingScene : Bindings.ReferencedRayTracingScenes)

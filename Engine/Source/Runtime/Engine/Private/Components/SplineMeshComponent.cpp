@@ -860,7 +860,8 @@ void USplineMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& Base
 	FPSOPrecacheParams SplineMeshPSOParams = BasePrecachePSOParams;
 	SplineMeshPSOParams.bReverseCulling ^= (SplineParams.StartScale.X < 0) ^ (SplineParams.StartScale.Y < 0);
 
-	if (ShouldCreateNaniteProxy())
+	Nanite::FMaterialAudit NaniteMaterials{};
+	if (ShouldCreateNaniteProxy(&NaniteMaterials))
 	{
 		CollectPSOPrecacheDataImpl(&FNaniteVertexFactory::StaticType, SplineMeshPSOParams, SMC_GetElements, OutParams);
 	}
