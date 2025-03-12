@@ -198,6 +198,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 	SCRIPT_BIND_DOCUMENTATION("Returns true if the object is usable: non-null and not pending kill");
 });
 
+#if WITH_EDITOR
+static bool IsDeletedAngelscriptClass(UClass* Class)
+{
+	if (UASClass* ASClass = Cast<UASClass>(Class))
+	{
+		// Based on handling in FAngelscriptClassGenerator::CleanupRemovedClass
+		return ASClass->ScriptTypePtr == nullptr
+			&& ASClass->ConstructFunction == nullptr
+			&& ASClass->DefaultsFunction == nullptr
+			&& ASClass->HasAllClassFlags(CLASS_Hidden | CLASS_HideDropDown | CLASS_NotPlaceable);
+	}
+	return false;
+}
+#endif // WITH_EDITOR
+
 /**
  * Binds default methods that all UClasses have
  */
@@ -243,6 +258,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscrip
 
 				if (!Class->IsChildOf(ParentClass))
 					continue;
+#if WITH_EDITOR
+				if (IsDeletedAngelscriptClass(Class))
+					continue;
+#endif // WITH_EDITOR
 
 				Subclasses.Add(Class);
 			}
