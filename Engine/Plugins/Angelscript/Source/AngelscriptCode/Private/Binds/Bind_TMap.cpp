@@ -748,6 +748,13 @@ FScriptMap& FAngelscriptMapBinds::OpAssign(FScriptMap& Destination, asCObjectTyp
 	return Destination;
 }
 
+bool FAngelscriptMapBinds::OrderIndependentCompareEqual(FScriptMap& ThisMap, asCObjectType* Meta, FScriptMap& OtherMap)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+	return Ops->IsPermutation(ThisMap, OtherMap);
+}
+
 void FAngelscriptMapBinds::Empty(FScriptMap& Map, asCObjectType* Meta, int32 Slack)
 {
 #if AS_ITERATOR_DEBUGGING
@@ -909,6 +916,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 
 	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)", &FAngelscriptMapBinds::OpAssign);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpAssign", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TMap_.Method("bool OrderIndependentCompareEqual(const TMap<K,V>& Other) const", &FAngelscriptMapBinds::OrderIndependentCompareEqual);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(TMap_, "FAngelscriptMapBinds::OrderIndependentCompareEqual", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TMap_.Method("void Empty(int32 Slack = 0)", &FAngelscriptMapBinds::Empty);

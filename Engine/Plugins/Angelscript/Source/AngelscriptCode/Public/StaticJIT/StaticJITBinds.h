@@ -86,6 +86,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, false, true, false)
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, true, true, false)
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, false, true, true)
+#define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, true, true, true)
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -107,6 +108,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(Binds, Name, Trivial) 
+#define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(Binds, Name, Trivial)
 
 #define SCRIPT_NATIVE_DELEGATE_EXECUTE() 
 #define SCRIPT_NATIVE_MULTICAST_EXECUTE() 

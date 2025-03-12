@@ -719,6 +719,26 @@ struct ANGELSCRIPTCODE_API FAngelscriptMapBinds
 		return *(FScriptMap*)&Destination;
 	}
 
+	static bool OrderIndependentCompareEqual(FScriptMap& ThisMap, asCObjectType* Meta, FScriptMap& OtherMap);
+
+	template<typename K, typename V>
+	static bool OrderIndependentCompareEqual_Template(TMap<K, V>& ThisMap, FScriptMap& OtherMap)
+	{
+		if (ThisMap.Num() != OtherMap.Num())
+			return false;
+
+		auto* TypedOtherMap = (TMap<K, V>*)&OtherMap;
+
+		for (auto& ThisKeyVal : ThisMap)
+		{
+			V* OtherVal = TypedOtherMap->Find(ThisKeyVal.Key);
+			if (OtherVal == nullptr || *OtherVal != ThisKeyVal.Value)
+				return false;
+		}
+
+		return true;
+	}
+
 	static void Empty(FScriptMap& Map, asCObjectType* Meta, int32 Slack);
 
 	template<typename K, typename V>

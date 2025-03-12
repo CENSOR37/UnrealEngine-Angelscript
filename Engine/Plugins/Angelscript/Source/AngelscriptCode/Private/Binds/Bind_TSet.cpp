@@ -14,6 +14,7 @@
 #include "as_scriptengine.h"
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
+#include "AngelscriptBinds/Bind_TArray_Functions.h"
 
 #if AS_ITERATOR_DEBUGGING
 static thread_local TArray<void*, TInlineAllocator<16>> GSetsBeingIterated;
@@ -503,6 +504,13 @@ FScriptSet& FAngelscriptSetBinds::Assign(FScriptSet& DestinationSet, asCObjectTy
 	return DestinationSet;
 }
 
+bool FAngelscriptSetBinds::OrderIndependentCompareEqual(FScriptSet& ThisSet, asCObjectType* Meta, FScriptSet& OtherSet)
+{
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+	return Ops->IsPermutation(ThisSet, OtherSet);
+}
+
 void FAngelscriptSetBinds::Empty(FScriptSet& Set, asCObjectType* Meta, int32 Slack)
 {
 #if AS_ITERATOR_DEBUGGING
@@ -609,6 +617,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet((int32)FAngelscriptBinds:
 
 	TSet_.Method("TSet<T>& opAssign(const TSet<T>& Other)", &FAngelscriptSetBinds::Assign);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TSet_, "FAngelscriptSetBinds::Assign", false);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+
+	TSet_.Method("bool OrderIndependentCompareEqual(const TSet<T>& Other) const", &FAngelscriptSetBinds::OrderIndependentCompareEqual);
+	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TSet_, "FAngelscriptSetBinds::OrderIndependentCompareEqual", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSet_.Method("void Empty(int32 Slack = 0)", &FAngelscriptSetBinds::Empty);

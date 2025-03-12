@@ -414,6 +414,17 @@ struct ANGELSCRIPTCODE_API FAngelscriptSetBinds
 		return *(FScriptSet*)&DestinationSet;
 	}
 
+	static bool OrderIndependentCompareEqual(FScriptSet& ThisSet, asCObjectType* Meta, FScriptSet& OtherSet);
+
+	template<typename T>
+	static bool OrderIndependentCompareEqual_Template(TSet<T>& ThisSet, FScriptSet& OtherSet)
+	{
+		if (ThisSet.Num() != OtherSet.Num())
+			return false;
+
+		return ThisSet.Includes(*(TSet<T>*)&OtherSet);
+	}
+
 	static void Empty(FScriptSet& Set, asCObjectType* Meta, int32 Slack);
 
 	template<typename T>
