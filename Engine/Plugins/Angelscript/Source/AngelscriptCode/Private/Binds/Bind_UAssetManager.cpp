@@ -34,6 +34,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBin
 	{
 		new(Address) FPrimaryAssetId(InString);
 	});
+	FPrimaryAssetId_.Constructor("void f(const FPrimaryAssetType& InType, const FName& InName)", [](FPrimaryAssetType* Address, const FPrimaryAssetType& InType, const FName& InName)
+	{
+		new(Address) FPrimaryAssetId(InType, InName);
+	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FPrimaryAssetId_, "FPrimaryAssetId");
 
 	FPrimaryAssetId_.Method("bool IsValid() const", METHOD_TRIVIAL(FPrimaryAssetId, IsValid));
