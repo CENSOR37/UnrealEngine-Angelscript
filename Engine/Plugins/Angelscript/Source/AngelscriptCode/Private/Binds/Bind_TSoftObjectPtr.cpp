@@ -446,6 +446,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 	TSoftObjectPtr_.Method("void LoadAsync(FOnSoftObjectLoaded OnLoaded) const", [](FSoftObjectPtr* Self, FOnSoftObjectLoaded OnLoaded)
 	{
 		UClass* ObjClass = GetSoftPtrSubType();
+		if (Self->IsNull())
+		{
+			FString Message = FString::Printf(TEXT("Actor soft references cannot be loaded, if null. SoftPtrSubType: %s"),
+				ObjClass ? *ObjClass->GetName() : TEXT("null"));
+			FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
+			return;
+		}
+
 		if (ObjClass != nullptr)
 		{
 			// We don't allow loading references to actors or components,
