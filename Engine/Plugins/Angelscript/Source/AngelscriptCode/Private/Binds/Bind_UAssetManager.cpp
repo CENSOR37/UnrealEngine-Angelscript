@@ -30,11 +30,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBin
 {
 	auto FPrimaryAssetId_ = FAngelscriptBinds::ExistingClass("FPrimaryAssetId");
 
-	FPrimaryAssetId_.Constructor("void f(const FString& InString)", [](FPrimaryAssetType* Address, const FString& InString)
+	FPrimaryAssetId_.Constructor("void f(const FString& InString)", [](FPrimaryAssetId* Address, const FString& InString)
 	{
 		new(Address) FPrimaryAssetId(InString);
 	});
-	FPrimaryAssetId_.Constructor("void f(const FPrimaryAssetType& InType, const FName& InName)", [](FPrimaryAssetType* Address, const FPrimaryAssetType& InType, const FName& InName)
+	FPrimaryAssetId_.Constructor("void f(const FPrimaryAssetType& InType, const FName& InName)", [](FPrimaryAssetId* Address, const FPrimaryAssetType& InType, const FName& InName)
 	{
 		new(Address) FPrimaryAssetId(InType, InName);
 	});
