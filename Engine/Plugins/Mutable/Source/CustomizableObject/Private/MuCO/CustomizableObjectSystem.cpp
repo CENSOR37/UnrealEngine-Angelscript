@@ -136,6 +136,11 @@ TAutoConsoleVariable<bool> CVarEnableReleaseMeshResources(
 	true,
 	TEXT("Allow releasing resources when discarding instances."));
 
+TAutoConsoleVariable<bool> CVarFixLowPriorityTasksOverlap(
+	TEXT("mutable.rollback.FixLowPriorityTasksOverlap"),
+	true,
+	TEXT("If true, use code that fixes the Low Priority Tasks overlap."));
+
 int32 UCustomizableObjectSystemPrivate::SkeletalMeshMinLodQualityLevel = -1;
 
 
@@ -888,10 +893,19 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 	Context->UpdateCallback.ExecuteIfBound(ContextPublic);
 	Context->UpdateNativeCallback.Broadcast(ContextPublic);
 
-
-	if (SystemPrivate)
+	if (CVarFixLowPriorityTasksOverlap.GetValueOnGameThread())
 	{
-		SystemPrivate->MutableTaskGraph.AllowLaunchingMutableTaskLowPriority(true, false);
+		if (SystemPrivate && Context->bLowPriorityTasksBlocked)
+		{
+			SystemPrivate->MutableTaskGraph.AllowLaunchingMutableTaskLowPriority(true, false);
+		}
+	}
+	else
+	{
+		if (SystemPrivate)
+		{
+			SystemPrivate->MutableTaskGraph.AllowLaunchingMutableTaskLowPriority(true, false);
+		}
 	}
 	
 	if (Context->StartUpdateTime != 0.0) // Update started.
@@ -1233,7 +1247,7 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 				Context->bOptimizedUpdate = true;
 				Context->UpdateResult = EUpdateResult::ErrorOptimized;
 				FinishUpdateGlobal(Context);			
-				return; // The the requested update is equal to the last enqueued update.
+				return; // The requested update is equal to the last enqueued update.
 			}
 		}	
 
@@ -1255,8 +1269,8 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 			{
 				Context->bOptimizedUpdate = true;
 
-				// The user may have changed the AttachParent and we need to recustomize it.
-				// In case nothing need to be recustomized, the update will be considered ErrorOptimized.
+				// The user may have changed the AttachParent and we need to re-customize it.
+				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
 				UpdateSkeletalMesh(Context);
 				Context->UpdateResult = Context->AttachedParentUpdated.IsEmpty() ? EUpdateResult::ErrorOptimized : EUpdateResult::Success;
 
@@ -1266,8 +1280,8 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 			{
 				Context->bOptimizedUpdate = false;
 
-				// The user may have changed the AttachParent and we need to recustomize it.
-				// In case nothing need to be recustomized, the update will be considered ErrorOptimized.
+				// The user may have changed the AttachParent and we need to re-customize it.
+				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
 				UpdateSkeletalMesh(Context);
 				Context->UpdateResult = EUpdateResult::Success;
 
@@ -2975,15 +2989,13 @@ namespace impl
 
 		// Next Task: Release Mutable. We need this regardless if we cancel or not
 		//-------------------------------------------------------------		
-		{
-			const mu::Ptr<mu::System> MutableSystem = CustomizableObjectSystemPrivateData->MutableSystem;
-			CustomizableObjectSystemPrivateData->MutableTaskGraph.AddMutableThreadTask(
-				TEXT("Task_Mutable_ReleaseInstance"),
-				[InstanceID = OperationData->InstanceID, MutableSystem, bLiveUpdateMode = OperationData->bLiveUpdateMode]()
-				{
-					Task_Mutable_ReleaseInstance(InstanceID, MutableSystem, bLiveUpdateMode);
-				});
-		}
+		const mu::Ptr<mu::System> MutableSystem = CustomizableObjectSystemPrivateData->MutableSystem;
+		UE::Tasks::FTask Mutable_ReleaseInstanceTask = CustomizableObjectSystemPrivateData->MutableTaskGraph.AddMutableThreadTask(
+			TEXT("Task_Mutable_ReleaseInstance"),
+			[InstanceID = OperationData->InstanceID, MutableSystem, bLiveUpdateMode = OperationData->bLiveUpdateMode]()
+			{
+				Task_Mutable_ReleaseInstance(InstanceID, MutableSystem, bLiveUpdateMode);
+			});
 
 
 		// Next Task: Release Platform Data
@@ -3021,6 +3033,12 @@ namespace impl
 
 			// Next Task: Callbacks
 			//-------------------------------------------------------------
+			TArray<UE::Tasks::FTask, TFixedAllocator<2>> Dependencies;
+			if (CVarFixLowPriorityTasksOverlap.GetValueOnGameThread())
+			{
+				Dependencies.Add(Mutable_ReleaseInstanceTask);
+			}
+			
 			CustomizableObjectSystemPrivateData->AddGameThreadTask(
 				{
 				FMutableTaskDelegate::CreateLambda(
@@ -3028,7 +3046,7 @@ namespace impl
 					{
 						Task_Game_Callbacks(OperationData);
 					}),
-					{}
+					 Dependencies 
 				});
 		}
 		else
@@ -3272,6 +3290,7 @@ namespace impl
 
 		Operation->StartUpdateTime = FPlatformTime::Seconds();
 
+		Operation->bLowPriorityTasksBlocked = true;
 		UCustomizableObjectSystem::GetInstance()->GetPrivate()->MutableTaskGraph.AllowLaunchingMutableTaskLowPriority(false, false);
 		
 		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
@@ -3762,13 +3781,14 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 					LODUpdateWithSameInstance->ApplyLODUpdateParamsToInstance(PendingInstanceUpdateFound->Context.Get());
 				}
 
-				Private->StartUpdateSkeletalMesh(PendingInstanceUpdateFound->Context);				
+				Private->StartUpdateSkeletalMesh(PendingInstanceUpdateFound->Context);
 				Private->MutablePendingInstanceWork.RemoveUpdate(PendingInstanceUpdateFound->Context->Instance);
 			}
 			else if (LODUpdateCandidateFound)
 			{
 				UCustomizableObjectInstance* Instance = LODUpdateCandidateFound->CustomizableObjectInstance;
-				const FCustomizableObjectInstanceDescriptor& Descriptor = Instance->GetPrivate()->SkeletalMeshStatus == ESkeletalMeshStatus::NotGenerated ? Instance->GetPrivate()->GetDescriptor() : Instance->GetPrivate()->CommittedDescriptor;
+				const bool bGenerated = Instance->GetPrivate()->SkeletalMeshStatus == ESkeletalMeshStatus::Success;
+				const FCustomizableObjectInstanceDescriptor& Descriptor = bGenerated ? Instance->GetPrivate()->CommittedDescriptor : Instance->GetPrivate()->GetDescriptor();
 
 				const TSharedRef<FUpdateContextPrivate> Context = MakeShared<FUpdateContextPrivate>(*Instance, Descriptor);
 

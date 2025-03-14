@@ -54,7 +54,7 @@ FScheduledTask::FScheduledTask(FScheduledTask&& InTask)
 #endif
 	, StatId(InTask.StatId)
 	, WriteContextOffset(InTask.WriteContextOffset)
-	, LockedComponentData(InTask.LockedComponentData)
+	, LockedComponentData(MoveTemp(InTask.LockedComponentData))
 	, NumPrerequisites(InTask.NumPrerequisites)
 	, WaitCount(InTask.WaitCount.Load(EEntityThreadingModel::NoThreading))
 	, ChildCompleteCount(InTask.ChildCompleteCount.Load(EEntityThreadingModel::NoThreading))
@@ -120,7 +120,7 @@ void FScheduledTask::Run(const FEntitySystemScheduler* Scheduler, FTaskExecution
 				check(LockedComponentData.AllocationIndex != MAX_uint16);
 				FEntityAllocationProxy Allocation = FEntityAllocationProxy::MakeInstance(Scheduler->GetEntityManager(), LockedComponentData.AllocationIndex);
 
-				TArrayView<const FPreLockedDataPtr> PreLockedData(LockedComponentData.PreLockedDataStart.Resolve(Scheduler->GetPrelockedDataBuffer()), LockedComponentData.PrelockedDataSize);
+				TArrayView<const FPreLockedDataPtr> PreLockedData(LockedComponentData.PreLockedComponentData);
 				(TaskFunction.PreLockedAllocationItem)(Allocation, PreLockedData, TaskContext.Get(), ThisWriteContext);
 			}
 			break;
@@ -186,7 +186,6 @@ FTaskID FEntitySystemScheduler::CreateForkedAllocationTask(const FTaskParams& In
 
 	FTaskID LastTaskID, ParentTaskID;
 
-	FTaskBitSet AllocationApplicability;
 	for (FEntityAllocationIteratorItem Allocation : EntityManager->Iterate(&Filter))
 	{
 		// If we haven't created a parent yet, create that now
@@ -245,16 +244,7 @@ FTaskID FEntitySystemScheduler::CreateForkedAllocationTask(const FTaskParams& In
 		FScheduledTask::FLockedComponentData LockedComponentData;
 		LockedComponentData.AllocationIndex = static_cast<uint16>(AllocationIndex);
 
-		int32 ComponentStart = PreLockedComponentData.Num();
-
-		InPreLockFunc(Allocation, PreLockedComponentData);
-
-		const int32 PrelockedDataSize = PreLockedComponentData.Num() - ComponentStart;
-		if (PrelockedDataSize > 0)
-		{
-			LockedComponentData.PreLockedDataStart.Reset(PreLockedComponentData.GetData(), &PreLockedComponentData[ComponentStart]);
-			LockedComponentData.PrelockedDataSize = static_cast<uint16>(PrelockedDataSize);
-		}
+		InPreLockFunc(Allocation, LockedComponentData.PreLockedComponentData);
 
 		// Create the task
 
@@ -266,7 +256,7 @@ FTaskID FEntitySystemScheduler::CreateForkedAllocationTask(const FTaskParams& In
 		NewTask.TaskContext = InTaskContext;
 		NewTask.bForceGameThread = InParams.bForceGameThread;
 		NewTask.NumPrerequisites = 1; // +1 Because the parent triggers us as well when it starts
-		NewTask.LockedComponentData = LockedComponentData;
+		NewTask.LockedComponentData = MoveTemp(LockedComponentData);
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		if (InParams.DebugName)
 		{
@@ -555,16 +545,38 @@ void FEntitySystemScheduler::ExecuteTasks()
 			Task->Run(this, FTaskExecutionFlags());
 		}
 
-		if (NumTasksRemaining.Load(ThreadingModel) == 0)
+		// Process exit conditions for this loop, where we have one of two situations:
+		//
+		//    1. The final task was just processed on this thread.
+		//       In this case OnAllTasksFinished will have decremented
+		//       NumTasksRemaining to -1 and we can break immediately.
+		//
+		//    2. The final task was completed on a thread.
+		//       In this case, this thread may see NumTasksRemaining as either 0 or -1
+		//       depending on how far through OnAllTasksFinished the bg thread is.
+		//       In this case, -1 means OnAllTasksFinished has finished, 0 means it is
+		//       part way through, so we just spin on the atomic until it hits -1
+		const int32 RemainingCount = NumTasksRemaining.Load(ThreadingModel);
+		if (RemainingCount == -1)
 		{
+			break;
+		}
+		else if (RemainingCount == 0)
+		{
+			// Handle the race condition where this code runs in-between
+			//    NumTasksRemaining reaching 0 and the GameThreadSignal being triggered.
+			// If the Trigger is called before the Wait below, some platforms may deadlock
+			while (NumTasksRemaining.Load(ThreadingModel) != -1);
 			break;
 		}
 
 		GameThreadSignal->Wait();
 	}
 
-	check(NumTasksRemaining.Load(ThreadingModel) == 0);
+	check(NumTasksRemaining.Load(ThreadingModel) == -1);
 	EntityManager->IncrementSystemSerial(SystemSerialIncrement);
+
+	NumTasksRemaining.Exchange(ThreadingModel, 0);
 
 	// Lastly return the game thread signal event to the pool as we are
 	// done executing.
@@ -612,47 +624,62 @@ void FEntitySystemScheduler::CompleteTask(const FScheduledTask* Task, FTaskExecu
 
 void FEntitySystemScheduler::PrerequisiteCompleted(FTaskID TaskID, int32* OptRunInlineIndex) const
 {
+	PrerequisiteCompleted(&Tasks[TaskID.Index], OptRunInlineIndex);
+}
+
+void FEntitySystemScheduler::PrerequisiteCompleted(const FScheduledTask* Task, int32* OptRunInlineIndex) const
+{
 	// We either need to not be using threading, or have a valid game thread signal event!
 	check((ThreadingModel == EEntityThreadingModel::NoThreading) || (GameThreadSignal != nullptr));
 
-	int32 PreviousWaitCount = Tasks[TaskID.Index].WaitCount.Sub(ThreadingModel, 1);
-	checkSlow(PreviousWaitCount >= 1);
+	int32 PreviousWaitCount = Task->WaitCount.Sub(ThreadingModel, 1);
 	if (PreviousWaitCount <= 1)
 	{
-		if (ThreadingModel == EEntityThreadingModel::NoThreading)
+		if (PreviousWaitCount <= 0)
 		{
-			Tasks[TaskID.Index].Run(this, FTaskExecutionFlags());
+			// This is an error
+			ensureMsgf(false, TEXT("Sequencer Task Prerequisite Count underflow!"));
+			if (GameThreadSignal)
+			{
+				// Trigger the game thread to wake up if necessary
+				GameThreadSignal->Trigger();
+			}
 		}
-		else if (Tasks[TaskID.Index].bForceInline)
+		else if (ThreadingModel == EEntityThreadingModel::NoThreading)
+		{
+			Task->Run(this, FTaskExecutionFlags());
+		}
+		else if (Task->bForceInline)
 		{
 			FTaskExecutionFlags Flags;
 			// Don't let the completion of this task inline any others
 			// to prevent cascades of inlined tasks suffocating the dispatch of others
 			Flags.bCanInlineSubsequents = false;
 
-			Tasks[TaskID.Index].Run(this, Flags);
+			Task->Run(this, Flags);
 		}
-		else if (Tasks[TaskID.Index].bForceGameThread)
+		else if (Task->bForceGameThread)
 		{
 			// Push this onto the GT list even if we are already on the game thread.
 			// This ensures other subsequent tasks being processed in the same loop
 			// have a chance to be scheduled before we do any potentially time-consuming task work.
-			GameThreadTaskList.Push(const_cast<FScheduledTask*>(&Tasks[TaskID.Index]));
+			GameThreadTaskList.Push(const_cast<FScheduledTask*>(Task));
 			GameThreadSignal->Trigger();
 		}
 		else if (OptRunInlineIndex && *OptRunInlineIndex == INDEX_NONE)
 		{
-			*OptRunInlineIndex = TaskID.Index;
+			const int32 TaskIndex = (Task - Tasks.GetData());
+			*OptRunInlineIndex = TaskIndex;
 		}
 		else if (GameThreadTaskList.IsEmpty())
 		{
-			GameThreadTaskList.Push(const_cast<FScheduledTask*>(&Tasks[TaskID.Index]));
+			GameThreadTaskList.Push(const_cast<FScheduledTask*>(Task));
 			GameThreadSignal->Trigger();
 		}
 		else
 		{
-			UE::Tasks::Launch(TEXT("MovieSceneTask"), [this, Index = TaskID.Index](){
-				this->Tasks[Index].Run(this, FTaskExecutionFlags());
+			UE::Tasks::Launch(TEXT("MovieSceneTask"), [this, Task](){
+				Task->Run(this, FTaskExecutionFlags());
 			}, UE::Tasks::ETaskPriority::High);
 		}
 	}
@@ -663,6 +690,7 @@ void FEntitySystemScheduler::OnAllTasksFinished() const
 	if (ThreadingModel != EEntityThreadingModel::NoThreading)
 	{
 		GameThreadSignal->Trigger();
+		NumTasksRemaining.Sub(ThreadingModel, 1);
 	}
 }
 
@@ -678,7 +706,6 @@ void FEntitySystemScheduler::BeginConstruction()
 	SystemSerialIncrement = EntityManager->GetSystemSerial();
 
 	Tasks.Reset();
-	PreLockedComponentData.Reset();
 	InitialTasks = FTaskBitSet();
 }
 
@@ -715,7 +742,6 @@ void FEntitySystemScheduler::EndConstruction()
 	}
 
 	Tasks.Shrink();
-	PreLockedComponentData.Shrink();
 
 	AllPrerequisites.Empty();
 	ComponentWriteDepedenciesByAllocation.Empty();

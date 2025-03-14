@@ -55,6 +55,10 @@
 #include "UnrealEngine.h"
 #include "ColorManagement/ColorSpace.h"
 
+#include "SceneTexturesConfig.h"
+#include "PSOPrecacheMaterial.h"
+#include "GlobalPSOPrecache.h"
+
 #if WITH_EDITOR
 #include "Serialization/ArchiveSavePackageDataBuffer.h"
 #include "UObject/UObjectGlobals.h"
@@ -4785,6 +4789,27 @@ void PrecacheComputePipelineStatesForGlobalShaders(EShaderPlatform Platform, con
 			}
 		}
 	}
+		
+	// Collect all global graphics PSOs
+	FSceneTexturesConfigInitSettings SceneTexturesConfigInitSettings;
+	SceneTexturesConfigInitSettings.FeatureLevel = GMaxRHIFeatureLevel;
+
+	FSceneTexturesConfig SceneTexturesConfig;
+	SceneTexturesConfig.Init(SceneTexturesConfigInitSettings);
+	
+	FPSOPrecacheDataArray GlobalPSOInitializers;
+	GlobalPSOInitializers.Reserve(1024);
+	
+	for (int32 Index = 0; Index < FGlobalPSOCollectorManager::GetPSOCollectorCount(); ++Index)
+	{
+		GlobalPSOCollectorFunction CollectFunction = FGlobalPSOCollectorManager::GetCollectFunction(Index);
+		if (CollectFunction)
+		{
+			CollectFunction(SceneTexturesConfig, Index, GlobalPSOInitializers);
+		}
+	}
+
+	RequestPrecachePSOs(GlobalPSOInitializers);
 }
 
 #include "Misc/PreLoadFile.h"

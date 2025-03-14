@@ -54,9 +54,6 @@ public:
 	/** Get the global attribute information for this graph instance. */
 	const TMap<FName, FPCGKernelAttributeIDAndType>& GetAttributeLookupTable() const { return GlobalAttributeLookupTable; }
 
-	/** Get the table of attributes present in the compute graph element input data. */
-	const TMap<FName, FPCGKernelAttributeIDAndType>& GetInputAttributeTable() const { return InputAttributeTable; }
-
 	/** Get the set of all unique strings entering the compute graph. */
 	const TArray<FString>& GetStringTable() const { return StringTable; }
 
@@ -66,7 +63,7 @@ public:
 private:
 	void InitializeInputData(const FPCGDataCollection& InComputeGraphElementInputData);
 
-	void BuildInputAttributeTable(const FPCGDataCollection& InComputeGraphElementInputData);
+	void AddInputDataAttributesToTable(const FPCGDataCollection& InComputeGraphElementInputData);
 
 	void BuildStringTable();
 
@@ -96,10 +93,6 @@ protected:
 	/** Attributes read/written/created by kernels. */
 	UPROPERTY()
 	TMap<FName /* Attribute name */, FPCGKernelAttributeIDAndType> GlobalAttributeLookupTable;
-
-	/** Attributes present across all input data. */
-	UPROPERTY()
-	TMap<FName /* Attribute name */, FPCGKernelAttributeIDAndType> InputAttributeTable;
 
 	UPROPERTY()
 	TArray<FString> StringTable;

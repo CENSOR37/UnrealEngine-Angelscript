@@ -726,7 +726,9 @@ void FPCGActorAndComponentMapping::ForAllIntersectingPartitionActors(const FBox&
 		return;
 	}
 
-	auto ForAllIntersectingPartitionActorsOfGridSize = [InFunc, &InBounds, this](const FPCGGridDescriptor& GridDescriptor)
+	const bool bInBoundsAreEmpty = FMath::IsNearlyZero(InBounds.GetVolume());
+
+	auto ForAllIntersectingPartitionActorsOfGridSize = [InFunc, &InBounds, this, bInBoundsAreEmpty](const FPCGGridDescriptor& GridDescriptor)
 	{
 		FReadScopeLock ReadLock(PartitionActorsMapLock);
 
@@ -750,9 +752,15 @@ void FPCGActorAndComponentMapping::ForAllIntersectingPartitionActors(const FBox&
 					{
 						if (APCGPartitionActor* Actor = ActorPtr->Get())
 						{
-							// Exclude any surrounding cells which are touching this cell but not meaningfully overlapping.
-							const FBox Overlap = Actor->GetFixedBounds().Overlap(InBounds);
-							if (Overlap.GetVolume() > 0)
+							const FBox ActorBounds = Actor->GetFixedBounds();
+							// Exclude any surrounding cells which are touching this cell but not meaningfully overlapping, only if the InBounds are
+							// not "empty" (volume > 0). If the InBounds are "empty" (just a single point), the overlap will always be zero,
+							// so just do an intersection check.
+							const bool bShouldProcess = bInBoundsAreEmpty
+								? ActorBounds.Intersect(InBounds)
+								: !FMath::IsNearlyZero(Actor->GetFixedBounds().Overlap(InBounds).GetVolume());
+							
+							if (bShouldProcess)
 							{
 								InFunc(Actor);
 							}
@@ -1640,7 +1648,7 @@ void FPCGActorAndComponentMapping::OnObjectModified(UObject* InObject)
 void FPCGActorAndComponentMapping::OnObjectSaved(UObject* InObject, FObjectPreSaveContext InObjectSaveContext)
 {
 	// Nothing to do if we track nothing
-	if (CulledTrackedKeysToComponentsMap.IsEmpty() && AlwaysTrackedKeysToComponentsMap.IsEmpty())
+	if (!InObject || (CulledTrackedKeysToComponentsMap.IsEmpty() && AlwaysTrackedKeysToComponentsMap.IsEmpty()))
 	{
 		return;
 	}
@@ -1648,10 +1656,10 @@ void FPCGActorAndComponentMapping::OnObjectSaved(UObject* InObject, FObjectPreSa
 	// Only trigger a refresh on save for limited data classes.
 	// At this point in time, We only track data tables and PCG data assets because in most cases we probably will catch other changes with OnObjectPropertyChanged.
 	// This is especially important to make sure we don't trigger refresh multiple times (less a problem for PCG assets, but a big problem for data tables).
-	if (!InObjectSaveContext.IsProceduralSave() && (Cast<UDataTable>(InObject) || Cast<UPCGDataAsset>(InObject)))
+	if (!InObjectSaveContext.IsProceduralSave() && (InObject->IsA<UDataTable>() || InObject->IsA<UPCGDataAsset>() || InObject->IsA<UStaticMesh>()))
 	{
 		FPropertyChangedEvent Event{ nullptr };
-		OnObjectPropertyChanged(InObject, Event);
+		OnObjectChanged(InObject, /*InPreviousData=*/nullptr, /*InOriginatingChangeObject=*/ InObject);
 	}
 }
 
@@ -1706,7 +1714,8 @@ void FPCGActorAndComponentMapping::OnObjectPropertyChanged(UObject* InObject, FP
 
 	if (bNoOperation)
 	{
-		if (Actor)
+		// Don't remove it as it will be needed when the delay will be called.
+		if (Actor && !(DelayedChangedActors.Contains(Actor)))
 		{
 			auto RemoveAll = [this](AActor* InActor, auto RecursiveCall) -> void
 			{
@@ -1770,11 +1779,11 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const FAct
 		RemovedTags = InPreviousData->Get<1>().Difference(TSet<FName>(Actor->Tags));
 	}
 
-	auto Gather = [InObject, &RemovedTags, &MatchedKeys](TMap<FPCGSelectionKey, TSet<UPCGComponent*>> InMap, TSet<UPCGComponent*>& OutSet)
+	auto Gather = [InObject, &RemovedTags, &MatchedKeys, InOriginatingChangeObject](TMap<FPCGSelectionKey, TSet<UPCGComponent*>> InMap, TSet<UPCGComponent*>& OutSet)
 	{
 		for (auto& It : InMap)
 		{
-			if (It.Key.IsMatching(InObject, RemovedTags, It.Value, &OutSet))
+			if (It.Key.IsMatching(InObject, RemovedTags, It.Value, &OutSet) || It.Key.IsMatching(InOriginatingChangeObject, RemovedTags, It.Value, &OutSet))
 			{
 				MatchedKeys.Add(It.Key);
 			}

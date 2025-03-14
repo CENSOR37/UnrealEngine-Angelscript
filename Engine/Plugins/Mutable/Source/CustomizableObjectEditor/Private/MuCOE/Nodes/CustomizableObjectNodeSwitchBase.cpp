@@ -5,6 +5,7 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GraphTraversal.h"
+#include "MuCOE/PinCategory.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeEnumParameter.h"
 
 class UCustomizableObjectNodeRemapPins;
@@ -67,7 +68,7 @@ void UCustomizableObjectNodeSwitchBase::AllocateDefaultPins(UCustomizableObjectN
 {
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, GetCategory(), FName(UEdGraphSchema_CustomizableObject::GetPinCategoryName(GetCategory()).ToString()));
+	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, GetCategory(), FName(GetPinCategoryName(GetCategory()).ToString()));
 	OutputPin->bDefaultValueIsIgnored = true;
 	OutputPin->PinFriendlyName = UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(GetCategory());
 
@@ -209,7 +210,7 @@ FString UCustomizableObjectNodeSwitchBase::GetOutputPinName() const
 
 FString UCustomizableObjectNodeSwitchBase::GetPinPrefix() const
 {
-	return UEdGraphSchema_CustomizableObject::GetPinCategoryName(GetCategory()).ToString() + " ";
+	return GetPinCategoryName(GetCategory()).ToString() + " ";
 }
 
 

@@ -5,15 +5,33 @@
 #include "Interfaces/IPluginManager.h"
 #include "ProjectDescriptor.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Misc/HotReloadInterface.h"
+#include "IHotReload.h"
+#if WITH_LIVE_CODING
+#include "ILiveCodingModule.h"
+#endif
 
 namespace UE::Private
 {
-	static TMap<FName, const FModuleDescriptor*> DescriptorCache;
+	static TMap<FName, EHostType::Type> DescriptorCache;
 	static FCriticalSection DescriptorCacheLock;
-
+	
+	void InvalidateCache(bool bIsAsyncCompile);
+	void InvalidateCache();
 	const UClass* GetNativeClass(const UFunction* ForFunction);
 	const UClass* GetNativeClass(const UClass* ForClass);
-	const FModuleDescriptor* FindModuleDescriptor(const UPackage* ForNativePackage);
+	EHostType::Type FindModuleDescriptor(const UPackage* ForNativePackage);
+}
+
+void UE::Private::InvalidateCache(bool bIsAsyncCompile)
+{
+	InvalidateCache();
+}
+
+void UE::Private::InvalidateCache()
+{
+	FScopeLock WriteLock(&DescriptorCacheLock);
+	DescriptorCache.Reset();
 }
 
 const UClass* UE::Private::GetNativeClass(const UFunction* ForFunction)
@@ -33,45 +51,62 @@ const UClass* UE::Private::GetNativeClass(const UClass* ForClass)
 	return FBlueprintEditorUtils::FindFirstNativeClass(const_cast<UClass*>(ForClass));
 }
 
-const FModuleDescriptor* UE::Private::FindModuleDescriptor(const UPackage* ForNativePackage)
+EHostType::Type UE::Private::FindModuleDescriptor(const UPackage* ForNativePackage)
 {
 	// The loops at the bottom are naive and may need to be optimized if we begin
 	// validating build target compatibility widely:
 	FString FunctionPackageName = ForNativePackage->GetName();
 	if (!FunctionPackageName.StartsWith(TEXT("/Script/")))
 	{
-		return nullptr;
+		return EHostType::Max;
 	}
 
 	FunctionPackageName = FunctionPackageName.RightChop(8); // Chop "/Script/" from the name
 	if (FunctionPackageName == TEXT("Engine"))
 	{ // common case, there is no ModuleDescriptor for Engine
-		return nullptr;
+		return EHostType::Max;
 	}
 
 	const IProjectManager& ProjectManager = IProjectManager::Get();
 	const FProjectDescriptor* PD = ProjectManager.GetCurrentProject();
 	if(!PD)
 	{
-		return nullptr;
+		return EHostType::Max;
 	}
 	
 	const FName FunctionPackageFName(FunctionPackageName.Len(), *FunctionPackageName);
-	const auto AddToCache = [](FName Name, const FModuleDescriptor* Descriptor)
+	const auto AddToCache = [](FName Name, EHostType::Type HostType)
 	{
 		// must be a write lock:
 		FScopeLock WriteLock(&DescriptorCacheLock);
-		DescriptorCache.Add(Name, Descriptor);
+		static bool bCheckedForHotReload = false;
+		if(!bCheckedForHotReload)
+		{
+			bCheckedForHotReload = true;
+			// Register the hot-reload callback - invalidating our cache when a module is compiled:
+			if(IHotReloadModule::IsAvailable())
+			{
+				IHotReloadModule::Get().OnModuleCompilerStarted().AddStatic( &InvalidateCache );
+			}
+			
+#if WITH_LIVE_CODING
+			if (ILiveCodingModule* LiveCoding = FModuleManager::LoadModulePtr<ILiveCodingModule>(LIVE_CODING_MODULE_NAME))
+			{
+				LiveCoding->GetOnPatchCompleteDelegate().AddStatic(&InvalidateCache);
+			}
+#endif
+		}
+		DescriptorCache.Add(Name, HostType);
 	};
-	const auto FindFromCache = [](FName Name) -> TOptional<const FModuleDescriptor*>
-	{
-		// could be a read lock:
-		FScopeLock FindLock(&DescriptorCacheLock);
-		const FModuleDescriptor** Result = DescriptorCache.Find(Name);
-		return Result ? *Result : TOptional<const FModuleDescriptor*>();
-	};
-	TOptional<const FModuleDescriptor*> CachedDescriptor = FindFromCache(FunctionPackageFName);
-	if(CachedDescriptor)
+	const auto FindFromCache = [](FName Name) -> TOptional<EHostType::Type>
+		{
+			// could be a read lock:
+			FScopeLock FindLock(&UE::Private::DescriptorCacheLock);
+			const EHostType::Type* Result = UE::Private::DescriptorCache.Find(Name);
+			return Result ? *Result : TOptional<EHostType::Type>();
+		};
+	TOptional<EHostType::Type> CachedDescriptor = FindFromCache(FunctionPackageFName);
+	if (CachedDescriptor)
 	{
 		return *CachedDescriptor;
 	}
@@ -82,8 +117,8 @@ const FModuleDescriptor* UE::Private::FindModuleDescriptor(const UPackage* ForNa
 	{
 		if (MD.Name == FunctionPackageFName)
 		{
-			AddToCache(FunctionPackageFName, &MD);
-			return &MD;
+			AddToCache(FunctionPackageFName, MD.Type);
+			return MD.Type;
 		}
 	}
 
@@ -101,14 +136,14 @@ const FModuleDescriptor* UE::Private::FindModuleDescriptor(const UPackage* ForNa
 		{
 			if (MD.Name == FunctionPackageFName)
 			{
-				AddToCache(FunctionPackageFName, &MD);
-				return &MD;
+				AddToCache(FunctionPackageFName, MD.Type);
+				return MD.Type;
 			}
 		}
 	}
 	
-	AddToCache(FunctionPackageFName, nullptr);
-	return nullptr;
+	AddToCache(FunctionPackageFName, EHostType::Max);
+	return EHostType::Max;
 }
 
 #include "Logging/StructuredLog.h"
@@ -184,11 +219,12 @@ FBuildTargetSet::EBuildTargetFlags FBuildTargetSet::GetSupportedTargetsForNative
 		| EBuildTargetFlags::Client
 		| EBuildTargetFlags::Editor;
 	using namespace UE::Private;
-	const FModuleDescriptor* ModuleDescriptor = FindModuleDescriptor(NativeBase->GetPackage());
+	const UPackage* Package = NativeBase->GetPackage();
+	const EHostType::Type ModuleHostType = FindModuleDescriptor(Package);
 	EBuildTargetFlags SupportedTargets = ALL;
-	if (ModuleDescriptor)
+	if (ModuleHostType != EHostType::Max)
 	{
-		switch (ModuleDescriptor->Type)
+		switch (ModuleHostType)
 		{
 		case EHostType::Runtime:
 		case EHostType::RuntimeNoCommandlet:
@@ -216,7 +252,7 @@ FBuildTargetSet::EBuildTargetFlags FBuildTargetSet::GetSupportedTargetsForNative
 				| EBuildTargetFlags::Editor;
 			break;
 		default:
-			ensureMsgf(false, TEXT("Encountered unexpected module type: %d in module %s"), ModuleDescriptor->Type, *ModuleDescriptor->Name.ToString());
+			ensureMsgf(false, TEXT("Encountered unexpected module type: %d in module %s"), ModuleHostType, Package ? *Package->GetName() : TEXT("nullpackage"));
 			break;
 		}
 	}
