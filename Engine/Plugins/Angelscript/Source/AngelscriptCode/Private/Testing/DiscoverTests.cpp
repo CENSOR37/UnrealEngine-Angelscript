@@ -157,7 +157,8 @@ void RegisterComplexFunctions(
 			TestDesc.Function = Element.Value;
 			TestDesc.ComplexTestParam = TestParam;
 			TestDesc.bIsComplexTest = true;
-			TestFunctions.Add(Element.Key + "[" + TestParam + "]", TestDesc);
+			FString TestParamForVisualization = TestParam.Replace(TEXT("."), TEXT("_"));
+			TestFunctions.Add(Element.Key + "[" + TestParamForVisualization + "]", TestDesc);
 		}
 	}
 }

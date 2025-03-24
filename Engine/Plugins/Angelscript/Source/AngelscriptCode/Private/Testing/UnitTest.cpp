@@ -664,10 +664,28 @@ bool LookupUnitTest(const FString& ModuleAndTestName, TSharedPtr<struct FAngelsc
 {
 	FString ModuleName;
 	FString TestFunctionName;
-	if (!ModuleAndTestName.Split(".", &ModuleName, &TestFunctionName, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+
+	FString ComplexName;
+	FString ComplexFunctionPart2;
+	if (ModuleAndTestName.Split("[", &ComplexName, &ComplexFunctionPart2))
 	{
-		UE_LOG(Angelscript, Error, TEXT("Invalid module and test name: %s"), *ModuleAndTestName);
-		return false;
+		// This means we are in a complex test, and the string returned by the user can break the module detection.
+		// Handle the special case of having a dot inside the returned user string.
+		FString ComplexFunctionPart1;
+		if (!ComplexName.Split(".", &ModuleName, &ComplexFunctionPart1, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+		{
+			UE_LOG(Angelscript, Error, TEXT("Invalid module and test name: %s"), *ModuleAndTestName);
+			return false;
+		}
+		TestFunctionName = ComplexFunctionPart1 + "[" + ComplexFunctionPart2;
+	}
+	else
+	{
+		if (!ModuleAndTestName.Split(".", &ModuleName, &TestFunctionName, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+		{
+			UE_LOG(Angelscript, Error, TEXT("Invalid module and test name: %s"), *ModuleAndTestName);
+			return false;
+		}
 	}
 
 	FAngelscriptManager* AngelscriptManager = &FAngelscriptManager::Get();
