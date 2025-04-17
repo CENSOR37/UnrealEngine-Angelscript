@@ -71,6 +71,8 @@ public:
 
 	virtual void RuntimeDestroyObject(UObject* Object) override;
 
+	void ReconstructScriptObject(UObject* Object);
+
 	virtual bool IsFunctionImplementedInScript(FName InFunctionName) const override;
 
 	virtual int32 GetContainerSize() const override { return ContainerSize; }

@@ -1128,6 +1128,17 @@ void UASClass::FinishConstructObject(class asIScriptObject* ScriptObject, class 
 	}
 }
 
+void UASClass::ReconstructScriptObject(UObject* Object)
+{
+	if (ScriptTypePtr == nullptr)
+		return;
+
+	auto* ScriptObject = (asCScriptObject*)(Object);
+	ScriptObject->CallDestructor((asCObjectType*)ScriptTypePtr);
+	ExecuteConstructFunction(Object, this);
+	ExecuteDefaultsFunctions(Object, this);
+}
+
 static FORCEINLINE_DEBUGGABLE void ApplyOverrideComponents(const FObjectInitializer& Initializer, AActor* Actor, UASClass* ScriptClass)
 {
 	// Child classes should apply override components first, this is the expected order that C++ does it in

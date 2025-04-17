@@ -475,6 +475,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 		}
 		else
 		{
+			// Destruct and re-construct the script instance of the class, so all script properties are cleared
+			if (auto* ScriptAssetClass = Cast<UASClass>(AssetClass))
+				ScriptAssetClass->ReconstructScriptObject(ExistingObject);
+
 			// Reset all the properties in the asset, we're soft reloading it and want new data
 			auto* CDO = AssetClass->GetDefaultObject();
 			for (TFieldIterator<FProperty> It(AssetClass); It; ++It)
