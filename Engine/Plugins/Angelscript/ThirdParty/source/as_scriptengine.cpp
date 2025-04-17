@@ -3137,6 +3137,7 @@ void asCScriptEngine::DiscardTemplateInstance(asCObjectType* TemplateType)
 			if( SubTypeModule != nullptr && SubTypeModule->templateInstances.Contains(TemplateType) )
 			{
 				SubTypeModule->templateInstances.RemoveSingleSwap(TemplateType);
+				TemplateType->module = nullptr;
 				TemplateType->ReleaseInternal();
 			}
 		}
@@ -3695,6 +3696,10 @@ bool asCScriptEngine::RequireTypeReplacement(asCDataType &type, asCObjectType *t
 
 asCScriptFunction* asCScriptEngine::GenerateTemplateFunction(asCObjectType *ot, asCScriptFunction *func)
 {
+	// If the function has already been generated, don't generate it again
+	if (!func->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+		return func;
+
 	asCScriptFunction *func2 = asNEW(asCScriptFunction)(this, 0, func->funcType);
 	if( func2 == 0 )
 	{

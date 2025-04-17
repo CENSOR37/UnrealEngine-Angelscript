@@ -653,6 +653,7 @@ void asCModule::InternalReset()
 	for(asCObjectType* TemplateInstance : oldTemplateInstances)
 	{
 		engine->DiscardTemplateInstance(TemplateInstance);
+		TemplateInstance->module = nullptr;
 		TemplateInstance->ReleaseInternal();
 	}
 
