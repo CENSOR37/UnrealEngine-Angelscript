@@ -438,7 +438,9 @@ void AActor::PostInitProperties()
 	}
 	else
 	{
-		check(IsInAsyncLoadingThread());
+// AS FIX(LV): CDOs of angelscript classes can get created on other threads during engine startup
+		check(IsInAsyncLoadingThread() || !GEngine);
+// END AS FIX
 	}
 #endif	// WITH_EDITOR
 
