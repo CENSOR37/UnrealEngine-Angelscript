@@ -32,14 +32,21 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	{
 		check(HasReferences(Usage));
 
-		UE::GC::FSchemaBuilder InnerSchema(Usage.SubTypes[0].GetValueSize());
+		if (Usage.SubTypes[0].Type->HasIntrusiveUnsetOptionalState(Usage.SubTypes[0]))
 		{
-			FGCReferenceParams InnerParams = Params;
-			InnerParams.AtOffset = 0;
-			InnerParams.Schema = &InnerSchema;
-			Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+			Usage.SubTypes[0].EmitReferenceInfo(Params);
 		}
-		Params.Schema->Add(DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Optional, InnerSchema.Build()));
+		else
+		{
+			UE::GC::FSchemaBuilder InnerSchema(Usage.SubTypes[0].GetValueSize());
+			{
+				FGCReferenceParams InnerParams = Params;
+				InnerParams.AtOffset = 0;
+				InnerParams.Schema = &InnerSchema;
+				Usage.SubTypes[0].EmitReferenceInfo(InnerParams);
+			}
+			Params.Schema->Add(DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::Optional, InnerSchema.Build()));
+		}
 	}
 
 	virtual bool CanCopy(const FAngelscriptTypeUsage& Usage) const override
@@ -52,23 +59,36 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 
 	virtual void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
 	{
-		int32 ElementSize = Usage.SubTypes[0].GetValueSize();
-		if (*(bool*)((SIZE_T)SourcePtr + ElementSize))
+		if (Usage.SubTypes[0].Type->HasIntrusiveUnsetOptionalState(Usage.SubTypes[0]))
 		{
-			if (!*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+			if (!Usage.SubTypes[0].Type->IsIntrusiveOptionalValueSet(Usage.SubTypes[0], DestinationPtr))
 			{
+				Usage.SubTypes[0].DestructValue(DestinationPtr);
 				Usage.SubTypes[0].ConstructValue(DestinationPtr);
-				*(bool*)((SIZE_T)DestinationPtr + ElementSize) = true;
 			}
 
 			Usage.SubTypes[0].CopyValue(SourcePtr, DestinationPtr);
 		}
 		else
 		{
-			if (*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+			int32 ElementSize = Usage.SubTypes[0].GetValueSize();
+			if (*(bool*)((SIZE_T)SourcePtr + ElementSize))
 			{
-				Usage.SubTypes[0].DestructValue(DestinationPtr);
-				*(bool*)((SIZE_T)DestinationPtr + ElementSize) = false;
+				if (!*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+				{
+					Usage.SubTypes[0].ConstructValue(DestinationPtr);
+					*(bool*)((SIZE_T)DestinationPtr + ElementSize) = true;
+				}
+
+				Usage.SubTypes[0].CopyValue(SourcePtr, DestinationPtr);
+			}
+			else
+			{
+				if (*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+				{
+					Usage.SubTypes[0].DestructValue(DestinationPtr);
+					*(bool*)((SIZE_T)DestinationPtr + ElementSize) = false;
+				}
 			}
 		}
 	}
@@ -115,7 +135,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 	virtual void ConstructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
 	{
 		int32 ElementSize = Usage.SubTypes[0].GetValueSize();
-		*(bool*)((SIZE_T)DestinationPtr + ElementSize) = false;
+		if (Usage.SubTypes[0].Type->HasIntrusiveUnsetOptionalState(Usage.SubTypes[0]))
+		{
+			Usage.SubTypes[0].Type->InitializeIntrusiveUnsetOptionalValue(Usage.SubTypes[0], DestinationPtr);
+		}
+		else
+		{
+			*(bool*)((SIZE_T)DestinationPtr + ElementSize) = false;
+		}
 	}
 
 	virtual bool CanDestruct(const FAngelscriptTypeUsage& Usage) const override
@@ -130,9 +157,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 
 	virtual void DestructValue(const FAngelscriptTypeUsage& Usage, void* DestinationPtr) const override
 	{
-		int32 ElementSize = Usage.SubTypes[0].GetValueSize();
-		if (*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+		if (Usage.SubTypes[0].Type->HasIntrusiveUnsetOptionalState(Usage.SubTypes[0]))
+		{
 			Usage.SubTypes[0].DestructValue(DestinationPtr);
+		}
+		else
+		{
+			int32 ElementSize = Usage.SubTypes[0].GetValueSize();
+			if (*(bool*)((SIZE_T)DestinationPtr + ElementSize))
+				Usage.SubTypes[0].DestructValue(DestinationPtr);
+		}
 	}
 
 	virtual int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
@@ -291,9 +325,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
 		FOptionalOperations Ops(SubType);
 
-		if (Ops.GetIsSetPtr(*(FAngelscriptOptional*)SourcePtr))
+		if (Ops.IsSet(*(FAngelscriptOptional*)SourcePtr))
 		{
-			if (!Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+			if (!Ops.IsSet(*(FAngelscriptOptional*)DestinationPtr))
 				return false;
 
 			if (!Ops.Type.IsValueEqual(Ops.GetValuePtr(*(FAngelscriptOptional*)SourcePtr), Ops.GetValuePtr(*(FAngelscriptOptional*)DestinationPtr)))
@@ -301,7 +335,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		}
 		else
 		{
-			if (*Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+			if (Ops.IsSet(*(FAngelscriptOptional*)DestinationPtr))
 				return false;
 		}
 
@@ -318,9 +352,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		const FAngelscriptTypeUsage& SubType = Usage.SubTypes[0];
 		FOptionalOperations Ops(SubType);
 
-		if (Ops.GetIsSetPtr(*(FAngelscriptOptional*)SourcePtr))
+		if (Ops.IsSet(*(FAngelscriptOptional*)SourcePtr))
 		{
-			if (!Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+			if (!Ops.IsSet(*(FAngelscriptOptional*)DestinationPtr))
 				return false;
 
 			if (!Ops.Type.IsValueEqualForHotReload(Ops.GetValuePtr(*(FAngelscriptOptional*)SourcePtr), Ops.GetValuePtr(*(FAngelscriptOptional*)DestinationPtr)))
@@ -328,7 +362,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		}
 		else
 		{
-			if (*Ops.GetIsSetPtr(*(FAngelscriptOptional*)DestinationPtr))
+			if (Ops.IsSet(*(FAngelscriptOptional*)DestinationPtr))
 				return false;
 		}
 
@@ -344,6 +378,7 @@ FOptionalOperations::FOptionalOperations(const FAngelscriptTypeUsage& Usage)
 		return;
 
 	Type = Usage;
+	bIsIntrusive = Usage.Type->HasIntrusiveUnsetOptionalState(Usage);
 	bNeedConstruct = Usage.NeedConstruct();
 	bNeedDestruct = Usage.NeedDestruct();
 	bNeedCopy = Usage.NeedCopy();
@@ -377,26 +412,57 @@ void FOptionalOperations::Reset(FAngelscriptOptional& Optional)
 {
 	if (IsSet(Optional))
 	{
-		if (bNeedDestruct)
-			Type.DestructValue(GetValuePtr(Optional));
-		*GetIsSetPtr(Optional) = false;
+		if (bIsIntrusive)
+		{
+			Type.Type->ClearIntrusiveOptionalValue(Type, &Optional);
+		}
+		else
+		{
+			if (bNeedDestruct)
+				Type.DestructValue(GetValuePtr(Optional));
+			*GetIsSetPtr(Optional) = false;
+		}
 	}
 }
 
 void FOptionalOperations::Set(FAngelscriptOptional& Optional, void* ValuePtr)
 {
 	void* DestinationPtr = GetValuePtr(Optional);
+
 	if (!IsSet(Optional))
 	{
-		*GetIsSetPtr(Optional) = true;
-		if (bNeedConstruct)
-		Type.ConstructValue(DestinationPtr);
+		if (bIsIntrusive)
+		{
+			if (bNeedDestruct)
+				Type.DestructValue(DestinationPtr);
+			if (bNeedConstruct)
+				Type.ConstructValue(DestinationPtr);
+		}
+		else
+		{
+			*GetIsSetPtr(Optional) = true;
+			if (bNeedConstruct)
+				Type.ConstructValue(DestinationPtr);
+		}
 	}
 
 	if (bNeedCopy)
 		Type.CopyValue(ValuePtr, DestinationPtr);
 	else
 		FMemory::Memcpy(DestinationPtr, ValuePtr, TypeSize);
+}
+
+void FAngelscriptOptionalBinds::Construct(FAngelscriptOptional& Optional, asCObjectType* Meta)
+{
+	auto* Ops = FOptionalOperations::GetOptionalOperations(Meta);
+	if (Ops->bIsIntrusive)
+	{
+		Ops->Type.Type->InitializeIntrusiveUnsetOptionalValue(Ops->Type, &Optional);
+	}
+	else
+	{
+		*Ops->GetIsSetPtr(Optional) = false;
+	}
 }
 
 void FAngelscriptOptionalBinds::CopyConstruct(FAngelscriptOptional& Optional, asCObjectType* Meta, FAngelscriptOptional& Other)
@@ -416,11 +482,19 @@ void FAngelscriptOptionalBinds::CopyConstruct(FAngelscriptOptional& Optional, as
 		else
 			FMemory::Memcpy(DestinationPtr, SourcePtr, Ops->TypeSize);
 
-		*Ops->GetIsSetPtr(Optional) = true;
+		if (!Ops->bIsIntrusive)
+			*Ops->GetIsSetPtr(Optional) = true;
 	}
 	else
 	{
-		*Ops->GetIsSetPtr(Optional) = false;
+		if (Ops->bIsIntrusive)
+		{
+			Ops->Type.Type->InitializeIntrusiveUnsetOptionalValue(Ops->Type, &Optional);
+		}
+		else
+		{
+			*Ops->GetIsSetPtr(Optional) = false;
+		}
 	}
 }
 
@@ -437,7 +511,8 @@ void FAngelscriptOptionalBinds::InitConstruct(FAngelscriptOptional& Optional, as
 	else
 		FMemory::Memcpy(DestinationPtr, ValuePtr, Ops->TypeSize);
 
-	*Ops->GetIsSetPtr(Optional) = true;
+	if (!Ops->bIsIntrusive)
+		*Ops->GetIsSetPtr(Optional) = true;
 }
 
 bool FAngelscriptOptionalBinds::IsSet(FAngelscriptOptional& Optional, asCObjectType* Meta)
@@ -449,9 +524,9 @@ bool FAngelscriptOptionalBinds::IsSet(FAngelscriptOptional& Optional, asCObjectT
 bool FAngelscriptOptionalBinds::OpEquals(FAngelscriptOptional& Optional, asCObjectType* Meta, FAngelscriptOptional& Other)
 {
 	auto* Ops = FOptionalOperations::GetOptionalOperations(Meta);
-	if (*Ops->GetIsSetPtr(Optional))
+	if (Ops->IsSet(Optional))
 	{
-		if (!*Ops->GetIsSetPtr(Other))
+		if (!Ops->IsSet(Other))
 			return false;
 
 		if (!Ops->Type.IsValueEqual(Ops->GetValuePtr(Optional), Ops->GetValuePtr(Other)))
@@ -459,7 +534,7 @@ bool FAngelscriptOptionalBinds::OpEquals(FAngelscriptOptional& Optional, asCObje
 	}
 	else
 	{
-		if (*Ops->GetIsSetPtr(Other))
+		if (Ops->IsSet(Other))
 			return false;
 	}
 

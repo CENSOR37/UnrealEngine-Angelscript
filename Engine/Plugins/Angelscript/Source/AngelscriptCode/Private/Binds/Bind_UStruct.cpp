@@ -661,6 +661,58 @@ struct FUStructType : FAngelscriptType
 			return true;
 		}
 	}
+
+	bool HasIntrusiveUnsetOptionalState(const FAngelscriptTypeUsage& Usage) const override
+	{
+		UScriptStruct* UsedStruct = GetStruct(Usage);
+		if (UsedStruct == nullptr)
+			return false;
+		if (UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps())
+		{
+			return CppStructOps->HasIntrusiveUnsetOptionalState();
+		}
+		return false;
+	}
+
+	void InitializeIntrusiveUnsetOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		UScriptStruct* UsedStruct = GetStruct(Usage);
+		if (UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps())
+		{
+			CppStructOps->InitializeIntrusiveUnsetOptionalValue(OptionalPtr);
+		}
+		else
+		{
+			check(false);
+		}
+	}
+
+	bool IsIntrusiveOptionalValueSet(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		UScriptStruct* UsedStruct = GetStruct(Usage);
+		if (UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps())
+		{
+			return CppStructOps->IsIntrusiveOptionalValueSet(OptionalPtr);
+		}
+		else
+		{
+			check(false);
+			return false;
+		}
+	}
+
+	void ClearIntrusiveOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		UScriptStruct* UsedStruct = GetStruct(Usage);
+		if (UScriptStruct::ICppStructOps* CppStructOps = UsedStruct->GetCppStructOps())
+		{
+			CppStructOps->ClearIntrusiveOptionalValue(OptionalPtr);
+		}
+		else
+		{
+			check(false);
+		}
+	}
 };
 
 static void BindStructBehaviors(FAngelscriptBinds& Binds, const FString& TypeName, UScriptStruct* Struct)

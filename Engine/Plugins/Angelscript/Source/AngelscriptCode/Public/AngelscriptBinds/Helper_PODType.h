@@ -127,4 +127,46 @@ struct TAngelscriptPODPropertyType : public TAngelscriptPODType<typename Propert
 			*(NativeType*)Destination = *(NativeType*)ReturnedObject;
 		}
 	}
+
+	bool HasIntrusiveUnsetOptionalState(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return ::HasIntrusiveUnsetOptionalState<NativeType>();
+	}
+
+	void InitializeIntrusiveUnsetOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		if constexpr (::HasIntrusiveUnsetOptionalState<NativeType>())
+		{
+			new(OptionalPtr) TOptional<NativeType>();
+		}
+		else
+		{
+			check(false);
+		}
+	}
+
+	bool IsIntrusiveOptionalValueSet(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		if constexpr (::HasIntrusiveUnsetOptionalState<NativeType>())
+		{
+			return ((TOptional<NativeType>*)OptionalPtr)->IsSet();
+		}
+		else
+		{
+			check(false);
+			return false;
+		}
+	}
+
+	void ClearIntrusiveOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const override
+	{
+		if constexpr (::HasIntrusiveUnsetOptionalState<NativeType>())
+		{
+			((TOptional<NativeType>*)OptionalPtr)->Reset();
+		}
+		else
+		{
+			check(false);
+		}
+	}
 };

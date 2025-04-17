@@ -18,6 +18,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 	FAngelscriptTypeUsage Type;
 	int32 TypeSize = 0;
 	int32 Alignment = 0;
+	bool bIsIntrusive = false;
 	bool bNeedDestruct = false;
 	bool bNeedConstruct = false;
 	bool bNeedCopy = false;
@@ -32,11 +33,14 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 
 	FORCEINLINE bool* GetIsSetPtr(FAngelscriptOptional& Optional)
 	{
+		check(!bIsIntrusive);
 		return (bool*)(((SIZE_T)&Optional) + TypeSize);
 	}
 
 	FORCEINLINE bool IsSet(FAngelscriptOptional& Optional)
 	{
+		if (bIsIntrusive)
+			return Type.Type->IsIntrusiveOptionalValueSet(Type, &Optional);
 		return *GetIsSetPtr(Optional);
 	}
 
@@ -53,11 +57,7 @@ struct ANGELSCRIPTCODE_API FOptionalOperations
 
 struct ANGELSCRIPTCODE_API FAngelscriptOptionalBinds
 {
-	static void Construct(FAngelscriptOptional& Optional, asCObjectType* Meta)
-	{
-		auto* Ops = FOptionalOperations::GetOptionalOperations(Meta);
-		*Ops->GetIsSetPtr(Optional) = false;
-	}
+	static void Construct(FAngelscriptOptional& Optional, asCObjectType* Meta);
 
 	template<typename T>
 	static void Construct_Template(TOptional<T>& Optional)

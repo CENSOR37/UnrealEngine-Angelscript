@@ -342,6 +342,18 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Compare whether the values at the source and destination are equal during a hot reload
 	virtual bool IsValueEqualForHotReload(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const { return IsValueEqual(Usage, SourcePtr, DestinationPtr); }
 
+	// Whether this type has an intrusive unset optional state
+	virtual bool HasIntrusiveUnsetOptionalState(const FAngelscriptTypeUsage& Usage) const { return false; }
+
+	// Initialize an intrusive unset optional of this type
+	virtual void InitializeIntrusiveUnsetOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const { check(false); }
+
+	// Check whether a TOptional containing this type has been set
+	virtual bool IsIntrusiveOptionalValueSet(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const { check(false); return false; }
+
+	// Clear an optional value containing this type to the intrusive optional unset value
+	virtual void ClearIntrusiveOptionalValue(const FAngelscriptTypeUsage& Usage, void* OptionalPtr) const { check(false); }
+
 	virtual ~FAngelscriptType() {}
 };
 
