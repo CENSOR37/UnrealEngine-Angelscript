@@ -752,7 +752,29 @@ bool FAngelscriptMapBinds::OrderIndependentCompareEqual(FScriptMap& ThisMap, asC
 {
 	auto* Ops = FMapOperations::GetMapOperations(Meta);
 
-	return Ops->IsPermutation(ThisMap, OtherMap);
+	if (ThisMap.Num() != OtherMap.Num())
+		return false;
+
+	for (int32 i = 0, Num = ThisMap.GetMaxIndex(); i < Num; ++i)
+	{
+		if (!(ThisMap.IsValidIndex(i)))
+			return false;
+
+		auto ThisKeyPtr = Ops->GetKey(ThisMap, i);
+		auto OtherPairIndex = Ops->FindPairIndex(OtherMap, ThisKeyPtr);
+		if (OtherPairIndex == INDEX_NONE)
+			return false;
+		// FindPairIndex() already confirms the two keys match, so no need to check again.
+		// Compare the value now
+		auto OtherKeyPtr = Ops->GetKey(OtherMap, OtherPairIndex);
+		auto ThisValPtr = Ops->GetValue(ThisMap, i);
+		auto OtherValPtr = Ops->GetValue(OtherMap, OtherPairIndex);
+		// Value means the pointer value, not the value from the map
+		if (!Ops->ValueType.IsValueEqual(ThisValPtr, OtherValPtr))
+			return false;
+	}
+
+	return true;
 }
 
 void FAngelscriptMapBinds::Empty(FScriptMap& Map, asCObjectType* Meta, int32 Slack)

@@ -508,7 +508,20 @@ bool FAngelscriptSetBinds::OrderIndependentCompareEqual(FScriptSet& ThisSet, asC
 {
 	auto* Ops = FSetOperations::GetSetOperations(Meta);
 
-	return Ops->IsPermutation(ThisSet, OtherSet);
+	if (ThisSet.Num() != OtherSet.Num())
+		return false;
+
+	for (int32 i = 0, Num = ThisSet.GetMaxIndex(); i < Num; ++i)
+	{
+		if (!(ThisSet.IsValidIndex(i)))
+			return false;
+
+		auto ThisItem = Ops->GetElement(ThisSet, i);
+		if (Ops->FindIndex(OtherSet, ThisItem) == INDEX_NONE)
+			return false;
+	}
+
+	return true;
 }
 
 void FAngelscriptSetBinds::Empty(FScriptSet& Set, asCObjectType* Meta, int32 Slack)
