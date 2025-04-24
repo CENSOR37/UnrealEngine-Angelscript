@@ -9,6 +9,7 @@ namespace UE::MetaHuman::Authentication
 {
 	struct FClientState;
 
+	DECLARE_DELEGATE_OneParam(FOnCheckLoggedInCompletedDelegate, bool);
 	DECLARE_DELEGATE_OneParam(FOnLoginCompleteDelegate, TSharedRef<class FClient>);
 	DECLARE_DELEGATE(FOnLoginFailedDelegate);
 	DECLARE_DELEGATE_OneParam(FOnLogoutCompleteDelegate, TSharedRef<class FClient>);
@@ -25,6 +26,8 @@ namespace UE::MetaHuman::Authentication
 		// create an instance of a MetaHuman cloud client for the given environment
 		// NOTE: if GameDev the correct reserved data needs to be passed in
 		static TSharedRef<FClient> CreateClient(EEosEnvironmentType EnvironmentType, void* InReserved = nullptr);
+		// returns true if there's at least one logged in user for this client
+		void HasLoggedInUser(FOnCheckLoggedInCompletedDelegate&& OnCheckLoggedInCompletedDelegate);
 		// Log in asynchronously and invoke delegate when done
 		void LoginAsync(FOnLoginCompleteDelegate&& OnLoginCompleteDelegate, FOnLoginFailedDelegate&& OnLoginFailedDelegate);
 		// Log out asynchronously and invoke delegate when done
