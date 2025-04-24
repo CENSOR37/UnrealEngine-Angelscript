@@ -318,10 +318,9 @@ protected:
 	virtual FGameplayAbilitySpecHandle GiveAbilityAndActivateOnce_Internal(TSubclassOf<UGameplayAbility> InAbilityClass, int32 Level, int32 OptionalInputID, UObject* OptionalSourceObject);
 	virtual void ClearAbility_Internal(const FGameplayAbilitySpecHandle& AbilitySpecHandle);
 	virtual void OnGameplayEffectEnded(const FActiveGameplayEffect& EndedGameplayEffect);
+	virtual void OnAttributeChangedTrampoline(const FOnAttributeChangeData& AttributeChangeData);
 
 private:
 	// For registrators that bind after we already initialized, we want to be able to call the callback instantly instead. So this should be private.
 	FAttributeSetRegisteredDelegate OnAttributeSetRegisteredDelegate;
-
-	void OnAttributeChangedTrampoline(const FOnAttributeChangeData& AttributeChangeData);
 };
