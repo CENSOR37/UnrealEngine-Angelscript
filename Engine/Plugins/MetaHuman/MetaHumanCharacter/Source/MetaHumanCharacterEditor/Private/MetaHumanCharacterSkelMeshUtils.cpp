@@ -643,8 +643,10 @@ void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeleta
 		SourceSectionUserData.ClothingData = LODModel.Sections[SectionIndex].ClothingData;
 	};
 
-	// Iterate through all LODs
-	for (int32 LODIndex = 0; LODIndex < InSkelMesh->GetImportedModel()->LODModels.Num(); ++LODIndex)
+	// Green mask for recompute tangents is currently set to LODs [0-3]
+	int32 LODNumberInMesh = InSkelMesh->GetImportedModel()->LODModels.Num();
+	int32 LODsForRecompute = LODNumberInMesh > 4 ? 4 : LODNumberInMesh;
+	for (int32 LODIndex = 0; LODIndex < LODsForRecompute; ++LODIndex)
 	{
 		FSkeletalMeshModel* ImportedModel = InSkelMesh->GetImportedModel();
 		if (!ImportedModel || LODIndex >= ImportedModel->LODModels.Num())
@@ -652,21 +654,21 @@ void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeleta
 			UE_LOGFMT(LogMetaHumanCharacterEditor, Warning, "No imported model data for LOD {LODIndex}", LODIndex);
 			continue;
 		}
-
-		FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
 		
-		for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); ++SectionIndex)
-		{
-			FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
-			
-			Section.bRecomputeTangent = true;
-			Section.RecomputeTangentsVertexMaskChannel = ESkinVertexColorChannel::Green;
-			SetSkelMeshSourceSectionUserData(LODModel, SectionIndex, Section.OriginalDataSectionIndex);
-		}
+		FSkeletalMeshLODInfo* LODInfo = InSkelMesh->GetLODInfo(LODIndex);
+		LODInfo->SkinCacheUsage = ESkinCacheUsage::Enabled;
+		
+		FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
+		// Recompute tangents from green mask is only valid for section with skin
+		FSkelMeshSection& Section = LODModel.Sections[0];
+		Section.bRecomputeTangent = true;
+		Section.RecomputeTangentsVertexMaskChannel = ESkinVertexColorChannel::Green;
+		SetSkelMeshSourceSectionUserData(LODModel, 0, Section.OriginalDataSectionIndex); 
 	}
-
+	
 	InSkelMesh->Build();
 	InSkelMesh->PostEditChange();
+	InSkelMesh->InitResources();
 }
 
 void FMetaHumanCharacterSkelMeshUtils::PopulateSkelMeshData(TNotNull<USkeletalMesh*> InSkelMesh, TSharedPtr<IDNAReader> InDNAReader, bool bIsFaceMesh)
