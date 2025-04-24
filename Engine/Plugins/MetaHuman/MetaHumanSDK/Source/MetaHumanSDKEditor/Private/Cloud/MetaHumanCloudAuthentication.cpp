@@ -27,14 +27,13 @@ namespace UE::MetaHuman::Authentication
 		FOnLoginFailedDelegate OnLoginFailedDelegate;
 		FOnLogoutCompleteDelegate OnLogoutCompleteDelegate;
 		TSharedPtr<FClient> OuterClient;
-
+		
 		void Init(TSharedRef<FClient> Outer, EEosEnvironmentType EosEnvironmentType, void* InReserved);
 		void LoginUsingPersist();
 		void LoginUsingAccountPortal();
 		void Login(FOnLoginCompleteDelegate&& OnLoginCompleteDelegate, FOnLoginFailedDelegate&& OnLoginFailedDelegate);
 		void Logout(FOnLogoutCompleteDelegate&& OnLogoutCompleteDelegate);
 		bool SetAuthHeaderForUser(TSharedRef<IHttpRequest> Request);
-		bool CheckIfLoggedIn();
 	};
 	
 	void EOS_CALL LoginCompleteCallbackFn(const EOS_Auth_LoginCallbackInfo* Data)
@@ -160,7 +159,7 @@ namespace UE::MetaHuman::Authentication
 		LoginOptions.ApiVersion = EOS_AUTH_LOGIN_API_LATEST;
 		LoginOptions.ScopeFlags = EOS_EAuthScopeFlags::EOS_AS_BasicProfile;
 		LoginOptions.Credentials = &Credentials;
-
+		
 		EOS_Auth_Login(AuthHandle, &LoginOptions, this, LoginPersistCompleteCallbackFn);
 	}
 
@@ -300,13 +299,6 @@ namespace UE::MetaHuman::Authentication
 		return bWasSet;
 	}
 
-	bool FClientState::CheckIfLoggedIn()
-	{
-		EOS_HAuth ClientAuthHandle = EOS_Platform_GetAuthInterface(*PlatformHandle);
-		// do we need more details than this?
-		return EOS_Auth_GetLoggedInAccountsCount(ClientAuthHandle) > 0;
-	}
-
 	FClient::FClient(FPrivateToken)
 	{
 		ClientState = MakePimpl<FClientState>();
@@ -314,17 +306,9 @@ namespace UE::MetaHuman::Authentication
 
 	TSharedRef<FClient> FClient::CreateClient(EEosEnvironmentType EnvironmentType, void* InReserved)
 	{
-		static TSharedRef<FClient> Client = MakeShared<FClient>(FClient::FPrivateToken());
-		if (Client->ClientState->PlatformHandle == nullptr)
-		{
-			Client->ClientState->Init(Client, EnvironmentType, InReserved);
-		}
+		TSharedRef<FClient> Client = MakeShared<FClient>(FClient::FPrivateToken());
+		Client->ClientState->Init(Client, EnvironmentType, InReserved);
 		return Client;
-	}
-
-	bool FClient::HasLoggedInUser()
-	{
-		return ClientState->CheckIfLoggedIn();
 	}
 
 	void FClient::LoginAsync(FOnLoginCompleteDelegate&& OnLoginCompleteDelegate, FOnLoginFailedDelegate&& OnLoginFailedDelegate)
