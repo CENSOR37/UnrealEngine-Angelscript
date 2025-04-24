@@ -1783,6 +1783,10 @@ void FRigBaseElementDetails::CustomizeMetadata(IDetailLayoutBuilder& DetailBuild
 					const FRigBaseElement* Element = PerElementInfos.Num() == 1 ? PerElementInfos[0].GetElement() : nullptr;
 					if (InKey.Type == ERigElementType::All || (Element && Element->GetKey() == InKey))
 					{
+						if(IsConstructionModeEnabled())
+						{
+							return;
+						}
 						// run the refresh of the user interface on the next tick on the game thread 
 						FFunctionGraphTask::CreateAndDispatchWhenReady([WeakPropertyUtilities]()
 						{
