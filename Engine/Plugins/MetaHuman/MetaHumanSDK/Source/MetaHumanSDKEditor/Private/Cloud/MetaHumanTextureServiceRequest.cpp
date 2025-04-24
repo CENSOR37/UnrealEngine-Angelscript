@@ -98,6 +98,7 @@ namespace UE::MetaHuman
 		}
 
 		DECLARE_DELEGATE_OneParam(FExecuteRequestDelegate, FRequestContextBasePtr);
+		DECLARE_DELEGATE(FOnUnauthorizedDelegate);
 		template<uint8 CategoryId, 
 			typename TTextureType, 
 			typename THighFrequencyData, 
@@ -105,8 +106,8 @@ namespace UE::MetaHuman
 			[[nodiscard]] TSharedPtr<THighFrequencyData> RequestTexturesAsyncImpl(TConstArrayView<int> TextureRequestIndices,
 				TConstArrayView<TRequestParams> TextureTypesToRequest,
 				FMetaHumanServiceRequestProgressDelegate& MetaHumanServiceRequestProgressDelegate,
-
-				FExecuteRequestDelegate&& ExecuteRequestAsyncFunc)
+				FExecuteRequestDelegate&& ExecuteRequestAsyncFunc,
+				FOnUnauthorizedDelegate&& OnUnauthorizedDelegate)
 			{
 				check(TextureTypesToRequest.Num());
 				check(TextureTypesToRequest.Num() == TextureRequestIndices.Num())
@@ -148,6 +149,7 @@ namespace UE::MetaHuman
 				else
 				{
 					using TRequestContext = TRequestContext<TTextureType>;
+					TArray<TSharedPtr<TRequestContext>> TextureRequests;
 					for (const int UncachedTextureIndex : UncachedTexturesToRequest)
 					{
 						const TRequestParams& RequestParams = TextureTypesToRequest[UncachedTextureIndex];
@@ -157,8 +159,31 @@ namespace UE::MetaHuman
 						Request->Index = TextureRequestIndices[UncachedTextureIndex];
 						Request->RequestedResolution = RequestParams.Resolution;
 						Request->TotalTextureCount = UncachedTexturesToRequest.Num();
-						ExecuteRequestAsyncFunc.Execute(Request);
+						TextureRequests.Add(Request);
 					}
+					// we can't requrest TS until we've authenticated (which currently happens for autorigging)
+					ServiceAuthentication::CheckHasLoggedInUserAsync(ServiceAuthentication::FOnCheckHasLoggedInUserCompleteDelegate::CreateLambda(
+						[
+							TextureRequests = MoveTemp(TextureRequests),
+							ExecuteRequestAsyncFunc = MoveTemp(ExecuteRequestAsyncFunc),
+							OnUnauthorizedDelegate = MoveTemp(OnUnauthorizedDelegate)
+						]
+						(bool bIsLoggedIn)
+						{
+							if (bIsLoggedIn)
+							{
+								// user is logged in; we're allowed to request textures from the service
+								for (TSharedPtr<TRequestContext> Request : TextureRequests)
+								{
+									ExecuteRequestAsyncFunc.Execute(Request);
+								}
+							}
+							else
+							{
+								// user is not logged in; we need to inform the user that they need to log in
+								OnUnauthorizedDelegate.ExecuteIfBound();
+							}
+					}));
 				}
 				return {};
 			}
@@ -252,7 +277,10 @@ namespace UE::MetaHuman
 		HighFrequencyData = RequestTexturesAsyncImpl<ERequestCategory::Face, EFaceTextureType, FFaceHighFrequencyData>(HighFrequencyIndices,
 			TexturesToRequestParams,
 			MetaHumanServiceRequestProgressDelegate,
-			FExecuteRequestDelegate::CreateSP(this, &FFaceTextureSynthesisServiceRequest::ExecuteRequestAsync));
+			FExecuteRequestDelegate::CreateSP(this, &FFaceTextureSynthesisServiceRequest::ExecuteRequestAsync),
+			FOnUnauthorizedDelegate::CreateLambda([this]() {
+				FTextureSynthesisServiceRequestBase::OnRequestFailed(EMetaHumanServiceRequestResult::Unauthorized, nullptr);
+			}));
 		if (HighFrequencyData.IsValid())
 		{
 			FaceTextureSynthesisRequestCompleteDelegate.ExecuteIfBound(HighFrequencyData);
@@ -395,7 +423,10 @@ namespace UE::MetaHuman
 		BaseHighFrequencyData = RequestTexturesAsyncImpl<ERequestCategory::Body, EBodyTextureType, FBodyHighFrequencyData>(TextureRequestIndices,
 			TexturesToRequestParams,
 			MetaHumanServiceRequestProgressDelegate,
-			FExecuteRequestDelegate::CreateSP(this, &FBodyTextureSynthesisServiceRequest::ExecuteRequestAsync));
+			FExecuteRequestDelegate::CreateSP(this, &FBodyTextureSynthesisServiceRequest::ExecuteRequestAsync),
+			FOnUnauthorizedDelegate::CreateLambda([this]() {
+				FTextureSynthesisServiceRequestBase::OnRequestFailed(EMetaHumanServiceRequestResult::Unauthorized, nullptr);
+			}));
 		if (BaseHighFrequencyData.IsValid())
 		{
 			BodyTextureSynthesisRequestCompleteDelegate.ExecuteIfBound(BaseHighFrequencyData);
