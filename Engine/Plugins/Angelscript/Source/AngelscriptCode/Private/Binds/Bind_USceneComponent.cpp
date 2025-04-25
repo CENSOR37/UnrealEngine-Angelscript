@@ -101,6 +101,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 		}
 	});
 
+	USceneComponent_.Method("void SetComponentVelocity(const FVector& Velocity)",
+	[](USceneComponent* SceneComponent, const FVector& Velocity)
+	{
+			SceneComponent->ComponentVelocity = Velocity;
+	});
+
 #if WITH_EDITOR
 	// Small hack: We want to have GetSocketQuaternion in script, but the BP version is deprecated.
 	// To avoid having two binds, one deprecated and one manual, we mark the function as not bound automatically here:
