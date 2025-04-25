@@ -55,11 +55,14 @@ namespace UE::MetaHuman
 	namespace ServiceAuthentication
 	{
 		DECLARE_DELEGATE(FOnLoginCompleteDelegate);
+		DECLARE_DELEGATE_OneParam(FOnCheckHasLoggedInUserCompleteDelegate, bool);
 		DECLARE_DELEGATE(FOnLoginFailedDelegate);
 		DECLARE_DELEGATE(FOnLogoutCompleteDelegate);
 
 		// initialise auth services environment and (if needed) extra data
 		void METAHUMANSDKEDITOR_API InitialiseAuthEnvironment(TSharedPtr<TArray<uint8>> EnvData);
+		// checks if a user is logged in
+		void METAHUMANSDKEDITOR_API CheckHasLoggedInUserAsync(FOnCheckHasLoggedInUserCompleteDelegate&& OnCheckHasLoggedInUserCompleteDelegate);
 		// log in to the active service auth environment - this function is intended for test purposes
 		void METAHUMANSDKEDITOR_API LoginToAuthEnvironment(FOnLoginCompleteDelegate&& OnLoginCompleteDelegate, FOnLoginFailedDelegate&& OnLoginFailedDelegate);
 		// log out of the active service auth environment - this function is intended for test purposes
