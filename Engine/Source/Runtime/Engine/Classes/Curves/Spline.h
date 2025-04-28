@@ -11,7 +11,7 @@ struct FSplinePoint;
 struct FSplineCurves;
 class FLegacySpline;
 
-//struct UE_INTERNAL FSpline;
+struct UE_INTERNAL FSpline;
 
 /**
  * A general purpose, reflected spline.
