@@ -60,16 +60,6 @@ USTRUCT()
 struct FSplineCurves
 {
 	GENERATED_BODY()
-
-	static FSplineCurves FromSplineInterface(const FSpline& InProxy)
-	{
-		FSplineCurves NewCurve;
-		NewCurve.Position = InProxy.GetSplinePointsPosition();
-		NewCurve.Rotation = InProxy.GetSplinePointsRotation();
-		NewCurve.Scale = InProxy.GetSplinePointsScale();
-		NewCurve.UpdateSpline(NewCurve.Position.bIsLooped, false);
-		return NewCurve;
-	}
 	
 	/** Spline built from position data. */
 	UPROPERTY()
@@ -216,9 +206,6 @@ private:
 	
 public:
 
-	UFUNCTION(CallInEditor, Category="Spline")
-	void PopulateFromLegacy();
-
 	// Gives the name of the backing spline property to allow users
 	// the ability to correctly trigger property change events.
 	ENGINE_API static FName GetSplinePropertyName();
@@ -364,11 +351,7 @@ public:
 
 	// Safe for caching spline data in the legacy format. Will auto convert data if necessary.
 	ENGINE_API FSplineCurves GetSplineCurves() const;
-	ENGINE_API void SetSpline(const FSpline& InSpline);
 	ENGINE_API void SetSpline(const FSplineCurves& InSplineCurves);
-	
-	/** Reset all spline data to match the current state of SplineCurves */
-	void SynchronizeSplines() { SetSpline(WarninglessSplineCurves()); }
 
 	ENGINE_API int32 GetVersion() const;
 	ENGINE_API const FInterpCurveVector& GetSplinePointsPosition() const;
@@ -393,7 +376,6 @@ public:
 	virtual bool AllowsSplinePointLeaveTangentEditing() const { return true; }
 
 	ENGINE_API void ApplyComponentInstanceData(struct FSplineInstanceData* ComponentInstanceData, const bool bPostUCS);
-	ENGINE_API void ApplyComponentInstanceData(struct FSplineComponentInstanceData* ComponentInstanceData, const bool bPostUCS);
 	
 	/** Reset the spline to its default shape (a spline of two points) */
 	ENGINE_API void ResetToDefault();
@@ -975,45 +957,6 @@ public:
 
 	UPROPERTY()
 	FSplineCurves SplineCurvesPreUCS;
-};
-
-/** Used to store spline data during RerunConstructionScripts */
-USTRUCT()
-struct FSplineComponentInstanceData : public FSceneComponentInstanceData
-{
-	GENERATED_BODY()
-public:
-	FSplineComponentInstanceData()
-		: bSplineHasBeenEdited(false)
-	{}
-	explicit FSplineComponentInstanceData(const USplineComponent* SourceComponent)
-		: FSceneComponentInstanceData(SourceComponent)
-		, bSplineHasBeenEdited(false)
-	{}
-	virtual ~FSplineComponentInstanceData() = default;
-
-	virtual bool ContainsData() const override
-	{
-		return Super::ContainsData() || bSplineHasBeenEdited;
-	}
-
-	virtual void ApplyToComponent(UActorComponent* Component, const ECacheApplyPhase CacheApplyPhase) override
-	{
-		Super::ApplyToComponent(Component, CacheApplyPhase);
-		CastChecked<USplineComponent>(Component)->ApplyComponentInstanceData(this, (CacheApplyPhase == ECacheApplyPhase::PostUserConstructionScript));
-	}
-
-	UPROPERTY()
-	bool bSplineHasBeenEdited;
-
-	UPROPERTY()
-	FSpline Spline;
-
-	UPROPERTY()
-	bool bClosedLoop = false;
-
-	UPROPERTY()
-	FSpline SplinePreUCS;
 };
 
 ENGINE_API EInterpCurveMode ConvertSplinePointTypeToInterpCurveMode(ESplinePointType::Type SplinePointType);

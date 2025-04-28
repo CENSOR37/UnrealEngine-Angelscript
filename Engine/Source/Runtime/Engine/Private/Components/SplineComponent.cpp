@@ -43,11 +43,6 @@ USplineMetadata::USplineMetadata(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-void USplineComponent::PopulateFromLegacy()
-{
-	SynchronizeSplines();
-}
-
 FName USplineComponent::GetSplinePropertyName()
 {
 	if (UE::SplineComponent::GUseSplineCurves)
@@ -206,14 +201,6 @@ void USplineComponent::Serialize(FArchive& Ar)
 			WarninglessSplineCurves().Scale = SplineScaleInfo_DEPRECATED;
 			WarninglessSplineCurves().ReparamTable = SplineReparamTable_DEPRECATED;
 		}
-
-#if WITH_EDITOR
-		// WasEnabled() is editor only, that data gets stripped from packaged builds.
-		if (!Spline.WasEnabled())
-		{
-			SynchronizeSplines();
-		}
-#endif
 	}
 #endif
 
@@ -2428,47 +2415,22 @@ bool USplineComponent::GetIgnoreBoundsForEditorFocus() const
 
 TStructOnScope<FActorComponentInstanceData> USplineComponent::GetComponentInstanceData() const
 {
-	if (UE::SplineComponent::GUseSplineCurves)
-	{
-		TStructOnScope<FActorComponentInstanceData> InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineInstanceData>(this);
-		FSplineInstanceData* SplineInstanceData = InstanceData.Cast<FSplineInstanceData>();
-	
-		if (bSplineHasBeenEdited)
-		{
-			SplineInstanceData->SplineCurves = GetSplineCurves();
-			SplineInstanceData->bClosedLoop = bClosedLoop;
-		}
-		SplineInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
-		
-		return InstanceData;
-	}
-	else
-	{
-		TStructOnScope<FActorComponentInstanceData> InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineComponentInstanceData>(this);
-		FSplineComponentInstanceData* SplineComponentInstanceData = InstanceData.Cast<FSplineComponentInstanceData>();
-	
-		if (bSplineHasBeenEdited)
-		{
-			SplineComponentInstanceData->Spline = Spline;
-			SplineComponentInstanceData->bClosedLoop = bClosedLoop;
-		}
-		SplineComponentInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+	TStructOnScope<FActorComponentInstanceData> InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineInstanceData>(this);
+	FSplineInstanceData* SplineInstanceData = InstanceData.Cast<FSplineInstanceData>();
 
-		return InstanceData;
+	if (bSplineHasBeenEdited)
+	{
+		SplineInstanceData->SplineCurves = GetSplineCurves();
+		SplineInstanceData->bClosedLoop = bClosedLoop;
 	}
+	SplineInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+	
+	return InstanceData;
 }
 
 FSplineCurves USplineComponent::GetSplineCurves() const
 {
-	return UE::SplineComponent::GUseSplineCurves
-		? WarninglessSplineCurves()
-		: FSplineCurves::FromSplineInterface(Spline);
-}
-
-void USplineComponent::SetSpline(const FSpline& InSpline)
-{
-	WarninglessSplineCurves() = FSplineCurves::FromSplineInterface(InSpline);
-	Spline = InSpline;
+	return WarninglessSplineCurves();
 }
 
 void USplineComponent::SetSpline(const FSplineCurves& InSplineCurves)
@@ -2548,46 +2510,6 @@ void USplineComponent::ApplyComponentInstanceData(FSplineInstanceData* SplineIns
 	if (SplineInstanceData->bSplineHasBeenEdited)
 	{
 		SetSpline(SplineInstanceData->SplineCurves);
-		bClosedLoop = SplineInstanceData->bClosedLoop;
-		bModifiedByConstructionScript = false;
-	}
-
-	bSplineHasBeenEdited = SplineInstanceData->bSplineHasBeenEdited;
-
-	UpdateSpline();
-}
-
-void USplineComponent::ApplyComponentInstanceData(struct FSplineComponentInstanceData* SplineInstanceData, const bool bPostUCS)
-{
-	check(SplineInstanceData);
-
-	if (bPostUCS)
-	{
-		if (bInputSplinePointsToConstructionScript)
-		{
-			// Don't reapply the saved state after the UCS has run if we are inputting the points to it.
-			// This allows the UCS to work on the edited points and make its own changes.
-			return;
-		}
-		else
-		{
-			bModifiedByConstructionScript = SplineInstanceData->SplinePreUCS != Spline;
-
-			// If we are restoring the saved state, unmark the SplineCurves property as 'modified'.
-			// We don't want to consider that these changes have been made through the UCS.
-			TArray<FProperty*> Properties;
-			Properties.Emplace(FindFProperty<FProperty>(StaticClass(), GetSplinePropertyName()));
-			RemoveUCSModifiedProperties(Properties);
-		}
-	}
-	else
-	{
-		SplineInstanceData->SplinePreUCS = Spline;
-	}
-
-	if (SplineInstanceData->bSplineHasBeenEdited)
-	{
-		SetSpline(SplineInstanceData->Spline);
 		bClosedLoop = SplineInstanceData->bClosedLoop;
 		bModifiedByConstructionScript = false;
 	}
