@@ -5,7 +5,9 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Components/PrimitiveComponent.h"
+PRAGMA_DISABLE_INTERNAL_WARNINGS
 #include "Curves/Spline.h"
+PRAGMA_ENABLE_INTERNAL_WARNINGS
 #include "Math/InterpCurve.h"
 #include "SplineComponent.generated.h"
 
@@ -200,9 +202,10 @@ class USplineComponent : public UPrimitiveComponent
 
 private:
 
-	//UE_INTERNAL
+PRAGMA_DISABLE_INTERNAL_WARNINGS
 	UPROPERTY(EditAnywhere, Category=Points)
 	FSpline Spline;
+PRAGMA_ENABLE_INTERNAL_WARNINGS
 	
 public:
 
