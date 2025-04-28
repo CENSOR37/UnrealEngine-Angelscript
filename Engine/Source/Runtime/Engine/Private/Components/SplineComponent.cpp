@@ -35,11 +35,6 @@ namespace UE::SplineComponent
 {
 
 bool GUseSplineCurves = true;
-FAutoConsoleVariableRef CVarEnableDaySequenceModifierDeviceCustomization(
-	TEXT("SplineComponent.UseSplineCurves"),
-	GUseSplineCurves,
-	TEXT("When true, SplineCurves is the 'source of truth'.")
-);
 	
 }
 
@@ -647,36 +642,6 @@ float USplineComponent::GetDistanceAlongSplineAtLocation(const FVector& InLocati
 	return GetDistanceAlongSplineAtSplineInputKey(Key);
 }
 
-int32 USplineComponent::GetNumberOfPropertyValues(FName PropertyName) const
-{
-	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
-	{
-		return Spline.NumAttributeValues(PropertyName);
-	}
-
-	return 0;
-}
-
-TArray<FName> USplineComponent::GetFloatPropertyChannels() const
-{
-	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
-	{
-		return Spline.GetFloatPropertyChannels();
-	}
-
-	return TArray<FName>();
-}
-
-TArray<FName> USplineComponent::GetVectorPropertyChannels() const
-{
-	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
-	{
-		return Spline.GetVectorPropertyChannels();
-	}
-
-	return TArray<FName>();
-}
-
 template<class T>
 bool CreatePropertyChannel(const USplineMetadata* Metadata, const FSpline& Spline, FName PropertyName)
 {
@@ -690,8 +655,7 @@ bool CreatePropertyChannel(const USplineMetadata* Metadata, const FSpline& Splin
 	{
 		if (!Spline.HasAttributeChannel(PropertyName))
 		{
-			Spline.CreateAttributeChannel<T>(PropertyName);
-			return true;
+			return Spline.CreateAttributeChannel<T>(PropertyName);
 		}
 	}
 
@@ -775,29 +739,6 @@ void SetPropertyAtIndex(FSpline& Spline, int32 Index, float Value, FName Propert
 	}
 }
 
-void USplineComponent::RemovePropertyAtIndex(int32 Index, FName PropertyName)
-{
-	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
-	{
-		Spline.RemoveAttributeValue(Index, PropertyName);
-	}
-}
-
-bool USplineComponent::SupportsAttributes() const
-{
-	return UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes();
-}
-
-void USplineComponent::CreateFloatPropertyChannel(FName PropertyName)
-{
-	CreatePropertyChannel<float>(GetSplinePointsMetadata(), Spline, PropertyName);
-}
-
-void USplineComponent::CreateVectorPropertyChannel(FName PropertyName)
-{
-	CreatePropertyChannel<FVector>(GetSplinePointsMetadata(), Spline, PropertyName);
-}
-
 float USplineComponent::GetFloatPropertyAtSplineInputKey(float InKey, FName PropertyName) const
 {
 	return GetPropertyAtSplineInputKey<float>(GetSplinePointsMetadata(), Spline, InKey, PropertyName);
@@ -806,36 +747,6 @@ float USplineComponent::GetFloatPropertyAtSplineInputKey(float InKey, FName Prop
 FVector USplineComponent::GetVectorPropertyAtSplineInputKey(float InKey, FName PropertyName) const
 {
 	return GetPropertyAtSplineInputKey<FVector>(GetSplinePointsMetadata(), Spline, InKey, PropertyName);
-}
-
-int32 USplineComponent::SetFloatPropertyAtSplineInputKey(float InKey, float Value, FName PropertyName) const
-{
-	return SetPropertyAtSplineInputKey<float>(Spline, InKey, Value, PropertyName);
-}
-
-int32 USplineComponent::SetVectorPropertyAtSplineInputKey(float InKey, const FVector& Value, FName PropertyName) const
-{
-	return SetPropertyAtSplineInputKey<FVector>(Spline, InKey, Value, PropertyName);
-}
-
-float USplineComponent::GetFloatPropertyInputKeyAtIndex(int32 Index, FName PropertyName) const
-{
-	return GetInputKeyAtIndex(Spline, Index, PropertyName);
-}
-	
-int32 USplineComponent::SetFloatPropertyInputKeyAtIndex(int32 Index, float InputKey, FName PropertyName)
-{
-	return SetInputKeyAtIndex(Spline, Index, InputKey, PropertyName);
-}
-	
-float USplineComponent::GetFloatPropertyAtIndex(int32 Index, FName PropertyName) const
-{
-	return GetPropertyAtIndex<float>(Spline, Index, PropertyName);
-}
-	
-void USplineComponent::SetFloatPropertyAtIndex(int32 Index, float Value, FName PropertyName)
-{
-	SetPropertyAtIndex<float>(Spline, Index, Value, PropertyName);
 }
 
 void USplineComponent::SetClosedLoop(bool bInClosedLoop, bool bUpdateSpline)
@@ -2401,12 +2312,6 @@ void USplineComponent::Draw(FPrimitiveDrawInterface* PDI, const FSceneView* View
 {
 	const int32 GrabHandleSize = 6;
 	FVector OldKeyPos(0);
-
-	auto GetLineColor = [](int32 KeyIdx, int32 NumSegments, int32 NumSteps) -> FLinearColor
-	{
-		float Normalized = (KeyIdx + (NumSegments * NumSteps)) / static_cast<float>(NumSegments * NumSteps);
-		return FLinearColor::MakeFromHSV8(static_cast<uint8>(Normalized * 255), 255, 255);
-	};
 	
 	const int32 NumPoints = SplineInfo.Points.Num();
 	const int32 NumSegments = SplineInfo.bIsLooped ? NumPoints : NumPoints - 1;
@@ -2453,7 +2358,7 @@ void USplineComponent::Draw(FPrimitiveDrawInterface* PDI, const FSceneView* View
 					const float Key = (KeyIdx - 1) + (StepIdx / static_cast<float>(NumSteps));
 					const FVector NewPos = LocalToWorld.TransformPosition(SplineInfo.Eval(Key, FVector(0)));
 #if WITH_EDITOR
-					PDI->DrawTranslucentLine(OldPos, NewPos, GetLineColor(KeyIdx * NumSteps + StepIdx, NumSegments, NumSteps), DepthPriorityGroup, SegmentLineThickness);
+					PDI->DrawTranslucentLine(OldPos, NewPos, LineColor, DepthPriorityGroup, SegmentLineThickness);
 #else
 					PDI->DrawTranslucentLine(OldPos, NewPos, LineColor, DepthPriorityGroup);
 #endif

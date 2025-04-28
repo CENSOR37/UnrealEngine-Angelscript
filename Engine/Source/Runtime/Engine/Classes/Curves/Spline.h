@@ -10,7 +10,8 @@
 struct FSplinePoint;
 struct FSplineCurves;
 class FLegacySpline;
-class FNewSpline;
+
+struct UE_INTERNAL FSpline;
 
 /**
  * A general purpose, reflected spline.
@@ -29,10 +30,7 @@ struct FSpline
 	
 	/* Control Point Index Interface */
 	
-	/** Adds point by parameter. The new point is inserted after all points with parameter values less than OR EQUAL to the new point's parameter.
-	 * Nick would like to change this behavior in the future. See UE-250236. */
 	ENGINE_API void AddPoint(const FSplinePoint& InPoint);
-	/** Adds point by index. Provided parameter is ignored. The new point is inserted before all points with parameter values greater than the new point's parameter. */
 	ENGINE_API void InsertPoint(const FSplinePoint& InPoint, int32 Index);
 	ENGINE_API FSplinePoint GetPoint(const int32 Index) const;
 	ENGINE_API void RemovePoint(const int32 Index);
@@ -68,7 +66,7 @@ struct FSpline
 
 	/* Attribute Interface */
 	
-	bool SupportsAttributes() const { return IsNew(); }
+	bool SupportsAttributes() const { return false; }
 	ENGINE_API bool HasAttributeChannel(FName AttributeName) const;
 	ENGINE_API int32 NumAttributeValues(FName AttributeName) const;
 	ENGINE_API float GetAttributeParameter(int32 Index, const FName& Name) const;
@@ -81,7 +79,6 @@ struct FSpline
 	template<typename T> ENGINE_API void SetAttributeValue(int32 Index, const T& Value, const FName& Name);
 	template<typename T> ENGINE_API bool CreateAttributeChannel(FName AttributeName) const;
 	template<typename T> ENGINE_API int32 AddAttributeValue(float Param, const T& Value, FName AttributeName) const;
-	
 	
 	template<typename T> ENGINE_API T EvaluateAttribute(float Param, FName AttributeName) const;
 
@@ -161,23 +158,15 @@ private:
 	uint8 PreviousImplementation;
 #endif
 	uint8 CurrentImplementation;
-	
 	uint32 Version;
-
-	// probably better implemented as a TSharedPtr<ISplineInterface> or something
-	struct {													// Invalid when CurrentImplementation is 0 or 3.
-		TSharedPtr<FLegacySpline> LegacyData;					// Valid when CurrentImplementation is 1.
-		TSharedPtr<FNewSpline> NewData;							// Valid when CurrentImplementation is 2.
-	};
+	TSharedPtr<FLegacySpline> Data;					// Valid when CurrentImplementation is 1.
 	
 	bool IsEnabled() const { return CurrentImplementation != 0; }
 	bool IsLegacy() const { return CurrentImplementation == 1; }
-	bool IsNew() const { return CurrentImplementation == 2; }
 
 #if WITH_EDITOR
 	bool WasEnabled() const { return PreviousImplementation != 0; }
 	bool WasLegacy() const { return PreviousImplementation == 1; }
-	bool WasNew() const { return PreviousImplementation == 2; }
 
 	/** Called when the implementation is changed at editor time due to a console command. */
 	void OnSplineImplementationChanged();

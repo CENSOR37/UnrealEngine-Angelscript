@@ -208,9 +208,9 @@ class USplineComponent : public UPrimitiveComponent
 {
 	GENERATED_UCLASS_BODY()
 
-protected:
+private:
 
-	// todo: replicate, but I believe we need to make the struct able to replicate in the first place.
+	UE_INTERNAL
 	UPROPERTY(EditAnywhere, Category=Points)
 	FSpline Spline;
 	
@@ -857,48 +857,6 @@ public:
 	/** Given a threshold and start and end time range, returns a list of vertices along the spline that, treated as a list of segments (polyline), matches the spline shape in that range. Also fills a list of corresponding distances along the spline for each point. */
 	UFUNCTION(BlueprintPure = false, Category = Spline)
 	ENGINE_API bool ConvertSplineToPolyline_InTimeRange(ESplineCoordinateSpace::Type CoordinateSpace, const float MaxSquareDistanceFromSpline, float StartTimeAlongSpline, float EndTimeAlongSpline, bool bUseConstantVelocity, TArray<FVector>& OutPoints, TArray<double>& OutDistancesAlongSpline, bool bAllowWrappingIfClosed = true) const;
-
-	/* ---- Metadata API ---- */
-	
-	/**
-	 * @return True if this component currently supports arbitrary attribute channels, false otherwise.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API bool SupportsAttributes() const;
-
-	/**
-	 * Get the number of attribute values in a specified attribute channel.
-	 * @param PropertyName The name of the attribute channel.
-	 * @return The number of attribute values in the specified channel.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API int32 GetNumberOfPropertyValues(FName PropertyName) const;
-		
-	/**
-	 * @return An array of all float attribute channel names.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API TArray<FName> GetFloatPropertyChannels() const;
-
-	/**
-	 * @return An array of all vector attribute channel names.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API TArray<FName> GetVectorPropertyChannels() const;
-
-	/**
-	 * Create a float attribute channel.
-	 * @param PropertyName The desired name of the new attribute channel.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API void CreateFloatPropertyChannel(FName PropertyName);
-
-	/**
-	 * Create a vector attribute channel.
-	 * @param PropertyName The desired name of the new attribute channel.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API void CreateVectorPropertyChannel(FName PropertyName);
 	
 	/**
 	 * Get a float attribute value by parameter.
@@ -917,73 +875,6 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
 	ENGINE_API FVector GetVectorPropertyAtSplineInputKey(float InKey, FName PropertyName) const;
-
-	/**
-	 * Add a float attribute value by parameter.
-	 * @param InKey The desired attribute parameter.
-	 * @param Value The desired attribute value.
-	 * @param PropertyName The name of the attribute channel that will contain the new attribute value.
-	 * @return The index of the new attribute.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API int32 SetFloatPropertyAtSplineInputKey(float InKey, float Value, FName PropertyName) const;
-
-	/**
-	 * Add a vector attribute value by parameter.
-	 * @param InKey The desired attribute parameter.
-	 * @param Value The desired attribute value.
-	 * @param PropertyName The name of the attribute channel that will contain the new attribute value.
-	 * @return The index of the new attribute.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API int32 SetVectorPropertyAtSplineInputKey(float InKey, const FVector& Value, FName PropertyName) const;
-	
-	// todo: vector variants of below functions
-	
-	/**
-	 * Get a float attribute parameter by index.
-	 * @param Index The index of the specified attribute.
-	 * @param PropertyName The name of the attribute channel containing the specified attribute.
-	 * @return The attribute parameter.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API float GetFloatPropertyInputKeyAtIndex(int32 Index, FName PropertyName) const;
-
-	/**
-	 * Set a float attribute parameter by index.
-	 * @param Index The index of the specified attribute.
-	 * @param InKey The desired attribute parameter.
-	 * @param PropertyName The name of the attribute channel containing the specified attribute.
-	 * @return The index of the specified attribute after changing the attribute parameter (it can change).
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API int32 SetFloatPropertyInputKeyAtIndex(int32 Index, float InKey, FName PropertyName);
-
-	/**
-	 * Get a float attribute value by index.
-	 * @param Index The index of the specified attribute.
-	 * @param PropertyName The name of the attribute channel containing the specified attribute.
-	 * @return The attribute value.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API float GetFloatPropertyAtIndex(int32 Index, FName PropertyName) const;
-
-	/**
-	 * Set a float attribute value by index.
-	 * @param Index The index of the specified attribute.
-	 * @param Value The desired attribute value.
-	 * @param PropertyName The name of the attribute channel containing the specified attribute.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API void SetFloatPropertyAtIndex(int32 Index, float Value, FName PropertyName);
-
-	/**
-	 * Remove an attribute value by index.
-	 * @param Index The index of the specified attribute.
-	 * @param PropertyName The name of the attribute channel containing the specified attribute.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API void RemovePropertyAtIndex(int32 Index, FName PropertyName);
 
 	// todo: deprecate
 	FInterpCurveVector& GetSplinePointsPosition() { return WarninglessSplineCurves().Position; }

@@ -39,7 +39,6 @@
 
 IMPLEMENT_HIT_PROXY(HSplineVisProxy, HComponentVisProxy);
 IMPLEMENT_HIT_PROXY(HSplineKeyProxy, HSplineVisProxy);
-IMPLEMENT_HIT_PROXY(HSplineAttributeKeyProxy, HSplineVisProxy);
 IMPLEMENT_HIT_PROXY(HSplineSegmentProxy, HSplineVisProxy);
 IMPLEMENT_HIT_PROXY(HSplineTangentHandleProxy, HSplineVisProxy);
 
@@ -143,7 +142,6 @@ void USplineComponentVisualizerSelectionState::Reset()
 	CachedRotation = FQuat();
 	ClearSelectedSegmentIndex();
 	ClearSelectedTangentHandle();
-	ClearSelectedAttribute();
 }
 
 void USplineComponentVisualizerSelectionState::ClearSelectedKeys()
@@ -566,16 +564,6 @@ void FSplineComponentVisualizer::OnRegister()
 		Commands.ResetToDefault,
 		FExecuteAction::CreateSP(this, &FSplineComponentVisualizer::OnResetToDefault),
 		FCanExecuteAction::CreateSP(this, &FSplineComponentVisualizer::CanResetToDefault));
-
-	SplineComponentVisualizerActions->MapAction(
-		Commands.AddAttributeKey,
-		FExecuteAction::CreateSP(this, &FSplineComponentVisualizer::OnAddAttributeKey),
-		FCanExecuteAction::CreateSP(this, &FSplineComponentVisualizer::CanAddAttributeKey));
-	
-	SplineComponentVisualizerActions->MapAction(
-		Commands.DeleteAttributeKey,
-		FExecuteAction::CreateSP(this, &FSplineComponentVisualizer::OnDeleteAttributeKey),
-		FCanExecuteAction::CreateSP(this, &FSplineComponentVisualizer::CanDeleteAttributeKey));
 	
 	bool bAlign = false;
 	bool bUseLineTrace = false;
@@ -862,21 +850,6 @@ void FSplineComponentVisualizer::DrawVisualization(const UActorComponent* Compon
 			OldKeyRightVector = NewKeyRightVector;
 			OldKeyScale = NewKeyScale;
 		}
-
-		// Render the selected attribute channel's values.
-		if (FName SelectedAttributeName = SelectionState->GetSelectedAttributeName(); SelectedAttributeName != NAME_None)
-		{
-			for (int Idx = 0; Idx < SplineComp->GetNumberOfPropertyValues(SelectedAttributeName); ++Idx)
-			{
-				PDI->SetHitProxy(new HSplineAttributeKeyProxy(Component, Idx));
-				
-				float Parameter = SplineComp->GetFloatPropertyInputKeyAtIndex(Idx, SelectedAttributeName);
-				FVector PositionOnCurve = SplineComp->GetLocationAtSplineInputKey(Parameter, ESplineCoordinateSpace::World);
-				PDI->DrawPoint(PositionOnCurve, FLinearColor::Red, GrabHandleSize, SDPG_Foreground);
-			}
-					
-			PDI->SetHitProxy(NULL);
-		}
 	}
 }
 
@@ -932,12 +905,6 @@ void FSplineComponentVisualizer::ChangeSelectionState(int32 Index, bool bIsCtrlH
 {
 	check(SelectionState);
 	SelectionState->Modify();
-
-	if (Index != INDEX_NONE)
-	{
-		// disallow selecting keys and attribute keys at the same time
-		SelectionState->SetSelectedAttribute(INDEX_NONE, SelectionState->GetSelectedAttributeName());
-	}
 	
 	TSet<int32>& SelectedKeys = SelectionState->ModifySelectedKeys();
 	if (Index == INDEX_NONE)
@@ -1167,26 +1134,6 @@ bool FSplineComponentVisualizer::VisProxyHandleClick(FEditorViewportClient* InVi
 				bVisProxyClickHandled = true;
 			}
 		}
-		else if (VisProxy->IsA(HSplineAttributeKeyProxy::StaticGetType()))
-		{
-			// Spline attribute key clicked
-			const FScopedTransaction Transaction(LOCTEXT("SelectAttributeValue", "Select Attribute Value"));
-
-			SelectionState->Modify();
-
-			ResetTempModes();
-
-			if (const USplineComponent* SplineComp = UpdateSelectedSplineComponent(VisProxy))
-			{
-				HSplineAttributeKeyProxy* AttributeKeyProxy = static_cast<HSplineAttributeKeyProxy*>(VisProxy);
-				
-				SelectionState->SetSelectedAttribute(AttributeKeyProxy->KeyIndex, SelectionState->GetSelectedAttributeName());
-				const float InputKey = SplineComp->GetFloatPropertyInputKeyAtIndex(AttributeKeyProxy->KeyIndex, SelectionState->GetSelectedAttributeName());
-				SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplineInputKey(InputKey, ESplineCoordinateSpace::World));
-				
-				bVisProxyClickHandled = true;
-			}
-		}
 	}
 
 	if (bVisProxyClickHandled)
@@ -1229,7 +1176,6 @@ bool FSplineComponentVisualizer::GetWidgetLocation(const FEditorViewportClient* 
 		
 		const TSet<int32>& SelectedKeys = SelectionState->GetSelectedKeys();
 		int32 LastKeyIndexSelected = SelectionState->GetLastKeyIndexSelected();
-		int32 SelectedAttributeIndex = SelectionState->GetSelectedAttributeIndex();
 
 		int32 SelectedTangentHandle = SelectionState->GetSelectedTangentHandle();
 		ESelectedTangentHandle SelectedTangentHandleType = SelectionState->GetSelectedTangentHandleType();
@@ -1254,16 +1200,6 @@ bool FSplineComponentVisualizer::GetWidgetLocation(const FEditorViewportClient* 
 			}
 
 			return true;
-		}
-		else if (SelectedAttributeIndex != INDEX_NONE)
-		{
-			// If we have a selected attribute value, use that.
-			if (SelectedAttributeIndex >= 0 && SelectedAttributeIndex < SplineComp->GetNumberOfPropertyValues(SelectionState->GetSelectedAttributeName()))
-			{
-				const float Param = SplineComp->GetFloatPropertyInputKeyAtIndex(SelectedAttributeIndex, SelectionState->GetSelectedAttributeName());
-				OutLocation = SplineComp->GetLocationAtSplineInputKey(Param, ESplineCoordinateSpace::World);
-				return true;
-			}
 		}
 		else if (LastKeyIndexSelected != INDEX_NONE)
 		{
@@ -1386,11 +1322,7 @@ bool FSplineComponentVisualizer::HandleInputDelta(FEditorViewportClient* Viewpor
 			}
 		}
 
-		if (SelectionState->GetSelectedAttributeIndex() != INDEX_NONE)
-		{
-			bInputHandled = TransformSelectedAttribute(EPropertyChangeType::Interactive, DeltaTranslate);
-		}
-		else if (SelectionState->GetSelectedTangentHandle() != INDEX_NONE)
+		if (SelectionState->GetSelectedTangentHandle() != INDEX_NONE)
 		{
 			// Transform the tangent using an EPropertyChangeType::Interactive change. Later on, at the end of mouse tracking, a non-interactive change will be notified via void TrackingStopped :
 			bInputHandled = TransformSelectedTangent(EPropertyChangeType::Interactive, DeltaTranslate);
@@ -1582,45 +1514,6 @@ bool FSplineComponentVisualizer::TransformSelectedKeys(EPropertyChangeType::Type
 	return false;
 }
 
-bool FSplineComponentVisualizer::TransformSelectedAttribute(EPropertyChangeType::Type InPropertyChangeType, const FVector& InDeltaTranslate)
-{
-	USplineComponent* SplineComp = GetEditedSplineComponent();
-	if (SplineComp != nullptr)
-	{
-		check(SelectionState);
-		const int32 SelectedAttributeIndex = SelectionState->GetSelectedAttributeIndex();
-		const FName SelectedAttributeName = SelectionState->GetSelectedAttributeName();
-		check(SelectedAttributeIndex != INDEX_NONE);
-		check(SelectedAttributeName != NAME_None);
-
-		SplineComp->Modify();
-		
-		const float CurrentParam = SplineComp->GetFloatPropertyInputKeyAtIndex(SelectedAttributeIndex, SelectedAttributeName);
-		const FVector CurrentPosition = SplineComp->GetLocationAtSplineInputKey(CurrentParam, ESplineCoordinateSpace::World);
-		const FVector NewPosition = CurrentPosition + InDeltaTranslate;
-
-		const float NewParam = SplineComp->FindInputKeyClosestToWorldLocation(NewPosition);
-		const int32 NewIndex = SplineComp->SetFloatPropertyInputKeyAtIndex(SelectedAttributeIndex, NewParam, SelectedAttributeName);
-
-		if (NewIndex != SelectedAttributeIndex)
-		{
-			// Index was invalidated because we reordered the attribute storage, update selection and invalidate proxies
-			SelectionState->SetSelectedAttribute(NewIndex, SelectionState->GetSelectedAttributeName());
-			GEditor->RedrawAllViewports();
-		}
-		
-		SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplineInputKey(NewParam, ESplineCoordinateSpace::World));
-
-		SplineComp->bSplineHasBeenEdited = true;
-		NotifyPropertyModified(SplineComp, SplineCurvesProperty, InPropertyChangeType);
-		GEditor->RedrawLevelEditingViewports(true);
-
-		return true;
-	}
-
-	return false;
-}
-
 bool FSplineComponentVisualizer::HandleInputKey(FEditorViewportClient* ViewportClient, FViewport* Viewport, FKey Key, EInputEvent Event)
 {
 	bool bHandled = false;
@@ -1641,25 +1534,15 @@ bool FSplineComponentVisualizer::HandleInputKey(FEditorViewportClient* ViewportC
 
 			// Recache widget rotation
 			
-			if (int32 AttributeIndex = SelectionState->GetSelectedAttributeIndex(); AttributeIndex != INDEX_NONE)
+			int32 Index = SelectionState->GetSelectedTangentHandle();
+			if (Index == INDEX_NONE)
 			{
-				const float Param = SplineComp->GetFloatPropertyInputKeyAtIndex(AttributeIndex, SelectionState->GetSelectedAttributeName());
-				
-				SelectionState->Modify();
-				SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplineInputKey(Param, ESplineCoordinateSpace::World));
+				// If not set, fall back to last key index selected
+				Index = SelectionState->GetLastKeyIndexSelected();
 			}
-			else
-			{
-				int32 Index = SelectionState->GetSelectedTangentHandle();
-				if (Index == INDEX_NONE)
-				{
-					// If not set, fall back to last key index selected
-					Index = SelectionState->GetLastKeyIndexSelected();
-				}
 
-				SelectionState->Modify();
-				SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplinePoint(Index, ESplineCoordinateSpace::World));
-			}
+			SelectionState->Modify();
+			SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplinePoint(Index, ESplineCoordinateSpace::World));
 		}
 
 		// Reset duplication on LMB release
@@ -3337,76 +3220,6 @@ bool FSplineComponentVisualizer::CanResetToDefault() const
     }
 }
 
-void FSplineComponentVisualizer::OnAddAttributeKey()
-{
-	const FScopedTransaction Transaction(LOCTEXT("AddSplinePoint", "Add Spline Point"));
-
-	ResetTempModes();
-
-	USplineComponent* SplineComp = GetEditedSplineComponent();
-	check(SplineComp != nullptr);
-	check(SelectionState);
-
-	SelectionState->Modify();
-
-	const float NearestParam = SplineComp->FindInputKeyClosestToWorldLocation(SelectionState->GetSelectedSplinePosition());
-	// const float 
-	int32 NewAttributeIndex = SplineComp->SetFloatPropertyAtSplineInputKey(NearestParam, 0.f, SelectionState->GetSelectedAttributeName());
-
-	// Update selection
-	SelectionState->SetSelectedSegmentIndex(INDEX_NONE);
-	SelectionState->SetSelectedAttribute(NewAttributeIndex, SelectionState->GetSelectedAttributeName());
-	SelectionState->SetSelectedSplinePosition(FVector::ZeroVector);
-	SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplineInputKey(NearestParam, ESplineCoordinateSpace::World));
-}
-
-bool FSplineComponentVisualizer::CanAddAttributeKey() const
-{
-	check (SelectionState);
-	const USplineComponent* SplineComp = GetEditedSplineComponent();
-	return SplineComp && SplineComp->SupportsAttributes() && SelectionState->GetSelectedAttributeIndex() == INDEX_NONE && SelectionState->GetSelectedAttributeName() != NAME_None;
-}
-
-void FSplineComponentVisualizer::OnDeleteAttributeKey()
-{
-	const FScopedTransaction Transaction(LOCTEXT("RemoveSplinePoint", "Remove Spline Point"));
-
-	ResetTempModes();
-
-	USplineComponent* SplineComp = GetEditedSplineComponent();
-	check(SplineComp != nullptr);
-	check(SelectionState);
-
-	SelectionState->Modify();
-
-	SplineComp->RemovePropertyAtIndex(SelectionState->GetSelectedAttributeIndex(), SelectionState->GetSelectedAttributeName());
-
-	// Update selection
-	if (const int32 NumAttributeValues = SplineComp->GetNumberOfPropertyValues(SelectionState->GetSelectedAttributeName()); NumAttributeValues < 1)
-	{
-		// Clear attribute selection & select a control point
-		ChangeSelectionState(0, false);
-		SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplinePoint(SelectionState->GetLastKeyIndexSelected(), ESplineCoordinateSpace::World));
-	}
-	else
-	{
-		// Update attribute selection
-		SelectionState->SetSelectedAttribute(FMath::Clamp(SelectionState->GetSelectedAttributeIndex(), 0, NumAttributeValues - 1), SelectionState->GetSelectedAttributeName());
-		const float NewParam = SplineComp->GetFloatPropertyInputKeyAtIndex(SelectionState->GetSelectedAttributeIndex(), SelectionState->GetSelectedAttributeName());
-		SelectionState->SetCachedRotation(SplineComp->GetQuaternionAtSplineInputKey(NewParam, ESplineCoordinateSpace::World));
-	}
-
-	// Necessary because the attribute proxies store invalid indices, we must redraw them.
-	GEditor->RedrawAllViewports();
-}
-
-bool FSplineComponentVisualizer::CanDeleteAttributeKey() const
-{
-	check (SelectionState);
-	const USplineComponent* SplineComp = GetEditedSplineComponent();
-	return SplineComp && SplineComp->SupportsAttributes() && SelectionState->GetSelectedAttributeIndex() != INDEX_NONE && SelectionState->GetSelectedAttributeName() != NAME_None;
-}
-
 bool FSplineComponentVisualizer::HandleSelectFirstLastSplinePoint(USplineComponent* InSplineComponent, bool bFirstPoint)
 {
 	const FScopedTransaction Transaction(LOCTEXT("SelectFirstSplinePoint", "Select First Spline Point"));
@@ -3682,11 +3495,6 @@ void FSplineComponentVisualizer::GenerateContextMenuSections(FMenuBuilder& InMen
 		InMenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().DiscontinuousSpline);
 	}
 	InMenuBuilder.EndSection();
-
-	if (SplineComp && SplineComp->SupportsAttributes())
-	{
-		GenerateAttributeMenuSection(InMenuBuilder);
-	}
 }
 
 void FSplineComponentVisualizer::GenerateSelectSplinePointsSubMenu(FMenuBuilder& MenuBuilder) const
@@ -3755,322 +3563,6 @@ void FSplineComponentVisualizer::GenerateLockAxisSubMenu(FMenuBuilder& MenuBuild
 	MenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().SetLockedAxisX);
 	MenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().SetLockedAxisY);
 	MenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().SetLockedAxisZ);
-}
-
-void FSplineComponentVisualizer::GenerateAttributeMenuSection(FMenuBuilder& InMenuBuilder) const
-{
-	InMenuBuilder.BeginSection("Attributes", LOCTEXT("Attributes", "Attributes"));
-
-	InMenuBuilder.AddWidget(GenerateChannelWidget().ToSharedRef(), FText::GetEmpty(), true);
-	
-	if (SelectionState)
-	{
-		if (SelectionState->GetSelectedAttributeIndex() == INDEX_NONE)
-		{
-			InMenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().AddAttributeKey);
-		}
-		else
-		{
-			InMenuBuilder.AddWidget(GenerateAttributeEditorWidget().ToSharedRef(), FText::GetEmpty(), true);
-			InMenuBuilder.AddMenuEntry(FSplineComponentVisualizerCommands::Get().DeleteAttributeKey);
-		}
-	}
-
-	InMenuBuilder.EndSection();
-}
-
-TSharedPtr<SWidget> FSplineComponentVisualizer::GenerateChannelWidget() const
-{
-	return SNew(SVerticalBox)
-		
-		+ SVerticalBox::Slot()
-		.Padding(10.f, 5.f)
-		.AutoHeight()
-		[
-			GenerateChannelCreatorWidget().ToSharedRef()
-		]
-    
-		+ SVerticalBox::Slot()
-		.Padding(10.f, 1.f)
-		.AutoHeight()
-		[
-			GenerateChannelSelectorWidget().ToSharedRef()
-		];
-}
-
-TSharedPtr<SWidget> FSplineComponentVisualizer::GenerateAttributeEditorWidget() const
-{
-	// Precompute these values so they can be used as arguments for the widget itself (not just used by the widget lambdas).
-	float LowerBound = 0.f;
-	float UpperBound = 0.f;
-	if (const USplineComponent* SplineComp = GetEditedSplineComponent())
-	{
-		UpperBound = static_cast<float>(SplineComp->GetNumberOfSplineSegments());
-	}
-	
-	auto GetParameter = [this]() -> TOptional<float>
-	{
-		if (USplineComponent* LocalSplineComp = GetEditedSplineComponent())
-		{
-			const int32 AttributeIndex = SelectionState ? SelectionState->GetSelectedAttributeIndex() : INDEX_NONE;
-			const FName AttributeName = SelectionState ? SelectionState->GetSelectedAttributeName() : NAME_None;
-	
-			if (AttributeIndex != INDEX_NONE && AttributeName != NAME_None)
-			{
-				return LocalSplineComp->GetFloatPropertyInputKeyAtIndex(AttributeIndex, AttributeName);
-			}
-		}
-		
-		return TOptional<float>();
-	};
-	
-	auto SetParameter = [this, LowerBound, UpperBound](float NewParameter)
-	{
-		if (USplineComponent* LocalSplineComp = GetEditedSplineComponent())
-		{
-			if (SelectionState)
-			{
-				const int32 AttributeIndex = SelectionState->GetSelectedAttributeIndex();
-				const FName AttributeName = SelectionState->GetSelectedAttributeName();
-	
-				if (AttributeIndex != INDEX_NONE && AttributeName != NAME_None)
-				{
-					const float NewParam = FMath::Clamp(NewParameter, LowerBound, UpperBound);
-					const int32 NewIndex = LocalSplineComp->SetFloatPropertyInputKeyAtIndex(AttributeIndex, NewParam, AttributeName);
-
-					// Necessary if SetFloatPropertyInputKeyAtIndex caused attribute storage reordering.
-					SelectionState->SetSelectedAttribute(NewIndex, SelectionState->GetSelectedAttributeName());
-					
-					// Without this, the viewport will not reflect changes until the context menu is closed.
-					SelectionState->SetCachedRotation(LocalSplineComp->GetQuaternionAtSplineInputKey(NewParam, ESplineCoordinateSpace::World));
-					GEditor->RedrawAllViewports();
-				}
-			}
-		}
-	};
-	
-	auto GetValue = [this]() -> TOptional<float>
-	{
-		if (USplineComponent* LocalSplineComp = GetEditedSplineComponent())
-		{
-			const int32 AttributeIndex = SelectionState ? SelectionState->GetSelectedAttributeIndex() : INDEX_NONE;
-			const FName AttributeName = SelectionState ? SelectionState->GetSelectedAttributeName() : NAME_None;
-	
-			if (AttributeIndex != INDEX_NONE && AttributeName != NAME_None)
-			{
-				return LocalSplineComp->GetFloatPropertyAtIndex(AttributeIndex, AttributeName);
-			}
-		}
-
-		return TOptional<float>();
-	};
-
-	auto SetValue = [this](float NewValue)
-	{
-		if (USplineComponent* LocalSplineComp = GetEditedSplineComponent())
-		{
-			const int32 AttributeIndex = SelectionState ? SelectionState->GetSelectedAttributeIndex() : INDEX_NONE;
-			const FName AttributeName = SelectionState ? SelectionState->GetSelectedAttributeName() : NAME_None;
-	
-			if (AttributeIndex != INDEX_NONE && AttributeName != NAME_None)
-			{
-				LocalSplineComp->SetFloatPropertyAtIndex(AttributeIndex, NewValue, AttributeName);
-				GEditor->RedrawAllViewports();	// Force redraw while context menu is preventing it
-			}
-		}
-	};
-
-	TSharedPtr<SVerticalBox> AttributeEditor = SNew(SVerticalBox)
-
-	// Parameter editor
-	+ SVerticalBox::Slot()
-	.AutoHeight()
-	.Padding(10.f, 1.f)
-	[
-		SNew(SHorizontalBox)
-
-		+ SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.Padding(10.f, 1.f)
-		.VAlign(VAlign_Center)
-		[
-			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("Parameter: ")))
-			.Justification(ETextJustify::Left)
-		]
-
-		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.Padding(10.f, 1.f)
-		[
-			SNew(SNumericEntryBox<float>)
-			.MinDesiredValueWidth(100.0f)
-			.Value_Lambda(GetParameter)
-			.OnValueChanged_Lambda(SetParameter)
-			.AllowSpin(true)
-			.MinValue(LowerBound)
-			.MinSliderValue(LowerBound)
-			.MaxValue(UpperBound)
-			.MaxSliderValue(UpperBound)
-		]
-	]
-
-	// Value editor
-	+ SVerticalBox::Slot()
-	.AutoHeight()
-	.Padding(10.f, 1.f)
-	[
-		SNew(SHorizontalBox)
-
-		+ SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.Padding(10.f, 1.f)
-		.VAlign(VAlign_Center)
-		[
-			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("Value: ")))
-			.Justification(ETextJustify::Left)
-		]
-
-		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.Padding(10.f, 1.f)
-		[
-			SNew(SNumericEntryBox<float>)
-			.MinDesiredValueWidth(100.0f)
-			.Value_Lambda(GetValue)
-			.OnValueChanged_Lambda(SetValue)
-			.AllowSpin(true)
-		]
-	];
-
-	return AttributeEditor;
-}
-
-TSharedPtr<SWidget> FSplineComponentVisualizer::GenerateChannelCreatorWidget() const
-{
-	TSharedPtr<SEditableTextBox> ChannelNameBox = SNew(SEditableTextBox)
-		.HintText(FText::FromString(TEXT("Attribute Name")));
-
-	auto OnCreateChannelPressed = [this](FName Name) -> FReply
-	{
-		if (USplineComponent* SplineComp = GetEditedSplineComponent())
-		{
-			SplineComp->CreateFloatPropertyChannel(Name);
-
-			if (SelectionState)
-			{
-				SelectionState->SetSelectedAttribute(INDEX_NONE, Name);
-				GEditor->RedrawAllViewports();
-			}
-		}
-
-		// Necessary for existing selector widget to show new channel option.
-		UpdateSharedAttributeNames();
-
-		return FReply::Handled();
-	};
-
-	return SNew(SHorizontalBox)
-    
-		+ SHorizontalBox::Slot()
-		.Padding(10.f, 1.f)
-		.FillWidth(1)
-		[
-			ChannelNameBox.ToSharedRef()
-		]
-        
-		+ SHorizontalBox::Slot()
-		.Padding(10.f, 1.f)
-		.AutoWidth()
-		[
-			SNew(SButton)
-			.Text(FText::FromString(TEXT("Create")))
-			.OnClicked_Lambda([OnCreateChannelPressed, WeakChannelNameBox = ChannelNameBox.ToWeakPtr()]()
-			{
-				if (TSharedPtr<SEditableTextBox> StrongChannelNameBox = WeakChannelNameBox.Pin())
-				{
-					FName ChannelName(*StrongChannelNameBox->GetText().ToString());
-					StrongChannelNameBox->SetText(FText::GetEmpty());
-					return OnCreateChannelPressed(ChannelName);
-				}
-				
-				return FReply::Unhandled();
-			})
-		];
-}
-
-TSharedPtr<SWidget> FSplineComponentVisualizer::GenerateChannelSelectorWidget() const
-{
-	TSharedPtr<SComboButton> ComboButton = SNew(SComboButton)
-		.ButtonContent()
-		[
-			SNew(STextBlock)
-			.Text_Lambda([this]()
-			{
-				return FText::FromString(SelectionState->GetSelectedAttributeName().ToString());
-			})
-			.Justification(ETextJustify::Center)
-		];
-
-	TSharedPtr<SHorizontalBox> ChannelSelector = SNew(SHorizontalBox)
-	
-		+ SHorizontalBox::Slot()
-		.Padding(10.f, 1.f)
-		.AutoWidth()
-		.VAlign(VAlign_Center)
-		[
-			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("Selected Channel: ")))
-		]
-	
-		+ SHorizontalBox::Slot()
-		.Padding(10.f, 1.f)
-		.FillWidth(1)
-		.VAlign(VAlign_Center)
-		[
-			ComboButton.ToSharedRef()
-		];
-
-	auto OnAttributeSelected = [this, WeakCombo = ComboButton.ToWeakPtr()](const TSharedPtr<FName>& SelectedItem, ESelectInfo::Type)
-	{
-		SelectionState->SetSelectedAttribute(INDEX_NONE, SelectedItem ? *SelectedItem : NAME_None);
-
-		if (TSharedPtr<SComboButton> PinnedComboButton = WeakCombo.Pin())
-		{
-			PinnedComboButton->SetIsOpen(false);
-		}
-
-		// Necessary to cause attribute handles to be rendered before closing the context menu
-		GEditor->RedrawAllViewports();
-	};
-
-	UpdateSharedAttributeNames();
-	
-	// We must defer adding menu content til ComboButton is assigned because of the weak ptr capture above.
-	// Otherwise, we capture it before it is valid.
-	ComboButton->SetMenuContent(SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			SNew(SListView<TSharedPtr<FName>>)
-			.SelectionMode(ESelectionMode::SingleToggle)
-			.ListItemsSource(&SharedAttributeNames)
-			.OnGenerateRow_Lambda([](TSharedPtr<FName> Item, const TSharedRef<STableViewBase>& OwnerTable)
-			{
-				return SNew(STableRow<TSharedPtr<FName>>, OwnerTable)
-				.Padding(1.f)
-				[
-					SNew(STextBlock)
-					.Text(FText::FromName(*Item))
-					.Justification(ETextJustify::Center)
-				];
-			})
-			.OnSelectionChanged_Lambda(OnAttributeSelected)
-		]
-	);
-
-	return ChannelSelector;
 }
 
 void FSplineComponentVisualizer::CreateSplineGeneratorPanel()
