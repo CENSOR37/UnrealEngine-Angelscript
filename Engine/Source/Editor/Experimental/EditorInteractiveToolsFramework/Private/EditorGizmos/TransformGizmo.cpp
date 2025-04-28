@@ -513,74 +513,7 @@ void UTransformGizmo::Render(IToolsContextRenderAPI* RenderAPI)
 		UGizmoElementBase::FRenderTraversalState RenderState;
 		RenderState.Initialize(RenderAPI->GetSceneView(), GetGizmoTransform());
 		GizmoElementRoot->Render(RenderAPI, RenderState);
-
-		RenderDebug(RenderAPI);
 	}
-}
-
-void UTransformGizmo::RenderDebug(IToolsContextRenderAPI* RenderAPI)
-{
-	if (!GizmoLocals::bDebugDraw)
-	{
-		return;
-	}
-
-	DebugData.TransformCurrent = CurrentTransform;
-
-	FToolDataVisualizer Draw;
-	Draw.BeginFrame(RenderAPI);
-
-	static constexpr float ScreenSpaceHandleRadius = 15.0f;
-
-	const FVector CameraFacingNormal = -RenderAPI->GetSceneView()->GetViewDirection();
-
-	static const FLinearColor ActorStartColor = FLinearColor::Blue.CopyWithNewOpacity(0.5f);
-	static const FLinearColor ActorCurrentColor = FLinearColor(0.0f, 1.0f, 1.0f).CopyWithNewOpacity(0.5f);
-
-	static const FLinearColor InteractionStartColor = FLinearColor::Red.CopyWithNewOpacity(0.5f);
-	static const FLinearColor InteractionCurrentColor = FLinearColor::Yellow.CopyWithNewOpacity(0.5f);
-
-	// From initial cursor pos to current for drag operation
-	if (DebugData.bIsEditing)
-	{
-		// Actual Object
-		Draw.DrawCircle(DebugData.TransformStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, ActorStartColor, 0.0f, false);
-		Draw.DrawCircle(DebugData.TransformCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, ActorCurrentColor, 0.0f, false);
-		Draw.DrawLine(DebugData.TransformStart.GetLocation(), DebugData.TransformCurrent.GetLocation(), ActorCurrentColor, 0.0f, false);
-
-		// Rotate mode displays as arcs, etc.
-		if (CurrentMode == EGizmoTransformMode::Rotate)
-		{
-			const float InteractionRadius = static_cast<float>(DebugData.InteractionRadius);
-			float ArcAngleMin = static_cast<float>(FMath::RadiansToDegrees(DebugData.InteractionAngleStart));
-			float ArcAngleMax = static_cast<float>(FMath::RadiansToDegrees(DebugData.InteractionAngleCurrent));
-
-			FVector StartNormal = (DebugData.InteractionStart.GetLocation() - DebugData.TransformStart.GetLocation()).GetSafeNormal();
-			FVector InteractionStartOvershoot = DebugData.TransformStart.GetLocation() + (StartNormal * InteractionRadius);
-
-			// Cursor
-			Draw.DrawCircle(DebugData.InteractionStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
-			Draw.DrawCircle(InteractionStartOvershoot, CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
-			Draw.DrawCircle(DebugData.InteractionCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionCurrentColor, 0.0f, false);
-
-			Draw.DrawCircle(DebugData.TransformStart.GetLocation(), DebugData.InteractionPlaneNormal, static_cast<float>(DebugData.InteractionRadius), 128, InteractionCurrentColor, 0.0f, false);
-
-			// @todo: min/max angles should be relative (to InteractionPlanarNormal?), also doesn't seem to be centered
-			// Draw.DrawArc(DebugData.TransformStart.GetLocation(), InteractionPlanarNormal, static_cast<float>(DebugData.InteractionRadius * 1.1f), 128, ArcAngleMin, ArcAngleMax, FLinearColor::Green, 0.0f, false);
-
-			Draw.DrawLine(DebugData.TransformStart.GetLocation(), InteractionStartOvershoot, InteractionStartColor.CopyWithNewOpacity(0.5f), 0.0f, false);
-			Draw.DrawLine(DebugData.TransformStart.GetLocation(), DebugData.InteractionCurrent.GetLocation(), InteractionCurrentColor, 0.0f, false);
-		}
-		else
-		{
-			// Cursor
-			Draw.DrawCircle(DebugData.InteractionStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
-			Draw.DrawCircle(DebugData.InteractionCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionCurrentColor, 0.0f, false);
-			Draw.DrawLine(DebugData.InteractionStart.GetLocation(), DebugData.InteractionCurrent.GetLocation(), InteractionCurrentColor, 0.0f, false);
-		}
-	}
-
-	Draw.EndFrame();
 }
 
 FInputRayHit UTransformGizmo::BeginHoverSequenceHitTest(const FInputDeviceRay& DevicePos)
@@ -1309,12 +1242,6 @@ void UTransformGizmo::OnParametersChanged(const FGizmosParameters& InParameters)
 
 	// @note: The clamp values should match the property metadata (ClampMin)
 	Style.AxisSizeMultiplier = FMath::Max(0.01f, InParameters.AxisSizeMultiplier);
-	Style.LineThicknessMultiplier = FMath::Max(0.01f, InParameters.DevParameters.LineThicknessMultiplier);
-	Style.TranslateAxisLength = FMath::Max(1.0f, InParameters.DevParameters.TranslateAxisLength);
-	Style.RotateArcballSphereRadius = FMath::Max(1.0f, InParameters.DevParameters.RotateAxisRadius);
-	Style.RotateAxisRadius = Style.RotateArcballSphereRadius;
-	Style.RotateCircleRadius =Style. RotateArcballSphereRadius;
-	Style.ScaleAxisLength = FMath::Max(1.0f, InParameters.DevParameters.ScaleAxisLength);
 
 	UpdateElements();
 }
@@ -2339,151 +2266,22 @@ void UTransformGizmo::OnClickPressAxis(const FInputDeviceRay& PressPos)
 
 void UTransformGizmo::SnapTranslateDelta(FVector& InOutWorldDelta) const
 {
-	UInteractiveGizmoManager* GizmoManager = GetGizmoManager();
-	if (!GizmoManager)
-	{
-		return;
-	}
-	
-	IToolsContextQueriesAPI* QueriesAPI = GizmoManager->GetContextQueriesAPI();
-	if (!QueriesAPI)
-	{
-		return;
-	}
-
-	if (const USceneSnappingManager* SnapManager = USceneSnappingManager::Find(GizmoManager))
-	{
-		FSceneSnapQueryRequest SnapRequest;
-		SnapRequest.RequestCoordinateSpace = QueriesAPI->GetCurrentCoordinateSystem();
-		SnapRequest.RequestType = ESceneSnapQueryType::Position;
-		SnapRequest.AxisList = InteractionAxisList;
-
-		FVector PositionToSnap = InOutWorldDelta;
-		if (SnapRequest.RequestCoordinateSpace == EToolContextCoordinateSystem::Local)
-		{
-			// Convert the delta to local space
-			const FQuat Rotation = ActiveTarget->GetTransform().GetRotation();
-			PositionToSnap = Rotation.Inverse() * InOutWorldDelta;
-		}
-
-		SnapRequest.Position = PositionToSnap;
-
-		TArray<FSceneSnapQueryResult> SnapResults;
-		if (SnapManager->ExecuteSceneSnapQuery(SnapRequest, SnapResults))
-		{
-			check(!SnapResults.IsEmpty());
-			const FSceneSnapQueryResult& SnapResult = SnapResults[0];
-
-			// Convert the delta back to the desired space
-			if (SnapResult.GetCoordinateSpace(SnapRequest) == EToolContextCoordinateSystem::Local)
-			{
-				const FQuat Rotation = ActiveTarget->GetTransform().GetRotation();
-				InOutWorldDelta = Rotation * SnapResult.Position;
-			}
-			else
-			{
-				InOutWorldDelta = SnapResult.Position;
-			}
-		}
-	}
+	// @note: not yet implemented, so doesn't modify the value
 }
 
 void UTransformGizmo::SnapRotateDelta(FQuat& InOutWorldDelta) const
 {
-	UInteractiveGizmoManager* GizmoManager = GetGizmoManager();
-	if (!GizmoManager)
-	{
-		return;
-	}
-
-	IToolsContextQueriesAPI* QueriesAPI = GizmoManager->GetContextQueriesAPI();
-	if (!QueriesAPI)
-	{
-		return;
-	}
-
-	if (const USceneSnappingManager* SnapManager = USceneSnappingManager::Find(GizmoManager))
-	{
-		FSceneSnapQueryRequest SnapRequest;
-		SnapRequest.RequestCoordinateSpace = QueriesAPI->GetCurrentCoordinateSystem();
-		SnapRequest.RequestType = ESceneSnapQueryType::Rotation;
-		SnapRequest.AxisList = InteractionAxisList;
-		SnapRequest.DeltaRotation = InOutWorldDelta;
-
-		TArray<FSceneSnapQueryResult> SnapResults;
-		if (SnapManager->ExecuteSceneSnapQuery(SnapRequest, SnapResults))
-		{
-			check(!SnapResults.IsEmpty());
-
-			InOutWorldDelta = SnapResults[0].DeltaRotation;
-		}
-	}
+	// @note: not yet implemented, so doesn't modify the value
 }
 
 void UTransformGizmo::SnapRotateAngleDelta(double& InOutAngleDelta) const
 {
-	UInteractiveGizmoManager* GizmoManager = GetGizmoManager();
-	if (!GizmoManager)
-	{
-		return;
-	}
-
-	IToolsContextQueriesAPI* QueriesAPI = GizmoManager->GetContextQueriesAPI();
-	if (!QueriesAPI)
-	{
-		return;
-	}
-
-	if (const USceneSnappingManager* SnapManager = USceneSnappingManager::Find(GizmoManager))
-	{
-		FSceneSnapQueryRequest SnapRequest;
-		SnapRequest.RequestCoordinateSpace = QueriesAPI->GetCurrentCoordinateSystem();
-		SnapRequest.RequestType = ESceneSnapQueryType::RotationAngle;
-		SnapRequest.AxisList = InteractionAxisList;
-		SnapRequest.RotationAngle = InOutAngleDelta;
-
-		TArray<FSceneSnapQueryResult> SnapResults;
-		if (SnapManager->ExecuteSceneSnapQuery(SnapRequest, SnapResults))
-		{
-			check(!SnapResults.IsEmpty());
-
-			InOutAngleDelta = SnapResults[0].RotationAngle;
-		}
-	}
+	// @note: not yet implemented, so doesn't modify the value
 }
 
 void UTransformGizmo::SnapScaleDelta(FVector& InOutLocalScaleDelta) const
 {
-	UInteractiveGizmoManager* GizmoManager = GetGizmoManager();
-	if (!GizmoManager)
-	{
-		return;
-	}
-
-	IToolsContextQueriesAPI* QueriesAPI = GizmoManager->GetContextQueriesAPI();
-	if (!QueriesAPI)
-	{
-		return;
-	}
-
-	if (const USceneSnappingManager* SnapManager = USceneSnappingManager::Find(GizmoManager))
-	{
-		FSceneSnapQueryRequest SnapRequest;
-
-		// Scale should always be in local space
-		SnapRequest.RequestCoordinateSpace = EToolContextCoordinateSystem::Local;
-		SnapRequest.RequestType = ESceneSnapQueryType::Scale;
-		SnapRequest.AxisList = InteractionAxisList;
-		SnapRequest.Scale = InOutLocalScaleDelta;
-
-		TArray<FSceneSnapQueryResult> SnapResults;
-		if (SnapManager->ExecuteSceneSnapQuery(SnapRequest, SnapResults))
-		{
-			check(!SnapResults.IsEmpty());
-
-			InOutLocalScaleDelta = SnapResults[0].Scale;
-		}
-	}
+	// @note: not yet implemented, so doesn't modify the value
 }
 
 void UTransformGizmo::OnClickDragTranslateAxis(const FInputDeviceRay& DragPos)

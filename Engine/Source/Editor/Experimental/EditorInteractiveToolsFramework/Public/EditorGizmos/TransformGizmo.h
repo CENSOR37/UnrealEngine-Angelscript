@@ -108,25 +108,6 @@ namespace EAxisRotateMode
 	};
 }
 
-/** @todo: To be removed for release, for dev/tweaking only. */
-USTRUCT()
-struct FGizmoDevParameters
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, Category = "Transform Gizmo", meta = (ClampMin = 0.01f))
-	float LineThicknessMultiplier = 1.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Transform Gizmo", meta = (ClampMin = 1.0f))
-	float TranslateAxisLength = 70.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Transform Gizmo", meta = (ClampMin = 1.0f))
-	float ScaleAxisLength = 70.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Transform Gizmo", meta = (ClampMin = 1.0f))
-	float RotateAxisRadius = 70.0f;
-};
-
 USTRUCT()
 struct FGizmosParameters
 {
@@ -153,9 +134,6 @@ struct FGizmosParameters
 	/** Multiplies the values of TranslateAxisLength, ScaleAxisLength, and RotateAxisRadius. */
 	UPROPERTY()
 	float AxisSizeMultiplier = 1.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Transform Gizmo|Development", meta=(ShowOnlyInnerProperties))
-	FGizmoDevParameters DevParameters;
 };
 
 /**
@@ -488,9 +466,6 @@ protected:
 	bool bDisallowNegativeScaling = false;
 
 protected:
-
-	/** Renders various debug visualizations, if enabled. */
-	void RenderDebug(IToolsContextRenderAPI* RenderAPI);
 
 	/** Setup behaviors */
 	virtual void SetupBehaviors();
