@@ -210,7 +210,7 @@ class USplineComponent : public UPrimitiveComponent
 
 private:
 
-	UE_INTERNAL
+	//UE_INTERNAL
 	UPROPERTY(EditAnywhere, Category=Points)
 	FSpline Spline;
 	
