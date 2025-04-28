@@ -482,6 +482,8 @@ public:
 	struct SScriptObjClean { asPWORD type; asCLEANSCRIPTOBJECTFUNC_t cleanFunc; };
 	asCArray<SScriptObjClean> cleanScriptObjectFuncs;
 
+	TMap<asCObjectType*, void(*)(asCObjectType*)> TemplateSizeCalculatorFunctions;
+
 	// Synchronization for threads
 	DECLAREREADWRITELOCK(mutable engineRWLock)
 

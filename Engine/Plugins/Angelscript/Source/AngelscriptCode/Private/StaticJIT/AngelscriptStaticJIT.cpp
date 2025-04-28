@@ -1547,11 +1547,20 @@ inline FString GetSymbolNameForObjectType(asCTypeInfo* TypeInfo)
 	for (int32 i = 0; i < SubTypes; ++i)
 	{
 		SymbolName += TEXT("_");
-		SymbolName += ANSI_TO_TCHAR(
-			TypeInfo->GetEngine()->GetTypeDeclaration(
-				TypeInfo->GetSubTypeId(i), false
-			)
-		);
+
+		asCDataType dt = ((asCScriptEngine*)TypeInfo->GetEngine())->GetDataTypeFromTypeId(TypeInfo->GetSubTypeId(i));
+		if (dt.GetTypeInfo() != nullptr)
+		{
+			SymbolName += GetSymbolNameForObjectType(dt.GetTypeInfo());
+		}
+		else
+		{
+			SymbolName += ANSI_TO_TCHAR(
+				TypeInfo->GetEngine()->GetTypeDeclaration(
+					TypeInfo->GetSubTypeId(i), false
+				)
+			);
+		}
 	}
 	return SymbolName;
 }
@@ -2853,17 +2862,11 @@ TSharedPtr<FAngelscriptStaticJIT::FComputedTypeOffsets> FAngelscriptStaticJIT::G
 					if (ObjectType->templateBaseType != nullptr && (ObjectType->templateBaseType->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
 					{
 						auto subType = ObjectType->templateSubTypes[0];
-						if (subType.IsPrimitive() || subType.IsEnumType())
+						if (subType.IsPrimitive() || subType.IsEnumType() || subType.IsReferenceType())
 						{
 							Offsets->bCanHardcodeSize = true;
-							Offsets->HardcodedAlignment = FMath::Max(ObjectType->templateBaseType->alignment, subType.GetAlignment());
-							Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + subType.GetSizeInMemoryBytes(), Offsets->HardcodedAlignment);
-						}
-						else if (subType.IsReferenceType())
-						{
-							Offsets->bCanHardcodeSize = true;
-							Offsets->HardcodedAlignment = FMath::Max((SIZE_T)ObjectType->templateBaseType->alignment, alignof(void*));
-							Offsets->HardcodedSize = Align(ObjectType->size + sizeof(void*), Offsets->HardcodedAlignment);
+							Offsets->HardcodedAlignment = ObjectType->alignment;
+							Offsets->HardcodedSize = ObjectType->size;
 						}
 						else if (subType.IsObject())
 						{
@@ -2876,31 +2879,36 @@ TSharedPtr<FAngelscriptStaticJIT::FComputedTypeOffsets> FAngelscriptStaticJIT::G
 									if (SubTypeOffsets->bCanHardcodeSize)
 									{
 										Offsets->bCanHardcodeSize = true;
-										Offsets->HardcodedAlignment = FMath::Max((SIZE_T)ObjectType->templateBaseType->alignment, SubTypeOffsets->HardcodedAlignment);
-										Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + SubTypeOffsets->HardcodedSize, Offsets->HardcodedAlignment);
+										Offsets->HardcodedAlignment = ObjectType->alignment;
+										Offsets->HardcodedSize = ObjectType->size;
 									}
 									else if (SubTypeOffsets->bHasComputedSize)
 									{
-										Offsets->bHasComputedSize = true;
-										Offsets->ComputedSizeVariable = FString::Printf(TEXT("Align(%s + %d, AlignmentMax(%d, %s))"),
-											*SubTypeOffsets->ComputedSizeVariable,
-											ObjectType->templateBaseType->size,
-											ObjectType->templateBaseType->alignment,
-											*SubTypeOffsets->ComputedAlignmentVariable
-										);
-										Offsets->ComputedAlignmentVariable = FString::Printf(TEXT("AlignmentMax(%d, %s)"),
-											ObjectType->templateBaseType->alignment,
-											*SubTypeOffsets->ComputedAlignmentVariable);
-										Offsets->AdditionalHeader = SubTypeOffsets->AdditionalHeader;
-										Offsets->ContainingSharedHeader = SubTypeOffsets->ContainingSharedHeader;
+										// This is a hardcoded special case for TOptional, in order to maintain property offset
+										// pre-calculation optimization when TOptional is used with computed size subtypes
+										if (ObjectType->templateBaseType->name == "TOptional" && !Usage.SubTypes[0].Type->HasIntrusiveUnsetOptionalState(Usage.SubTypes[0]))
+										{
+											Offsets->bHasComputedSize = true;
+											Offsets->ComputedSizeVariable = FString::Printf(TEXT("Align(%s + %d, AlignmentMax(%d, %s))"),
+												*SubTypeOffsets->ComputedSizeVariable,
+												ObjectType->templateBaseType->size,
+												ObjectType->templateBaseType->alignment,
+												*SubTypeOffsets->ComputedAlignmentVariable
+											);
+											Offsets->ComputedAlignmentVariable = FString::Printf(TEXT("AlignmentMax(%d, %s)"),
+												ObjectType->templateBaseType->alignment,
+												*SubTypeOffsets->ComputedAlignmentVariable);
+											Offsets->AdditionalHeader = SubTypeOffsets->AdditionalHeader;
+											Offsets->ContainingSharedHeader = SubTypeOffsets->ContainingSharedHeader;
+										}
 									}
 								}
 							}
 							else
 							{
 								Offsets->bCanHardcodeSize = true;
-								Offsets->HardcodedAlignment = FMath::Max(ObjectType->templateBaseType->alignment, SubObjectType->alignment);
-								Offsets->HardcodedSize = Align(ObjectType->templateBaseType->size + SubObjectType->size, Offsets->HardcodedAlignment);
+								Offsets->HardcodedAlignment = ObjectType->alignment;
+								Offsets->HardcodedSize = ObjectType->size;
 							}
 						}
 					}

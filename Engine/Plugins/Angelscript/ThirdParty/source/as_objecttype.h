@@ -343,15 +343,7 @@ public:
 		return false;
 	}
 
-	void CalculateTemplateSize()
-	{
-		if ((flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
-		{
-			alignment = FMath::Max(alignment, templateSubTypes[0].GetAlignment());
-			size = Align(size + templateSubTypes[0].GetSizeOfVariableBytes(), alignment);
-			flags &= ~asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE;
-		}
-	}
+	void CalculateTemplateSize();
 
 protected:
 	friend class asCScriptEngine;

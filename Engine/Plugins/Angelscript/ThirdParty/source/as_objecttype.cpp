@@ -769,6 +769,16 @@ asSAccessSpecifier* asCObjectType::GetAccessSpecifier(const char* specName)
 	return nullptr;
 }
 
+void asCObjectType::CalculateTemplateSize()
+{
+	if ((flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+	{
+		void (*SizeCalculator)(asCObjectType*) = engine->TemplateSizeCalculatorFunctions.FindChecked(templateBaseType);
+		SizeCalculator(this);
+		flags &= ~asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE;
+	}
+}
+
 END_AS_NAMESPACE
 
 

@@ -588,6 +588,23 @@ void* FAngelscriptOptionalBinds::Get(FAngelscriptOptional& Optional, asCObjectTy
 	return Ops->GetValuePtr(Optional);
 }
 
+void CalculateOptionalSize(asCObjectType* TemplateType)
+{
+	const FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromTypeId(TemplateType->GetSubTypeId(0));
+	if (Type.Type.IsValid() && Type.Type->HasIntrusiveUnsetOptionalState(Type))
+	{
+		// Intrusively unset optionals use the same size and alignment as their type
+		TemplateType->alignment = TemplateType->templateSubTypes[0].GetAlignment();
+		TemplateType->size = TemplateType->templateSubTypes[0].GetSizeOfVariableBytes();
+	}
+	else
+	{
+		// Otherwise, we need to add 1 byte for a bool after the value
+		TemplateType->alignment = FMath::Max(TemplateType->alignment, TemplateType->templateSubTypes[0].GetAlignment());
+		TemplateType->size = Align(TemplateType->templateSubTypes[0].GetSizeOfVariableBytes() + 1, TemplateType->alignment);
+	}
+}
+
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []
 {
 	auto OptionalType = MakeShared<FAngelscriptOptionalType>();
@@ -616,6 +633,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::E
 	Flags.ExtraFlags |= asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 	Flags.Alignment = 1;
 	auto TOptional_ = FAngelscriptBinds::ValueClass("TOptional<class T>", sizeof(bool), Flags);
+	FAngelscriptManager::Get().Engine->TemplateSizeCalculatorFunctions.Add((asCObjectType*)TOptional_.GetTypeInfo(), &CalculateOptionalSize);
 
 	TOptional_.Constructor("void f()", &FAngelscriptOptionalBinds::Construct);
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::Construct", false);
