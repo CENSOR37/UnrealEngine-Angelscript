@@ -204,8 +204,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				float Param = GetInputKeyValueAtSplinePoint(Point);
 
 				SplineCurves.Scale.Points.Emplace(Param, FVector(WaterSplineDefaults.DefaultWidth, WaterSplineDefaults.DefaultDepth, 1.0f), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
-				// Required for the direct write above. Unfortunate we do in loop body.
-				SynchronizeSplines();
 			}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
