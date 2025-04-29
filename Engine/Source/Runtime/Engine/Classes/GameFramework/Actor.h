@@ -300,6 +300,9 @@ public:
 	UFUNCTION()
 	ENGINE_API virtual void OnRep_ReplicateMovement();
 
+#if WITH_EDITOR
+	virtual bool ShouldDuplicateInPIE() const { return !bIgnoreInPIE; }
+#endif
 private:
 	/**
 	 * If true, replicate movement/location related properties.
