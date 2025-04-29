@@ -6023,7 +6023,7 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 		}
 		else
 		{
-			if (!IoDispatcherFileBackend.IsValid())
+			if (!IoDispatcherFileBackend.IsValid() || EnumHasAnyFlags(MountArgs.MountOptions.MountFlags, FPakMountOptions::EMountFlags::SkipContainerFile))
 			{
 				IoStoreSuccess = FIoStatus::Ok;
 			}
