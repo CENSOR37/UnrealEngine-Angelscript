@@ -815,6 +815,8 @@ protected:
 
 #if RHI_RAYTRACING
 	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	TArray<FMeshBatch> CachedRayTracingMaterials;
+	int16 CachedRayTracingMaterialsLODIndex = INDEX_NONE;
 #endif
 
 	FGuid TransformProviderId;
