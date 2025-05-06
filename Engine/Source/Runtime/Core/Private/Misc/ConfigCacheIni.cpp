@@ -3892,7 +3892,7 @@ FConfigFile* FConfigCacheIni::FindConfigFileWithBaseName(FName BaseName)
 	{
 		for (TPair<FString,FConfigBranch*>& CurrentFilePair : OtherFiles)
 		{
-			if (CurrentFilePair.Value->InMemoryFile.Name == BaseName)
+			if (CurrentFilePair.Value->IniName == BaseName)
 			{
 				Result = CurrentFilePair.Value;
 				break;
