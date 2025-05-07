@@ -312,6 +312,7 @@ public:
 	 */
 	NIAGARAEDITOR_API void ToggleIsolateEmitterAndSelectedEmitters(FGuid OriginEmitter);
 	NIAGARAEDITOR_API void IsolateSelectedEmitters();
+	void EnableSelectedEmitters();
 	void DisableSelectedEmitters();
 
 	/** Update the compile for edit mode. */
@@ -367,6 +368,9 @@ public:
 	void RestoreIsolatedEmitterState();
 
 	void SetSystenIsolationEnabled(bool bIsolationEnabled);
+
+	/** Enable the supplied emitters. */
+	NIAGARAEDITOR_API void EnableEmitters(TArray<FGuid> EmitterHandlesIdsToEnable);
 
 	/** Disable the supplied emitters. */
 	NIAGARAEDITOR_API void DisableEmitters(TArray<FGuid> EmitterHandlesIdsToDisable);
