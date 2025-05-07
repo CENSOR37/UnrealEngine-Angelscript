@@ -78,7 +78,9 @@ TArray<UFunction*> UScriptActorMenuExtension::GatherExtensionFunctions() const
 void UScriptActorMenuExtension::CallFunctionOnSelection(UFunction* Function, FExtenderSelection Selection) const
 {
 	FObjectProperty* FirstParamProperty = nullptr;
+PRAGMA_DISABLE_UNREACHABLE_CODE_WARNINGS
 	for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+PRAGMA_RESTORE_UNREACHABLE_CODE_WARNINGS
 	{
 		auto* ObjectField = CastField<FObjectProperty>(*It);
 		if (ObjectField != nullptr)
