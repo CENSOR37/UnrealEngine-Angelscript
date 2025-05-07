@@ -58,10 +58,10 @@ void Bind_AddNewGameplayTag(int32 GameplayTagIndex)
 	FAngelscriptBinds::BindGlobalVariable(TCHAR_TO_ANSI(*Declaration), &GameplayTag);
 }
 
-bool Bind_ProcessGameplayTag(const FName TagName)
+bool Bind_ProcessGameplayTag(FGameplayTag Tag)
 {
 	bool Result = false;
-	const FGameplayTag Tag = UGameplayTagsManager::Get().RequestGameplayTag(TagName, false);
+	FName TagName = Tag.GetTagName();
 
 	if (Tag.IsValid())
 	{
@@ -99,30 +99,12 @@ bool Bind_ProcessGameplayTag(const FName TagName)
 bool Bind_AddNewGameplayTags()
 {
 	bool Result = false;
-	TArray<const FGameplayTagSource*> Sources;
-	UGameplayTagsManager::Get().FindTagSourcesWithType(EGameplayTagSourceType::Native, Sources);
-	UGameplayTagsManager::Get().FindTagSourcesWithType(EGameplayTagSourceType::DefaultTagList, Sources);
-	UGameplayTagsManager::Get().FindTagSourcesWithType(EGameplayTagSourceType::TagList, Sources);
-	UGameplayTagsManager::Get().FindTagSourcesWithType(EGameplayTagSourceType::RestrictedTagList, Sources);
-	UGameplayTagsManager::Get().FindTagSourcesWithType(EGameplayTagSourceType::DataTable, Sources);
+	FGameplayTagContainer AllTags;
+	UGameplayTagsManager::Get().RequestAllGameplayTags(AllTags, false);
 
-	for (const FGameplayTagSource* Source : Sources)
+	for (FGameplayTag Tag : AllTags)
 	{
-		if (Source->SourceTagList != nullptr)
-		{
-			for (const auto& RowTag : Source->SourceTagList->GameplayTagList)
-			{
-				Result |= Bind_ProcessGameplayTag(RowTag.Tag);
-			}
-		}
-
-		if (Source->SourceRestrictedTagList != nullptr)
-		{
-			for (const auto& RowTag : Source->SourceRestrictedTagList->RestrictedGameplayTagList)
-			{
-				Result |= Bind_ProcessGameplayTag(RowTag.Tag);
-			}
-		}
+		Result |= Bind_ProcessGameplayTag(Tag);
 	}
 
 	return Result;
