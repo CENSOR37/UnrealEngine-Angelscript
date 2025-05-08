@@ -611,8 +611,6 @@ public:
 
 	FTextureRHIRef AliasedTexture;
 
-	virtual void OnLayoutTransition(FVulkanCommandListContext& Context, VkImageLayout NewLayout) {}
-
 	template<typename T>
 	void DumpMemory(T Callback)
 	{

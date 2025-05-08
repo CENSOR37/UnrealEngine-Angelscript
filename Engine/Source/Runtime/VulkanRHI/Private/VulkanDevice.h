@@ -523,7 +523,7 @@ public:
 
 	inline bool NeedsAllPlanes() const
 	{
-		return !OptionalDeviceExtensions.HasSeparateDepthStencilLayouts;
+		return !SupportsParallelRendering();
 	}
 
 	inline bool SupportsParallelRendering() const
