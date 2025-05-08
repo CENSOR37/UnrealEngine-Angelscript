@@ -10082,6 +10082,10 @@ void UWorld::InsertPostProcessVolume(IInterface_PostProcessVolume* InVolume)
 		{
 			break;
 		}
+		else if (TargetProperties.Priority > CurrentProperties.Priority)
+		{
+			continue;
+		}
 		if (TargetProperties.bIsUnbound && !CurrentProperties.bIsUnbound)
 		{
 			break;
