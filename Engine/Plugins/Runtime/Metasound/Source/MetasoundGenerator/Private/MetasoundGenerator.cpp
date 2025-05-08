@@ -636,7 +636,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			OverflowBuffer.RemoveAtSwap(0 /* Index */, NumSamplesWritten /* Count */, EAllowShrinking::No);
 		}
 
-		while (NumSamplesRemaining > 0)
+		while (NumSamplesRemaining > 0 && !bIsFinishTriggered)
 		{
 			if (GraphRenderCost)
 			{
@@ -657,7 +657,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				// Check if generated finished during this execute call
 				if (*OnFinishedTriggerRef)
 				{
-					FinishSample = ((*OnFinishedTriggerRef)[0] * NumChannels);
+					FinishSample = FMath::Max(0, ((*OnFinishedTriggerRef)[0] * NumChannels));
 				}
 
 				// Interleave audio because ISoundGenerator interface expects interleaved audio.
@@ -665,7 +665,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 				// Add audio generated during graph execution to the output buffer.
-				int32 ThisLoopNumSamplesWritten = FillWithBuffer(InterleavedAudioBuffer, &OutAudio[NumSamplesWritten], NumSamplesRemaining);
+				const int32 ThisLoopNumSamplesWritten = FillWithBuffer(InterleavedAudioBuffer, &OutAudio[NumSamplesWritten], NumSamplesRemaining);
 
 				NumSamplesRemaining -= ThisLoopNumSamplesWritten;
 				NumSamplesWritten += ThisLoopNumSamplesWritten;
@@ -686,6 +686,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				for (const TUniquePtr<Frontend::IVertexAnalyzer>& Analyzer : OutputAnalyzers)
 				{
 					Analyzer->Execute();
+				}
+				
+				if (ThisLoopNumSamplesWritten <= 0)
+				{
+					UE_LOG(LogMetasoundGenerator, Warning, TEXT("Terminating OnGenerateAudio() loop for MetaSound %s -- FillWithBuffer() returned %i"), *MetasoundName, ThisLoopNumSamplesWritten);
+					break;
 				}
 			}
 
@@ -757,27 +763,35 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			return 0;
 		}
+
+		const int32 NumSamplesToCopy = FMath::Min(InNum, MaxNumOutputSamples);
 		
+		if (bIsFinishTriggered)
+		{
+		    FMemory::Memcpy(OutAudio, InBuffer.GetData(), MaxNumOutputSamples * sizeof(float));
+			return NumSamplesToCopy;
+		}
 		
-		int32 NumSamplesToCopy = FMath::Min(InNum, MaxNumOutputSamples);
 		
 		if (FinishSample != INDEX_NONE)
 		{
-			FinishSample = NumSamplesToCopy; // maxdebug, remove this. forcing edge case
 			if (FinishSample > NumSamplesToCopy)
 			{
 				FinishSample -= NumSamplesToCopy;
 			}
 			else
 			{
-				NumSamplesToCopy = FinishSample;
 				bIsFinishTriggered = true;
-				FinishSample = INDEX_NONE;
 			}
 		}
 		
-		FMemory::Memcpy(OutAudio, InBuffer.GetData(), NumSamplesToCopy * sizeof(float));
-
+		const int32 NumFramesToWrite = bIsFinishTriggered? FinishSample : NumSamplesToCopy;
+		const int32 NumFramesToZero = MaxNumOutputSamples - NumFramesToWrite;
+		FinishSample = bIsFinishTriggered? INDEX_NONE : FinishSample;
+		
+		FMemory::Memcpy(OutAudio, InBuffer.GetData(), NumFramesToWrite * sizeof(float));
+		FMemory::Memzero(OutAudio, NumFramesToZero * sizeof(float));
+		
 		return NumSamplesToCopy;
 	}
 
