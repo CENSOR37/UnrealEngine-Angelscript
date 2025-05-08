@@ -838,6 +838,8 @@ private:
 		FTranslucencyLightingVolumeTextures& Textures,
 		const FSortedLightSetSceneInfo& SortedLightSet);
 
+	void GatherTranslucencyVolumeMarkedVoxels(FRDGBuilder& GraphBuilder);
+
 	/** Render stationary light overlap as complexity to scene color. */
 	void RenderStationaryLightOverlap(
 		FRDGBuilder& GraphBuilder,
