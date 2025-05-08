@@ -2238,7 +2238,6 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			FToolBarStyle()
 			.SetBackground(FSlateColorBrush(FStyleColors::Panel))
 			.SetBackgroundPadding(FMargin(0.f, 4.f))
-			.SetExpandBrush(IMAGE_BRUSH("Icons/toolbar_expand_16x", Icon16x16))
 			.SetComboButtonPadding(FMargin(4.0f, 0.0f))
 			.SetButtonPadding(FMargin(2.0f, 0.f))
 			.SetCheckBoxPadding(FMargin(4.0f, 0.f))
@@ -2276,6 +2275,10 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 
 		NormalToolbarStyle.SetButtonStyle(ToolbarButton);
 		NormalToolbarStyle.SetIconSize(Icon40x40);
+		
+		NormalToolbarStyle.WrapButtonStyle
+			.SetIncludeSeparator(false)
+			.SetExpandBrush(IMAGE_BRUSH_SVG("Common/menu", Icon16x16));
 
 		Style->Set("ToolBar", NormalToolbarStyle);
 
@@ -2300,7 +2303,6 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			FToolBarStyle()
 			.SetBackground(*SlimToolbarBackground)
 			.SetBackgroundPadding(FMargin(4.f, 6.f))
-			.SetExpandBrush(IMAGE_BRUSH("Icons/toolbar_expand_16x", Icon16x16))
 			.SetComboButtonPadding(FMargin(0.0f, 0.0f))
 			.SetButtonPadding(FMargin(4.0f, 0.0f))
 			.SetCheckBoxPadding(FMargin(8.0f, 0.0f))
@@ -2310,7 +2312,26 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			.SetComboButtonStyle(SlimToolBarComboButton)
 			.SetLabelPadding(FMargin(4.f, 0.f, 0.f, 0.f))
 			.SetEditableTextStyle(FEditableTextBoxStyle(NormalEditableTextBoxStyle));
-
+			
+		SlimToolbarStyle.WrapButtonStyle
+			.SetWrapButtonPadding(FMargin(0.0f, -6.f, -4.f, -6.f))
+			.SetSeparatorPadding(0.f)
+			.SetComboButtonStyle(FComboButtonStyle(SlimToolbarStyle.ComboButtonStyle)
+			.SetContentPadding(FMargin(4.0f, 0.f, 0.f, 0.f))
+			.SetDownArrowPadding(FMargin(4.f, 0.f, 0.f, 0.f))
+			.SetButtonStyle(FButtonStyle()
+				.SetNormal(FSlateColorBrush(FStyleColors::Dropdown))
+				.SetHovered(FSlateColorBrush(FStyleColors::Hover))
+				.SetPressed(FSlateColorBrush(FStyleColors::Header))
+				.SetNormalForeground(FStyleColors::Foreground)
+				.SetHoveredForeground(FStyleColors::ForegroundHover)
+				.SetPressedForeground(FStyleColors::ForegroundHover)
+				.SetDisabledForeground(FStyleColors::Hover2)
+				.SetNormalPadding(FMargin(6.0f, 4.0f))
+				.SetPressedPadding(FMargin(6.0f, 4.0f))
+			))
+			.SetExpandBrush(IMAGE_BRUSH_SVG("Common/menu", Icon16x16));
+			
 		FCheckBoxStyle SlimToolBarToggleButtonCheckBoxStyle = FCheckBoxStyle(Style->GetWidgetStyle<FCheckBoxStyle>("ToggleButtonCheckbox"))
 			.SetPadding(FMargin(8.f, 4.f, 8.f, 4.f));
 
