@@ -95,7 +95,9 @@ struct FScreenMessageWriter;
 struct FVolumetricFogIntegrationParameterData;
 class FLumenHardwareRayTracingUniformBufferParameters;
 struct FDBufferTextures;
-
+class FDistanceFieldCulledObjectBufferParameters;
+class FTileIntersectionParameters;
+class FDistanceFieldAOParameters;
 namespace Nanite
 {
 	struct FInstanceDraw;
@@ -2292,6 +2294,34 @@ public:
 		TConstArrayView<const FLightSceneInfo*> RayTracedLightsToInject,
 		FRDGTexture*& OutLocalShadowedLightScattering);
 
+	/** Renders capsule shadows for movable skylights, using the cone of visibility (bent normal) from DFAO. */
+	void RenderCapsuleShadowsForMovableSkylight(
+		FRDGBuilder& GraphBuilder,
+		const FViewInfo& View,
+		FRDGTextureRef& BentNormalOutput) const;
+
+	/** Render Ambient Occlusion using mesh distance fields on a screen based grid. */
+	void RenderDistanceFieldAOScreenGrid(
+		FRDGBuilder& GraphBuilder,
+		const FSceneTextures& SceneTextures,
+		const FViewInfo& View,
+		const FDistanceFieldCulledObjectBufferParameters& CulledObjectBufferParameters,
+		FRDGBufferRef ObjectTilesIndirectArguments,
+		const FTileIntersectionParameters& TileIntersectionParameters,
+		const FDistanceFieldAOParameters& Parameters,
+		FRDGTextureRef DistanceFieldNormal,
+		FRDGTextureRef& OutDynamicBentNormalAO);
+
+	/** Render Ambient Occlusion using mesh distance fields and the surface cache, which supports dynamic rigid meshes. */
+	void RenderDistanceFieldLighting(
+		FRDGBuilder& GraphBuilder,
+		const FSceneTextures& SceneTextures,
+		const class FDistanceFieldAOParameters& Parameters,
+		TArray<FRDGTextureRef>& OutDynamicBentNormalAOTextures,
+		bool bModulateToSceneColor,
+		bool bVisualizeAmbientOcclusion,
+		bool bModulateToScreenSpaceAO = false);
+
 	void SetupVolumetricFog();
 
 	bool ShouldRenderVolumetricFog() const;
@@ -2299,7 +2329,7 @@ public:
 
 	virtual bool IsLumenEnabled(const FViewInfo& View) const { return false; }
 	virtual bool IsLumenGIEnabled(const FViewInfo& View) const { return false; }
-	virtual bool AnyViewHasGIMethodSupportingDFAO() const { return false; }
+	virtual bool AnyViewHasGIMethodSupportingDFAO() const { return true; }
 
 	/** Gets a readable light name for use with a draw event. */
 	static void GetLightNameForDrawEvent(const FLightSceneProxy* LightProxy, FString& LightNameWithLevel);
@@ -2918,7 +2948,7 @@ private:
 	bool bEnableClusteredReflections;
 	bool bRequiresShadowProjections;
 	bool bAdrenoOcclusionMode;
-
+	bool bEnableDistanceFieldAO;
 	ETranslucencyPass::Type StandardTranslucencyPass;
 	EMeshPass::Type StandardTranslucencyMeshPass;
 
