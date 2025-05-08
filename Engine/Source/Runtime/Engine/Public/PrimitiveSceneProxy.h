@@ -429,6 +429,10 @@ public:
 	virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const { return INDEX_NONE; }
 #endif // RHI_RAYTRACING
 
+	virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& PrimitiveBounds, TArray<struct FStreamingRenderAssetPrimitiveInfo>& StreamableRenderAssets) const { check(IsSupportingStreamableRenderAssetsGathering()); }
+	bool IsSupportingStreamableRenderAssetsGathering() const { return bImplementsStreamableAssetGathering; }
+	bool IsForceMipStreaming() const { return bForceMipStreaming; }
+	
 	/** 
 	 * Gathers the primitive's dynamic mesh elements.  This will only be called if GetViewRelevance declares dynamic relevance.
 	 * This is called from the rendering thread for each set of views that might be rendered.  
@@ -1212,6 +1216,9 @@ protected:
 	 */
 	ENGINE_API void EnableGPUSceneSupportFlags();
 
+public:
+	TSharedPtr<int32, ESPMode::ThreadSafe> SimpleStreamableAssetManagerIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
+	
 private:
 #if !UE_BUILD_TEST
 	FLinearColor WireframeColor;
@@ -1511,6 +1518,9 @@ protected:
 
 	/** This is only set true by the constructors of proxy types which support writing to runtime virtual texture. */
 	uint8 bSupportsRuntimeVirtualTexture : 1;
+
+	/** This is only set to true by constructors of proxy types witch support gathering of UStreamableAssets */
+	uint8 bImplementsStreamableAssetGathering : 1;
 	
 private:
 
@@ -1540,6 +1550,9 @@ private:
 
 	/** This primitive should be hidden in Scene Capture */
 	uint8 bHiddenInSceneCapture : 1;
+
+	/** if true, forces mips for streamable assets used by this proxy to be resident when this proxy is created. **/
+	uint8 bForceMipStreaming : 1;
 
 	/** This primitive will be available to ray trace as a far field primitive even if hidden. */
 	bool bRayTracingFarField : 1;
