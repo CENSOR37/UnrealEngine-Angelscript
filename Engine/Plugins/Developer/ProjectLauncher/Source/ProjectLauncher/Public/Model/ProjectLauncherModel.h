@@ -171,6 +171,11 @@ namespace ProjectLauncher
 		const TCHAR* GetConfigSection() const;
 		const FString& GetConfigIni() const;
 
+		TArray<FString> GetAvailableProjectMapNames( const FString& InProjectPath );
+		TArray<FString> GetAvailableProjectMapPaths( const FString& InProjectPath );
+		TArray<FString> GetAvailableEngineMapNames();
+		TArray<FString> GetAvailableEngineMapPaths();
+
 	private:
 		FString ConfigFileName;
 
@@ -186,6 +191,8 @@ namespace ProjectLauncher
 
 		void OnModifyLaunchCommandLine( const ILauncherProfileRef& InProfile, FString& InOutCommandLine );
 
+		TArray<FString> GetAndCacheMapPaths(const FString& InOptionalProjectPath);
+
 		TSharedRef<ITargetDeviceProxyManager> DeviceProxyManager;
 		TSharedRef<ILauncher> Launcher;
 		TSharedRef<ILauncherProfileManager> ProfileManager;
@@ -199,6 +206,7 @@ namespace ProjectLauncher
 		TArray<TSharedPtr<FLaunchLogMessage>> LaunchLogMessages;
 
 		TMap<FString,FProjectSettings> CachedProjectSettings;
+		TMap<FString,TArray<FString>> CachedMapPaths;
 
 		FOnSelectedProfileChanged ProfileSelectedDelegate;
 		FOnSelectedPlatformChanged PlatformChangedDelegate;
