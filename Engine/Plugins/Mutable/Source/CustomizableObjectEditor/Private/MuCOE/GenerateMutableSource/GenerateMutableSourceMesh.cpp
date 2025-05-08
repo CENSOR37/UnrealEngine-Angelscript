@@ -3492,7 +3492,9 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	
 	if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Pin->GetOwningNode()))
 	{
-		const FString TableName = TypedNodeTable->Table ? GetNameSafe(TypedNodeTable->Table).ToLower() : GetNameSafe(TypedNodeTable->Structure).ToLower();
+		TObjectPtr<UDataTable> Table = MutablePrivate::LoadObject(TypedNodeTable->Table);
+		TObjectPtr<UScriptStruct> Structure = MutablePrivate::LoadObject(TypedNodeTable->Structure);
+		const FString TableName = Table ? GetNameSafe(Table).ToLower() : GetNameSafe(Structure).ToLower();
 		const uint32 TableId = CityHash32(reinterpret_cast<const char*>(*TableName), TableName.Len() * sizeof(FString::ElementType));
 
 		UDataTable* DataTable = GetDataTable(TypedNodeTable, GenerationContext);
@@ -3505,8 +3507,8 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 		// Should exist
 		FGeneratedMutableDataTableKey MutableTableKey(DataTable->GetName(), TypedNodeTable->VersionColumn,
 			TypedNodeTable->CompilationFilterColumn, TypedNodeTable->CompilationFilters, TypedNodeTable->FilterOperationType);
-		mu::Ptr<mu::FTable> Table = GenerationContext.GeneratedTables[MutableTableKey].GeneratedTable;
-		check(Table);
+		mu::Ptr<mu::FTable> GeneratedTable = GenerationContext.GeneratedTables[MutableTableKey].GeneratedTable;
+		check(GeneratedTable);
 
 		FString ColumnName = TableColumnName + TypedNodeMorphs[MorphIndex].MorphTargetName;
 		int32 ColumnIndex = INDEX_NONE;
@@ -3516,15 +3518,15 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 			const FName RowName = RowNames[RowIndex];
 			const uint32 RowId = RowIds[RowIndex];
 
-			ColumnIndex = Table->FindColumn(ColumnName);
+			ColumnIndex = GeneratedTable->FindColumn(ColumnName);
 
 			if (ColumnIndex == INDEX_NONE)
 			{
-				ColumnIndex = Table->AddColumn(ColumnName, mu::ETableColumnType::Mesh);
+				ColumnIndex = GeneratedTable->AddColumn(ColumnName, mu::ETableColumnType::Mesh);
 			}
 
 			TSharedPtr<mu::FMesh> MorphedSourceTableMesh = BuildMorphedMutableMesh(Pin, TypedNodeMorphs[MorphIndex].MorphTargetName, GenerationContext, bOnlyConnectedLOD, RowName);
-			Table->SetCell(ColumnIndex, RowId, MorphedSourceTableMesh);
+			GeneratedTable->SetCell(ColumnIndex, RowId, MorphedSourceTableMesh);
 		}
 
 		if (ColumnIndex > INDEX_NONE)
@@ -3532,7 +3534,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 			bSuccess = true;
 
 			mu::Ptr<mu::NodeMeshTable> MorphedSourceMeshNodeTable = new mu::NodeMeshTable;
-			MorphedSourceMeshNodeTable->Table = Table;
+			MorphedSourceMeshNodeTable->Table = GeneratedTable;
 			MorphedSourceMeshNodeTable->ColumnName = ColumnName;
 			MorphedSourceMeshNodeTable->ParameterName = TypedNodeTable->ParameterName;
 			MorphedSourceMeshNodeTable->SetMessageContext( MorphNode );
@@ -4370,7 +4372,9 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 	else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Node))
 	{
-		const FString TableName = TypedNodeTable->Table ? GetNameSafe(TypedNodeTable->Table).ToLower() : GetNameSafe(TypedNodeTable->Structure).ToLower();
+		TObjectPtr<UDataTable> Table = MutablePrivate::LoadObject(TypedNodeTable->Table);
+		TObjectPtr<UScriptStruct> Structure = MutablePrivate::LoadObject(TypedNodeTable->Structure);
+		const FString TableName = Table ? GetNameSafe(Table).ToLower() : GetNameSafe(Structure).ToLower();
 		const uint32 TableId = CityHash32(reinterpret_cast<const char*>(*TableName), TableName.Len() * sizeof(FString::ElementType));
 
 		mu::Ptr<mu::NodeMeshConstant> EmptyNode = new mu::NodeMeshConstant();
@@ -4410,8 +4414,8 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			if (bSuccess)
 			{
 				// Generating a new data table if not exists
-				mu::Ptr<mu::FTable> Table = nullptr;
-				Table = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
+				mu::Ptr<mu::FTable> GeneratedTable = nullptr;
+				GeneratedTable = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
 
 				if (Table)
 				{
@@ -4442,9 +4446,9 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 					}
 					
 					// Generating a new FMesh column if not exists
-					if (Table->FindColumn(MutableColumnName) == INDEX_NONE)
+					if (GeneratedTable->FindColumn(MutableColumnName) == INDEX_NONE)
 					{
-						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, BaseMeshData, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD, GenerationContext);
+						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, GeneratedTable, ColumnName, Property, BaseMeshData, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD, GenerationContext);
 
 						if (!bSuccess)
 						{
@@ -4457,7 +4461,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 					{
 						Result = MeshTableNode;
 
-						MeshTableNode->Table = Table;
+						MeshTableNode->Table = GeneratedTable;
 						MeshTableNode->ColumnName = MutableColumnName;
 						MeshTableNode->ParameterName = TypedNodeTable->ParameterName;
 						MeshTableNode->bNoneOption = TypedNodeTable->bAddNoneOption;
