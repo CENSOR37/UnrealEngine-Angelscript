@@ -28,7 +28,12 @@ void FTraversalCache::Initialize()
 		checkf(Instance == nullptr, TEXT("FTraversalCache initialized more than once."));
 		Instance = this;
 		FNiagaraEditorModule::Get().OnScriptApplied().AddSP(this, &FTraversalCache::OnScriptApplied);
-		GEditor->RegisterForUndo(this);
+		if (GEditor != nullptr)
+		{
+			GEditor->RegisterForUndo(this);
+		}
+		TraversalBuilder = MakeShared<FTraversalBuilder>();
+		TraversalBuilder->Initialize();
 		bInitialized = true;
 	}
 }
