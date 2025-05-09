@@ -2140,6 +2140,32 @@ void FNiagaraSystemViewModel::SetSystenIsolationEnabled(bool bIsolationEnabled)
 	}
 }
 
+void FNiagaraSystemViewModel::EnableEmitters(TArray<FGuid> EmitterHandlesIdsToEnable)
+{
+	FScopedTransaction Transaction(LOCTEXT("EnableSelectedEmitters", "Enable selected emitters"));
+	GetSystem().Modify();
+
+	bool bAnyEmittersEnabled = false;
+
+	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandle : EmitterHandleViewModels)
+	{
+		if (EmitterHandlesIdsToEnable.Contains(EmitterHandle->GetId()))
+		{
+			const bool bEnabled = EmitterHandle->GetEmitterHandle()->SetIsEnabled(true, GetSystem(), false);
+			bAnyEmittersEnabled = bAnyEmittersEnabled || bEnabled;
+		}
+	}
+
+	if (bAnyEmittersEnabled)
+	{
+		GetSystem().RequestCompile(false);
+	}
+	else
+	{
+		Transaction.Cancel();
+	}
+}
+
 void FNiagaraSystemViewModel::DisableEmitters(TArray<FGuid> EmitterHandlesIdsToDisable)
 {
 	FScopedTransaction Transaction(LOCTEXT("DisableSelectedEmitters", "Disabled selected emitters"));
@@ -2510,6 +2536,12 @@ void FNiagaraSystemViewModel::ToggleIsolateEmitterAndSelectedEmitters(FGuid Orig
 			IsolateEmitters(SelectedEmitterHandles);
 		}
 	}
+}
+
+void FNiagaraSystemViewModel::EnableSelectedEmitters()
+{
+	const TArray<FGuid> EmitterHandles = GetSelectionViewModel()->GetSelectedEmitterHandleIds();
+	EnableEmitters(EmitterHandles);
 }
 
 void FNiagaraSystemViewModel::DisableSelectedEmitters()
