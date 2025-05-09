@@ -203,7 +203,7 @@ class USplineComponent : public UPrimitiveComponent
 private:
 
 PRAGMA_DISABLE_INTERNAL_WARNINGS
-	UPROPERTY(EditAnywhere, Category=Points)
+	UPROPERTY(Transient, DuplicateTransient, EditAnywhere, Category=Points)
 	FSpline Spline;
 PRAGMA_ENABLE_INTERNAL_WARNINGS
 	
