@@ -500,7 +500,7 @@ void Writer_SendData(uint32 ThreadId, uint8* __restrict Data, uint32 Size)
 	// Buffer size is expressed as "A + B" where A is a maximum expected
 	// input size (i.e. at least GPoolBlockSize) and B is LZ4 overhead as
 	// per LZ4_COMPRESSBOUND.
-	TTidPacketEncoded<8192 + 64> Packet;
+	TTidPacketEncoded<UE_TRACE_BLOCK_SIZE + 64> Packet;
 
 	Packet.ThreadId = FTidPacketBase::EncodedMarker;
 	Packet.ThreadId |= uint16(ThreadId & FTidPacketBase::ThreadIdMask);
@@ -798,7 +798,7 @@ void Writer_CallbackOnConnect()
 ////////////////////////////////////////////////////////////////////////////////
 static UPTRINT			GWorkerThread;		// = 0;
 static volatile bool	GWorkerThreadQuit;	// = false;
-static uint32			GSleepTimeInMS = 17;
+static uint32			GSleepTimeInMS = UE_TRACE_WRITER_SLEEP_MS;
 static volatile uint32	GUpdateInProgress = 1;	// Don't allow updates until initialized
 
 ////////////////////////////////////////////////////////////////////////////////
