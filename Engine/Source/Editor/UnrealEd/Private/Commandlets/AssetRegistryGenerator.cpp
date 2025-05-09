@@ -1527,9 +1527,9 @@ bool FAssetRegistryGenerator::ComputePackageDifferences_IsPackageFileUnchanged(
 		return false;
 	}
 
-	if (Options.bIterativeUseClassFilters)
+	if (Options.bLegacyIterativeUseClassFilters)
 	{
-		if (!UE::TargetDomain::IsIterativeEnabled(PackageName, false /* bAllowAllClasses */))
+		if (!UE::TargetDomain::IsIncrementalCookEnabled(PackageName, false /* bAllowAllClasses */))
 		{
 			return false;
 		}
@@ -1548,7 +1548,7 @@ FAssetPackageData FAssetRegistryGenerator::CopyAssetPackageDataForIncrementalCoo
 	// CookedHash is not read by the cook
 	// Result.CookedHash = Source.CookedHash;
 	
-	// PackageSavedHash is used during legacy iterative cooks to compare whether the package is modified
+	// PackageSavedHash is used during incremental cooks to compare whether the package is modified
 	Result.SetPackageSavedHash(Source.GetPackageSavedHash());
 
 	// ChunkHashes is not read by the cook
@@ -1861,7 +1861,7 @@ bool FAssetRegistryGenerator::SaveAssetRegistry(const FString& SandboxPath, bool
 			DevelopmentState.InitializeFromExisting(State, DevelopmentSaveOptions);
 			// No need to call FilterTags; it is called by InitializeFromExisting
 
-			// Create development registry data, used for DLC cooks, iterative cooks, and editor viewing
+			// Create development registry data, used for DLC cooks, incremental cooks, and editor viewing
 			FArrayWriter SerializedAssetRegistry;
 
 			DevelopmentState.Save(SerializedAssetRegistry, DevelopmentSaveOptions);
