@@ -2152,6 +2152,10 @@ void FNiagaraSystemViewModel::EnableEmitters(TArray<FGuid> EmitterHandlesIdsToEn
 		if (EmitterHandlesIdsToEnable.Contains(EmitterHandle->GetId()))
 		{
 			const bool bEnabled = EmitterHandle->GetEmitterHandle()->SetIsEnabled(true, GetSystem(), false);
+			if (bEnabled)
+			{
+				EmitterHandlePropertyChanged(EmitterHandle->GetId());
+			}
 			bAnyEmittersEnabled = bAnyEmittersEnabled || bEnabled;
 		}
 	}
@@ -2178,6 +2182,10 @@ void FNiagaraSystemViewModel::DisableEmitters(TArray<FGuid> EmitterHandlesIdsToD
 		if(EmitterHandlesIdsToDisable.Contains(EmitterHandle->GetId()))
 		{
 			const bool bDisabled = EmitterHandle->GetEmitterHandle()->SetIsEnabled(false, GetSystem(), false);
+			if (bDisabled)
+			{
+				EmitterHandlePropertyChanged(EmitterHandle->GetId());
+			}
 			bAnyEmittersDisabled = bAnyEmittersDisabled || bDisabled;
 		}
 	}
