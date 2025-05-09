@@ -5099,9 +5099,6 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 					NumPending / 2,					// NumAssetsPendingDataLoad, divided by 2 because assets are double counted due to dependencies
 					ResultContext.bIsDiscoveringFiles // bIsDiscoveringAssetFiles
 				);
-
-				// Clear highest pending if we are complete
-				HighestPending = (OutStatus != EGatherStatus::Complete) * HighestPending;
 			}
 			this->GatherStatus = OutStatus;
 		};
@@ -5378,17 +5375,6 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 				RecordTimer(); // OnInitialSearchComplete reads data set by RecordTimer
 				OnInitialSearchCompleted(EventContext);
 			}
-
-	BackgroundResults.Shrink();
-	DeferredAssets.Shrink();
-	DeferredAssetsForGameThread.Shrink();
-	DeferredDependencies.Shrink();
-	DeferredDependenciesForGameThread.Shrink();
-#if WITH_EDITOR
-	PackagesNeedingDependencyCalculation.Shrink();
-	PackagesNeedingDependencyCalculationOnGameThread.Shrink();
-#endif
-
 		}
 		else if (IsAdditionalMountSearchInProgress())
 		{
@@ -5402,6 +5388,19 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 	}
 
 	UpdateStatus();
+	if (OutStatus == EGatherStatus::Complete)
+	{
+		HighestPending = 0;
+		BackgroundResults.Shrink();
+		DeferredAssets.Shrink();
+		DeferredAssetsForGameThread.Shrink();
+		DeferredDependencies.Shrink();
+		DeferredDependenciesForGameThread.Shrink();
+#if WITH_EDITOR
+		PackagesNeedingDependencyCalculation.Shrink();
+		PackagesNeedingDependencyCalculationOnGameThread.Shrink();
+#endif
+	}
 
 	return OutStatus;
 }
