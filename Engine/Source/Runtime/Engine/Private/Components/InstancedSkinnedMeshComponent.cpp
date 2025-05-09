@@ -1432,7 +1432,7 @@ void UInstancedSkinnedMeshComponent::ApplyComponentInstanceData(struct FInstance
 
 	SelectedInstances = InstancedMeshData->SelectedInstances;
 	bHasPerInstanceHitProxies = InstancedMeshData->bHasPerInstanceHitProxies;
-	PrimitiveLocalBoundsOverride = InstancedMeshData->PrimitiveLocalBoundsOverride;
+	PrimitiveBoundsOverride = InstancedMeshData->PrimitiveBoundsOverride;
 	bIsInstanceDataGPUOnly = InstancedMeshData->bIsInstanceDataGPUOnly;
 	NumInstancesGPUOnly = InstancedMeshData->NumInstancesGPUOnly;
 #endif
@@ -1441,9 +1441,9 @@ void UInstancedSkinnedMeshComponent::ApplyComponentInstanceData(struct FInstance
 FBoxSphereBounds UInstancedSkinnedMeshComponent::CalcBounds(const FTransform& LocalToWorld) const
 {
 	//SCOPE_CYCLE_COUNTER(STAT_CalcSkelMeshBounds);
-	if (PrimitiveLocalBoundsOverride.IsValid)
+	if (PrimitiveBoundsOverride.IsValid)
 	{
-		return PrimitiveLocalBoundsOverride.TransformBy(LocalToWorld);
+		return PrimitiveBoundsOverride.InverseTransformBy(GetComponentTransform().Inverse() * LocalToWorld);
 	}
 	else
 	{
