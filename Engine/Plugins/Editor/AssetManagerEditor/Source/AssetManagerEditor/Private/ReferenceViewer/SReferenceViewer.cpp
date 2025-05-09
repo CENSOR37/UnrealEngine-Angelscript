@@ -2800,6 +2800,9 @@ void SReferenceViewer::HandleOnSearchTextChanged(const FText& SearchText)
 
 	if (SearchText.IsEmpty())
 	{
+		constexpr bool bOnlySelection = false;
+		// Zoom back to show the entire graph if nothing is selected
+		GraphEditorPtr->ZoomToFit(bOnlySelection);
 		return;
 	}
 
@@ -2814,12 +2817,14 @@ void SReferenceViewer::HandleOnSearchTextChanged(const FText& SearchText)
 	{
 		if (DoesAssetPassSearchTextFilter(Node->GetIdentifier(), Node->GetAssetData(), bShowingContentVersePath, SearchWords))
 		{
-			GraphEditorPtr->SetNodeSelection(Node, true);
+			constexpr bool bSelect = true;
+			GraphEditorPtr->SetNodeSelection(Node, bSelect);
 		}
 	}
 
-	// Ensure shown nodes are up-to-date with search filter
-	GraphObj->RefilterGraph();
+	constexpr bool bOnlySelection = true;
+	// Zoom to fit the select nodes. Also ensures the graph is up to date
+	GraphEditorPtr->ZoomToFit(bOnlySelection);
 }
 
 void SReferenceViewer::HandleOnSearchTextCommitted(const FText& SearchText, ETextCommit::Type CommitType)
@@ -2832,13 +2837,15 @@ void SReferenceViewer::HandleOnSearchTextCommitted(const FText& SearchText, ETex
 	if (CommitType == ETextCommit::OnCleared)
 	{
 		GraphEditorPtr->ClearSelectionSet();
+
+		constexpr bool bOnlySelection = true;
+		GraphEditorPtr->ZoomToFit(bOnlySelection);
 	}
 	else if (CommitType == ETextCommit::OnEnter)
 	{
 		HandleOnSearchTextChanged(SearchBox->GetText());
 	}
-	
-	GraphEditorPtr->ZoomToFit(true);
+
 	FSlateApplication::Get().SetKeyboardFocus(GraphEditorPtr, EFocusCause::SetDirectly);
 }
 
