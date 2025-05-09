@@ -1255,7 +1255,7 @@ public:
 #endif // WITH_EDITOR
 
 	/** Filter out ShadingModels field to a shader platform settings */
-	static void FilterOutPlatformShadingModels(EShaderPlatform Platform, FMaterialShadingModelField& ShadingModels);
+	ENGINE_API static void FilterOutPlatformShadingModels(EShaderPlatform Platform, FMaterialShadingModelField& ShadingModels);
 	
 #if WITH_EDITOR
 	TUniquePtr<FMaterialInsights> MaterialInsight;
