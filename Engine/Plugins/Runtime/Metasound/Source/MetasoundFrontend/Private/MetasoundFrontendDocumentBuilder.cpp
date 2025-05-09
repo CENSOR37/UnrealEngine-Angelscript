@@ -2634,7 +2634,19 @@ const FMetasoundFrontendNode* FMetaSoundFrontendDocumentBuilder::FindNode(const 
 	return NodeCache.FindNode(InNodeID);
 }
 
-const TInstancedStruct<FMetaSoundFrontendNodeConfiguration> FMetaSoundFrontendDocumentBuilder::FindNodeConfiguration(const FGuid& InNodeID, const FGuid* InPageID) const
+const TConstStructView<FMetaSoundFrontendNodeConfiguration> FMetaSoundFrontendDocumentBuilder::FindNodeConfiguration(const FGuid& InNodeID, const FGuid* InPageID) const
+{
+	using namespace Metasound::Frontend;
+	const FGuid& PageID = InPageID ? *InPageID : BuildPageID;
+	const IDocumentGraphNodeCache& NodeCache = DocumentCache->GetNodeCache(PageID);
+	if (const FMetasoundFrontendNode* Node = NodeCache.FindNode(InNodeID))
+	{
+		return Node->Configuration;
+	}
+	return TConstStructView<FMetaSoundFrontendNodeConfiguration>();
+}
+
+TInstancedStruct<FMetaSoundFrontendNodeConfiguration> FMetaSoundFrontendDocumentBuilder::FindNodeConfiguration(const FGuid& InNodeID, const FGuid* InPageID) 
 {
 	using namespace Metasound::Frontend;
 	const FGuid& PageID = InPageID ? *InPageID : BuildPageID;
@@ -5719,7 +5731,7 @@ bool FMetaSoundFrontendDocumentBuilder::UpdateNodeInterfaceFromConfiguration(con
 			check(Class);
 
 			Node->ClassInterfaceOverride = ConfigurationPtr->OverrideDefaultInterface(*Class);
-			const FMetasoundFrontendClassInterface & ClassInterface = Class->GetInterfaceForNode(*Node);
+			const FMetasoundFrontendClassInterface& ClassInterface = Class->GetInterfaceForNode(*Node);
 
 			auto DisconnectInput = [this, &InNodeID, &InPageID](const FMetasoundFrontendVertex& InNodeInput)
 			{
@@ -5730,8 +5742,15 @@ bool FMetaSoundFrontendDocumentBuilder::UpdateNodeInterfaceFromConfiguration(con
 			{
 				this->RemoveEdgesFromNodeOutput(InNodeID, InNodeOutput.VertexID, InPageID);
 			};
-
+#if WITH_EDITORONLY_DATA
+			const bool bInterfaceUpdated = Node->Interface.Update(ClassInterface, DisconnectInput, DisconnectOutput);
+			if (bInterfaceUpdated)
+			{
+				GetDocumentChecked().Metadata.ModifyContext.AddNodeIDModified(InNodeID);
+			}
+#else
 			Node->Interface.Update(ClassInterface, DisconnectInput, DisconnectOutput);
+#endif
 		}
 
 		return true;
