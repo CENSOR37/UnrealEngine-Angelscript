@@ -2982,7 +2982,7 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 					DebuggedRig->ElementsBeingInteracted.AddUnique(ElementInfo.Element.GetKey());
 				}
 				
-				FControlRigInteractionScope* InteractionScope = new FControlRigInteractionScope(DebuggedRig, DebuggedRig->ElementsBeingInteracted, Type);
+				FControlRigInteractionScope* InteractionScope = new FControlRigInteractionScope(DebuggedRig);
 				StrongThisPtr->InteractionScopes.Add(InteractionScope);
 			}
 		});
