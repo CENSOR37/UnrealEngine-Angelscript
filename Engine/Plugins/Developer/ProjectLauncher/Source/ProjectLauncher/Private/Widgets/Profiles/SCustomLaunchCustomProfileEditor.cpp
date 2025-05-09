@@ -152,7 +152,7 @@ public:
 			auto SetToDefault = [TreeNode]()
 			{
 				TreeNode->Callbacks.SetToDefault();
-				TreeNode->TreeData->TreeBuilder->OnPropertyChanged();
+				TreeNode->GetTreeData()->TreeBuilder->OnPropertyChanged();
 				return FReply::Handled();
 			};
 
@@ -364,5 +364,16 @@ void SCustomLaunchCustomProfileEditor::SetProfile( const ILauncherProfilePtr& Pr
 	TreeView->RequestTreeRefresh();
 }
 
+
+void SCustomLaunchCustomProfileEditor::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	if (TreeBuilder.IsValid() && TreeBuilder->GetProfileTree()->bRequestTreeRefresh)
+	{
+		TreeView->RequestTreeRefresh();
+		TreeBuilder->GetProfileTree()->bRequestTreeRefresh = false;
+	}
+}
 
 #undef LOCTEXT_NAMESPACE
