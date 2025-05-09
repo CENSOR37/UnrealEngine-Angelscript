@@ -47,7 +47,7 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			const FVector LinearVelocity = StartingSyncState->GetVelocity_WorldSpace();
 			const float VerticalVelocity = SimInputs->UpDir.Dot(LinearVelocity);
 			const bool bJumping = CharacterInputs && CharacterInputs->bIsJumpJustPressed;
-			const bool bIsMovingUp = bJumping || (VerticalVelocity > 0.0f);
+			const bool bIsMovingUp = bJumping || (VerticalVelocity > UE_KINDA_SMALL_NUMBER);
  
 			FFindFloorResult FloorResult;
 			FWaterCheckResult WaterResult;
@@ -57,7 +57,8 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			
 			const float ProjectedImmersionDepth = WaterResult.WaterSplineData.ImmersionDepth - VerticalVelocity * DeltaSeconds;
 			const bool bStartSwimming = ProjectedImmersionDepth > WaterModeStartImmersionDepth;
-			const bool bStopSwimming = ProjectedImmersionDepth < WaterModeStopImmersionDepth;
+			const bool bInWater = StartState.SyncState.MovementMode == WaterModeName;
+			const bool bStopSwimming = bInWater && (ProjectedImmersionDepth < WaterModeStopImmersionDepth);
  
 			// Check if we need to enter/exit water mode
 			if (WaterResult.IsSwimmableVolume() && bStartSwimming)
@@ -79,7 +80,7 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			{
 				const bool bIsWithinReach = FloorResult.FloorDist <= Mode->GetTargetHeight();
  
-				if (FloorResult.IsWalkableFloor() && bIsWithinReach)
+				if (FloorResult.IsWalkableFloor() && bIsWithinReach && !bIsMovingUp)
 				{
 					if (!GroundModeName.IsNone())
 					{
