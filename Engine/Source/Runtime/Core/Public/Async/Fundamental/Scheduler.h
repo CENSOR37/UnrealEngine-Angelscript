@@ -12,6 +12,7 @@
 #include "Containers/ContainerAllocationPolicies.h"
 #include "HAL/Event.h"
 #include "HAL/PlatformAffinity.h"
+#include "HAL/PlatformMallocCrash.h"
 #include "HAL/PlatformMutex.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Thread.h"
@@ -155,19 +156,26 @@ namespace LowLevelTasks
 		{
 			FTlsValuesHolder()
 			{
-				TlsValues = new FTlsValues();
+				// Avoid a deadlock on threads being spun up or down during a crash
+				if (!FPlatformMallocCrash::Get().IsActive())
+				{
+					TlsValues = new FTlsValues();
 
-				UE::TUniqueLock ScopedLock(Mutex);
-				ThreadTlsValues.Add(TlsValues);
+					UE::TUniqueLock ScopedLock(Mutex);
+					ThreadTlsValues.Add(TlsValues);
+				}
 			}
 			~FTlsValuesHolder()
 			{
+				if (TlsValues && !FPlatformMallocCrash::Get().IsActive())
 				{
-					UE::TUniqueLock ScopedLock(Mutex);
-					ThreadTlsValues.Remove(TlsValues);
+					{
+						UE::TUniqueLock ScopedLock(Mutex);
+						ThreadTlsValues.Remove(TlsValues);
+					}
+					delete TlsValues;
+					TlsValues = nullptr;
 				}
-				delete TlsValues;
-				TlsValues = nullptr;
 			}
 			
 			FTlsValues* TlsValues = nullptr;
