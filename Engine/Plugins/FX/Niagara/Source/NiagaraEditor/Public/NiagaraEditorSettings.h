@@ -571,10 +571,6 @@ private:
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
 	bool bUpdateStackValuesOnCommitOnly = false;
 
-	/** */
-	UPROPERTY(config, EditAnywhere, Category = Niagara)
-	bool bGenerateMetaDataOnCompile = false;
-
 	/** Speeds used for slowing down and speeding up the playback speeds */
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
 	TArray<float> PlaybackSpeeds;
@@ -634,6 +630,5 @@ public:
 	NIAGARAEDITOR_API void SetShowMemoryInfo(bool bInShowInfo);
 	NIAGARAEDITOR_API bool IsShowStatelessInfo() const;
 	NIAGARAEDITOR_API void SetShowStatelessInfo(bool bInShowInfo);
-	NIAGARAEDITOR_API bool GetGenerateMetaDataOnCompile() const;
 
 };
