@@ -51,6 +51,9 @@ struct FMetasoundEditorGraphNodeBreadcrumb
 	UPROPERTY()
 	bool bIsClassNative = true;
 
+	UPROPERTY()
+	TInstancedStruct<FMetaSoundFrontendNodeConfiguration> NodeConfiguration;
+
 	// For use with template nodes only
 	UPROPERTY()
 	TOptional<FNodeTemplateGenerateInterfaceParams> TemplateParams;
