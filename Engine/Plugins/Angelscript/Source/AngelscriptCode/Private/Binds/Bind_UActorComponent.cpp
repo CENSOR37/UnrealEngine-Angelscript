@@ -282,6 +282,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UActorComponent([]
 
 	Binds.Method("bool HasBegunPlay() const", METHOD_TRIVIAL(UActorComponent, HasBegunPlay));
 
+	Binds.Method("void DestroyComponent()", [](UActorComponent* Component)
+	{
+		Component->DestroyComponent();
+	});
+
 	Binds.Method("void SetbTickInEditor(bool Value)", [](UActorComponent* Component, bool bTickInEditor)
 	{
 		Component->bTickInEditor = bTickInEditor;

@@ -6,6 +6,8 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
+#include "Engine/ScopedMovementUpdate.h"
+
 #include "StartAngelscriptHeaders.h"
 #include "as_objecttype.h"
 #include "as_scriptengine.h"
@@ -105,6 +107,30 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 	[](USceneComponent* SceneComponent, const FVector& Velocity)
 	{
 			SceneComponent->ComponentVelocity = Velocity;
+	});
+
+	struct FScriptScopedMovementUpdate : public FScopedMovementUpdate
+	{
+		void* operator new (std::size_t Count, void* Ptr)
+		{
+			return Ptr;
+		}
+
+		void operator delete (void *) {}
+
+		~FScriptScopedMovementUpdate() {}
+	};
+
+	auto FScopedMovementUpdate_ = FAngelscriptBinds::ValueClass<FScriptScopedMovementUpdate>("FScopedMovementUpdate", FBindFlags());
+	FScopedMovementUpdate_.Constructor("void f(USceneComponent Component)", [](FScriptScopedMovementUpdate* Address, USceneComponent* SceneComp)
+	{
+		new(Address) FScriptScopedMovementUpdate(SceneComp);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
+	FScopedMovementUpdate_.Destructor("void f()", [](FScriptScopedMovementUpdate& Scope)
+	{
+		Scope.~FScriptScopedMovementUpdate();
 	});
 
 #if WITH_EDITOR

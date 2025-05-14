@@ -6882,7 +6882,7 @@ void asCBuilder::CheckEditorOnlyType(asCTypeInfo* TypeInfo, asCScriptNode* node,
 	{
 		if (!IsNodeInEditorOnlyCode(script, node))
 		{
-			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			if (FAngelscriptManager::ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
 			{
 				asCString str;
 				str.Format("Cannot use editor-only type %s outside of an EDITOR block", TypeInfo->GetName());
@@ -6898,7 +6898,7 @@ void asCBuilder::CheckEditorOnlyFunction(asCScriptFunction* Function, asCScriptN
 	{
 		if (!IsNodeInEditorOnlyCode(script, node))
 		{
-			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			if (FAngelscriptManager::ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
 			{
 				asCString str;
 				str.Format("Cannot use editor-only function %s outside of an EDITOR block", Function->GetName());
@@ -6914,7 +6914,7 @@ void asCBuilder::CheckEditorOnlyProperty(asCObjectProperty* Property, asCScriptN
 	{
 		if (!IsNodeInEditorOnlyCode(script, node))
 		{
-			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			if (FAngelscriptManager::ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
 			{
 				asCString str;
 				str.Format("Cannot use editor-only property %s outside of an EDITOR block", Property->GetName());
@@ -6930,7 +6930,7 @@ void asCBuilder::CheckEditorOnlyGlobal(asCGlobalProperty* Property, asCScriptNod
 	{
 		if (!IsNodeInEditorOnlyCode(script, node))
 		{
-			if (FAngelscriptManager::Get().ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
+			if (FAngelscriptManager::ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
 			{
 				asCString str;
 				str.Format("Cannot use editor-only property %s outside of an EDITOR block", Property->name.AddressOf());

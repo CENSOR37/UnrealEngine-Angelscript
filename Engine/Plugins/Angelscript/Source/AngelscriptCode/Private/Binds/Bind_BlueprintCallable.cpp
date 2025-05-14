@@ -14,6 +14,7 @@ extern void RegisterBlueprintEventByScriptName(UClass* Class, const FString& Scr
 // argument and return types are known as FAngelscriptTypes.
 static const FName NAME_Function_NotInAngelscript("NotInAngelscript");
 static const FName NAME_Function_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
+static const FName NAME_Function_UsableInAngelscript("UsableInAngelscript");
 void BindBlueprintCallable(
 	TSharedRef<FAngelscriptType> InType,
 	UFunction* Function,
@@ -33,7 +34,7 @@ void BindBlueprintCallable(
 		return;
 
 	// BlueprintInternalUseOnly functions are not bound
-	if (Function->HasMetaData(NAME_Function_BlueprintInternalUseOnly))
+	if (Function->HasMetaData(NAME_Function_BlueprintInternalUseOnly) && !Function->HasMetaData(NAME_Function_UsableInAngelscript))
 		return;
 #endif
 

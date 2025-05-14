@@ -93,7 +93,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAn
 	FCollisionQueryParams_.Method("TArray<uint32> GetIgnoredActors() const",
 		[](FCollisionQueryParams* Address) -> TArray<uint32>
 		{
-			const FCollisionQueryParams::IgnoreActorsArrayType& IgnoredActors = Address->GetIgnoredActors();
+			const FCollisionQueryParams::IgnoreActorsArrayType& IgnoredActors = Address->GetIgnoredSourceObjects();
 			TArray<uint32> OutArray;
 			OutArray.SetNumUninitialized(IgnoredActors.Num());
 			FMemory::Memcpy(OutArray.GetData(), IgnoredActors.GetData(), IgnoredActors.Num() * sizeof(IgnoredActors[0]));
@@ -101,7 +101,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAn
 		});
 
 	FCollisionQueryParams_.Method("void ClearIgnoredComponents()", METHOD_TRIVIAL(FCollisionQueryParams, ClearIgnoredComponents));
-	FCollisionQueryParams_.Method("void ClearIgnoredActors()", METHOD_TRIVIAL(FCollisionQueryParams, ClearIgnoredActors));
+	FCollisionQueryParams_.Method("void ClearIgnoredActors()", METHOD_TRIVIAL(FCollisionQueryParams, ClearIgnoredSourceObjects));
 	FCollisionQueryParams_.Method("void SetNumIgnoredComponents(int32 NewNum)", METHOD_TRIVIAL(FCollisionQueryParams, SetNumIgnoredComponents));
 	FCollisionQueryParams_.Method("void AddIgnoredActor(const AActor InIgnoreActor)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredActor, (const AActor*)));
 	FCollisionQueryParams_.Method("void AddIgnoredActor(const uint32 InIgnoreActorID)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredActor, (const uint32)));
@@ -222,7 +222,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Late(FAn
 	FComponentQueryParams_.Method("TArray<uint32> GetIgnoredComponents() const",
 		[](FComponentQueryParams* Address) -> TArray<uint32>
 		{
-			const FComponentQueryParams::IgnoreComponentsArrayType& IgnoredComponents = Address->GetIgnoredComponents();;
+			const FComponentQueryParams::IgnoreComponentsArrayType& IgnoredComponents = Address->GetIgnoredComponents();
 			TArray<uint32> OutArray;
 			OutArray.SetNumUninitialized(IgnoredComponents.Num());
 			FMemory::Memcpy(OutArray.GetData(), IgnoredComponents.GetData(), IgnoredComponents.Num() * sizeof(IgnoredComponents[0]));
@@ -232,7 +232,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Late(FAn
 	FComponentQueryParams_.Method("TArray<uint32> GetIgnoredActors() const",
 		[](FComponentQueryParams* Address) -> TArray<uint32>
 		{
-			const FComponentQueryParams::IgnoreActorsArrayType& IgnoredActors = Address->GetIgnoredActors();
+			const FComponentQueryParams::IgnoreActorsArrayType& IgnoredActors = Address->GetIgnoredSourceObjects();
 			TArray<uint32> OutArray;
 			OutArray.SetNumUninitialized(IgnoredActors.Num());
 			FMemory::Memcpy(OutArray.GetData(), IgnoredActors.GetData(), IgnoredActors.Num() * sizeof(IgnoredActors[0]));
@@ -240,7 +240,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Late(FAn
 		});
 
 	FComponentQueryParams_.Method("void ClearIgnoredComponents()", METHOD_TRIVIAL(FComponentQueryParams, ClearIgnoredComponents));
-	FComponentQueryParams_.Method("void ClearIgnoredActors()", METHOD_TRIVIAL(FComponentQueryParams, ClearIgnoredActors));
+	FComponentQueryParams_.Method("void ClearIgnoredActors()", METHOD_TRIVIAL(FComponentQueryParams, ClearIgnoredSourceObjects));
 	FComponentQueryParams_.Method("void SetNumIgnoredComponents(int32 NewNum)", METHOD_TRIVIAL(FComponentQueryParams, SetNumIgnoredComponents));
 	FComponentQueryParams_.Method("void AddIgnoredActor(const AActor InIgnoreActor)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActor, (const AActor*)));
 	FComponentQueryParams_.Method("void AddIgnoredActor(const uint32 InIgnoreActorID)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActor, (const uint32)));

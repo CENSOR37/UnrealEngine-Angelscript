@@ -98,14 +98,6 @@ public:
 			BP_OnWorldComponentsUpdated();
 	}
 
-	virtual void UpdateStreamingState() override
-	{
-		Super::UpdateStreamingState();
-
-		if (!IsUnreachable())
-			BP_UpdateStreamingState();
-	}
-
 	UFUNCTION(BlueprintNativeEvent)
 	bool BP_ShouldCreateSubsystem(UObject* Outer) const;
 	bool BP_ShouldCreateSubsystem_Implementation(UObject* Outer) const { return true; }
@@ -124,9 +116,6 @@ public:
 
 	UFUNCTION(BlueprintImplementableEvent)
 	void BP_OnWorldComponentsUpdated();
-
-	UFUNCTION(BlueprintImplementableEvent)
-	void BP_UpdateStreamingState();
 
 	UFUNCTION(BlueprintImplementableEvent)
 	void BP_Tick(float DeltaTime);

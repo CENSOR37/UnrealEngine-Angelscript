@@ -506,7 +506,7 @@ void FHotReloadTestRunner::SortModulesForTestExecution(
 	while (ModuleJobs.Num() > 0)
 	{
 		auto ModulePtr = ModuleJobs[0];
-		ModuleJobs.RemoveAt(0, 1, false);
+		ModuleJobs.RemoveAt(0, 1, EAllowShrinking::No);
 		ModulesOrdered.Add(ModulePtr->ModuleName);
 
 		if (auto DependentModulesPtr = ReverseDeps.Find(ModulePtr))
@@ -594,7 +594,7 @@ bool FHotReloadTestRunner::RunTests(FAngelscriptManager* AngelscriptManager)
 		TArray<TSharedRef<FAngelscriptModuleDesc>> TestBatch;
 		while (TestsInBatch <= TestsPerBatch && TestAfterHotReload.Num() > 0)
 		{
-			TSharedRef<FAngelscriptModuleDesc> Module = TestAfterHotReload.Pop(false);
+			TSharedRef<FAngelscriptModuleDesc> Module = TestAfterHotReload.Pop(EAllowShrinking::No);
 			TestBatch.Add(Module);
 			TestsInBatch += Module->UnitTestFunctions.Num();
 		}

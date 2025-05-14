@@ -314,7 +314,7 @@ void OnLiteralAssetSaved(UObject* Object)
 						if (Key.TangentMode == ERichCurveTangentMode::RCTM_Break)
 							BrokenBool = TEXT("true");
 
-						NewContent.Add(FString::Format(TEXT("{0}({1}, {2}, {2}, {3}, {4}, {5}, {6}, {7});"), {
+						NewContent.Add(FString::Format(TEXT("{0}({1}, {2}, {3}, {4}, {5}, {6}, {7});"), {
 							FunctionName,
 							FString::SanitizeFloat(Key.Time),
 							FString::SanitizeFloat(Key.Value),
