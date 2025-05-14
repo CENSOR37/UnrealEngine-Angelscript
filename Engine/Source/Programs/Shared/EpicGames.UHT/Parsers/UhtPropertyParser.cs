@@ -728,7 +728,7 @@ namespace EpicGames.UHT.Parsers
 					}
 					else
 					{
-						outProperty.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+						outProperty.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppConst;
 					}
 // END HAZE FIX
 
@@ -777,7 +777,7 @@ namespace EpicGames.UHT.Parsers
 				}
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-				outProperty.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+				outProperty.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppRef;
 // END HAZE FIX
 			}
 
@@ -1053,7 +1053,7 @@ namespace EpicGames.UHT.Parsers
 					propertySettings.PropertyFlags |= EPropertyFlags.ConstParm;
 					propertySettings.MetaData.Add(UhtNames.NativeConst, "");
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+					propertySettings.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppConst;
 // END HAZE FIX
 				}
 			}
@@ -1406,7 +1406,7 @@ namespace EpicGames.UHT.Parsers
 					gotConst = false;
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+					propertySettings.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppConst;
 // END HAZE FIX
 				}
 
@@ -1416,7 +1416,7 @@ namespace EpicGames.UHT.Parsers
 					propertySettings.MetaData.Add(UhtNames.NativeConst, "");
 
 // HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-					propertySettings.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
+					propertySettings.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppConst;
 // END HAZE FIX
 				}
 				tokenReader.Require('*');

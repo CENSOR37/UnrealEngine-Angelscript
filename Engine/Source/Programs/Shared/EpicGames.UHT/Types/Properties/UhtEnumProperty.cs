@@ -362,7 +362,7 @@ namespace EpicGames.UHT.Types
 			if (enumObj != null)
 			{
 				UhtByteProperty byteProp = new UhtByteProperty(propertySettings, enumObj);
-				byteProp.PropertyFlags |= EPropertyFlags.ImplementationEnumAsByte;
+				byteProp.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppEnumAsByte;
 				return byteProp;
 			}
 

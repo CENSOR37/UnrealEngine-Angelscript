@@ -51,9 +51,7 @@ namespace EpicGames.UHT.Types
 
 			// Make sure the 'UObjectWrapper' flag is maintained so that both 'TMap<TSubclassOf<...>, ...>' and 'TMap<UClass*, TSubclassOf<...>>' works correctly
 			KeyProperty.PropertyFlags = (ValueProperty.PropertyFlags & ~EPropertyFlags.UObjectWrapper) | (KeyProperty.PropertyFlags & EPropertyFlags.UObjectWrapper);
-// AS FIX (LV): Angelscript support
-			KeyProperty.DisallowPropertyFlags = ~(EPropertyFlags.ContainsInstancedReference | EPropertyFlags.InstancedReference | EPropertyFlags.UObjectWrapper) & ~EPropertyFlags.NeverDisallow;
-// END AS FIX
+			KeyProperty.DisallowPropertyFlags = ~(EPropertyFlags.ContainsInstancedReference | EPropertyFlags.InstancedReference | EPropertyFlags.UObjectWrapper);
 
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef;
 			PropertyCaps &= ~(UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey);
@@ -63,11 +61,17 @@ namespace EpicGames.UHT.Types
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
 			ValueProperty.PropertyFlags &= EPropertyFlags.PropagateToMapValue;
+// AS FIX(LV): Angelscript-specific property flags
+			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
+// END AS FIX
 			ValueProperty.Outer = this;
 			ValueProperty.MetaData.Clear();
 			KeyProperty.SourceName = $"{SourceName}_Key";
 			KeyProperty.EngineName = $"{EngineName}_Key";
 			KeyProperty.PropertyFlags &= EPropertyFlags.PropagateToMapKey;
+// AS FIX(LV): Angelscript-specific property flags
+			KeyProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
+// END AS FIX
 			KeyProperty.Outer = this;
 			KeyProperty.MetaData.Clear();
 
@@ -93,6 +97,9 @@ namespace EpicGames.UHT.Types
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.MetaData.Clear();
 					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToMapValue;
+// AS FIX(LV): Angelscript-specific property flags
+					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
+// END AS FIX
 
 					UpdateCaps();
 					PropagateFlagsFromInnerAndHandlePersistentInstanceMetadata(this, null, KeyProperty);

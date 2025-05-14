@@ -799,6 +799,9 @@ FProperty::FProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags In
 	, ElementSize(0)
 	, PropertyFlags(CPF_None)
 	, RepIndex(0)
+// AS FIX(LV): Angelscript-specific property flags
+	, AngelscriptPropertyFlags(0)
+// END AS FIX
 	, BlueprintReplicationCondition(COND_None)
 	, Offset_Internal(0)
 	, PropertyLinkNext(nullptr)
@@ -814,6 +817,9 @@ FProperty::FProperty(FFieldVariant InOwner, const UECodeGen_Private::FPropertyPa
 	, ElementSize(0)
 	, PropertyFlags(Prop.PropertyFlags | AdditionalPropertyFlags)
 	, RepIndex(0)
+// AS FIX(LV): Angelscript-specific property flags
+	, AngelscriptPropertyFlags(Prop.AngelscriptPropertyFlags)
+// END AS FIX
 	, BlueprintReplicationCondition(COND_None)
 	, Offset_Internal(0)
 	, PropertyLinkNext(nullptr)
@@ -832,6 +838,9 @@ FProperty::FProperty(FFieldVariant InOwner, const UECodeGen_Private::FPropertyPa
 	, ElementSize(0)
 	, PropertyFlags(Prop.PropertyFlags | AdditionalPropertyFlags)
 	, RepIndex(0)
+// AS FIX(LV): Angelscript-specific property flags
+	, AngelscriptPropertyFlags(Prop.AngelscriptPropertyFlags)
+// END AS FIX
 	, BlueprintReplicationCondition(COND_None)
 	, Offset_Internal(0)
 	, PropertyLinkNext(nullptr)

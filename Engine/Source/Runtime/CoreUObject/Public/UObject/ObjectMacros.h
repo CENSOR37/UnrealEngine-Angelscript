@@ -460,38 +460,33 @@ enum EPropertyFlags : uint64
 	CPF_ExperimentalAlwaysOverriden		= 0x0400000000000000,	///< ****Experimental*** Property should never inherit from the parent when using overridable serialization
 	CPF_ExperimentalNeverOverriden		= 0x0800000000000000,	///< ****Experimental*** Property should never be overridden when using overridable serialization
 	CPF_AllowSelfReference				= 0x1000000000000000,	///< Enables the intancing graph self referencing logic, delgates and verse function are already using this
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-	CPF_ImplementationConstRef			= 0x0000002000000000,
-	CPF_ImplementationNonConstRef		= 0x0000000004000000,
-	CPF_ImplementationEnumAsByte		= 0x4000000000000000,
-	CPF_ImplementationFScriptInterface	= 0x8000000000000000,
-	CPF_RuntimeGenerated				= 0x0000000000100000,
-	CPF_WorldContext					= 0x0000000000400000,
-	CPF_ConstTemplateArg				= 0x0000000000800000,
-// END HAZE FIX
 };
 
-/** @name Combinations flags */
-//@{
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-#define CPF_NeverDisallow			(CPF_ImplementationConstRef | CPF_ImplementationNonConstRef | CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface | CPF_ConstTemplateArg)
-#define CPF_SignatureIgnored         CPF_RuntimeGenerated | CPF_NeverDisallow
-#define CPF_AlwaysPropagate			(CPF_ImplementationEnumAsByte | CPF_ImplementationFScriptInterface)
-// END HAZE FIX
+// AS FIX(LV): Angelscript-specific property flags
+enum EAngelscriptPropertyFlags : uint16
+{
+	APF_CppConst						= 0x0001,
+	APF_CppRef							= 0x0002,
+	APF_CppEnumAsByte					= 0x0004,
+	APF_RuntimeGenerated				= 0x0008,
+	APF_WorldContext					= 0x0010,
+	APF_ConstTemplateArg				= 0x0020,
+};
+// END AS FIX
 
+/** All Native Access Specifier flags */
 #define CPF_NativeAccessSpecifiers	(CPF_NativeAccessSpecifierPublic | CPF_NativeAccessSpecifierProtected | CPF_NativeAccessSpecifierPrivate)
 
 /** All parameter flags */
 #define CPF_ParmFlags				(CPF_Parm | CPF_OutParm | CPF_ReturnParm | CPF_RequiredParm | CPF_ReferenceParm | CPF_ConstParm )
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
 /** Flags that are propagated to properties inside containers */
-#define CPF_PropagateToArrayInner    (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_AlwaysPropagate )
-#define CPF_PropagateToOptionalInner (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
-#define CPF_PropagateToMapValue      (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
-#define CPF_PropagateToMapKey        (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
-#define CPF_PropagateToSetElement    (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit | CPF_AlwaysPropagate )
-// END HAZE FIX
+#define CPF_PropagateToArrayInner    (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper )
+#define CPF_PropagateToOptionalInner (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
+#define CPF_PropagateToMapValue      (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
+#define CPF_PropagateToMapKey        (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
+#define CPF_PropagateToSetElement    (CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_ContainsInstancedReference | CPF_Config | CPF_EditConst | CPF_Deprecated | CPF_EditorOnly | CPF_AutoWeak | CPF_UObjectWrapper | CPF_Edit )
+
 
 /** The flags that should never be set on interface properties */
 #define CPF_InterfaceClearMask		(CPF_ExportObject|CPF_InstancedReference|CPF_ContainsInstancedReference)

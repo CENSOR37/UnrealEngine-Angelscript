@@ -54,6 +54,9 @@ namespace EpicGames.UHT.Types
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
 			ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToOptionalInner;
+// AS FIX(LV): Angelscript-specific property flags
+			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
+// END AS FIX
 			ValueProperty.Outer = this;
 			ValueProperty.MetaData.Clear();
 		}
@@ -68,6 +71,9 @@ namespace EpicGames.UHT.Types
 					PropertyFlags |= ResolveAndReturnNewFlags(ValueProperty, phase);
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToOptionalInner;
+// AS FIX(LV): Angelscript-specific property flags
+					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
+// END AS FIX
 					ValueProperty.MetaData.Clear();
 					PropagateFlagsFromInnerAndHandlePersistentInstanceMetadata(this, MetaData, ValueProperty);
 					UpdateCaps();

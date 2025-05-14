@@ -587,7 +587,9 @@ void AActor::ResetInheritedComponentAttachment()
 	for (TFieldIterator<FProperty> It(GetClass()); It; ++It)
 	{
 		FProperty* Prop = *It;
-		if (!Prop->HasAllPropertyFlags(CPF_RuntimeGenerated | CPF_InstancedReference))
+		if (!Prop->HasAllPropertyFlags(CPF_InstancedReference))
+			continue;
+		if ((Prop->AngelscriptPropertyFlags & APF_RuntimeGenerated) == 0)
 			continue;
 
 		FObjectPropertyBase* ObjProp = CastField<FObjectPropertyBase>(Prop);

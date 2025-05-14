@@ -251,10 +251,10 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 		Usage.Type = FAngelscriptType::GetByProperty(Property, false);
 	}
 
-	if (Property->HasAnyPropertyFlags(CPF_ConstParm | CPF_ImplementationConstRef))
+	if (Property->HasAnyPropertyFlags(CPF_ConstParm) || (Property->AngelscriptPropertyFlags & APF_CppConst) != 0)
 		Usage.bIsConst = true;
 
-	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm | CPF_ImplementationNonConstRef))
+	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm) || (Property->AngelscriptPropertyFlags & APF_CppRef) != 0)
 		Usage.bIsReference = true;
 
 	return Usage;

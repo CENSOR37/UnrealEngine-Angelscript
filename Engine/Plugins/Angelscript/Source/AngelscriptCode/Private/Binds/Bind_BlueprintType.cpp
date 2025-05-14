@@ -2487,7 +2487,7 @@ static void BindUClassLookup()
 				if (!InnerType.IsValid())
 					return false;
 					
-				if (WeakObjectProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+				if (WeakObjectProperty->AngelscriptPropertyFlags & APF_ConstTemplateArg)
 					InnerType.bIsConst = true;
 
 				Usage.Type = WeakObjectPtrType;
@@ -2506,7 +2506,7 @@ static void BindUClassLookup()
 			if (!InnerType.IsValid())
 				return false;
 			
-			if (ObjectProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+			if (ObjectProperty->AngelscriptPropertyFlags & APF_ConstTemplateArg)
 				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
@@ -2523,7 +2523,7 @@ static void BindUClassLookup()
 			if (!InnerType.IsValid())
 				return false;
 			
-			if (ClassProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+			if (ClassProperty->AngelscriptPropertyFlags & APF_ConstTemplateArg)
 				InnerType.bIsConst = true;
 
 			Usage.Type = ObjectPtrType;
@@ -2539,7 +2539,7 @@ static void BindUClassLookup()
 			if (!InnerType.IsValid())
 				return false;
 
-			if (ClassProperty->HasAnyPropertyFlags(CPF_ConstTemplateArg))
+			if (ClassProperty->AngelscriptPropertyFlags & APF_ConstTemplateArg)
 				InnerType.bIsConst = true;
 
 			Usage.Type = SubclassOfType;

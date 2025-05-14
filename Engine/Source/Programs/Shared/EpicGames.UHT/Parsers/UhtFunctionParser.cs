@@ -541,7 +541,7 @@ namespace EpicGames.UHT.Parsers
 								{
 									if (Property.SourceName == WorldContextArgName)
 									{
-										Property.PropertyFlags |= EPropertyFlags.WorldContext;
+										Property.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.WorldContext;
 									}
 								}
 							}
@@ -573,9 +573,7 @@ namespace EpicGames.UHT.Parsers
 
 			bool isNetFunc = function.FunctionFlags.HasAnyFlags(EFunctionFlags.Net);
 			UhtPropertyCategory propertyCategory = isNetFunc ? UhtPropertyCategory.ReplicatedParameter : UhtPropertyCategory.RegularParameter;
-// AS FIX (LV): Angelscript support
-			EPropertyFlags disallowFlags = ~(EPropertyFlags.ParmFlags | EPropertyFlags.AutoWeak | EPropertyFlags.RepSkip | EPropertyFlags.UObjectWrapper | EPropertyFlags.NativeAccessSpecifiers) & ~EPropertyFlags.NeverDisallow;
-// END AS FIX
+			EPropertyFlags disallowFlags = ~(EPropertyFlags.ParmFlags | EPropertyFlags.AutoWeak | EPropertyFlags.RepSkip | EPropertyFlags.UObjectWrapper | EPropertyFlags.NativeAccessSpecifiers);
 
 			UhtAdvancedDisplayParameterHandler advancedDisplay = new(topScope.ScopeType.MetaData);
 

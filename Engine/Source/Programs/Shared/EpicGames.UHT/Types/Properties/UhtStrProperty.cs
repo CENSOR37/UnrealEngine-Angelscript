@@ -125,8 +125,8 @@ namespace EpicGames.UHT.Types
 						property.RefQualifier = UhtPropertyRefQualifier.ConstRef;
 
 						// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-						property.PropertyFlags |= EPropertyFlags.ImplementationConstRef;
-						property.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+						property.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppConst;
+						property.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppRef;
 						// END HAZE FIX
 					}
 					else
@@ -138,7 +138,7 @@ namespace EpicGames.UHT.Types
 						property.RefQualifier = UhtPropertyRefQualifier.NonConstRef;
 
 						// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-						property.PropertyFlags |= EPropertyFlags.ImplementationNonConstRef;
+						property.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppRef;
 						// END HAZE FIX
 					}
 				}

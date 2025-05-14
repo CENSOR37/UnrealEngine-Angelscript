@@ -706,6 +706,13 @@ namespace EpicGames.UHT.Types
 		/// </summary>
 		public EPropertyFlags PropertyFlags { get; set; }
 
+// AS FIX(LV): Angelscript-specific property flags
+		/// <summary>
+		/// Angelscript property flags
+		/// </summary>
+		public EAngelscriptPropertyFlags AngelscriptPropertyFlags { get; set; }
+// END AS FIX
+
 		/// <summary>
 		/// Property flags not allowed by the context of the property parsing
 		/// </summary>
@@ -793,6 +800,9 @@ namespace EpicGames.UHT.Types
 			LineNumber = parentPropertySettings.LineNumber;
 			PropertyCategory = parentPropertySettings.PropertyCategory;
 			PropertyFlags = parentPropertySettings.PropertyFlags;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = parentPropertySettings.AngelscriptPropertyFlags;
+// END AS FIX
 			DisallowPropertyFlags = parentPropertySettings.DisallowPropertyFlags;
 			PropertyExportFlags = UhtPropertyExportFlags.Public;
 			DefineScope = parentPropertySettings.DefineScope;
@@ -825,6 +835,9 @@ namespace EpicGames.UHT.Types
 			LineNumber = lineNumber;
 			PropertyCategory = propertyCategory;
 			PropertyFlags = EPropertyFlags.None;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = EAngelscriptPropertyFlags.None;
+// END AS FIX
 			DisallowPropertyFlags = disallowPropertyFlags;
 			DefineScope = UhtDefineScope.None;
 			PropertyExportFlags = UhtPropertyExportFlags.Public;
@@ -859,6 +872,9 @@ namespace EpicGames.UHT.Types
 			LineNumber = property.LineNumber;
 			PropertyCategory = property.PropertyCategory;
 			PropertyFlags = property.PropertyFlags;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = property.AngelscriptPropertyFlags;
+// END AS FIX
 			DisallowPropertyFlags = property.DisallowPropertyFlags;
 			PropertyExportFlags = property.PropertyExportFlags;
 			DefineScope = property.DefineScope;
@@ -965,6 +981,14 @@ namespace EpicGames.UHT.Types
 		/// </summary>
 		[JsonConverter(typeof(JsonStringEnumConverter))]
 		public EPropertyFlags PropertyFlags { get; set; }
+
+// AS FIX(LV): Angelscript-specific property flags
+		/// <summary>
+		/// Angelscript property flags
+		/// </summary>
+		[JsonConverter(typeof(JsonStringEnumConverter))]
+		public EAngelscriptPropertyFlags AngelscriptPropertyFlags { get; set; }
+// END AS FIX
 
 		/// <summary>
 		/// Capabilities of the property.  Use caps system instead of testing for specific property types.
@@ -1111,6 +1135,9 @@ namespace EpicGames.UHT.Types
 		protected UhtProperty(UhtType outer, int lineNumber) : base(outer.HeaderFile, outer, lineNumber)
 		{
 			PropertyFlags = EPropertyFlags.None;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = EAngelscriptPropertyFlags.None;
+// END AS FIX
 			PropertyCaps = UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey | UhtPropertyCaps.CanHaveConfig;
 		}
 
@@ -1129,6 +1156,9 @@ namespace EpicGames.UHT.Types
 			VerseName = propertySettings.VerseName;
 			PropertyCategory = propertySettings.PropertyCategory;
 			PropertyFlags = propertySettings.PropertyFlags;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = propertySettings.AngelscriptPropertyFlags;
+// END AS FIX
 			DisallowPropertyFlags = propertySettings.DisallowPropertyFlags;
 			PropertyExportFlags = propertySettings.PropertyExportFlags;
 			DefineScope = propertySettings.DefineScope;
@@ -1327,6 +1357,10 @@ namespace EpicGames.UHT.Types
 			}
 
 			builder.AppendArrayDim(this, context).Append(", ");
+
+// AS FIX(LV): Angelscript-specific property flags
+			builder.Append("0x").AppendFormat(CultureInfo.InvariantCulture, "{0:x4}", (ushort)AngelscriptPropertyFlags).Append(", ");
+// END AS FIX
 
 			if (appendOffset)
 			{

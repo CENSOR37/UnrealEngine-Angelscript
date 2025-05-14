@@ -2747,7 +2747,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 				NewProperty->SetMetaData(FUNCMETA_BlueprintProtected, TEXT("true"));
 #endif
 
-			NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
+			NewProperty->AngelscriptPropertyFlags |= APF_RuntimeGenerated;
 
 			if (PropDesc->bReplicated)
 			{
@@ -2801,7 +2801,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 
 			if (!NewProperty->HasAnyPropertyFlags(CPF_BlueprintAssignable))
 			{
-				if (PropDesc->bEditableOnInstance || PropDesc->bEditableOnDefaults)
+				if (PropDesc->bEditableOnInstance || PropDesc->bEditableOnDefaults || PropDesc->bEditConst)
 				{
 					NewProperty->SetPropertyFlags(CPF_Edit);
 					if (!PropDesc->bEditableOnInstance)
@@ -3348,7 +3348,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 				ArgDesc.Type.Type = FAngelscriptType::GetByClass(UObject::StaticClass());
 
 				FProperty* Prop = AddFunctionArgument(NewFunction, ArgDesc, false);
-				Prop->PropertyFlags |= CPF_WorldContext;
+				Prop->AngelscriptPropertyFlags |= APF_WorldContext;
 				WorldContextProperty = Prop;
 
 #if WITH_EDITOR
@@ -3386,7 +3386,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 			// If we were doing a world context, flag it
 			if (i == NewFunction->WorldContextIndex)
-				NewProperty->PropertyFlags |= CPF_WorldContext;
+				NewProperty->AngelscriptPropertyFlags |= APF_WorldContext;
 
 			NewProperty->Next = NewFunction->ChildProperties;
 			NewFunction->ChildProperties = NewProperty;
@@ -3434,7 +3434,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		for (int32 i = ArgumentProperties.Num() - 1; i >= 0; --i)
 		{
 			auto* Prop = ArgumentProperties[i];
-			if (Prop->HasAnyPropertyFlags(CPF_WorldContext))
+			if (Prop->AngelscriptPropertyFlags & APF_WorldContext)
 			{
 				NewFunction->WorldContextOffsetInParms = Prop->GetOffset_ForUFunction();
 				break;
@@ -3744,7 +3744,7 @@ FProperty* FAngelscriptClassGenerator::AddFunctionReturnType(UFunction* NewFunct
 		// Create FProperty for argument
 		FProperty* NewProperty = ReturnType.CreateProperty(Params);
 		NewProperty->SetPropertyFlags(CPF_Parm | CPF_OutParm | CPF_ReturnParm);
-		NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
+		NewProperty->AngelscriptPropertyFlags |= APF_RuntimeGenerated;
 
 		// Add property into function
 		NewProperty->Next = NewFunction->ChildProperties;
@@ -3772,7 +3772,7 @@ FProperty* FAngelscriptClassGenerator::AddFunctionArgument(UFunction* NewFunctio
 	// Create FProperty for argument
 	FProperty* NewProperty = ArgDesc.Type.CreateProperty(Params);
 	NewProperty->SetPropertyFlags(CPF_Parm);
-	NewProperty->SetPropertyFlags(CPF_RuntimeGenerated);
+	NewProperty->AngelscriptPropertyFlags |= APF_RuntimeGenerated;
 
 	if (ArgDesc.bBlueprintOutRef)
 	{
@@ -5167,7 +5167,7 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 						continue;
 
 					UActorComponent* Component = Cast<UActorComponent>(Property->GetObjectPropertyValue_InContainer(ActorDefaultObject));
-					if (Property->HasAnyPropertyFlags(CPF_RuntimeGenerated))
+					if ((Property->AngelscriptPropertyFlags & APF_RuntimeGenerated) != 0)
 					{
 						if (Property->GetFName() == DefComp.Attach)
 						{

@@ -3512,6 +3512,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16         ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 	};
 
 	struct FPropertyParamsBaseWithoutOffset // : FPropertyParamsBase
@@ -3524,6 +3527,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16         ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 	};
 
 	struct FPropertyParamsBaseWithOffset // : FPropertyParamsBase
@@ -3536,6 +3542,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16         ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16         Offset;
 	};
 
@@ -3549,6 +3558,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 #if WITH_METADATA
 		uint16                              NumMetaData;
@@ -3566,6 +3578,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UEnum*         (*EnumFunc)();
 #if WITH_METADATA
@@ -3584,6 +3599,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           ElementSize;
 		uint16           SizeOfOuter;
 		void           (*SetBitFunc)(void* Obj);
@@ -3603,6 +3621,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 #if WITH_METADATA
 		uint16                              NumMetaData;
@@ -3620,6 +3641,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UClass*        (*ClassFunc)();
 #if WITH_METADATA
@@ -3638,6 +3662,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UClass*        (*ClassFunc)();
 #if WITH_METADATA
@@ -3656,6 +3683,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UClass*        (*ClassFunc)();
 		UClass*        (*MetaClassFunc)();		
@@ -3675,6 +3705,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UClass*        (*MetaClassFunc)();
 #if WITH_METADATA
@@ -3693,6 +3726,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UClass*        (*InterfaceClassFunc)();
 #if WITH_METADATA
@@ -3711,6 +3747,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UScriptStruct* (*ScriptStructFunc)();
 #if WITH_METADATA
@@ -3729,6 +3768,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UFunction*     (*SignatureFunctionFunc)();
 #if WITH_METADATA
@@ -3747,6 +3789,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UFunction*     (*SignatureFunctionFunc)();
 #if WITH_METADATA
@@ -3765,6 +3810,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		UEnum*         (*EnumFunc)();
 #if WITH_METADATA
@@ -3783,6 +3831,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16           ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16           Offset;
 		FFieldClass*     (*PropertyClassFunc)();
 #if WITH_METADATA
@@ -3801,6 +3852,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16              ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16              Offset;
 		EArrayPropertyFlags ArrayFlags;
 #if WITH_METADATA
@@ -3819,6 +3873,9 @@ namespace UECodeGen_Private
 		SetterFuncPtr  SetterFunc;
 		GetterFuncPtr  GetterFunc;
 		uint16            ArrayDim;
+// AS FIX(LV): Angelscript-specific property flags
+		uint16         AngelscriptPropertyFlags;
+// END AS FIX
 		uint16            Offset;
 		EMapPropertyFlags MapFlags;
 #if WITH_METADATA

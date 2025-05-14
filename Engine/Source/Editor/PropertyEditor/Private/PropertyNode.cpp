@@ -401,7 +401,7 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 	InitExpansionFlags();
 
 // HAZE FIX(LV): Runtime generated classes (angelscript)
-	SetNodeFlags( EPropertyNodeFlags::NoCacheAddress, MyProperty && MyProperty->HasAnyPropertyFlags(CPF_RuntimeGenerated) );
+	SetNodeFlags( EPropertyNodeFlags::NoCacheAddress, MyProperty && (MyProperty->AngelscriptPropertyFlags & APF_RuntimeGenerated) );
 // END HAZE FIX
 
 	if (InitParams.bAllowChildren)

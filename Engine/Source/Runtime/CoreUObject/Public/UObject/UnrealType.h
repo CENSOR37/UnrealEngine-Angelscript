@@ -199,6 +199,9 @@ class FProperty : public FField
 public:
 	EPropertyFlags	PropertyFlags;
 	uint16			RepIndex;
+// AS FIX(LV): Angelscript-specific property flags
+	uint16          AngelscriptPropertyFlags;
+// END AS FIX
 
 private:
 	TEnumAsByte<ELifetimeCondition> BlueprintReplicationCondition;

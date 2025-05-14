@@ -1936,14 +1936,14 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			if (Property is UhtInterfaceProperty)
 				return "";
 
-			bool bIsRef = Property.PropertyFlags.HasFlag(EPropertyFlags.ImplementationNonConstRef);
-			bool bIsConst = Property.PropertyFlags.HasFlag(EPropertyFlags.ImplementationConstRef);
+			bool bIsRef = Property.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppRef);
+			bool bIsConst = Property.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppConst);
 
 			StringBuilder builder = new();
 			if (bIsConst)
 				builder.Append("const ");
 
-			if (Property is UhtByteProperty ByteProp && ByteProp.Enum != null && ByteProp.PropertyFlags.HasFlag(EPropertyFlags.ImplementationEnumAsByte))
+			if (Property is UhtByteProperty ByteProp && ByteProp.Enum != null && ByteProp.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppEnumAsByte))
 			{
 				builder.Append("TEnumAsByte<");
 				builder.Append(ByteProp.Enum.CppType);

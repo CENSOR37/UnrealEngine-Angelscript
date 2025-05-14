@@ -1205,18 +1205,6 @@ namespace EpicGames.Core
 		/// </summary>
 		SkipSerialization = 0x0080000000000000,
 
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		ImplementationConstRef			= 0x0000002000000000,
-		ImplementationNonConstRef		= 0x0000000004000000,
-		ImplementationEnumAsByte		= 0x4000000000000000,
-		ImplementationFScriptInterface	= 0x8000000000000000,
-		RuntimeGenerated				= 0x0000000000100000,
-		WorldContext					= 0x0000000000400000,
-		ConstTemplateArg				= 0x0000000000800000,
-
-		NeverDisallow = ImplementationConstRef | ImplementationNonConstRef | ImplementationEnumAsByte | ImplementationFScriptInterface | ConstTemplateArg,
-		AlwaysPropagate = ImplementationEnumAsByte | ImplementationFScriptInterface,
-
 		/// <summary>
 		/// Property is a TObjectPtr instead of a USomething*. Need to differentiate between TObjectclassOf and TObjectPtr
 		/// </summary>
@@ -1255,28 +1243,27 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Flags that are propagated to properties inside array container
 		/// </summary>
-		PropagateToArrayInner =	ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | AlwaysPropagate,
+		PropagateToArrayInner =	ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr,
 
 		/// <summary>
 		/// Flags that are propagated to properties inside optional container
 		/// </summary>
-		PropagateToOptionalInner = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit | AlwaysPropagate,
+		PropagateToOptionalInner = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | Edit,
 
 		/// <summary>
 		/// Flags that are propagated to value properties inside map container
 		/// </summary>
-		PropagateToMapValue = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit | AlwaysPropagate,
+		PropagateToMapValue = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit,
 
 		/// <summary>
 		/// Flags that are propagated to key properties inside map container
 		/// </summary>
-		PropagateToMapKey = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit | AlwaysPropagate,
+		PropagateToMapKey = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit,
 
 		/// <summary>
 		/// Flags that are propagated to properties inside set container
 		/// </summary>
-		PropagateToSetElement = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit | AlwaysPropagate,
-// END HAZE FIX
+		PropagateToSetElement = ExportObject | PersistentInstance | InstancedReference | ContainsInstancedReference | Config | EditConst | Deprecated | EditorOnly | AutoWeak | UObjectWrapper | TObjectPtr | Edit,
 
 		/// <summary>
 		/// The flags that should never be set on interface properties
@@ -1298,6 +1285,22 @@ namespace EpicGames.Core
 		/// </summary>
 		AllFlags = UInt64.MaxValue,
 	};
+
+// AS FIX(LV): Angelscript-specific property flags
+	[Flags]
+	public enum EAngelscriptPropertyFlags : ushort
+	{
+		None = 0,
+		CppConst						= 0x0001,
+		CppRef							= 0x0002,
+		CppEnumAsByte					= 0x0004,
+		RuntimeGenerated				= 0x0008,
+		WorldContext					= 0x0010,
+		ConstTemplateArg				= 0x0020,
+
+		PropagateToInner = CppEnumAsByte,
+	};
+// END AS FIX
 
 	/// <summary>
 	/// Helper extensions for EPropertyFlags

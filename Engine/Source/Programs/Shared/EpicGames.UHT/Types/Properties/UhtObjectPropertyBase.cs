@@ -173,7 +173,7 @@ namespace EpicGames.UHT.Types
 			{
 				propertySettings.MetaData.Add(UhtNames.NativeConstTemplateArg, "");
 				// HAZE FIX(josh@envarstudio.com): Workaround for editor-only metadata
-				propertySettings.PropertyFlags |= EPropertyFlags.ConstTemplateArg;
+				propertySettings.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.ConstTemplateArg;
 				// END HAZE FIX
 			}
 			session.Config!.RedirectTypeIdentifier(ref identifier);
