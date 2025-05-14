@@ -95,7 +95,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	 * Modules should already be pre-processed.
 	 * Modules array should already be sorted in dependency order. */
 	ECompileResult CompileModules(ECompileType CompileType, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules, TArray<TSharedRef<struct FAngelscriptModuleDesc>>& OutCompiledModules);
-	void CompileModule_Types_Stage1(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module, const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ImportedModules);
+	void CompileModule_Types_Stage1(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
 	void CompileModule_Functions_Stage2(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
 	void CompileModule_Code_Stage3(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
 	void CompileModule_Globals_Stage4(ECompileType CompileType, TSharedRef<struct FAngelscriptModuleDesc> Module);
@@ -310,13 +310,7 @@ private:
 	bool PerformHotReload(ECompileType CompileType, const TArray<FFilenamePair>& FileList);
 	void CheckForFileChanges();
 
-	void ImportIntoModule(class asIScriptModule* IntoModule, class asIScriptModule* FromModule);
-
-	bool CheckFunctionImportsForNewModules(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
 	void UpdateScriptReferencesInUnrealData(struct asModuleReferenceUpdateMap& UpdateMap, TSharedRef<FAngelscriptModuleDesc> Module);
-
-	void ResolveAllDeclaredImports();
-	void ResolveDeclaredImports(class asIScriptModule* Module);
 
 #if WITH_EDITOR
 	void CheckUsageRestrictions(const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& Modules);
@@ -402,7 +396,6 @@ public:
 	bool bUsePrecompiledData = false;
 	bool bUsedPrecompiledDataForPreprocessor = false;
 	static bool bScriptDevelopmentMode;
-	static bool bUseAutomaticImportMethod;
 
 	static bool IsGeneratingPrecompiledData();
 
@@ -413,7 +406,7 @@ public:
 	void StartHotReloadThread();
 	bool bHotReloadThreadStarted = false;
 
-	class UAngelscriptSettings* ConfigSettings = nullptr;
+	static class UAngelscriptSettings* ConfigSettings;
 
 	static void HandleExceptionFromJIT(const ANSICHAR* ExceptionString);
 	asCContext* CreateContext();
@@ -1096,15 +1089,9 @@ struct FAngelscriptModuleDesc
 		FString RelativeFilename;
 		FString AbsoluteFilename;
 		FString Code;
-		int64 CodeHash;
 	};
 
 	TArray<FCodeSection> Code;
-
-	// Hash of the preprocessed code that was added to this module
-	int64 CodeHash = 0;
-	// Combined hash of all code in the module and other modules that it depends on
-	int64 CombinedDependencyHash = 0;
 
 	/* List of classes that will be compiled in this module. */
 	TArray<TSharedRef<FAngelscriptClassDesc>> Classes;
@@ -1114,9 +1101,6 @@ struct FAngelscriptModuleDesc
 
 	/* List of delegates that will be compiled in this module. */
 	TArray<TSharedRef<FAngelscriptDelegateDesc>> Delegates;
-
-	/* Names of modules that should be imported into this module. */
-	TArray<FString> ImportedModules;
 
 	/* Names of functions in this module that should be executed after CDOs for classes are created. */
 	TArray<FString> PostInitFunctions;

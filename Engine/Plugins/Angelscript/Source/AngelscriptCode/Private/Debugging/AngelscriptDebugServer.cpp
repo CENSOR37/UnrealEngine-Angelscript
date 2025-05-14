@@ -1348,7 +1348,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	auto* ScriptEngine = FAngelscriptManager::Get().Engine;
 
 	FAngelscriptDebugDatabaseSettings DebugSettings;
-	DebugSettings.bAutomaticImports = FAngelscriptManager::bUseAutomaticImportMethod;
+	DebugSettings.bAutomaticImports = true;
 	DebugSettings.bFloatIsFloat64 = GetDefault<UAngelscriptSettings>()->bScriptFloatIsFloat64;
 	DebugSettings.bUseAngelscriptHaze = !!WITH_ANGELSCRIPT_HAZE;
 	DebugSettings.bDeprecateStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated;

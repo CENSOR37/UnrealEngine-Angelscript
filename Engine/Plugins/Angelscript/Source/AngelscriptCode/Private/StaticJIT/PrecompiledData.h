@@ -490,22 +490,6 @@ struct FAngelscriptPrecompiledGlobalVariable
 	void Process(FAngelscriptPrecompiledData& Context, class asCModule* Module, class asCGlobalProperty* Property) const;
 };
 
-struct FAngelscriptPrecompiledFunctionImport
-{
-	FStringInArchive ImportedFromModule;
-	FAngelscriptPrecompiledFunctionSignature Signature;
-
-	inline friend FArchive& operator<<(FArchive& Ar, FAngelscriptPrecompiledFunctionImport& Data)
-	{
-		Ar << Data.ImportedFromModule;
-		Ar << Data.Signature;
-		return Ar;
-	}
-
-	void InitFrom(FAngelscriptPrecompiledData& Context, class asCModule* Module, struct sBindInfo* BindInfo);
-	void AddToModule(FAngelscriptPrecompiledData& Context, class asCModule* Module) const;
-};
-
 struct FAngelscriptPrecompiledModule
 {
 	FStringInArchive ModuleName;
@@ -513,10 +497,7 @@ struct FAngelscriptPrecompiledModule
 	TArray<FAngelscriptPrecompiledClass, TPrecompiledAllocator<>> Classes;
 	TArray<FAngelscriptPrecompiledEnum, TPrecompiledAllocator<>> Enums;
 	TArray<FAngelscriptPrecompiledGlobalVariable, TPrecompiledAllocator<>> GlobalVariables;
-	TArray<FAngelscriptPrecompiledFunctionImport, TPrecompiledAllocator<>> FunctionImports;
 
-	int64 CodeHash = 0;
-	TArray<FStringInArchive, TPrecompiledAllocator<>> ImportedModules;
 	FStringInArchive StaticsClassName;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredEvents;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> DeclaredDelegates;
@@ -537,9 +518,6 @@ struct FAngelscriptPrecompiledModule
 		Ar << Data.Classes;
 		Ar << Data.Enums;
 		Ar << Data.GlobalVariables;
-		Ar << Data.FunctionImports;
-		Ar << Data.CodeHash;
-		Ar << Data.ImportedModules;
 		Ar << Data.StaticsClassName;
 		Ar << Data.DeclaredEvents;
 		Ar << Data.DeclaredDelegates;
@@ -578,7 +556,6 @@ struct FAngelscriptFunctionReference
 	FStringInArchive Module;
 	FStringInArchive Namespace;
 	bool bIsConst = false;
-	bool bIsImportedDecl = false;
 	bool bIsMethod = false;
 	FAngelscriptPrecompiledReference ObjectType;
 	TArray<FAngelscriptPrecompiledDataType, TPrecompiledAllocator<>> ParameterTypes;
@@ -590,7 +567,6 @@ struct FAngelscriptFunctionReference
 		Ar << Data.Module;
 		Ar << Data.Namespace;
 		Ar << Data.bIsConst;
-		Ar << Data.bIsImportedDecl;
 		Ar << Data.bIsMethod;
 		Ar << Data.ObjectType;
 		Ar << Data.ParameterTypes;

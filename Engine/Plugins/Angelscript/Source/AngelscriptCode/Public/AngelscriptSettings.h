@@ -55,14 +55,6 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bAllowImplicitPropertyAccessors = true;
 
-	/* Whether to use the new automatic import system (explicit import statements no longer used) */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
-	bool bAutomaticImports = true;
-
-	/* Emit warnings when import statements are used while automatic imports are turned on. */
-	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (EditCondition = "bAutomaticImports", EditConditionHides, ConfigRestartRequired = true))
-	bool bWarnOnManualImportStatements = true;
-
 	/* Namespace to use for math library functions in angelscript */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	EAngelscriptMathNamespace MathNamespace = EAngelscriptMathNamespace::Math;

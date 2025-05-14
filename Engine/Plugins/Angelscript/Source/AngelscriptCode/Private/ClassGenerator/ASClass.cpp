@@ -1460,7 +1460,21 @@ bool UASClass::IsDeveloperOnly() const
 	if (!Module.IsValid())
 		return false;
 	return Module->ModuleName.StartsWith(TEXT("Dev."))
+		|| Module->ModuleName.StartsWith(TEXT("Developers."))
 		|| Module->ModuleName.StartsWith(TEXT("Editor."));
+}
+
+FString UASFunction::GetRelativeSourceFilePath() const
+{
+	if (ScriptFunction == nullptr)
+		return TEXT("");
+	auto& Manager = FAngelscriptManager::Get();
+	auto Module = Manager.GetModule(ScriptFunction->GetModule());
+	if (!Module.IsValid())
+		return TEXT("");
+	if (Module->Code.Num() == 0)
+		return TEXT("");
+	return Module->Code[0].RelativeFilename;
 }
 
 FString UASFunction::GetSourceFilePath() const

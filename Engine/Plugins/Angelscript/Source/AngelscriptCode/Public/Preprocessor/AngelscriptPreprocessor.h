@@ -98,15 +98,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 		int32 ChunkEndPos = -1;
 	};
 
-	struct FImport
-	{
-		FString ModuleName;
-		int32 ChunkIndex;
-		int32 StartPosInChunk;
-		int32 EndPosInChunk;
-		int32 FileLineNumber = -1;
-	};
-
 	struct FDelegateDesc
 	{
 		bool bIsMulticast;
@@ -141,29 +132,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 		// Generated code to be added to the module
 		TArray<FString> GeneratedCode;
 
-		// Imported modulse
-		TArray<FImport> Imports;
-
 		// Delegate declarations
 		TArray<FDelegateDesc> Delegates;
-
-		// Whether imports have been resolved for this module
-		bool bImportsResolved = false;
-
-		// Whether we're currently in the process of resolving imports
-		bool bIsResolvingImports = false;
 
 		// Any asynchronous load we're doing on the file contents
 		volatile bool bLoadAsynchronous = false;
 		class IAsyncReadFileHandle* AsyncReadHandle = nullptr;
 		class IAsyncReadRequest* AsyncSizeRequest = nullptr;
 		class IAsyncReadRequest* AsyncReadRequest = nullptr;
-	};
-
-	struct FImportChain
-	{
-		FFile* File;
-		FImportChain* Previous;
 	};
 
 	bool bIsPreprocessed = false;
@@ -214,7 +190,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void ProcessClassMacro(FFile& File, FChunk& Chunk, FMacro& Macro);
 
 	void ProcessDefaults(FFile& File, FChunk& Chunk);
-	void ProcessImports(FFile& File, TArray<FFile>& OutSortedFiles, FImportChain* Chain);
 	void ProcessDelegates(FFile& File);
 
 	FString GenerateStaticName(FFile& File, const FString& Name);

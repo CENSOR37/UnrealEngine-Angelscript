@@ -518,7 +518,6 @@ public:
 		bool   privatePropAsProtected;
 		bool   allowUnicodeIdentifiers;
 		int    heredocTrimMode;
-		bool automaticImports;
 		asUINT maxNestedCalls;
 		asUINT genericCallMode;
 		bool   typeCheckSwitchEnums;

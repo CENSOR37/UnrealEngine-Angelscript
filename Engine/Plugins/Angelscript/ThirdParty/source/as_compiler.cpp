@@ -11174,15 +11174,12 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 					found = true;
 
 					// Global variable initialization cannot use global variables from different modules
-					if (engine->ep.automaticImports)
+					if (m_globalVar != nullptr && prop->module != nullptr && prop->module != builder->module)
 					{
-						if (m_globalVar != nullptr && prop->module != nullptr && prop->module != builder->module)
-						{
-							asCString str;
-							str.Format("Global variable initialization cannot use global variable %s from a different module, it may not be initialized yet.", prop->name.AddressOf());
-							Error(str, errNode);
-							return -1;
-						}
+						asCString str;
+						str.Format("Global variable initialization cannot use global variable %s from a different module, it may not be initialized yet.", prop->name.AddressOf());
+						Error(str, errNode);
+						return -1;
 					}
 
 					// Verify that the global property has been compiled already

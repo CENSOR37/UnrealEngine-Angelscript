@@ -25,8 +25,6 @@
 #include "EditorSubsystem.h"
 #endif
 
-#include "Hash/xxhash.h"
-
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 
@@ -227,15 +225,6 @@ bool FAngelscriptPreprocessor::Preprocess()
 	for (FFile& File : Files)
 		ParseIntoChunks(File);
 
-	if (!FAngelscriptManager::bUseAutomaticImportMethod)
-	{
-		// Put the files in the correct order to satisfy explicit imports
-		TArray<FFile> SortedFiles;
-		for (FFile& File : Files)
-			ProcessImports(File, SortedFiles, nullptr);
-		Files = SortedFiles;
-	}
-
 	// Early out if there were errors during importing
 	if (bHasError)
 		return false;
@@ -291,13 +280,6 @@ bool FAngelscriptPreprocessor::Preprocess()
 		Section.RelativeFilename = File.RelativeFilename;
 		Section.AbsoluteFilename = File.AbsoluteFilename;
 		Section.Code = File.ProcessedCode;
-		Section.CodeHash = 0;
-
-		if (File.ProcessedCode.Len() > 0)
-		{
-			Section.CodeHash = FXxHash64::HashBuffer(&File.ProcessedCode[0], File.ProcessedCode.Len() * sizeof(TCHAR)).Hash;
-			File.Module->CodeHash ^= Section.CodeHash;
-		}
 
 		File.Module->Code.Emplace(MoveTemp(Section));
 	}
@@ -432,67 +414,6 @@ TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
 	if (TermPos < End)
 		Specs.Add(ParseSpecifier(Str, TermPos, End));
 	return Specs;
-}
-
-void FAngelscriptPreprocessor::ProcessImports(FFile& File, TArray<FFile>& OutSortedFiles, FImportChain* PrevChain)
-{
-	if (File.bImportsResolved)
-		return;
-
-	// If there is a circular import loop, we should show a nice message
-	if (File.bIsResolvingImports)
-	{
-		FileWideError(File, FString::Printf(TEXT("Detected circular import of module %s. Import chain:"), *File.Module->ModuleName));
-		while (PrevChain != nullptr)
-		{
-			FileWideError(File, FString::Printf(TEXT("   => %s"), *PrevChain->File->Module->ModuleName));
-			PrevChain = PrevChain->Previous;
-		}
-		bHasError = true;
-		return;
-	}
-	
-	FImportChain Chain;
-	Chain.File = &File;
-	Chain.Previous = PrevChain;
-
-	File.bIsResolvingImports = true;
-
-	for (FImport& ImportDesc : File.Imports)
-	{
-		// Check if we're currently preprocessing the file that contains this module or not
-		FFile* ProcessingModule = nullptr;
-		for (FFile& OtherFile : Files)
-		{
-			if (OtherFile.Module->ModuleName == ImportDesc.ModuleName)
-			{
-				ProcessingModule = &OtherFile;
-				break;
-			}
-		}
-
-		if (ProcessingModule != nullptr)
-		{
-			// Need to make sure the module we're importing is resolved first
-			ProcessImports(*ProcessingModule, OutSortedFiles, &Chain);
-		}
-
-		File.Module->ImportedModules.Add(ImportDesc.ModuleName);
-		ReplaceWithBlank(File.ChunkedCode[ImportDesc.ChunkIndex], ImportDesc.StartPosInChunk, ImportDesc.EndPosInChunk+1);
-
-		if (FAngelscriptManager::bUseAutomaticImportMethod)
-		{
-			if (GetDefault<UAngelscriptSettings>()->bWarnOnManualImportStatements)
-			{
-				LineWarning(File, ImportDesc.FileLineNumber, TEXT("Automatic imports are active, import statements will be ignored."));
-			}
-		}
-	}
-
-	File.bImportsResolved = true;
-
-	// All our imports have been addded to the list now, so we should add ourselves
-	OutSortedFiles.Add(File);
 }
 
 static FString GetReturnInit(const FString& ReturnType)
@@ -752,7 +673,7 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 	static const FRegexPattern ClassPattern(TEXT("(class|struct)\\s+([A-Za-z0-9_]+)(\\s*:\\s*([A-Za-z0-9_]+\\s*::\\s*)*([A-Za-z0-9_]+))?"));
 
 	FRegexMatcher MatchClass(ClassPattern, Chunk.Content);
-	if (!ensureMsgf(MatchClass.FindNext(), TEXT("Class code chunk did not include a valid class declaration???")))
+	if (!MatchClass.FindNext())
 		return;
 
 	FString ClassName = MatchClass.GetCaptureGroup(2);
@@ -2132,7 +2053,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	PropDesc->LineNumber = Macro.FileLineNumber;
 
 	auto ClassDesc = Chunk.ClassDesc;
-	if (!ensure(ClassDesc.IsValid()))
+	if (!ClassDesc.IsValid())
 		return;
 
 	ClassDesc->Properties.Add(PropDesc);
@@ -3416,33 +3337,6 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				&& File.RawCode[ChunkEnd+1] == '"')
 			{
 				FormatStringStart = ChunkEnd;
-			}
-		break;
-		case 'i':
-			// Does this start an import?
-			if ((RawSize - ChunkEnd) >= 7
-				&& FCString::Strncmp(&File.RawCode[ChunkEnd], TEXT("import"), 6) == 0
-				&& IsWhitespace(File.RawCode[ChunkEnd+6])
-				&& IsTopLevelScope()
-				&& !bInString
-				&& !bInComment
-				&& IsStartOfIdentifier())
-			{
-				int32 ModuleStart = ChunkEnd + 7;
-				int32 ModuleEnd = ModuleStart;
-				while (ModuleEnd < File.RawCode.Len() && File.RawCode[ModuleEnd] != ';')
-					ModuleEnd += 1;
-
-				FImport ImportDesc;
-				ImportDesc.StartPosInChunk = ChunkEnd - ChunkStart;
-				ImportDesc.EndPosInChunk = ModuleEnd - ChunkStart;
-				ImportDesc.ChunkIndex = File.ChunkedCode.Num();
-				ImportDesc.ModuleName = File.RawCode.Mid(ModuleStart, ModuleEnd-ModuleStart).TrimStartAndEnd();
-				ImportDesc.FileLineNumber = LineNumber;
-
-				// If there's a '(' it's most likely a function-import not a module-import, so ignore it.
-				if(!ImportDesc.ModuleName.Contains(TEXT("(")))
-					File.Imports.Add(ImportDesc);
 			}
 		break;
 		case '(':

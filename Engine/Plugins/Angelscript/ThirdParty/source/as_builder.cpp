@@ -1229,7 +1229,7 @@ bool asCBuilder::DoesGlobalPropertyExist(const char *prop, asSNameSpace *ns, asC
 	// Check previously compiled global variables
 	if( module )
 	{
-		if (engine->ep.automaticImports && ((ns && ns != module->defaultNamespace) || bAllowAnyModule))
+		if ((ns && ns != module->defaultNamespace) || bAllowAnyModule)
 		{
 			globProp = engine->allScriptGlobalVariables.FindFirst(prop, ns);
 			if( globProp )
@@ -5577,36 +5577,6 @@ int asCBuilder::RegisterImportedFunction(int importID, asCScriptNode *node, asCS
 		ns = engine->nameSpaces[0];
 
 	// Function imports are meaningless when automatic imports are on
-	if (engine->ep.automaticImports)
-	{
-		return 0;
-	}
-
-	GetParsedFunctionDetails(node->firstChild, file, 0, name, returnType, parameterNames, parameterTypes, inOutFlags, defaultArgs, funcTraits, ns);
-	CheckNameConflict(name.AddressOf(), node, file, ns);
-
-	// Check that the same function hasn't been registered already in the namespace
-	asCArray<int> funcs;
-	GetFunctionDescriptions(name.AddressOf(), funcs, ns);
-	for( asUINT n = 0; n < funcs.GetLength(); ++n )
-	{
-		asCScriptFunction *func = GetFunctionDescription(funcs[n]);
-		if( func->IsSignatureExceptNameAndReturnTypeEqual(parameterTypes, inOutFlags, 0, false) )
-		{
-			WriteError(TXT_FUNCTION_ALREADY_EXIST, file, node);
-			break;
-		}
-	}
-
-	// Read the module name as well
-	asCScriptNode *nd = node->lastChild;
-	asASSERT( nd->nodeType == snConstant && nd->tokenType == ttStringConstant );
-	asCString moduleName;
-	moduleName.Assign(&file->code[nd->tokenPos+1], nd->tokenLength-2);
-
-	// Register the function
-	module->AddImportedFunction(importID, name, returnType, parameterTypes, inOutFlags, defaultArgs, ns, moduleName);
-
 	return 0;
 }
 
@@ -5622,35 +5592,20 @@ asCScriptFunction *asCBuilder::GetFunctionDescription(int id)
 
 void asCBuilder::GetFunctionDescriptions(const char *name, asCArray<int> &funcs, asSNameSpace *ns, bool lookForMixins)
 {
-	asUINT n;
-
-	if (engine->ep.automaticImports)
+	bool bIsRootNamespace = ns != nullptr && ns->name.GetLength() == 0;
+	engine->allScriptGlobalFunctions.FindAll(name, ns, [&](asCScriptFunction* checkFunc)
 	{
-		engine->allScriptGlobalFunctions.FindAll(name, ns, [&](asCScriptFunction* checkFunc)
+		if (lookForMixins != checkFunc->IsMixin())
+			return;
+		if (checkFunc->module != module)
 		{
-			if (lookForMixins != checkFunc->IsMixin())
+			if (bIsRootNamespace && !lookForMixins && !FAngelscriptManager::ConfigSettings->bExposeGlobalFunctionsToOtherScriptFiles)
 				return;
-			if (checkFunc->traits.GetTrait(asTRAIT_LOCAL) && checkFunc->module != module)
+			if (checkFunc->traits.GetTrait(asTRAIT_LOCAL))
 				return;
-			funcs.PushLast(checkFunc->id);
-		});
-	}
-	else
-	{
-		module->FindGlobalFunctions(name, ns, funcs, lookForMixins);
-
-		// Add the imported functions
-		// TODO: optimize: Linear search: This is probably not that critial. Also bindInformation will probably be removed in near future
-		if (!lookForMixins)
-		{
-			for (n = 0; n < module->bindInformations.GetLength(); n++)
-			{
-				if (module->bindInformations[n]->importedFunctionSignature->name == name &&
-					module->bindInformations[n]->importedFunctionSignature->nameSpace == ns)
-					funcs.PushLast(module->bindInformations[n]->importedFunctionSignature->id);
-			}
 		}
-	}
+		funcs.PushLast(checkFunc->id);
+	});
 
 	// Add the registered global functions
 	engine->registeredGlobalFuncTable.FindAll(name, ns, [&](asCScriptFunction* f)
@@ -6529,22 +6484,15 @@ asCTypeInfo *asCBuilder::GetType(const char *type, asSNameSpace *ns, asCObjectTy
 		}
 		else if (module)
 		{
-			if (engine->ep.automaticImports)
+			engine->allScriptDeclaredTypes.FindAllUntil(type, [&](asCTypeInfo* checkType)
 			{
-				engine->allScriptDeclaredTypes.FindAllUntil(type, [&](asCTypeInfo* checkType)
+				if (checkType->nameSpace == ns)
 				{
-					if (checkType->nameSpace == ns)
-					{
-						ti = checkType;
-						return true;
-					}
-					return false;
-				});
-			}
-			else
-			{
-				ti = module->GetType(type, ns);
-			}
+					ti = checkType;
+					return true;
+				}
+				return false;
+			});
 		}
 
 		return ti;
@@ -6580,16 +6528,8 @@ bool asCBuilder::DoesTypeExist(const char* type)
 {
 	if (module)
 	{
-		if (engine->ep.automaticImports)
-		{
-			if (engine->allScriptDeclaredTypes.Contains(type))
-				return true;
-		}
-		else
-		{
-			if (module->GetType(type, nullptr) != nullptr)
-				return true;
-		}
+		if (engine->allScriptDeclaredTypes.Contains(type))
+			return true;
 	}
 
 	if (engine->allRegisteredTypesByName.Contains(type))

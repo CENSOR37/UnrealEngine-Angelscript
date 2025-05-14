@@ -456,10 +456,6 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 			ep.genericCallMode = (asUINT)value;
 		break;
 
-	case asEP_AUTOMATIC_IMPORTS:
-		ep.automaticImports = value ? true : false;
-		break;
-
 	case asEP_TYPECHECK_SWITCH_ENUMS:
 		ep.typeCheckSwitchEnums = value ? true : false;
 		break;
@@ -654,7 +650,6 @@ asCScriptEngine::asCScriptEngine()
 		ep.privatePropAsProtected        = false;
 		ep.allowUnicodeIdentifiers       = false;
 		ep.heredocTrimMode               = 1;         // 0 = never trim, 1 = don't trim on single line, 2 = trim initial and final empty line
-		ep.automaticImports       = false;
 		ep.floatIsFloat64       = true;
 		ep.allowDoubleType       = false;
 		ep.warnOnFloatConstantsForDoubles       = false;

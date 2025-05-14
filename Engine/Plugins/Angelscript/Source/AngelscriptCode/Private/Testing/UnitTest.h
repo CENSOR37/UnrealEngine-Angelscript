@@ -39,8 +39,7 @@ public:
 	void PrepareTests(
 		const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ActiveModules,
 		const TArray<TSharedRef<FAngelscriptModuleDesc>>& ModulesToCompile,
-		const TArray<FString>& FileList,
-		bool AutomaticImport);
+		const TArray<FString>& FileList);
 
 	/* Executes unit tests that are pending in the work queue. Execution is performed in batches
 	 * according to configuration.

@@ -526,8 +526,7 @@ void FHotReloadTestRunner::SortModulesForTestExecution(
 void FHotReloadTestRunner::PrepareTests(
 	const TArray<TSharedRef<struct FAngelscriptModuleDesc>>& ActiveModules,
 	const TArray<TSharedRef<FAngelscriptModuleDesc>>& ModulesToCompile,
-	const TArray<FString>& FileList,
-	bool AutomaticImport)
+	const TArray<FString>& FileList)
 {
 	if (!ShouldRunUnitTestsOnHotReload())
 	{
@@ -543,43 +542,12 @@ void FHotReloadTestRunner::PrepareTests(
 		TotalBatchesOnHotReload = 0;
 	}
 
-	// Store modules with unit test to execute them after hot reload is done
-	int NModulesLimit = GetDefault<UAngelscriptTestUserSettings>()->LimitNModulesToTestOnHotReload;
-	if (!AutomaticImport && NModulesLimit > 0)
+	// Run all the tests.
+	for (const TSharedRef<FAngelscriptModuleDesc>& Module : ModulesToCompile)
 	{
-		// Since we won't run all tests, prefer tests that are close in the dependency tree (walk dependency tree breadth first).
-		TArray<FString> ModulesOrdered;
-		ModulesOrdered.Reserve(ActiveModules.Num());
-		SortModulesForTestExecution(ActiveModules, FileList, ModulesOrdered);
-
-		TMap<FString, TSharedRef<FAngelscriptModuleDesc>> ModuleNameToModule;
-		for (const TSharedRef<FAngelscriptModuleDesc>& Module : ModulesToCompile)
+		if (Module->UnitTestFunctions.Num() > 0)
 		{
-			ModuleNameToModule.Add(Module->ModuleName, Module);
-		}
-
-		for (const FString& ModuleName : ModulesOrdered)
-		{
-			TSharedRef<FAngelscriptModuleDesc>* Module = ModuleNameToModule.Find(ModuleName);
-			if ((*Module)->UnitTestFunctions.Num() > 0)
-			{
-				TestAfterHotReload.Add(*Module);
-			}
-			if (TestAfterHotReload.Num() >= NModulesLimit)
-			{
-				break;
-			}
-		}
-	}
-	else
-	{
-		// Run all the tests.
-		for (const TSharedRef<FAngelscriptModuleDesc>& Module : ModulesToCompile)
-		{
-			if (Module->UnitTestFunctions.Num() > 0)
-			{
-				TestAfterHotReload.Add(Module);
-			}
+			TestAfterHotReload.Add(Module);
 		}
 	}
 }

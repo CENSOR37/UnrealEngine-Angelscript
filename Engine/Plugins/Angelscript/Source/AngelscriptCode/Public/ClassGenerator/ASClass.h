@@ -176,6 +176,7 @@ public:
 	asJITFunction_Raw JitFunction_Raw = nullptr;
 
 	FString GetSourceFilePath() const;
+	FString GetRelativeSourceFilePath() const;
 	int GetSourceLineNumber() const;
 
 	void FinalizeArguments();

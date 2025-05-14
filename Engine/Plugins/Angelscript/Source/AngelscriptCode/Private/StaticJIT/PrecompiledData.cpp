@@ -1382,40 +1382,11 @@ void FAngelscriptPrecompiledGlobalVariable::Process(FAngelscriptPrecompiledData&
 	}
 }
 
-void FAngelscriptPrecompiledFunctionImport::InitFrom(FAngelscriptPrecompiledData& Context, asCModule* Module, sBindInfo* BindInfo)
-{
-	ImportedFromModule = BindInfo->importFromModule.AddressOf();
-	Signature.InitFrom(Context, BindInfo->importedFunctionSignature);
-}
-
-void FAngelscriptPrecompiledFunctionImport::AddToModule(FAngelscriptPrecompiledData& Context, asCModule* Module) const
-{
-	FAppliedFunctionSignature Sig;
-	Signature.Create(Context, Sig);
-
-	Context.ProcessProperties(Sig.returnType.GetTypeInfo());
-	for (int i = 0, Count = Sig.params.GetLength(); i < Count; ++i)
-		Context.ProcessProperties(Sig.params[i].GetTypeInfo());
-
-	asCString moduleName = *ImportedFromModule;
-	Module->AddImportedFunction(Module->GetNextImportedFunctionId(),
-		Sig.funcName,
-		Sig.returnType,
-		Sig.params,
-		Sig.inOutFlags,
-		Sig.defaultArgs,
-		Sig.ns,
-		moduleName);
-}
-
 void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Context, asCModule* Module)
 {
 	ModuleName = Module->GetName();
-	CodeHash = Context.ModuleDesc->CodeHash;
-	for (FString& ImportModule : Context.ModuleDesc->ImportedModules)
-		ImportedModules.Add(ImportModule);
-	for (FString& ImportModule : Context.ModuleDesc->PostInitFunctions)
-		PostInitFunctions.Add(ImportModule);
+	for (FString& InitFunction : Context.ModuleDesc->PostInitFunctions)
+		PostInitFunctions.Add(InitFunction);
 
 	TSharedPtr<FAngelscriptClassDesc> StaticsClass;
 	for (auto ClassDescInModule : Context.ModuleDesc->Classes)
@@ -1463,9 +1434,6 @@ void FAngelscriptPrecompiledModule::InitFrom(FAngelscriptPrecompiledData& Contex
 	{
 		GlobalVariables.Emplace_GetRef().InitFrom(Context, Module, Prop);
 	});
-
-	for (int i = 0, Count = Module->bindInformations.GetLength(); i < Count; ++i)
-		FunctionImports.Emplace_GetRef().InitFrom(Context, Module, Module->bindInformations[i]);
 
 	for (auto DelegateDesc : Context.ModuleDesc->Delegates)
 	{
@@ -1572,10 +1540,6 @@ void FAngelscriptPrecompiledModule::ApplyToModule_Stage2(FAngelscriptPrecompiled
 	// Process properties for all classes we created
 	for (int32 i = 0, Count = Classes.Num(); i < Count; ++i)
 		Classes[i].ProcessProperties(Context, ClassTypes[i]);
-
-	// Create imported function stubs
-	for (const FAngelscriptPrecompiledFunctionImport& ImportedFunction : FunctionImports)
-		ImportedFunction.AddToModule(Context, Module);
 
 	// Allocate global variables
 	GlobalProperties.SetNum(GlobalVariables.Num());
@@ -1908,7 +1872,6 @@ FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceFunction(
 		}
 
 		Ref.ReturnType.InitFrom(*this, Function->returnType);
-		Ref.bIsImportedDecl = (Function->GetFuncType() == asFUNC_IMPORTED);
 
 		FunctionReferences.Add(Pointer, Ref);
 		FunctionIdReferenceToPointer.Add(Function->GetId(), Pointer);
@@ -1969,28 +1932,7 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 	FAngelscriptFunctionReference& Ref = *RefPtr;
 	asCScriptFunction* FoundFunction = nullptr;
 
-	if (Ref.bIsImportedDecl)
-	{
-		// Look up the imported function declaration from the appropriate module
-		asSNameSpace* ns = GetNamespace(Ref.Namespace);
-		asCModule* Module = Engine->GetModule(*Ref.Module, false);
-
-		for (int32 i = 0, Count = Module->bindInformations.GetLength(); i < Count; ++i)
-		{
-			sBindInfo* BindInfo = Module->bindInformations[i];
-			asCScriptFunction* CheckFunc = BindInfo->importedFunctionSignature;
-
-			if (CheckFunc->name != *Ref.Name)
-				continue;
-
-			if (!Ref.MatchesSignature(*this, CheckFunc))
-				continue;
-
-			FoundFunction = CheckFunc;
-			break;
-		}
-	}
-	else if (Ref.bIsMethod)
+	if (Ref.bIsMethod)
 	{
 		// Look up the function from the object type
 		asCObjectType* Type = (asCObjectType*)GetTypeInfo(Ref.ObjectType, false);
@@ -2148,17 +2090,12 @@ asCScriptFunction* FAngelscriptPrecompiledData::GetFunction(const FAngelscriptPr
 }
 
 
-const int AS_FUNC_IMPORTED = 0x40000000;
 FAngelscriptPrecompiledReference FAngelscriptPrecompiledData::ReferenceFunctionId(int FunctionId)
 {
 	if (FunctionId == 0)
 		return FAngelscriptPrecompiledReference{ 0 };
 
-	asCScriptFunction* Function;
-	if ((FunctionId & AS_FUNC_IMPORTED) != 0)
-		Function = Engine->importedFunctions[FunctionId & ~AS_FUNC_IMPORTED]->importedFunctionSignature;
-	else
-		Function = Engine->GetScriptFunction(FunctionId);
+	asCScriptFunction* Function = Engine->GetScriptFunction(FunctionId);
 
 	check(Function->GetId() == FunctionId);
 
@@ -2569,7 +2506,6 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 		Module->globalFunctions.EraseAll();
 		Module->globalFunctionList.SetLength(0);
 		Module->allLocalTypes.EraseAll();
-		Module->importedModules.AllocateNoConstruct(0, false);
 		Module->classTypes.AllocateNoConstruct(0, false);
 		Module->enumTypes.AllocateNoConstruct(0, false);
 		Module->scriptFunctions.AllocateNoConstruct(0, false);
@@ -2769,12 +2705,7 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 
 		ModuleDesc = MakeShared<FAngelscriptModuleDesc>();
 		ModuleDesc->ModuleName = Module.ModuleName.UnrealString();
-		ModuleDesc->CodeHash = Module.CodeHash;
 
-		// * Look up all imported modules that this relies on
-		for (FStringInArchive& ImportStr : Module.ImportedModules)
-			ModuleDesc->ImportedModules.Add(ImportStr.UnrealString());
-		
 		// * Handle any functions that need to be called post init
 		for (FStringInArchive& FunctionStr : Module.PostInitFunctions)
 			ModuleDesc->PostInitFunctions.Add(FunctionStr.UnrealString());
