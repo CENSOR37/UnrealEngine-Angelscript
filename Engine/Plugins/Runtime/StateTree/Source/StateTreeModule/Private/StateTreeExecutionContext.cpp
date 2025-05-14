@@ -9,6 +9,7 @@
 #include "StateTreeDelegate.h"
 #include "StateTreePropertyFunctionBase.h"
 #include "StateTreeReference.h"
+#include "AutoRTFM.h"
 #include "Containers/StaticArray.h"
 #include "Debugger/StateTreeDebug.h"
 #include "Debugger/StateTreeTrace.h"
@@ -578,12 +579,19 @@ FString FStateTreeReadOnlyExecutionContext::GetInstanceDescriptionInternal() con
 }
 
 #if WITH_STATETREE_TRACE
+UE_AUTORTFM_ALWAYS_OPEN
+static uint32 GetNextInstanceSerialNumber()
+{
+	// The instance serial number is only used to synthesize unique instance debug IDs; rollback isn't needed.
+	return ++UE::StateTree::Debug::InstanceSerialNumber;
+}
+
 FStateTreeInstanceDebugId FStateTreeReadOnlyExecutionContext::GetInstanceDebugId() const
 {
 	FStateTreeInstanceDebugId& InstanceDebugId = Storage.GetMutableExecutionState().InstanceDebugId;
 	if (!InstanceDebugId.IsValid())
 	{
-		InstanceDebugId = FStateTreeInstanceDebugId(GetTypeHash(GetInstanceDescriptionInternal()), ++UE::StateTree::Debug::InstanceSerialNumber);
+		InstanceDebugId = FStateTreeInstanceDebugId(GetTypeHash(GetInstanceDescriptionInternal()), GetNextInstanceSerialNumber());
 	}
 	return InstanceDebugId;
 }
@@ -1858,10 +1866,10 @@ void FStateTreeExecutionContext::UpdateInstanceData(TConstArrayView<FStateTreeEx
 		}
 	}
 	
-	TArray<FConstStructView, TConcurrentLinearArrayAllocator<FDefaultBlockAllocationTag>> InstanceStructs;
+	TArray<FConstStructView, FNonconcurrentLinearArrayAllocator> InstanceStructs;
 	InstanceStructs.Reserve(EstimatedNumStructs);
 
-	TArray<FInstancedStruct*, TConcurrentLinearArrayAllocator<FDefaultBlockAllocationTag>> TempInstanceStructs;
+	TArray<FInstancedStruct*, FNonconcurrentLinearArrayAllocator> TempInstanceStructs;
 	TempInstanceStructs.Reserve(EstimatedNumStructs);
 
 	TArray<FCompactStateTreeParameters, TFixedAllocator<FStateSelectionResult::MaxExecutionFrames>> TempParams;
@@ -2581,7 +2589,7 @@ EStateTreeRunStatus FStateTreeExecutionContext::EnterState(FStateTreeTransitionR
 	UE_STATETREE_DEBUG_ENTER_PHASE(this, EStateTreeUpdatePhase::EnterStates);
 
 	// The previous active frames are needed for state enter logic.
-	TArray<FStateTreeExecutionFrame, TConcurrentLinearArrayAllocator<FDefaultBlockAllocationTag>> PreviousActiveFrames;
+	TArray<FStateTreeExecutionFrame, FNonconcurrentLinearArrayAllocator> PreviousActiveFrames;
 	PreviousActiveFrames = Exec.ActiveFrames;
 
 	// Reset the current active frames, new ones are added one by one.
@@ -2817,7 +2825,7 @@ void FStateTreeExecutionContext::ExitState(const FStateTreeTransitionResult& Tra
 		bool bShouldCall = false; 
 	};
 
-	TArray<FExitStateCall, TConcurrentLinearArrayAllocator<FDefaultBlockAllocationTag>> ExitStateCalls;
+	TArray<FExitStateCall, FNonconcurrentLinearArrayAllocator> ExitStateCalls;
 
 	// Track any changed state (i.e., not sustained) to prevent reused subtrees from being considered as sustained states since the whole
 	// tree is reused and should be considered as a new instance.
