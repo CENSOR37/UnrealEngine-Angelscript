@@ -50,6 +50,7 @@
 #include "as_parser.h"
 #include "as_debug.h"
 #include "as_context.h"  // as_powi()
+#include "AngelscriptCodeModule.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptSettings.h"
 
@@ -3001,7 +3002,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 					if (lookInObjectType != nullptr)
 					{
-						// Try to find if there's any function in the same object
+						// Try to find if there's any function in the same object type
 						for (asUINT methodIdx = 0; methodIdx < lookInObjectType->methods.GetLength(); ++methodIdx)
 						{
 							asCScriptFunction* otherFunc = builder->GetFunctionDescription(lookInObjectType->methods[methodIdx]);
@@ -3016,6 +3017,21 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 					if (lookInNameSpace != nullptr)
 					{
+						// If there is a global function in a different file but that is not accessible, show that as an error
+						bool bIsRootNamespace = lookInNameSpace->name.GetLength() == 0;
+						if (bIsRootNamespace)
+						{
+							asCScriptFunction* GlobalFunc = engine->allScriptGlobalFunctions.FindFirst(funcName.AddressOf(), lookInNameSpace);
+							if (GlobalFunc != nullptr && GlobalFunc->module != outFunc->module && !FAngelscriptManager::ConfigSettings->bExposeGlobalFunctionsToOtherScriptFiles)
+							{
+								asCString msg;
+								msg.Format("Global function is declared in module %s, and can only be used in different script files if put in a namespace", GlobalFunc->module->baseModuleName.AddressOf());
+								builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+
+								return cost;
+							}
+						}
+
 						// Or within the same namespace
 						for (asUINT funcIdx = 0; funcIdx < engine->registeredGlobalFuncs.GetLength(); ++funcIdx)
 						{
@@ -3035,6 +3051,9 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 
 						engine->allScriptGlobalFunctions.IterateNamespace(lookInNameSpace, [&](asCScriptFunction* otherFunc)
 						{
+							if (bIsRootNamespace && otherFunc->module != outFunc->module && !FAngelscriptManager::ConfigSettings->bExposeGlobalFunctionsToOtherScriptFiles)
+								return;
+
 							int32 Distance = otherFunc->name.LevenshteinDistance(funcName);
 							if (Distance < BestDistance)
 							{

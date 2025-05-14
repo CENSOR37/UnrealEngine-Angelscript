@@ -1353,6 +1353,7 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	DebugSettings.bUseAngelscriptHaze = !!WITH_ANGELSCRIPT_HAZE;
 	DebugSettings.bDeprecateStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated;
 	DebugSettings.bDisallowStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Disallowed;
+	DebugSettings.bExposeGlobalFunctions = GetDefault<UAngelscriptSettings>()->bExposeGlobalFunctionsToOtherScriptFiles;
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
 
 	auto Root = MakeShared<FJsonObject>();

@@ -94,6 +94,14 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	bool bAllowRawConstructorsForComponentsAndActors = false;
 
+	/* Whether to allow global functions from different script files to be used when not in a namespace. When set to false, only global function in namespaces can be used outside the file they're in. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
+	bool bExposeGlobalFunctionsToOtherScriptFiles = false;
+
+	/* Whether to mark DefaultComponents as EditDefaultsOnly by default. Otherwise, they will be VisibleAnywhere by default */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
+	bool bDefaultComponentsEditable = false;
+
 	/**
 	 * Whether any code that is placed within check() asserts, Print() statements and other development-only functions should only be allowed to call const methods.
 	 * This is intended to help catch issues with side-effects being placed inside expressions that get compiled out in shipping builds.
