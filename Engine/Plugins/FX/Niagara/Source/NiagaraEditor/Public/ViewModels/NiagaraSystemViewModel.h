@@ -352,6 +352,11 @@ public:
 	/** Returns what level of performance stats we have available in the editor. */
 	NIAGARAEDITOR_API ENiagaraPerformanceStateScopeMode GetPerformanceStateScopeMode() const;
 
+	/** Are the performance stats enabled? */
+	bool IsPerformanceStatsEnabled() const { return bPerformanceStatsEnabled; }
+	/** Set if performance stats should be enabled or not */
+	void SetPerformanceStatsEnabled(bool bEnabled) { bPerformanceStatsEnabled = bEnabled; }
+
 	/** Clear the captures stats for the current system. */
 	void ClearSystemStats();
 
@@ -827,6 +832,9 @@ private:
 
 	/** Specifies that this view model is for data processing only and will not be displayed in the UI. */
 	bool bIsForDataProcessingOnly;
+
+	/** If performance stats should be enable in the editor or not. */
+	bool bPerformanceStatsEnabled = false;
 
 	/** ViewModel for caching the selected graph state and notifying when it changes. */
 	TSharedPtr<FNiagaraSystemGraphSelectionViewModel> SystemGraphSelectionViewModel;
