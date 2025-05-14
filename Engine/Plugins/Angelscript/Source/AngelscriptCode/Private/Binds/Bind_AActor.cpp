@@ -142,6 +142,56 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscrip
 		}
 	});
 
+	AActor_.Method("void GetComponentsByClassWithTag(const FName& Tag, ?& OutComponents) const",
+	[](const AActor* Actor, const FName& Tag, TArray<UActorComponent*>& OutComponents, int TypeId)
+	{
+		auto& Manager = FAngelscriptManager::Get();
+		asCTypeInfo* ScriptType = (asCTypeInfo*)Manager.Engine->GetTypeInfoById(TypeId);
+		if (ScriptType == nullptr
+			|| (ScriptType->flags & asOBJ_VALUE) == 0)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		asCObjectType* ObjectType = (asCObjectType*)(ScriptType);
+		if (ObjectType->templateBaseType != FAngelscriptType::ArrayTemplateTypeInfo)
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		auto* SubTypeInfo = ObjectType->templateSubTypes[0].GetTypeInfo();
+		if (SubTypeInfo == nullptr
+			|| (SubTypeInfo->GetFlags() & asOBJ_REF) == 0
+			|| (SubTypeInfo->plainUserData == 0))
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		UClass* SubClass = (UClass*)SubTypeInfo->plainUserData;
+		if (!SubClass->IsChildOf<UActorComponent>())
+		{
+			FAngelscriptManager::Throw("GetComponentsByClass must take a TArray of components as its out argument.");
+			return;
+		}
+
+		if (Actor == nullptr)
+		{
+			FAngelscriptManager::Throw("Actor was null.");
+			return;
+		}
+
+		for (UActorComponent* Comp : Actor->GetComponents())
+		{
+			if (Comp == nullptr)
+				continue;
+			if (Comp->ComponentHasTag(Tag) && Comp->IsA(SubClass))
+				OutComponents.Add(Comp);
+		}
+	});
+
 #if !WITH_ANGELSCRIPT_HAZE
 	AActor_.Method("APawn GetActorInstigator() const",
 	[](const AActor* Actor) -> APawn*
