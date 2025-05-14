@@ -1152,6 +1152,8 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 
 	// This is the label that return statements jump to
 	// in order to exit the function
+	if (engine->ep.returnLineInfo && FAngelscriptCodeModule::ShouldFunctionEmitReturnInfo && FAngelscriptCodeModule::ShouldFunctionEmitReturnInfo(outFunc))
+		byteCode.InstrINT(asBC_RetInfo, -1);
 	byteCode.Label(0);
 
 	// Indicate construction is finished
@@ -6224,6 +6226,13 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
 		// For functions that don't return anything
 		// we just detroy the local variables
 		DestroyVariables(bc);
+	}
+
+	if (engine->ep.returnLineInfo && FAngelscriptCodeModule::ShouldFunctionEmitReturnInfo && FAngelscriptCodeModule::ShouldFunctionEmitReturnInfo(outFunc))
+	{
+		int r, c;
+		script->ConvertPosToRowCol(rnode->tokenPos, &r, &c);
+		bc->InstrINT(asBC_RetInfo, r);
 	}
 
 	bc->InstrINT(asBC_JMP, 0);

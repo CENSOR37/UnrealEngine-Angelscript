@@ -245,6 +245,7 @@ public:
 	bool  CallGlobalFunctionRetBool(void *param1, void *param2, asSSystemFunctionInterface *func, asCScriptFunction *desc) const;
 	int   CallScriptObjectMethod(void *obj, int func);
 
+	void ConstructScriptObject(void *mem, asCObjectType *type);
 	void ConstructScriptObjectCopy(void *mem, void *obj, asCObjectType *type);
 
 	void DeleteDiscardedModules();
@@ -498,6 +499,7 @@ public:
 		bool   allowMultilineStrings;
 		bool   allowImplicitHandleTypes;
 		bool   buildWithoutLineCues;
+		bool   returnLineInfo;
 		bool   initGlobalVarsAfterBuild;
 		bool   requireEnumScope;
 		int    scanner;

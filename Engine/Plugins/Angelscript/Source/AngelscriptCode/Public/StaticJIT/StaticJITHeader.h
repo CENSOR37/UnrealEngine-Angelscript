@@ -341,6 +341,12 @@ extern FAngelscriptManager* GAngelscriptManager;
 #define SCRIPT_DEBUG_CALLSTACK_LINE(LineNumber) 
 #endif
 
+#if AS_JIT_DEBUG_CALLSTACKS && !UE_BUILD_SHIPPING
+#define SCRIPT_DEBUG_RETURN_INFO(_ReturnInfo) Execution.tld->ReturnInfo = _ReturnInfo;
+#else
+#define SCRIPT_DEBUG_RETURN_INFO(_ReturnInfo) 
+#endif
+
 #define SCRIPT_NULL_POINTER_EXCEPTION() \
 	FStaticJITFunction::SetNullPointerException(Execution);
 
@@ -360,7 +366,7 @@ extern FAngelscriptManager* GAngelscriptManager;
 	FStaticJITFunction::SetUnboundFunctionException(Execution);
 
 #define SCRIPT_OUT_OF_BOUNDS_EXCEPTION() \
-	FStaticJITFunction::SetOutOFBoundsException(Execution);
+	FStaticJITFunction::SetOutOfBoundsException(Execution);
 
 #define SCRIPT_SWITCH_VALUE_INVALID_EXCEPTION() \
 	FStaticJITFunction::SetSwitchValueInvalidException(Execution);

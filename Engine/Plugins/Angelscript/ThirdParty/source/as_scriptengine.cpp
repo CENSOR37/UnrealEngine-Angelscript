@@ -352,6 +352,10 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
 		ep.buildWithoutLineCues = value ? true : false;
 		break;
 
+	case asEP_RETURN_LINE_INFO:
+		ep.returnLineInfo = value ? true : false;
+		break;
+
 	case asEP_INIT_GLOBAL_VARS_AFTER_BUILD:
 		ep.initGlobalVarsAfterBuild = value ? true : false;
 		break;
@@ -513,6 +517,9 @@ asPWORD asCScriptEngine::GetEngineProperty(asEEngineProp property) const
 	case asEP_BUILD_WITHOUT_LINE_CUES:
 		return ep.buildWithoutLineCues;
 
+	case asEP_RETURN_LINE_INFO:
+		return ep.returnLineInfo;
+
 	case asEP_INIT_GLOBAL_VARS_AFTER_BUILD:
 		return ep.initGlobalVarsAfterBuild;
 
@@ -631,6 +638,7 @@ asCScriptEngine::asCScriptEngine()
 		// TODO: optimize: Maybe this should be turned off by default? If a debugger is not used
 		//                 then this is just slowing down the execution.
 		ep.buildWithoutLineCues          = false;
+		ep.returnLineInfo          = false;
 		ep.initGlobalVarsAfterBuild      = true;
 		ep.requireEnumScope              = false;
 		ep.scanner                       = 1;         // utf8. 0 = ascii
@@ -5160,6 +5168,13 @@ void *asCScriptEngine::CreateScriptObjectCopy(void *origObj, const asITypeInfo *
 	}
 
 	return newObj;
+}
+
+// internal
+void asCScriptEngine::ConstructScriptObject(void *mem, asCObjectType *type)
+{
+	int funcIndex = type->beh.construct;
+	CallObjectMethod(mem, funcIndex);
 }
 
 // internal

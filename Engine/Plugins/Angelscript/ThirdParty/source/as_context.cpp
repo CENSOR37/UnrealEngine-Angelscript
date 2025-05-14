@@ -4247,9 +4247,16 @@ void asCContext::ExecuteNext()
 		l_bc++;
 		break;
 
+	// Store information about which return statement exited a function
+	case asBC_RetInfo:
+#if !UE_BUILD_SHIPPING
+		m_regs.tld->ReturnInfo = asBC_INTARG(l_bc);
+#endif
+		l_bc += 2;
+	break;
+
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 214: l_bc = (asDWORD*)214; break;
 	case 215: l_bc = (asDWORD*)215; break;
 	case 216: l_bc = (asDWORD*)216; break;
 	case 217: l_bc = (asDWORD*)217; break;

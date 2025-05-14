@@ -153,6 +153,7 @@ enum asEEngineProp
 	asEP_FLOAT_IS_FLOAT64             = 32,
 	asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES  = 33,
 	asEP_WARN_INTEGER_DIVISION  = 34,
+	asEP_RETURN_LINE_INFO            = 35,
 
 	asEP_LAST_PROPERTY
 };
@@ -1656,8 +1657,9 @@ enum asEBCInstr
 	asBC_CmpPtrNull		= 211,
 	asBC_ThrowException		= 212,
 	asBC_PshV1		= 213,
+	asBC_RetInfo		= 214,
 
-	asBC_MAXBYTECODE	= 213,
+	asBC_MAXBYTECODE	= 215,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1967,8 +1969,8 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(CmpPtrNull,	rW_ARG,		0),
 	asBCINFO(ThrowException,	W_ARG,		0),
 	asBCINFO(PshV1,		rW_ARG,			1),
+	asBCINFO(RetInfo,		DW_ARG,			0),
 
-	asBCINFO_DUMMY(214),
 	asBCINFO_DUMMY(215),
 	asBCINFO_DUMMY(216),
 	asBCINFO_DUMMY(217),

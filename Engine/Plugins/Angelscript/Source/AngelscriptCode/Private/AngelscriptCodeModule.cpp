@@ -3,6 +3,8 @@
 
 IMPLEMENT_MODULE(FAngelscriptCodeModule, AngelscriptCode);
 
+TFunction<bool(class asCScriptFunction*)> FAngelscriptCodeModule::ShouldFunctionEmitReturnInfo;
+
 void FAngelscriptCodeModule::StartupModule()
 {
 }

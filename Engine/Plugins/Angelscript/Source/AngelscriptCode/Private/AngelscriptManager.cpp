@@ -317,8 +317,9 @@ void FAngelscriptManager::Initialize_AnyThread()
 	Engine->SetEngineProperty(asEP_WARN_ON_FLOAT_CONSTANTS_FOR_DOUBLES, ConfigSettings->bWarnOnFloatConstantsForDoubleValues ? 1 : 0);
 	Engine->SetEngineProperty(asEP_WARN_INTEGER_DIVISION, ConfigSettings->bWarnIntegerDivision ? 1 : 0);
 
-	if (FAngelscriptManager::bUseAutomaticImportMethod)
-		Engine->SetEngineProperty(asEP_AUTOMATIC_IMPORTS, 1);
+#if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
+	Engine->SetEngineProperty(asEP_RETURN_LINE_INFO, 1);
+#endif
 
 #if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
 	Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
@@ -3195,6 +3196,16 @@ asITypeInfo* FAngelscriptManager::GetCurrentFunctionObjectType()
 asCContext* FAngelscriptManager::GetCurrentScriptContext()
 {
 	return (asCContext*)asGetActiveContext();
+}
+
+int FAngelscriptManager::GetPreviousReturnInfo()
+{
+#if !UE_BUILD_SHIPPING
+	auto* tld = asCThreadManager::GetLocalData();
+	return tld->ReturnInfo;
+#else
+	return -1;
+#endif
 }
 
 asCContext* FAngelscriptManager::GetPreviousScriptContext()

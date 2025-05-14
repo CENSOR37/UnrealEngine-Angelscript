@@ -26,6 +26,7 @@ public:
 
 	virtual void ShutdownModule() override;
 
+	static TFunction<bool(class asCScriptFunction*)> ShouldFunctionEmitReturnInfo;
 	static FAngelscriptGetDynamicSpawnLevel& GetDynamicSpawnLevel();
 	static FAngelscriptDebugCheckBreakOptions& GetDebugCheckBreakOptions();
 	static FAngelscriptGetDebugBreakFilters& GetDebugBreakFilters();
