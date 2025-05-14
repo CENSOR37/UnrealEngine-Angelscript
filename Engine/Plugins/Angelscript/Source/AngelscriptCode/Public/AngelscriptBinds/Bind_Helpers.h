@@ -5,6 +5,8 @@
 #include "as_context.h"
 #include "as_scriptfunction.h"
 #include "as_objecttype.h"
+#include "as_generic.h"
+#include "as_scriptengine.h"
 #include "EndAngelscriptHeaders.h"
 
 struct TASAnyReference
@@ -47,6 +49,39 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 	{
 		SIZE_T Offset = (SIZE_T)Function->userData;
 		return (void*)((SIZE_T)Container + Offset);
+	}
+
+	static void GetValueFromPropertyGetter_Struct(asIScriptGeneric* Generic)
+	{
+		asCScriptFunction* Function = (asCScriptFunction*)((asCGeneric*)Generic)->GetFunction();
+		FProperty* Property = (FProperty*)Function->userData;
+		void* ReturnPtr = (void*)*(asPWORD*)&((asCGeneric*)Generic)->stackPointer[2];
+		((asCScriptEngine*)Function->engine)->ConstructScriptObject(ReturnPtr, (asCObjectType*)Function->returnType.GetTypeInfo());
+		Property->CallGetter(Generic->GetObject(), ReturnPtr);
+	}
+
+	static void GetValueFromPropertyGetter_Handle(asIScriptGeneric* Generic)
+	{
+		asCScriptFunction* Function = (asCScriptFunction*)((asCGeneric*)Generic)->GetFunction();
+		FProperty* Property = (FProperty*)Function->userData;
+		void* ReturnPtr = &((asCGeneric*)Generic)->objectRegister;
+		Property->CallGetter(Generic->GetObject(), ReturnPtr);
+	}
+
+	static void GetValueFromPropertyGetter_Primitive(asIScriptGeneric* Generic)
+	{
+		asCScriptFunction* Function = (asCScriptFunction*)((asCGeneric*)Generic)->GetFunction();
+		FProperty* Property = (FProperty*)Function->userData;
+		void* ReturnPtr = &((asCGeneric*)Generic)->returnVal;
+		Property->CallGetter(Generic->GetObject(), ReturnPtr);
+	}
+
+	static void GetValueFromPropertyGetter_POD(asIScriptGeneric* Generic)
+	{
+		asCScriptFunction* Function = (asCScriptFunction*)((asCGeneric*)Generic)->GetFunction();
+		FProperty* Property = (FProperty*)Function->userData;
+		void* ReturnPtr = (void*)*(asPWORD*)&((asCGeneric*)Generic)->stackPointer[2];
+		Property->CallGetter(Generic->GetObject(), ReturnPtr);
 	}
 
 	static void SetObjectFromProperty(void* Container, asCScriptFunction* Function, UObject* NewValue)
@@ -119,6 +154,24 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 
 		SIZE_T Offset = (SIZE_T)Function->userData;
 		FMemory::Memcpy((void*)((SIZE_T)Container + Offset), &ExtendedValue, 4);
+	}
+
+	static void SetObjectFromPropertySetter(void* Container, asCScriptFunction* Function, UObject* NewValue)
+	{
+		auto* Prop = (FProperty*)Function->userData;
+		Prop->CallSetter(Container, &NewValue);
+	}
+
+	static void SetValueFromPropertySetter(void* Container, asCScriptFunction* Function, void* NewValue)
+	{
+		auto* Prop = (FProperty*)Function->userData;
+		Prop->CallSetter(Container, NewValue);
+	}
+
+	static void SetValueFromPropertySetter_Native(void* Container, asCScriptFunction* Function, TASAnyReference NewValue)
+	{
+		auto* Prop = (FProperty*)Function->userData;
+		Prop->CallSetter(Container, NewValue.GetPointer());
 	}
 
 	static UClass* GetStaticClassFromClass(asCScriptFunction* Function)

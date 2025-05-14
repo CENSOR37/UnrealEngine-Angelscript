@@ -777,7 +777,35 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 				{
 					FString Decl = FString::Printf(TEXT("%s Get%s() const"), *PropertyType, *PropertyName);
 
-					if (DBProp.bGeneratedHandle)
+					if (Property->HasGetter())
+					{
+						FAngelscriptTypeUsage Usage = FAngelscriptTypeUsage::FromProperty(Property);
+						FString GetterDecl =*FString::Printf(TEXT("%s Get%s() const"),
+								*Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionReturnValue),
+								*PropertyName);
+
+						if (Usage.IsObjectPointer() || Usage.IsUnresolvedObjectPointer())
+						{
+							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Handle, (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+						else if (Usage.IsPrimitive())
+						{
+							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Primitive, (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+						else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData))
+						{
+							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_POD, (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+						else
+						{
+							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Struct, (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+					}
+					else if (DBProp.bGeneratedHandle)
 					{
 						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
@@ -798,7 +826,20 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 				{
 					FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *PropertyType);
 
-					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+					if (Property->HasSetter())
+					{
+						if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+						{
+							Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromPropertySetter), (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+						else
+						{
+							Binds.Method(Decl, FUNC_TRIVIAL_CUSTOMNATIVE(FAngelscriptBindHelpers::SetValueFromPropertySetter, FAngelscriptBindHelpers::SetValueFromPropertySetter_Native), (void*)Property);
+							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+						}
+					}
+					else if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 					{
 						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
@@ -1054,18 +1095,21 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		bool bHasGetter = Binds.HasGetter(PropertyName, false);
 		bool bHasSetter = Binds.HasSetter(PropertyName, false);
 
-		if (Usage.Type->BindProperty(Usage, Params, Property))
+		if (!Property->HasSetterOrGetter())
 		{
-			// Need to replicate the BindProperty in the database
-			FAngelscriptPropertyBind DBProp;
-			DBProp.UnrealPath = Property->GetName();
-			DBProp.bCanWrite = Params.bCanWrite;
-			DBProp.bCanRead = Params.bCanRead;
-			DBProp.bCanEdit = Params.bCanEdit;
+			if (Usage.Type->BindProperty(Usage, Params, Property))
+			{
+				// Need to replicate the BindProperty in the database
+				FAngelscriptPropertyBind DBProp;
+				DBProp.UnrealPath = Property->GetName();
+				DBProp.bCanWrite = Params.bCanWrite;
+				DBProp.bCanRead = Params.bCanRead;
+				DBProp.bCanEdit = Params.bCanEdit;
 
-			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
-				DBProperties.Add(DBProp);
-			continue;
+				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
+					DBProperties.Add(DBProp);
+				continue;
+			}
 		}
 
 		FAngelscriptPropertyBind DBProp;
@@ -1082,7 +1126,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			bIsEditorOnly = true;
 #endif
 
-		if (bHasSetter || bHasGetter)
+		if (bHasSetter || bHasGetter || Property->HasSetterOrGetter())
 		{
 			DBProp.bGeneratedGetter = !bHasGetter && Params.bCanRead;
 			DBProp.bGeneratedSetter = !bHasSetter && (Params.bCanWrite || Params.bCanEdit);
@@ -1111,8 +1155,34 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			if (DBProp.bGeneratedGetter)
 			{
 				FString Decl = FString::Printf(TEXT("%s Get%s() const"), *AccessorType, *PropertyName);
+				if (Property->HasGetter())
+				{
+					FString GetterDecl =*FString::Printf(TEXT("%s Get%s() const"),
+							*Usage.GetAngelscriptDeclaration(FAngelscriptType::EAngelscriptDeclarationMode::FunctionReturnValue),
+							*PropertyName);
 
-				if (DBProp.bGeneratedHandle)
+					if (Usage.IsObjectPointer() || Usage.IsUnresolvedObjectPointer())
+					{
+						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Handle, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else if (Usage.IsPrimitive())
+					{
+						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Primitive, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData))
+					{
+						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_POD, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else
+					{
+						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Struct, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+				}
+				else if (DBProp.bGeneratedHandle)
 				{
 					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetObjectFromProperty), (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
@@ -1150,7 +1220,20 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			{
 				FString Decl = FString::Printf(TEXT("void Set%s(%s Value)"), *PropertyName, *AccessorType);
 
-				if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+				if (Property->HasSetter())
+				{
+					if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
+					{
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromPropertySetter), Params, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+					else
+					{
+						Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetValueFromPropertySetter), Params, (void*)Property);
+						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+					}
+				}
+				else if (DBProp.bGeneratedHandle || DBProp.bGeneratedUnresolvedObject)
 				{
 					Binds.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetObjectFromProperty), Params, (void*)(SIZE_T)Property->GetOffset_ForUFunction());
 					FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
