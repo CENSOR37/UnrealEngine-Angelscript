@@ -2645,7 +2645,6 @@ void UObject::DestroyNonNativeProperties()
 	}
 
 // HAZE FIX(LV): Runtime generated classes (angelscript)
-	// TODO: This can probably be done more efficiently somehow
 	auto* Parent = GetClass();
 	if (Parent->ScriptTypePtr != nullptr)
 	{

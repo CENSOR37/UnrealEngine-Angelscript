@@ -3302,7 +3302,6 @@ public:
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
 	virtual UClass* GetMostUpToDateClass() { return this; }
 	virtual void RuntimeAddReferencedObjects(UObject* InThis, FReferenceCollector& Collector) {}
-	virtual void RuntimeConstructObject(UObject* Object) {}
 	virtual void RuntimeDestroyObject(UObject* Object) {}
 
 	virtual void GetLifetimeScriptReplicationList(TArray<class FLifetimeProperty>& OutLifetimeProps) const

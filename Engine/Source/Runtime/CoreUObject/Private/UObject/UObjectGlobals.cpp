@@ -3706,18 +3706,6 @@ UObject::UObject(const FObjectInitializer& ObjectInitializer)
 	UE_CLOG(ObjectInitializer.Obj != nullptr && ObjectInitializer.Obj != this, LogUObjectGlobals, Fatal, TEXT("UObject(const FObjectInitializer&) constructor called but it's not the object that's currently being constructed with NewObject. Maybe you are trying to construct it on the stack, which is not supported."));
 	const_cast<FObjectInitializer&>(ObjectInitializer).Obj = this;
 	const_cast<FObjectInitializer&>(ObjectInitializer).FinalizeSubobjectClassInitialization();
-
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	// TODO: This can probably be done more efficiently somehow
-	auto* Parent = GetClass();
-	while (Parent != nullptr)
-	{
-		if (Parent->bIsScriptClass)
-			Parent->RuntimeConstructObject(this);
-		Parent = Parent->GetSuperClass();
-	}
-// END HAZE FIX
-
 }
 
 
