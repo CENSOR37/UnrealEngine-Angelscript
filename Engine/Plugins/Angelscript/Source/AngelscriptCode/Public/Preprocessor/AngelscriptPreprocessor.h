@@ -6,6 +6,9 @@
 #include "AngelscriptSettings.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAngelscriptPreprocessHook, struct FAngelscriptPreprocessor&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptModifyClassDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnAngelscriptModifyFunctionDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>, TSharedPtr<FAngelscriptFunctionDesc>);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnAngelscriptModifyPropertyDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>, TSharedPtr<FAngelscriptPropertyDesc>);
 
 struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 {
@@ -29,6 +32,10 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 
 	static FOnAngelscriptPreprocessHook OnProcessChunks;
 	static FOnAngelscriptPreprocessHook OnPostProcessCode;
+
+	static FOnAngelscriptModifyClassDefaults OnModifyClassDefaults;
+	static FOnAngelscriptModifyFunctionDefaults OnModifyFunctionDefaults;
+	static FOnAngelscriptModifyPropertyDefaults OnModifyPropertyDefaults;
 
 	enum class EMacroType : uint8
 	{

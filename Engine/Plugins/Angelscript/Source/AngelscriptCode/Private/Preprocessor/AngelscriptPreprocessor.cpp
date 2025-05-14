@@ -28,6 +28,10 @@
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 
+FOnAngelscriptModifyClassDefaults FAngelscriptPreprocessor::OnModifyClassDefaults;
+FOnAngelscriptModifyFunctionDefaults FAngelscriptPreprocessor::OnModifyFunctionDefaults;
+FOnAngelscriptModifyPropertyDefaults FAngelscriptPreprocessor::OnModifyPropertyDefaults;
+
 FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 {
 	PreprocessorFlags.Add(TEXT("EDITOR"), FAngelscriptManager::bUseEditorScripts);
@@ -824,6 +828,8 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 	// Determine our first code class parent
 	ResolveSuperClass(ClassDesc);
 
+	OnModifyClassDefaults.Broadcast(*this, ClassDesc);
+
 	// If inheriting from a code class we should remove the inheritance from the script
 	if (ClassDesc->bSuperIsCodeClass)
 	{
@@ -1010,6 +1016,8 @@ void FAngelscriptPreprocessor::AnalyzeStructs(FFile& File, FChunk& Chunk)
 		ChunkError(File, Chunk, FString::Printf(TEXT("Error parsing script struct %s. Structs may not inherit from anything."), *ClassDesc->ClassName));
 		bHasError = true;
 	}
+
+	OnModifyClassDefaults.Broadcast(*this, ClassDesc);
 }
 
 void FAngelscriptPreprocessor::ProcessMacros(FFile& File)
@@ -1113,6 +1121,11 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 	else
 	{
 		ClassDesc = Chunk.ClassDesc;
+		if (!ClassDesc.IsValid())
+		{
+			MacroError(File, Macro, TEXT("Error: Method is not inside a valid class"));
+			return;
+		}
 	}
 
 	ClassDesc->Methods.Add(FunctionDesc);
@@ -1138,6 +1151,8 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 
 	bool bHadNotCallable = false;
 	bool bHadCallable = false;
+
+	OnModifyFunctionDefaults.Broadcast(*this, ClassDesc, FunctionDesc);
 
 	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
 	for (auto& Spec : Specs)
@@ -2109,11 +2124,14 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 	bool bHadAttachment = false;
 	bool bIsDefaultComponent = false;
 	bool bIsOverrideComponent = false;
+	bool bIsBindComponent = false;
 
 #if WITH_EDITOR
 	if(Macro.Comment.Len() != 0)
 		PropDesc->Meta.Add(PP_NAME_ToolTip, FormatCommentForToolTip(Macro.Comment));
 #endif
+
+	OnModifyPropertyDefaults.Broadcast(*this, ClassDesc, PropDesc);
 
 	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
 	for (auto& Spec : Specs)
