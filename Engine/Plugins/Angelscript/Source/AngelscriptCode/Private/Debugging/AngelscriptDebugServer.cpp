@@ -450,6 +450,15 @@ void FAngelscriptDebugServer::ProcessScriptLine(class asCContext* Context)
 			}
 		}
 
+		// Never step into automatically generated code, since we have nowhere to place the cursor
+		if (auto* Function = (asCScriptFunction*)Context->GetFunction(0))
+		{
+			if (Function->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+			{
+				bShouldBreak = false;
+			}
+		}
+
 		if (bShouldBreak)
 		{
 			bWasStep = true;
