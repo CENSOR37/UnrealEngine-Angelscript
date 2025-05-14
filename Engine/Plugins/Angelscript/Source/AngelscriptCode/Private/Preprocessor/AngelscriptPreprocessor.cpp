@@ -2337,8 +2337,16 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		{
 			if (!bHadShowOnActor)
 			{
-				PropDesc->bEditConst = false;
-				PropDesc->bEditableOnDefaults = true;
+				if (FAngelscriptManager::ConfigSettings->bDefaultComponentsEditable)
+				{
+					PropDesc->bEditableOnDefaults = true;
+					PropDesc->bEditConst = false;
+				}
+				else
+				{
+					PropDesc->bEditableOnDefaults = false;
+					PropDesc->bEditConst = true;
+				}
 				PropDesc->bEditableOnInstance = false;
 			}
 
@@ -2347,8 +2355,6 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			PropDesc->bInstancedReference = true;
 			bIsDefaultComponent = true;
 
-			//PropDesc->Meta.Add(PP_NAME_Category, TEXT("DefaultComponents"));
-			PropDesc->Meta.Add(PP_NAME_EditInlineDefaults, TEXT("true"));
 			PropDesc->Meta.Add(Spec.Name, TEXT("True"));
 		}
 		else if (Spec.Name == PP_NAME_ShowOnActor)
@@ -2357,6 +2363,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			PropDesc->bEditConst = false;
 			PropDesc->bEditableOnDefaults = true;
 			PropDesc->bEditableOnInstance = true;
+			PropDesc->Meta.Add(PP_NAME_EditInlineDefaults, TEXT("true"));
 			PropDesc->Meta.Add(PP_NAME_EditInline, TEXT("true"));
 		}
 		else if (
@@ -2446,6 +2453,7 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			MacroError(File, Macro, TEXT("Attachments can only be specified on DefaultComponents"));
 			bHasError = true;
 		}
+	
 		if (bHadRootComponent)
 		{
 			MacroError(File, Macro, TEXT("RootComponent can only be specified on DefaultComponents"));
