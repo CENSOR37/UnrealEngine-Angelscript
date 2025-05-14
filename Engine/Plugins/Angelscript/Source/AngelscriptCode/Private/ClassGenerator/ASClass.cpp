@@ -946,8 +946,8 @@ bool UASClass::IsFunctionImplementedInScript(FName InFunctionName) const
 	return Function && Function->GetOuterUClass() && Function->GetOuterUClass()->bIsScriptClass;
 }
 
-static TArray<FObjectInitializer> CurrentObjectInitializers;
-bool GConstructASObjectWithoutDefaults = false;
+static thread_local TArray<FObjectInitializer> CurrentObjectInitializers;
+thread_local bool GConstructASObjectWithoutDefaults = false;
 
 UObject* UASClass::GetConstructingASObject()
 {

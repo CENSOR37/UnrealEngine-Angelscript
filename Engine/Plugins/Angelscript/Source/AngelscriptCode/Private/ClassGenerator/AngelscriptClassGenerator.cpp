@@ -3863,7 +3863,7 @@ void FAngelscriptClassGenerator::PrepareSoftReload(FModuleData& ModuleData, FCla
 	UASClass* Class = (UASClass*)ClassData.OldClass->Class;
 
 	// For soft reloads we need to allocate a CDO without any defaults, to diff to later
-	extern bool GConstructASObjectWithoutDefaults;
+	extern thread_local bool GConstructASObjectWithoutDefaults;
 	GConstructASObjectWithoutDefaults = true;
 
 	UObject* CDONoDefaults;
