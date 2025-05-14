@@ -342,7 +342,6 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 {
 	// Init the state for this entry
 	BC_EntryStart = BC;
-	UsageFlags = 0;
 	ScriptFunction = (asCScriptFunction*)InScriptFunction;
 
 	// Generate the surrounding code for the new function
@@ -3334,7 +3333,6 @@ void FAngelscriptStaticJIT::GenerateCppCode(asIScriptFunction* ScriptFunction, F
 
 		FAngelscriptBytecode& Bytecode = FAngelscriptBytecode::GetBytecode(Instr);
 		Context.NewInstruction();
-		Context.UsageFlags |= Bytecode.GetUsageFlags(Context);
 
 		Bytecode.WriteDebugComment(Context);
 		bool bImplemented = Bytecode.Implement(Context);

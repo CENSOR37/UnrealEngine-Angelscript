@@ -97,11 +97,6 @@ struct FScriptSystemCall
 		SysFunc = ScriptFunction->sysFuncIntf;
 	}
 
-	int32 GetUsageFlags()
-	{
-		return BU_l_objectRegister | BU_l_objectRegister;
-	}
-
 	void MakeCall(FStaticJITContext& Context)
 	{
 		FNativeFunctionContext NativeContext;
@@ -518,6 +513,8 @@ struct FScriptSystemCall
 		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("FunctionReturnValue"), bReturnIsNativeReference);
 
 		Context.PopMultiple(StackOffset);
+
+		NativeForm->PostNativeCall(NativeContext, Context);
 
 		// Check for thrown angelscript exceptions
 		if (bCheckedForObject)
@@ -2570,11 +2567,6 @@ IMPL_BYTECODE_BEGIN(asBC_LdGRdR4)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags(FStaticJITContext& Context) const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LdGRdR4)
 
@@ -2769,6 +2761,16 @@ IMPL_BYTECODE_BEGIN(asBC_RET)
 };
 IMPL_BYTECODE_END(asBC_RET)
 
+IMPL_BYTECODE_BEGIN(asBC_RetInfo)
+{
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		Context.Line("SCRIPT_DEBUG_RETURN_INFO({0})", asBC_INTARG(Context.BC));
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_RetInfo)
+
 IMPL_BYTECODE_BEGIN(asBC_JMP)
 {
 	void PrePass(FStaticJITContext& Context) const override
@@ -2808,11 +2810,6 @@ IMPL_BYTECODE_BEGIN(asBC_JZ)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JZ)
 
@@ -2833,11 +2830,6 @@ IMPL_BYTECODE_BEGIN(asBC_JNZ)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JNZ)
 
@@ -2858,11 +2850,6 @@ IMPL_BYTECODE_BEGIN(asBC_JS)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JS)
 
@@ -2883,11 +2870,6 @@ IMPL_BYTECODE_BEGIN(asBC_JNS)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JNS)
 
@@ -2908,11 +2890,6 @@ IMPL_BYTECODE_BEGIN(asBC_JP)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JP)
 
@@ -2933,11 +2910,6 @@ IMPL_BYTECODE_BEGIN(asBC_JNP)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JNP)
 
@@ -2953,11 +2925,6 @@ IMPL_BYTECODE_BEGIN(asBC_TZ)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TZ)
 
@@ -2973,11 +2940,6 @@ IMPL_BYTECODE_BEGIN(asBC_TNZ)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TNZ)
 
@@ -2993,11 +2955,6 @@ IMPL_BYTECODE_BEGIN(asBC_TS)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TS)
 
@@ -3013,11 +2970,6 @@ IMPL_BYTECODE_BEGIN(asBC_TNS)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TNS)
 
@@ -3033,11 +2985,6 @@ IMPL_BYTECODE_BEGIN(asBC_TP)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TP)
 
@@ -3053,11 +3000,6 @@ IMPL_BYTECODE_BEGIN(asBC_TNP)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_TNP)
 
@@ -3101,11 +3043,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCi16)
 		Context.Line("(**(int16**)&l_valueRegister)++;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCi16)
 
@@ -3117,11 +3054,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCi8)
 		Context.Line("(**(int8**)&l_valueRegister)++;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCi8)
 
@@ -3133,11 +3065,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECi16)
 		Context.Line("(**(int16**)&l_valueRegister)--;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECi16)
 
@@ -3149,11 +3076,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECi8)
 		Context.Line("(**(int8**)&l_valueRegister)--;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECi8)
 
@@ -3165,11 +3087,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCi)
 		Context.Line("(**(int32**)&l_valueRegister)++;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCi)
 
@@ -3181,11 +3098,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECi)
 		Context.Line("(**(int32**)&l_valueRegister)--;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECi)
 
@@ -3197,11 +3109,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCf)
 		Context.Line("(**(float**)&l_valueRegister)++;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCf)
 
@@ -3213,11 +3120,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECf)
 		Context.Line("(**(float**)&l_valueRegister)--;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECf)
 
@@ -3229,11 +3131,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCd)
 		Context.Line("(**(double**)&l_valueRegister)++;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCd)
 
@@ -3245,11 +3142,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECd)
 		Context.Line("(**(double**)&l_valueRegister)--;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECd)
 
@@ -3507,11 +3399,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPd)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPd)
 
@@ -3528,11 +3415,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPu)
 
@@ -3549,11 +3431,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPf)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPf)
 
@@ -3570,11 +3447,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPi)
 
@@ -3590,11 +3462,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIi)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPIi)
 
@@ -3610,11 +3477,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIf)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPIf)
 
@@ -3630,11 +3492,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIu)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPIu)
 
@@ -3710,11 +3567,6 @@ IMPL_BYTECODE_BEGIN(asBC_PopRPtr)
 		return true;
 	}
 
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
-
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
 	{
 		return -2;
@@ -3730,11 +3582,6 @@ IMPL_BYTECODE_BEGIN(asBC_PshRPtr)
 		Context.PushPtr("l_valueRegister");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
 	{
@@ -3765,14 +3612,6 @@ IMPL_BYTECODE_BEGIN(asBC_CALLSYS)
 		return true;
 	}
 
-	virtual int32 GetUsageFlags(FStaticJITContext& Context) const override
-	{
-		auto* ScriptFunction = (asCScriptFunction*)asBC_PTRARG(Context.BC);
-
-		FScriptSystemCall Call(ScriptFunction, FScriptSystemCall::ELookupType::PtrArg);
-		return Call.GetUsageFlags();
-	};
-
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
 	{
 		auto* ScriptFunction = (asCScriptFunction*)asBC_PTRARG(Context.BC);
@@ -3791,14 +3630,6 @@ IMPL_BYTECODE_BEGIN(asBC_Thiscall1)
 		Call.MakeCall(Context);
 		return true;
 	}
-
-	virtual int32 GetUsageFlags(FStaticJITContext& Context) const override
-	{
-		auto* ScriptFunction = (asCScriptFunction*)asBC_PTRARG(Context.BC);
-
-		FScriptSystemCall Call(ScriptFunction, FScriptSystemCall::ELookupType::PtrArg);
-		return Call.GetUsageFlags();
-	};
 
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
 	{
@@ -3993,11 +3824,6 @@ IMPL_BYTECODE_BEGIN(asBC_LOADOBJ)
 		Context.Line("{0} = nullptr;", Context.VArg_Var(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_objectRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LOADOBJ)
 
@@ -4010,11 +3836,6 @@ IMPL_BYTECODE_BEGIN(asBC_STOREOBJ)
 		Context.Line("l_objectRegister = nullptr;");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_objectRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_STOREOBJ)
 
@@ -4408,11 +4229,6 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoR1)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CpyVtoR1)
 
@@ -4447,11 +4263,6 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoR4)
 
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CpyVtoR4)
 
@@ -4481,11 +4292,6 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoR8)
 
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CpyVtoR8)
 
@@ -4618,11 +4424,6 @@ IMPL_BYTECODE_BEGIN(asBC_CpyRtoV4)
 		ByteCode_CpyRToV(Context);
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CpyRtoV4)
 
@@ -4633,11 +4434,6 @@ IMPL_BYTECODE_BEGIN(asBC_CpyRtoV8)
 		ByteCode_CpyRToV(Context);
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CpyRtoV8)
 
@@ -4682,11 +4478,6 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV1)
 		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 1);", Context.VArg_Address(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_WRTV1)
 
@@ -4703,11 +4494,6 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV2)
 		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 2);", Context.VArg_Address(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_WRTV2)
 
@@ -4724,11 +4510,6 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV4)
 		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 4);", Context.VArg_Address(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_WRTV4)
 
@@ -4748,11 +4529,6 @@ IMPL_BYTECODE_BEGIN(asBC_WRTV8)
 		Context.Line("memcpy((void*)l_valueRegister, (void*){0}, 8);", Context.VArg_Address(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_WRTV8)
 
@@ -4766,11 +4542,6 @@ IMPL_BYTECODE_BEGIN(asBC_RDR1)
 		Context.Line("{0} = value_read<asBYTE>((void*)l_valueRegister);", Context.VArg_Var(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_RDR1)
 
@@ -4784,11 +4555,6 @@ IMPL_BYTECODE_BEGIN(asBC_RDR2)
 		Context.Line("{0} = value_read<asWORD>((void*)l_valueRegister);", Context.VArg_Var(0));
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_RDR2)
 
@@ -4812,11 +4578,6 @@ IMPL_BYTECODE_BEGIN(asBC_RDR4)
 
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_RDR4)
 
@@ -4844,11 +4605,6 @@ IMPL_BYTECODE_BEGIN(asBC_RDR8)
 
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_RDR8)
 
@@ -4861,11 +4617,6 @@ IMPL_BYTECODE_BEGIN(asBC_LDG)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LDG)
 
@@ -4877,11 +4628,6 @@ IMPL_BYTECODE_BEGIN(asBC_LDV)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LDV)
 
@@ -4918,11 +4664,6 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtr)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CmpPtr)
 
@@ -4937,11 +4678,6 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtrNull)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CmpPtrNull)
 
@@ -4958,11 +4694,6 @@ IMPL_BYTECODE_BEGIN(asBC_ThrowException)
 		Context.ExceptionCleanupAndReturn(false, false);
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_ThrowException)
 
@@ -5596,11 +5327,6 @@ IMPL_BYTECODE_BEGIN(asBC_Cast)
 		check(false); // Unsupported, we use a different way of casting
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_objectRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_Cast)
 
@@ -5755,11 +5481,6 @@ IMPL_BYTECODE_BEGIN(asBC_INCi64)
 		Context.Line("++(**(asQWORD**)&l_valueRegister);");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_INCi64)
 
@@ -5771,11 +5492,6 @@ IMPL_BYTECODE_BEGIN(asBC_DECi64)
 		Context.Line("--(**(asQWORD**)&l_valueRegister);");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_DECi64)
 
@@ -5989,11 +5705,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi64)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPi64)
 
@@ -6010,11 +5721,6 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu64)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_CMPu64)
 
@@ -6071,11 +5777,6 @@ IMPL_BYTECODE_BEGIN(asBC_ClrHi)
 
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_ClrHi)
 
@@ -6134,11 +5835,6 @@ IMPL_BYTECODE_BEGIN(asBC_LoadThisR)
 		}
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LoadThisR)
 
@@ -6281,11 +5977,6 @@ IMPL_BYTECODE_BEGIN(asBC_LoadRObjR)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LoadRObjR)
 
@@ -6307,11 +5998,6 @@ IMPL_BYTECODE_BEGIN(asBC_LoadVObjR)
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_LoadVObjR)
 
@@ -6365,11 +6051,6 @@ IMPL_BYTECODE_BEGIN(asBC_JLowZ)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JLowZ)
 
@@ -6405,11 +6086,6 @@ IMPL_BYTECODE_BEGIN(asBC_JLowNZ)
 		Context.Line("}");
 		return true;
 	}
-
-	virtual int32 GetUsageFlags() const override
-	{
-		return BU_l_valueRegister;
-	};
 };
 IMPL_BYTECODE_END(asBC_JLowNZ)
 

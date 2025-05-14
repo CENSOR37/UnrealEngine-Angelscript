@@ -161,8 +161,6 @@ struct FStaticJITContext
 
 	void NewInstruction();
 
-	int32 UsageFlags = 0;
-
 	void AdvanceBC(int32 AdvanceAmount);
 	void AdvanceBC();
 	int32 GetBCOffset();

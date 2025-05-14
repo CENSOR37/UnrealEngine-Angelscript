@@ -6,13 +6,6 @@
 
 #include "AngelscriptType.h"
 
-enum EBytecodeUsageFlag
-{
-	BU_l_fp_write = 0x1,
-	BU_l_valueRegister = 0x2,
-	BU_l_objectRegister = 0x4,
-};
-
 struct FAngelscriptBytecode
 {
 	static TMap<asEBCInstr, FAngelscriptBytecode*>& GetBytecodeMap();
@@ -29,11 +22,7 @@ struct FAngelscriptBytecode
 	virtual void WriteDebugComment(FStaticJITContext& Context) const {}
 	virtual bool CanModifyStackVolatiles(FStaticJITContext& Context) const { return true; }
 
-	virtual int32 GetUsageFlags(FStaticJITContext& Context) const { return GetUsageFlags(); };
 	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const { return 0; };
-
-protected:
-	virtual int32 GetUsageFlags() const { return 0; };
 };
 
 template<typename T, asEBCInstr Instr>
