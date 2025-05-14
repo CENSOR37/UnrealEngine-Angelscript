@@ -218,6 +218,20 @@ FORCEINLINE FScriptCall& CurrentCall_NoCheck()
 	return *GCurrentCall;
 }
 
+ANGELSCRIPTCODE_API void RetrieveAngelscriptEventCallParms(void*& OutEventCall, void*& OutParms)
+{
+	FScriptCall& Call = CurrentCall();
+	Call.ExecutePreamble();
+
+	OutEventCall = &Call;
+	OutParms = &Call.ArgumentBuffer[0];
+}
+
+ANGELSCRIPTCODE_API void ReturnAngelscriptEventCallParms(void* EventCall, void* Parms)
+{
+	((FScriptCall*)EventCall)->ExecuteCleanup();
+}
+
 void BindPushArgument(FAngelscriptManager& Manager, const FString& PushTypeName, TSharedPtr<FAngelscriptType> Type)
 {
 	Manager.BoundBlueprintEventArgumentSpecializations.Add(PushTypeName);

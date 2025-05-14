@@ -26,6 +26,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 {
 	virtual ~FScriptFunctionNativeForm() {}
 	virtual FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const { return FNativeFunctionCall{}; };
+	virtual void PostNativeCall(FNativeFunctionContext& Context, struct FStaticJITContext& JITContext) const {}
 	virtual bool ShouldIgnoreObjectArgument() const { return false; }
 	virtual bool IsTrivialFunction(EScriptFunctionCallMethod Method) const { return false; }
 	virtual bool CanSkipObjectNullCheck(EScriptFunctionCallMethod Method) const { return false; }
@@ -45,6 +46,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindNativeAssignment(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
 	static void BindNativeMethod(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial);
 	static void BindNativeFunction(const ANSICHAR* Name, bool bTrivial);
+	static void BindNativeFunctionWithEventParms(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header);
 	static void BindNativeFunctionHeader(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header);
 	static void BindUFunction(class UFunction* Function, const FString& Name, bool bTrivial);
 

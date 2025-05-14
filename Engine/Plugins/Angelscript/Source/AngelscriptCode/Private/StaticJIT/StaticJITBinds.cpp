@@ -1015,4 +1015,49 @@ void FScriptFunctionNativeForm::BindEventFunctionExecute()
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeEventFunctionExecute());
 }
 
+struct FScriptNativeFunctionWithEventParms : public FScriptFunctionNativeForm
+{
+	const ANSICHAR* Name;
+	const ANSICHAR* Header;
+	bool bTrivial;
+	
+	FScriptNativeFunctionWithEventParms(const ANSICHAR* InName, bool InTrivial, const ANSICHAR* InHeader)
+		: Name(InName), Header(InHeader), bTrivial(InTrivial)
+	{
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return bTrivial;
+	}
+
+	FNativeFunctionCall GenerateCall(FNativeFunctionContext& Context) const override
+	{
+		FNativeFunctionCall Call;
+		Call.CallCode = FString::Printf(TEXT("%s("), ANSI_TO_TCHAR(Name));
+		Context.AppendArgumentsTo(Call.CallCode);
+		if (Context.ArgumentValues.Num() != 0)
+			Call.CallCode += TEXT(", ");
+		Call.CallCode += TEXT("&l_ParmStruct[0])");
+		Call.Header = ANSI_TO_TCHAR(Header);
+		if (Call.Header.Len() != 0)
+			Call.Header = FString::Printf(TEXT("#include \"%s\""), *Call.Header);
+
+		return Call;
+	}
+
+	void PostNativeCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		extern void CleanupPropertiesInParm(FNativeFunctionContext& Context, FStaticJITContext& JITContext);
+		CleanupPropertiesInParm(Context, JITContext);
+	}
+};
+
+void FScriptFunctionNativeForm::BindNativeFunctionWithEventParms(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeFunctionWithEventParms(Name, bTrivial, Header));
+}
+
 #endif // AS_CAN_GENERATE_JIT
