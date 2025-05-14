@@ -3199,7 +3199,10 @@ void FRenderAssetStreamingManager::AddReferencedObjects(FReferenceCollector& Col
 	 */
 	if(!AsyncWork->IsDone())
 	{
-		Collector.AddReferencedObjects(ReferencedRenderAssets);
+		for (TObjectPtr<UStreamableRenderAsset>& ReferencedRenderAsset : ReferencedRenderAssets)
+		{
+			Collector.AddReferencedObject(ReferencedRenderAsset);
+		}
 	}
 }
 FString FRenderAssetStreamingManager::GetReferencerName() const
