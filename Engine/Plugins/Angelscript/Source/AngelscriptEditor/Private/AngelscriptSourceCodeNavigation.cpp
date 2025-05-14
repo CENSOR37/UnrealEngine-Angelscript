@@ -2,6 +2,7 @@
 #include "AngelscriptManager.h"
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
+#include "AngelscriptSettings.h"
 
 class FAngelscriptSourceCodeNavigation : public ISourceCodeNavigationHandler
 {
@@ -102,17 +103,28 @@ private:
 
 		FString Path = Module->Code[0].AbsoluteFilename;
 		if (LineNo != -1)
-			FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("--goto \"%s:%d\""), *Path, LineNo));
+			OpenVsCode(FString::Printf(TEXT("--goto \"%s:%d\""), *Path, LineNo));
 		else
-			FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *Path));
+			OpenVsCode(FString::Printf(TEXT("\"%s\""), *Path));
 	}
 
 	void OpenFile(const FString& Path, int LineNo = -1)
 	{
 		if (LineNo != -1)
-			FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("--goto \"%s:%d\""), *Path, LineNo));
+			OpenVsCode(FString::Printf(TEXT("--goto \"%s:%d\""), *Path, LineNo));
 		else
-			FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *Path));
+			OpenVsCode(FString::Printf(TEXT("\"%s\""), *Path));
+	}
+
+	void OpenVsCode(FString Params)
+	{
+		if (FAngelscriptManager::ConfigSettings->bOpenFolderOnVSCodeSourceLinks)
+		{
+			const FString ScriptPath = FAngelscriptManager::Get().GetScriptRootDirectory();
+			Params = FString::Printf(TEXT("\"%s\" %s"), *ScriptPath, *Params);
+		}
+
+		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *Params);
 	}
 
 	TSharedPtr<FAngelscriptClassDesc> GetClassDesc(const UStruct* Struct, TSharedPtr<FAngelscriptModuleDesc>* OutModule = nullptr)

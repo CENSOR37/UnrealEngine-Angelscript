@@ -161,6 +161,15 @@ public:
 	bool bWarnIntegerDivision = true;
 
 	/**
+	 * When opening a file in vscode by clicking a source link (for example, by clicking a Class link),
+	 * always open in a vscode workspace with the Script folder as the opened workspace.
+	 *
+	 * You should turn this off if you're using a specific vscode workspace definition, rather than just opening the folder.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Editor")
+	bool bOpenFolderOnVSCodeSourceLinks = true;
+
+	/**
 	 * Throw an exception when calling a function that requires a World Context to be set, but the current object is not in a world.
 	 * Note: this error is only checked in editor for performance reasons.
 	 */
