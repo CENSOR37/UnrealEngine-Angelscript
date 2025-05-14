@@ -168,11 +168,20 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 		extern UNREALED_API TMap<UObject*, UObject*> GAngelscriptAdditionalReplacementObjects;
 		for (auto& Elem : ReloadStructs)
-			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		{
+			if (Elem.Key != nullptr)
+				GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		}
 		for (auto& Elem : ReloadDelegates)
-			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		{
+			if (Elem.Key != nullptr)
+				GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		}
 		for (auto& Elem : ReloadAssets)
-			GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		{
+			if (Elem.Key != nullptr)
+				GAngelscriptAdditionalReplacementObjects.Add(Elem.Key, Elem.Value);
+		}
 
 		// Call into unreal's standard reinstancing system to
 		// actually recreate objects using the old classes.
