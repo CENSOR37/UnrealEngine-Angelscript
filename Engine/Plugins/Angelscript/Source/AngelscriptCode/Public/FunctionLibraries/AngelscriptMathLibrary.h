@@ -357,9 +357,9 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
-	static FVector GetSafeNormal2D(const FVector& Vector, const FVector& UpDirection, double Tolerance = 0.0000001, const FVector& ResultIfZero = FVector::ZeroVector)
+	static FVector GetSafeNormal2D(const FVector& Vector, const FVector& UpDirection, double Tolerance = 0.0, const FVector& ResultIfZero = FVector::ZeroVector)
 	{
-		return FVector::VectorPlaneProject(Vector, UpDirection).GetSafeNormal(Tolerance, ResultIfZero);
+		return FVector::VectorPlaneProject(Vector, UpDirection).GetSafeNormal(Tolerance <= 0.0 ? SMALL_NUMBER : Tolerance, ResultIfZero);
 	}
 
 	// Get the angle in radians between two vectors. Vectors are not assumed to be normalized.
