@@ -5032,7 +5032,7 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 				ModuleData.NewModule->bModuleSwapInError = true;
 				continue;
 			}
-			else if (!Comp.ComponentClass->IsChildOf(ClassOfOverrideComponent))
+			else if (!Comp.ComponentClass->IsChildOf(ClassOfOverrideComponent->GetMostUpToDateClass()))
 			{
 				FAngelscriptManager::Get().ScriptCompileError(
 					ModuleData.NewModule, Property->LineNumber,
