@@ -80,7 +80,14 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 
 		Writer << Headers;
 
-		FFileHelper::SaveArrayToFile(HeaderData, *(Path + TEXT(".Headers")));
+		bool bSaveSuccess = FFileHelper::SaveArrayToFile(HeaderData, *(Path + TEXT(".Headers")));
+		if (IsRunningCookCommandlet())
+		{
+			if (!bSaveSuccess)
+			{
+				UE_LOG(Angelscript, Error, TEXT("Unable to write the Script/Binds.Cache.Headers file during cook"));
+			}
+		}
 	}
 #endif
 }
