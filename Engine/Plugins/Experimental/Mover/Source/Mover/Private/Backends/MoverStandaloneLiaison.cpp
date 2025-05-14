@@ -351,7 +351,7 @@ void UMoverStandaloneLiaisonComponent::TickMovementSimulation(float DeltaSeconds
 	FMoverTimeStep TimeStep;
 	TimeStep.ServerFrame = CurrentSimFrame;
 	TimeStep.BaseSimTimeMs = CurrentSimTimeMs;
-	TimeStep.StepMs = FMath::Floor(DeltaSeconds * 1000.f);
+	TimeStep.StepMs = DeltaSeconds * 1000.f;
 
 	WorkingStartData.InputCmd = LastProducedInputCmd;
 
