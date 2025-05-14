@@ -14768,6 +14768,17 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
 				iInc = asBC_INCi64;
 				iDec = asBC_DECi64;
 			}
+			else if( ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttInt, false)) ||
+			         ctx->type.dataType.IsEqualExceptRef(asCDataType::CreatePrimitive(ttUInt, false)) )
+			{
+				iInc = asBC_INCi;
+				iDec = asBC_DECi;
+			}
+			else
+			{
+				Error(TXT_ILLEGAL_OPERATION, node);
+				return -1;
+			}
 		}
 		else
 		{
