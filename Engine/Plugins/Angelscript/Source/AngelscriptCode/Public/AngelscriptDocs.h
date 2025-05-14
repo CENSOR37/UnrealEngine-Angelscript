@@ -5,11 +5,13 @@
 #define AS_DOC(FunctionId, Documentation) FAngelscriptDocs::AddUnrealDocumentation(FunctionId, Documentation);
 #define SCRIPT_BIND_DOCUMENTATION(Documentation) FAngelscriptDocs::AddUnrealDocumentation(FAngelscriptBinds::GetPreviousFunctionId(), TEXT(Documentation), TEXT(""), nullptr);
 #define SCRIPT_GLOBAL_DOCUMENTATION(Documentation) FAngelscriptDocs::AddDocumentationForGlobalVariable(FAngelscriptBinds::GetPreviousGlobalVariableId(), TEXT(Documentation));
+#define SCRIPT_PROPERTY_DOCUMENTATION(Binds, Documentation) FAngelscriptDocs::AddUnrealDocumentationForProperty(Binds.GetTypeId(), FAngelscriptBinds::GetPreviousPropertyOffset(), TEXT(Documentation));
 #define SCRIPT_MANUAL_BIND_META(MetaName, MetaValue) FAngelscriptDocs::AddScriptFunctionMeta(FAngelscriptBinds::GetPreviousFunctionId(), TEXT(MetaName), TEXT(MetaValue));
 #else
 #define AS_DOC(...) 
 #define SCRIPT_BIND_DOCUMENTATION(...)
 #define SCRIPT_GLOBAL_DOCUMENTATION(...) 
+#define SCRIPT_PROPERTY_DOCUMENTATION(...) 
 #define SCRIPT_MANUAL_BIND_META(...) 
 #endif
 

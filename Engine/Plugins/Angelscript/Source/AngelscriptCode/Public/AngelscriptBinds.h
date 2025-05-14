@@ -457,6 +457,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void CompileOutPreviousBindAsMethodChain();
 
 	asITypeInfo* GetTypeInfo();
+	int GetTypeId();
 	void SetTypeUserData(void* UserData);
 
 	bool HasMethod(const FString& MethodName);
@@ -466,6 +467,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static asIScriptFunction* GetPreviousBind();
 	static int32 GetPreviousFunctionId() { return PreviouslyBoundFunction; }
 	static int32 GetPreviousGlobalVariableId() { return PreviouslyBoundGlobalProperty; }
+	static int32 GetPreviousPropertyOffset() { return PreviouslyBoundPropertyOffset; }
 	static void DeprecatePreviousBind(const ANSICHAR* DeprecationMessage);
 	static void SetPreviousBindIsGeneratedAccessor(bool bIsAccessor);
 	static void SetPreviousBindIsEditorOnly(bool bEditorOnly);
@@ -509,6 +511,7 @@ private:
 	static void OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams);
 	static int PreviouslyBoundFunction;
 	static int PreviouslyBoundGlobalProperty;
+	static int PreviouslyBoundPropertyOffset;
 
 	static void SetPreviousBoundPropertyPureConstant(asQWORD ConstantValue);
 

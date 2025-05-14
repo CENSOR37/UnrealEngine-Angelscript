@@ -123,6 +123,7 @@ void FAngelscriptBinds::BindBehaviour(asEBehaviours Beh, FBindString Signature, 
 
 int FAngelscriptBinds::PreviouslyBoundFunction = -1;
 int FAngelscriptBinds::PreviouslyBoundGlobalProperty = -1;
+int FAngelscriptBinds::PreviouslyBoundPropertyOffset = -1;
 asIScriptFunction* FAngelscriptBinds::GetPreviousBind()
 {
 	if (PreviouslyBoundFunction == -1)
@@ -403,6 +404,7 @@ void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset)
 {
 	auto& Manager = FAngelscriptManager::Get();
 	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset);
+	PreviouslyBoundPropertyOffset = (int)Offset;
 }
 
 void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams)
@@ -410,6 +412,7 @@ void FAngelscriptBinds::BindProperty(FBindString Signature, size_t Offset, const
 	auto& Manager = FAngelscriptManager::Get();
 	const asUINT Access = asCObjectProperty::GenerateExposedType(BindParams.bCanEdit, BindParams.bCanRead, BindParams.bCanWrite);
 	Manager.Engine->RegisterObjectProperty(ClassName.ToCString(), Signature.ToCString(), Offset, 0, false, Access, BindParams.bProtected);
+	PreviouslyBoundPropertyOffset = (int)Offset;
 }
 
 int FAngelscriptBinds::BindGlobalFunction(FBindString Signature, asSFuncPtr Function, ASAutoCaller::FunctionCaller Caller, void* UserData)
@@ -506,6 +509,17 @@ asITypeInfo* FAngelscriptBinds::GetTypeInfo()
 		ScriptType = Manager.Engine->GetTypeInfoByName(ClassName.ToCString());
 	}
 	return ScriptType;
+}
+
+int FAngelscriptBinds::GetTypeId()
+{
+	auto* BindType = ScriptType;
+	if (BindType == nullptr)
+		BindType = GetTypeInfo();
+	if (BindType != nullptr)
+		return BindType->GetTypeId();
+	else
+		return -1;
 }
 
 void FAngelscriptBinds::SetTypeUserData(void* UserData)
