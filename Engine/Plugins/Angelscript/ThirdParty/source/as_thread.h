@@ -58,6 +58,10 @@ public:
 	asIScriptFunction* activeFunction = nullptr;
 	struct FScriptExecution* activeExecution = nullptr;
 
+#if !UE_BUILD_SHIPPING
+	int ReturnInfo = -1;
+#endif
+
 protected:
 
 	friend class asCThreadManager;

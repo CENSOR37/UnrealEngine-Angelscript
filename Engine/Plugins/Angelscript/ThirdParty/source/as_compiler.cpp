@@ -11629,6 +11629,9 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 	}
 	else if( vnode->nodeType == snConstant )
 	{
+		ctx->exprNode = node;
+		ctx->noDiscardExpression = true;
+
 		if( vnode->tokenType == ttIntConstant )
 		{
 			asCString value(&script->code[vnode->tokenPos], vnode->tokenLength);
@@ -11834,6 +11837,8 @@ int asCCompiler::CompileExpressionValue(asCScriptNode *node, asCExprContext *ctx
 	else if( vnode->nodeType == snCast )
 	{
 		// Implement the cast operator
+		ctx->exprNode = node;
+		ctx->noDiscardExpression = true;
 		return CompileConversion(vnode, ctx);
 	}
 	else if( vnode->nodeType == snUndefined && vnode->tokenType == ttVoid )
@@ -12461,6 +12466,8 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
 
 				ctx->bc.AddCode(&args[0]->bc);
 				ctx->type = args[0]->type;
+				ctx->noDiscardExpression = args[0]->noDiscardExpression;
+				ctx->noDiscardFunction = args[0]->noDiscardFunction;
 
 				asDELETE(args[0], asCExprContext);
 
@@ -17737,6 +17744,8 @@ void asCCompiler::CompileBooleanOperator(asCScriptNode *node, asCExprContext *lc
 
 void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType opToken)
 {
+	ctx->exprNode = node;
+
 	// Process the property accessor as get
 	ProcessPropertyGetAccessor(lctx, node);
 	ProcessPropertyGetAccessor(rctx, node);
