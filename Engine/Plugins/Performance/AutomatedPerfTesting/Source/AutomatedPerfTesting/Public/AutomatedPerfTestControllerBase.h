@@ -131,6 +131,10 @@ protected:
 
 	UE_API void SetupGameModeInstance();
 
+	UE_API virtual FString GetInsightsFilename();
+	UE_API virtual FString GetCSVFilename();
+
+
 private:
 	FString TraceChannels;
 	FString TestDatetime;
