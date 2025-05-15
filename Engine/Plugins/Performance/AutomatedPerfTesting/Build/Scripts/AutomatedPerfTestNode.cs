@@ -138,6 +138,24 @@ namespace AutomatedPerfTest
 			HandledErrors = new List<HandledError>();
 		}
 
+		protected virtual string GetNormalizedInsightsFileName(string FileName) => FileName.Replace(".csv", ".utrace");
+
+		protected string GetNormalizedInsightsFileName(string CSVFileName, string TestTypeLiteral)
+		{
+			int Index = CSVFileName.IndexOf(TestTypeLiteral);
+
+			if (Index < 0)
+			{
+				Index = CSVFileName.ToLower().IndexOf(".csv");
+			}
+			else
+			{
+				Index = Index + TestTypeLiteral.Length;
+			}
+
+			return CSVFileName.Substring(0, Index) + ".utrace";
+		}
+
 		/// <summary>
 		/// Periodically called while test is running. Updates logs.
 		/// </summary>
@@ -366,8 +384,9 @@ namespace AutomatedPerfTest
 							IEnumerable<CsvImportEntry> CsvImportEntries = ImportEntries as CsvImportEntry[] ?? ImportEntries.ToArray();
 							if (GetConfiguration().DoInsightsTrace)
 							{
-								string InsightsFilename = Path.GetFileNameWithoutExtension(CsvImportEntries.First().CsvFilename)
-									.Replace(".csv", ".utrace");
+								string InsightsFilename = Path.GetFileNameWithoutExtension(CsvImportEntries.First().CsvFilename);
+
+								InsightsFilename = GetNormalizedInsightsFileName(InsightsFilename);
 
 								// recursively look for trace files that match the CSV's filename in the artifact path
 								string[] MatchingTraces = FindFiles($"*{InsightsFilename}", true, ArtifactPath);
@@ -984,6 +1003,11 @@ namespace AutomatedPerfTest
 
 			return OutSequenceList;
 		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Sequence");
+		}
 	}
 
 	/// <summary>
@@ -1142,6 +1166,10 @@ namespace AutomatedPerfTest
 
 			return OutReplayList;
 		}
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Replay");
+		}
 
 		private readonly string ReplayDataSourceName = "ReplayRun";
 		private readonly string ReplayParamName = "AutomatedPerfTest.ReplayPerfTest.ReplayName";
@@ -1195,6 +1223,11 @@ namespace AutomatedPerfTest
 			}
 
 			return Config;
+		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_StaticCamera");
 		}
 	}
 
@@ -1259,6 +1292,11 @@ namespace AutomatedPerfTest
 			}
 
 			return Config;
+		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Materials");
 		}
 	}
 
