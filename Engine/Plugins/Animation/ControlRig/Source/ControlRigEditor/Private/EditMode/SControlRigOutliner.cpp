@@ -2194,6 +2194,7 @@ void SControlRigOutliner::HandleSelectionChanged(TSharedPtr<FMultiRigTreeElement
 		HierarchyTreeView->GetTreeView()->SetItemSelection(AddToSelection, true);
 	}
 	
+	const bool bSetupUndo = bEndTransaction;
 	//due to how Sequencer Tree View will redo selection on next tick if we aren't keeping or toggling selection we need to clear it out
 	if (FSlateApplication::Get().GetModifierKeys().IsShiftDown() == false || FSlateApplication::Get().GetModifierKeys().IsControlDown() == false)
 	{
@@ -2205,7 +2206,7 @@ void SControlRigOutliner::HandleSelectionChanged(TSharedPtr<FMultiRigTreeElement
 			{
 				if (CurrentSelection.Key)
 				{
-					CurrentSelection.Key->ClearControlSelection();
+					CurrentSelection.Key->ClearControlSelection(bSetupUndo);
 				}
 			}
 			if (GEditor)
@@ -2233,7 +2234,7 @@ void SControlRigOutliner::HandleSelectionChanged(TSharedPtr<FMultiRigTreeElement
 		{
 			URigHierarchyController* Controller = ((URigHierarchy*)Hierarchy)->GetController(true);
 			check(Controller);
-			Controller->SetSelection(RigAndKeys.Value);
+			Controller->SetSelection(RigAndKeys.Value, false, bSetupUndo);
 		}
 	}
 	if (bEndTransaction)
