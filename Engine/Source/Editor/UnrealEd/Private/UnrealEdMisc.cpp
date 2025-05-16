@@ -102,6 +102,7 @@
 #include "Factories/FbxAssetImportData.h"
 #include "Factories/FbxSkeletalMeshImportData.h"
 #include "Factories/FbxStaticMeshImportData.h"
+#include "OutputLogModule.h"
 
 
 #define USE_UNIT_TESTS 0
@@ -597,6 +598,14 @@ void FUnrealEdMisc::OnInit()
 	FEditorDelegates::OnEditorInitialized.Broadcast(TotalEditorStartupTime);
 	
 	GShaderCompilingManager->PrintStats();
+
+#if RHI_NEW_GPU_PROFILER
+	OnProfileGPUHandle = UE::RHI::GPUProfiler::OnProfileGPU.AddLambda([this]()
+	{
+		FOutputLogModule& OutputLogModule = FModuleManager::Get().LoadModuleChecked<FOutputLogModule>("OutputLog");
+		OutputLogModule.FocusOutputLogAndScrollToEnd();
+	});
+#endif
 }
 
 FString FUnrealEdMisc::FindMapFileFromPartialName(const FString& PartialMapName)
@@ -1051,6 +1060,13 @@ void FUnrealEdMisc::OnExit()
 	{
 		NavigationBuildingNotificationHandler = NULL;
 	}
+
+#if RHI_NEW_GPU_PROFILER
+	if (OnProfileGPUHandle.IsValid())
+	{
+		UE::RHI::GPUProfiler::OnProfileGPU.Remove(OnProfileGPUHandle);
+	}
+#endif
 
 	// Report session maximum window and tab counts to engine analytics, if available
 	if (FEngineAnalytics::IsAvailable())
