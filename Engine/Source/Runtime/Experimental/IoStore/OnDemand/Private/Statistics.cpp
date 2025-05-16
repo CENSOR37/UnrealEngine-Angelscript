@@ -1154,7 +1154,7 @@ void FOnDemandContentInstallerStats::OnRequestCompleted(
 
 	{
 		TUniqueLock Lock(InstallerAnalytics);
-		if (ErrorCode != EIoErrorCode::Ok)
+		if (ErrorCode != EIoErrorCode::Ok && ErrorCode != EIoErrorCode::Cancelled)
 		{
 			InstallerAnalytics.InstallErrorCount++;
 		}
@@ -1225,6 +1225,11 @@ void FOnDemandInstallCacheStats::OnStartupError(EIoErrorCode ErrorCode)
 
 void FOnDemandInstallCacheStats::OnFlush(EIoErrorCode ErrorCode, int64 ByteCount)
 {
+	if (ErrorCode == EIoErrorCode::Cancelled)
+	{
+		return;
+	}
+
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
 	if (ErrorCode != EIoErrorCode::Ok)
 	{
@@ -1236,6 +1241,11 @@ void FOnDemandInstallCacheStats::OnFlush(EIoErrorCode ErrorCode, int64 ByteCount
 
 void FOnDemandInstallCacheStats::OnJournalCommit(EIoErrorCode ErrorCode, int64 ByteCount)
 {
+	if (ErrorCode == EIoErrorCode::Cancelled)
+	{
+		return;
+	}
+
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
 	if (ErrorCode != EIoErrorCode::Ok)
 	{
@@ -1257,6 +1267,11 @@ void FOnDemandInstallCacheStats::OnPurge(
 	uint64 BytesToPurge,
 	uint64 PurgedBytes)
 {
+	if (ErrorCode == EIoErrorCode::Cancelled)
+	{
+		return;
+	}
+
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
 	if (ErrorCode != EIoErrorCode::Ok)
 	{
@@ -1268,6 +1283,11 @@ void FOnDemandInstallCacheStats::OnPurge(
 
 void FOnDemandInstallCacheStats::OnDefrag(EIoErrorCode ErrorCode, uint64 FragmentedBytes)
 {
+	if (ErrorCode == EIoErrorCode::Cancelled)
+	{
+		return;
+	}
+
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
 	if (ErrorCode != EIoErrorCode::Ok)
 	{
