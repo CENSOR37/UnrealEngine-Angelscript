@@ -348,4 +348,7 @@ private:
 	FDelegateHandle OnTabForegroundedDelegateHandle;
 
 	FTimerHandle EditorAnalyticsHeartbeatTimerHandle;	
+
+	/** Handle used to register the "OnProfileGPU" delegate in the RHI. */
+	FDelegateHandle OnProfileGPUHandle;
 };
