@@ -382,6 +382,8 @@ UWorldPartition::UWorldPartition(const FObjectInitializer& ObjectInitializer)
 
 #if WITH_EDITOR
 	bAllowShowingHLODsInEditor = true;
+	bHasStandaloneHLOD = false;
+	bIsStandaloneHLODWorld = false;
 	WorldPartitionStreamingPolicyClass = UWorldPartitionLevelStreamingPolicy::StaticClass();
 #endif
 }
