@@ -110,19 +110,25 @@ void FDirectoryPlaceholderModule::RegisterDirectoryWatchers()
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::GetModuleChecked<FDirectoryWatcherModule>("DirectoryWatcher");
 	if (IDirectoryWatcher* DirectoryWatcher = DirectoryWatcherModule.Get())
 	{
-		DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
-			FPaths::ProjectContentDir(),
-			IDirectoryWatcher::FDirectoryChanged::CreateRaw(this, &FDirectoryPlaceholderModule::OnDirectoryChanged),
-			EngineDirectoryWatcherHandle,
-			IDirectoryWatcher::WatchOptions::IncludeDirectoryChanges
-		);
+		if (FPaths::DirectoryExists(FPaths::ProjectContentDir()))
+		{
+			DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
+				FPaths::ProjectContentDir(),
+				IDirectoryWatcher::FDirectoryChanged::CreateRaw(this, &FDirectoryPlaceholderModule::OnDirectoryChanged),
+				EngineDirectoryWatcherHandle,
+				IDirectoryWatcher::WatchOptions::IncludeDirectoryChanges
+			);
+		}
 
-		DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
-			FPaths::ProjectPluginsDir(),
-			IDirectoryWatcher::FDirectoryChanged::CreateRaw(this, &FDirectoryPlaceholderModule::OnDirectoryChanged),
-			EngineDirectoryWatcherHandle,
-			IDirectoryWatcher::WatchOptions::IncludeDirectoryChanges
-		);
+		if (FPaths::DirectoryExists(FPaths::ProjectPluginsDir()))
+		{
+			DirectoryWatcher->RegisterDirectoryChangedCallback_Handle(
+				FPaths::ProjectPluginsDir(),
+				IDirectoryWatcher::FDirectoryChanged::CreateRaw(this, &FDirectoryPlaceholderModule::OnDirectoryChanged),
+				EngineDirectoryWatcherHandle,
+				IDirectoryWatcher::WatchOptions::IncludeDirectoryChanges
+			);
+		}
 	}
 }
 
@@ -133,6 +139,8 @@ void FDirectoryPlaceholderModule::OnDirectoryChanged(const TArray<FFileChangeDat
 	{
 		return;
 	}
+
+	TArray<UPackage*> PackagesToSave;
 
 	for (const FFileChangeData& FileChange : InFileChanges)
 	{
@@ -166,16 +174,8 @@ void FDirectoryPlaceholderModule::OnDirectoryChanged(const TArray<FFileChangeDat
 			// If source control is enabled, it will also be marked for add.
 			if (PlaceholderAsset)
 			{
-				TArray<UPackage*> PackagesToSave = { PlaceholderAsset->GetPackage() };
-				const bool bOnlyDirty = false;
-				if (UEditorLoadingAndSavingUtils::SavePackages(PackagesToSave, bOnlyDirty))
-				{
-					UE_LOG(LogDirectoryPlaceholder, Log, TEXT("New Directory Placeholder was created and saved in %s"), *PackagePath);
-				}
-				else
-				{
-					UE_LOG(LogDirectoryPlaceholder, Log, TEXT("New Directory Placeholder was created in %s, but could not be saved."), *PackagePath);
-				}
+				PackagesToSave.Add(PlaceholderAsset->GetPackage());
+				UE_LOG(LogDirectoryPlaceholder, Verbose, TEXT("New Directory Placeholder was created in %s"), *PackagePath);
 			}
 			else
 			{
@@ -183,6 +183,9 @@ void FDirectoryPlaceholderModule::OnDirectoryChanged(const TArray<FFileChangeDat
 			}
 		}
 	}
+
+	const bool bOnlyDirty = false;
+	UEditorLoadingAndSavingUtils::SavePackages(PackagesToSave, bOnlyDirty);
 }
 
 void FDirectoryPlaceholderModule::OnDeleteFolders(const TArray<FContentBrowserItemPath>& PathsToDelete)
