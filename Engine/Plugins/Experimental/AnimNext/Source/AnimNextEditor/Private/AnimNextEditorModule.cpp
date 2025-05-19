@@ -82,7 +82,9 @@
 namespace
 {
 	FRewindDebuggerAnimNext GRewindDebuggerAnimNext;
+#if ANIMNEXT_TRACE_ENABLED
 	UE::AnimNextEditor::FAnimNextModuleTrackCreator GAnimNextModulesTrackCreator;
+#endif
 	FAnimNextTraceModule GAnimNextTraceModule;
 }
 
@@ -104,7 +106,9 @@ void FAnimNextEditorModule::StartupModule()
 	);
 	
 	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, &GRewindDebuggerAnimNext);
+#if ANIMNEXT_TRACE_ENABLED
 	IModularFeatures::Get().RegisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, &GAnimNextModulesTrackCreator);
+#endif
 	IModularFeatures::Get().RegisterModularFeature(TraceServices::ModuleFeatureName, &GAnimNextTraceModule);
 
 	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
@@ -423,7 +427,9 @@ void FAnimNextEditorModule::ShutdownModule()
 	UnregisterAssetCompilationHandler(FTopLevelAssetPath(TEXT("/Script/AnimNext.AnimNextModule")));
 	
 	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, &GRewindDebuggerAnimNext);
+#if ANIMNEXT_TRACE_ENABLED
 	IModularFeatures::Get().UnregisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, &GAnimNextModulesTrackCreator);
+#endif
 	IModularFeatures::Get().UnregisterModularFeature(TraceServices::ModuleFeatureName, &GAnimNextTraceModule);
 
 	FEdGraphUtilities::UnregisterVisualPinFactory(GraphPanelPinFactory);
