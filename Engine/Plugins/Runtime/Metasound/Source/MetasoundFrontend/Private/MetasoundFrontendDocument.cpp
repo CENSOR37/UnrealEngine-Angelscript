@@ -5,6 +5,7 @@
 #include "Algo/AnyOf.h"
 #include "Algo/ForEach.h"
 #include "Algo/Transform.h"
+#include "CoreGlobals.h"
 #include "IAudioParameterInterfaceRegistry.h"
 #include "Logging/LogMacros.h"
 #include "MetasoundDocumentInterface.h"
@@ -280,6 +281,7 @@ void FMetasoundFrontendDocumentModifyContext::AddNodeIDsModified(const TSet<FGui
 	bDocumentModified = true;
 	NodeIDsModified.Append(InNodesModified);
 }
+#endif // WITH_EDITORONLY_DATA
 
 FMetasoundCommentNodeIntVector::FMetasoundCommentNodeIntVector(const FIntVector2& InValue)
 	: FIntVector2(InValue)
@@ -295,6 +297,13 @@ FMetasoundCommentNodeIntVector::FMetasoundCommentNodeIntVector(const FVector2d& 
 	: FIntVector2(static_cast<int32>(InValue.X), static_cast<int32>(InValue.Y))
 {
 }
+
+#if WITH_EDITORONLY_DATA
+FMetasoundCommentNodeIntVector::FMetasoundCommentNodeIntVector(const FDeprecateSlateVector2D& InValue)
+	: FIntVector2(static_cast<int32>(InValue.X), static_cast<int32>(InValue.Y))
+{
+}
+#endif // WITH_EDITORONLY_DATA
 
 FMetasoundCommentNodeIntVector& FMetasoundCommentNodeIntVector::operator=(const FVector2f& InValue)
 {
@@ -317,6 +326,14 @@ FMetasoundCommentNodeIntVector& FMetasoundCommentNodeIntVector::operator=(const 
 	return *this;
 }
 
+#if WITH_EDITORONLY_DATA
+FMetasoundCommentNodeIntVector& FMetasoundCommentNodeIntVector::operator=(const FDeprecateSlateVector2D& InValue)
+{
+	X = InValue.X;
+	Y = InValue.Y;
+	return *this;
+}
+#endif // WITH_EDITORONLY_DATA
 
 bool FMetasoundCommentNodeIntVector::Serialize(FStructuredArchive::FSlot Slot)
 {
@@ -326,17 +343,35 @@ bool FMetasoundCommentNodeIntVector::Serialize(FStructuredArchive::FSlot Slot)
 
 bool FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag(const struct FPropertyTag& Tag, FStructuredArchive::FSlot Slot)
 {
-	const UScriptStruct* DeprecatedSlateType = FDeprecateSlateVector2D::StaticStruct();
-	check(DeprecatedSlateType);
-	if (Tag.GetType().IsStruct(DeprecatedSlateType->GetFName()))
+#if WITH_EDITORONLY_DATA
+	if (const UScriptStruct* DeprecatedSlateType = FDeprecateSlateVector2D::StaticStruct())
 	{
-		FDeprecateSlateVector2D OldVector;
-		Slot << OldVector;
-		X = static_cast<int32>(OldVector.X);
-		Y = static_cast<int32>(OldVector.Y);
-		return true;
+		if (Tag.GetType().IsStruct(DeprecatedSlateType->GetFName()))
+		{
+			FDeprecateSlateVector2D OldVector;
+			Slot << OldVector;
+			X = static_cast<int32>(OldVector.X);
+			Y = static_cast<int32>(OldVector.Y);
+
+			UE_LOG(LogMetaSound, Display, TEXT("FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag - DeprecateSlateVector2D Type found: Resolving Mismatch"));
+			return true;
+		}
 	}
-	else if (Tag.GetType().IsStruct(NAME_Vector2d))
+#endif // WITH_EDITORONLY_DATA
+
+	const bool bIsCookCommandlet = IsRunningCookCommandlet();
+	if (Tag.GetType().IsStruct("DeprecateSlateVector2D"))
+	{
+		// Missing type, don't care about visualizing this data.
+		// Ignore the serialization.
+		X = 0;
+		Y = 0;
+
+		UE_LOG(LogMetaSound, Display, TEXT("FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag - DeprecateSlateVector2D Type not loaded: Ignoring Mismatch"));
+		return bIsCookCommandlet;
+	}
+
+	if (Tag.GetType().IsStruct(NAME_Vector2d))
 	{
 		FVector2d OldVector;
 		Slot << OldVector;
@@ -372,9 +407,20 @@ bool FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag(const struct FPr
 		}
 	}
 
-	return false;
+	// Hack for running cook commandlet, where we don't really care
+	// if it fails as cooked comment content will never be visible,
+	// so don't bother reporting if old data was not translated.
+	if (bIsCookCommandlet)
+	{
+		UE_LOG(LogMetaSound, Display, TEXT("FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag - Did not resolve. Ignoring value (cooking content, value not necessary)."));
+	}
+	else
+	{
+		UE_LOG(LogMetaSound, Display, TEXT("FMetasoundCommentNodeIntVector::SerializeFromMismatchedTag - Did not resolve. Returning failure state."));
+	}
+
+	return bIsCookCommandlet;
 }
-#endif // WITH_EDITORONLY_DATA
 
 const FMetasoundFrontendVersionNumber& FMetasoundFrontendVersionNumber::GetInvalid()
 {
