@@ -17,8 +17,11 @@
 #include "Templates/Function.h"
 #include "Templates/Invoke.h"
 #include "Templates/TypeHash.h"
-#include "Types/SlateVector2.h"
 #include "UObject/NoExportTypes.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Types/SlateVector2.h"
+#endif // WITH_EDITORONLY_DATA
 
 #include "MetasoundFrontendDocument.generated.h"
 
@@ -191,22 +194,27 @@ struct FMetasoundCommentNodeIntVector : public FIntVector2
 {
 	GENERATED_BODY()
 
-#if WITH_EDITORONLY_DATA
 	UE_API FMetasoundCommentNodeIntVector() = default;
 	UE_API FMetasoundCommentNodeIntVector(const FIntVector2& InValue);
 	UE_API FMetasoundCommentNodeIntVector(const FVector2f& InValue);
 	UE_API FMetasoundCommentNodeIntVector(const FVector2d& InValue);
 
+#if WITH_EDITORONLY_DATA
+	UE_API FMetasoundCommentNodeIntVector(const FDeprecateSlateVector2D& InValue);
+#endif // WITH_EDITORONLY_DATA
+
 	UE_API FMetasoundCommentNodeIntVector& operator=(const FVector2f& InValue);
 	UE_API FMetasoundCommentNodeIntVector& operator=(const FVector2d& InValue);
 	UE_API FMetasoundCommentNodeIntVector& operator=(const FIntVector2& InValue);
 
+#if WITH_EDITORONLY_DATA
+	UE_API FMetasoundCommentNodeIntVector& operator=(const FDeprecateSlateVector2D& InValue);
+#endif // WITH_EDITORONLY_DATA
+
 	UE_API bool Serialize(FStructuredArchive::FSlot Slot);
 	UE_API bool SerializeFromMismatchedTag(const struct FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
-#endif // WITH_EDITORONLY_DATA
 };
 
-#if WITH_EDITORONLY_DATA
 template<>
 struct TStructOpsTypeTraits<FMetasoundCommentNodeIntVector>
 	: TStructOpsTypeTraitsBase2<FMetasoundCommentNodeIntVector>
@@ -216,7 +224,6 @@ struct TStructOpsTypeTraits<FMetasoundCommentNodeIntVector>
 		WithStructuredSerializeFromMismatchedTag = true,
 	};
 };
-#endif // WITH_EDITORONLY_DATA
 
 
 USTRUCT()
