@@ -141,6 +141,8 @@ private:
 	FPixelCaptureCapturerMediaCapture(float InScale, int32 InFormat);
 	void InitializeMediaCapture();
 
+	void InvalidateOutputBuffer(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+
 	UPROPERTY(Transient)
 	TObjectPtr<UPixelCaptureMediaCapture> MediaCapture = nullptr;
 
