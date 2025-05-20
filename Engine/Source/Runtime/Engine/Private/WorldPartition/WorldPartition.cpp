@@ -40,6 +40,7 @@
 #include "LocationVolume.h"
 #include "Engine/ExternalObjectAndActorDependencyGatherer.h"
 #include "Engine/LevelScriptBlueprint.h"
+#include "Settings/EditorExperimentalSettings.h"
 #include "WorldPartition/DataLayer/WorldDataLayersActorDesc.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
 #include "WorldPartition/WorldPartitionLevelHelper.h"
@@ -2368,6 +2369,11 @@ void UWorldPartition::OnLoaderAdapterStateChanged(IWorldPartitionActorLoaderInte
 	}
 
 	LoaderAdapterStateChanged.Broadcast(InLoaderAdapter);
+}
+
+bool UWorldPartition::IsStandaloneHLODAllowed() const
+{
+	return bEnableStreaming && GetDefault<UEditorExperimentalSettings>()->bEnableStandaloneHLOD;
 }
 
 void UWorldPartition::OnWorldRenamed(UWorld* RenamedWorld)
