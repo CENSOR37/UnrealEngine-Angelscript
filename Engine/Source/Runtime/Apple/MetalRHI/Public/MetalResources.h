@@ -215,6 +215,8 @@ public:
 	
 	/** Gets the drawable texture if this is a back-buffer surface. */
 	MTLTexturePtr GetDrawableTexture();
+	void 		  ReleaseDrawableTexture();
+	
     MTLTexturePtr GetCurrentTexture();
 
     MTLTexturePtr Reallocate(MTLTexturePtr Texture, MTL::TextureUsage UsageModifier);
@@ -257,10 +259,11 @@ public:
 	}
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FRHIDescriptorHandle BindlessHandle;
-
     virtual FRHIDescriptorHandle GetDefaultBindlessHandle() const override final
     {
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		check(!IsMetalBindlessEnabled() || BindlessHandle.IsValid());
+#endif
         return BindlessHandle;
     }
 #endif // PLATFORM_SUPPORTS_BINDLESS_RENDERING
@@ -276,6 +279,11 @@ private:
 
 	// Count of outstanding async. texture uploads
 	static volatile int64 ActiveUploads;
+	
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	FRHIDescriptorHandle 	BindlessHandle;
+#endif
+	FCriticalSection 		DrawableMutex;
 };
 
 class FMetalBufferData
