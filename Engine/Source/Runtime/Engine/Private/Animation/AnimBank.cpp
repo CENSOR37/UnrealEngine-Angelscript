@@ -1400,10 +1400,19 @@ void FSkinnedMeshComponentDescriptorBase::InitFrom(const UInstancedSkinnedMeshCo
 	check(Template);
 
 	Mobility = Template->Mobility;
-	InstanceMinDrawDistance = Template->GetMinDrawDistance();
+	InstanceMinDrawDistance = Template->InstanceMinDrawDistance;
 	Template->GetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
 	ComponentClass = Template->GetClass();
 	bCastShadow = Template->CastShadow;
+	bCastDynamicShadow = Template->bCastDynamicShadow;
+	bCastStaticShadow = Template->bCastStaticShadow;
+	bCastVolumetricTranslucentShadow = Template->bCastVolumetricTranslucentShadow;
+	bCastContactShadow = Template->bCastContactShadow;
+	bSelfShadowOnly = Template->bSelfShadowOnly;
+	bCastFarShadow = Template->bCastFarShadow;
+	bCastInsetShadow = Template->bCastInsetShadow;
+	bCastCinematicShadow = Template->bCastCinematicShadow;
+	bCastShadowAsTwoSided = Template->bCastShadowAsTwoSided;
 	bVisibleInRayTracing = Template->bVisibleInRayTracing;
 	bAffectDynamicIndirectLighting = Template->bAffectDynamicIndirectLighting;
 	bAffectDistanceFieldLighting = Template->bAffectDistanceFieldLighting;
@@ -1424,9 +1433,18 @@ void FSkinnedMeshComponentDescriptorBase::InitFrom(const UInstancedSkinnedMeshCo
 void FSkinnedMeshComponentDescriptorBase::InitComponent(UInstancedSkinnedMeshComponent* Component) const
 {
 	Component->Mobility = Mobility;
-	Component->MinDrawDistance = InstanceMinDrawDistance;
+	Component->InstanceMinDrawDistance = InstanceMinDrawDistance;
 	Component->SetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
 	Component->CastShadow = bCastShadow;
+	Component->bCastDynamicShadow = bCastDynamicShadow;
+	Component->bCastStaticShadow = bCastStaticShadow;
+	Component->bCastVolumetricTranslucentShadow = bCastVolumetricTranslucentShadow;
+	Component->bCastContactShadow = bCastContactShadow;
+	Component->bSelfShadowOnly = bSelfShadowOnly;
+	Component->bCastFarShadow = bCastFarShadow;
+	Component->bCastInsetShadow = bCastInsetShadow;
+	Component->bCastCinematicShadow = bCastCinematicShadow;
+	Component->bCastShadowAsTwoSided = bCastShadowAsTwoSided;
 	Component->bVisibleInRayTracing = bVisibleInRayTracing;
 	Component->bAffectDynamicIndirectLighting = bAffectDynamicIndirectLighting;
 	Component->bAffectDistanceFieldLighting = bAffectDistanceFieldLighting;
@@ -1462,6 +1480,15 @@ bool FSkinnedMeshComponentDescriptorBase::operator==(const FSkinnedMeshComponent
 		bIncludeInHLOD == Other.bIncludeInHLOD &&
 #endif 
 		bCastShadow == Other.bCastShadow &&
+		bCastDynamicShadow == Other.bCastDynamicShadow &&
+		bCastStaticShadow == Other.bCastStaticShadow &&
+		bCastVolumetricTranslucentShadow == Other.bCastVolumetricTranslucentShadow &&
+		bCastContactShadow == Other.bCastContactShadow &&
+		bSelfShadowOnly == Other.bSelfShadowOnly &&
+		bCastFarShadow == Other.bCastFarShadow &&
+		bCastInsetShadow == Other.bCastInsetShadow &&
+		bCastCinematicShadow == Other.bCastCinematicShadow &&
+		bCastShadowAsTwoSided == Other.bCastShadowAsTwoSided &&
 		bIsInstanceDataGPUOnly == Other.bIsInstanceDataGPUOnly &&
 		PrimitiveBoundsOverride == Other.PrimitiveBoundsOverride &&
 		NumInstancesGPUOnly == Other.NumInstancesGPUOnly &&
