@@ -2131,7 +2131,7 @@ IMovementSettingsInterface* UMoverComponent::FindSharedSettings_Mutable(const UC
 
 	for (const TObjectPtr<UObject>& SettingsObj : SharedSettings)
 	{
-		if (SettingsObj->IsA(ByType))
+		if (SettingsObj && SettingsObj->IsA(ByType))
 		{
 			return Cast<IMovementSettingsInterface>(SettingsObj);
 		}
