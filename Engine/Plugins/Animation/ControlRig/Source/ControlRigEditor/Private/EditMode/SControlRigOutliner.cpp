@@ -1998,12 +1998,6 @@ void SControlRigOutliner::HandleControlSelected(UControlRig* Subject, FRigContro
 		if (Found.IsValid())
 		{
 			TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-
-			if (!FSlateApplication::Get().GetModifierKeys().IsShiftDown() && !FSlateApplication::Get().GetModifierKeys().IsControlDown())
-			{
-				HierarchyTreeView->GetTreeView()->ClearSelection();
-			}
-
 			HierarchyTreeView->GetTreeView()->SetItemSelection(Found, bSelected, ESelectInfo::Direct);
 
 			if (bSelected && bScrollToElement)
