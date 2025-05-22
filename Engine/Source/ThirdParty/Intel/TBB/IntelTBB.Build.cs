@@ -40,11 +40,6 @@ public class IntelTBB : ModuleRules
 				"tbbmalloc"
 			};
 
-			if (Target.Architecture.bIsX64)
-			{
-				TBBLibraries.Add("tbbmalloc_proxy");
-			}
-
 			foreach (string TBBLibrary in TBBLibraries)
 			{
 				string TBBDllName = TBBLibrary + LibPostfix + ".dll";
@@ -86,10 +81,7 @@ public class IntelTBB : ModuleRules
 				"tbb" + LibPostfix + ".12.13",
 				"tbbmalloc" + LibPostfix,
 				"tbbmalloc" + LibPostfix + ".2",
-				"tbbmalloc" + LibPostfix + ".2.13",
-				"tbbmalloc_proxy" + LibPostfix,
-				"tbbmalloc_proxy" + LibPostfix + ".2",
-				"tbbmalloc_proxy" + LibPostfix + ".2.13"
+				"tbbmalloc" + LibPostfix + ".2.13"
 			};
 
 			foreach (string TBBLibrary in TBBLibraries)
@@ -122,10 +114,7 @@ public class IntelTBB : ModuleRules
 				"tbb" + LibPostfix + ".so.12.13",
 				"tbbmalloc" + LibPostfix + ".so",
 				"tbbmalloc" + LibPostfix + ".so.2",
-				"tbbmalloc" + LibPostfix + ".so.2.13",
-				"tbbmalloc_proxy" + LibPostfix + ".so",
-				"tbbmalloc_proxy" + LibPostfix + ".so.2",
-				"tbbmalloc_proxy" + LibPostfix + ".so.2.13"
+				"tbbmalloc" + LibPostfix + ".so.2.13"
 			};
 
 			foreach (string TBBLibrary in TBBLibraries)
