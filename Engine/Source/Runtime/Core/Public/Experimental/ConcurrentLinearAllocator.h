@@ -122,7 +122,7 @@ public:
 	{
 		if (Size == BlockSize)
 		{
-			return FPageAllocator::Get().Alloc();
+			return FPageAllocator::Get().Alloc(Alignment);
 		}
 		else
 		{
