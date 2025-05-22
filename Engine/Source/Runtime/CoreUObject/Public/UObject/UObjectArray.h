@@ -52,11 +52,24 @@ struct FUObjectItem
 	friend class UE::GC::Private::FGCFlags;
 
 #if !UE_ENABLE_FUOBJECT_ITEM_PACKING
-	// Pointer to the allocated object
-	UE_DEPRECATED(5.5, "Use GetObject() and SetObject() to access Object.")
-	class UObjectBase* Object;
-
+public:
+	union
+	{
+		// Pointer to the allocated object
+		UE_DEPRECATED(5.5, "Use GetObject() and SetObject() to access Object.")
+		class UObjectBase* Object = nullptr;
+		uint32 ObjectPtrLow;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
+	};
 #else
+private:
+	union
+	{
+		// Stores lower 32 bits of UObject pointer shifted by 3 to the left as all our allocations are at leas 8 bytes aligned and lower 3 bits will always be 0
+		uint32 ObjectPtrLow = 0;
+		uint32 Object;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
+	};
+#endif
+
 private:
 	// Currently we assume UObjects are aligned by 8 bytes, that gives us 3 lower bits as zeros that we can discard.
 	// This will give us total 45 bits in a pointer that we pack into a int32 and the remaining 13 bits we pack with Flags
@@ -68,11 +81,6 @@ private:
 	constexpr static int32 FlagsMask = 0xFFFFFFFF << int(EInternalObjectFlags_MinFlagBitIndex);
 	constexpr static int32 PtrMask = ~FlagsMask;
 
-	// Stores lower 32 bits of UObject pointer shifted by 3 to the left as all our allocations are at leas 8 bytes aligned and lower 3 bits will always be 0
-	uint32 ObjectPtrLow;
-#endif
-
-private:
 	// Stores EInternalObjectFlags (and higher 13 bits of the UObject pointer packed together if UE_PACK_FUOBJECT_ITEM is set to 1)
 	// These can only be changed via Set* and Clear* functions
 	int32 Flags;
@@ -100,12 +108,7 @@ public:
 #endif // STATS || ENABLE_STATNAMEDEVENTS
 
 	FUObjectItem()
-#if !UE_ENABLE_FUOBJECT_ITEM_PACKING
-		: Object(nullptr)
-#else
-		: ObjectPtrLow(0)
-#endif
-		, Flags(0)
+		: Flags(0)
 		, ClusterRootIndex(0)
 		, SerialNumber(0)
 		, RefCount(0)
@@ -134,8 +137,8 @@ public:
 	FORCEINLINE class UObjectBase* GetObject() const
 	{
 #if UE_ENABLE_FUOBJECT_ITEM_PACKING
-		const uintptr_t Object = (uintptr_t(Flags & PtrMask) << (32 + UObjectPtrTrailingZeroes)) | (uintptr_t(ObjectPtrLow) << UObjectPtrTrailingZeroes);
-		return (class UObjectBase*)Object;
+		const uintptr_t Obj = (uintptr_t(Flags & PtrMask) << (32 + UObjectPtrTrailingZeroes)) | (uintptr_t(ObjectPtrLow) << UObjectPtrTrailingZeroes);
+		return (class UObjectBase*)Obj;
 #else
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return Object;
@@ -674,6 +677,8 @@ class FChunkedFixedUObjectArray
 	int32 MaxChunks;
 	/** Number of chunks we currently have **/
 	TSAN_ATOMIC(int32) NumChunks;
+
+	static constexpr bool bFUObjectItemIsPacked = UE_ENABLE_FUOBJECT_ITEM_PACKING;
 
 
 	/**
