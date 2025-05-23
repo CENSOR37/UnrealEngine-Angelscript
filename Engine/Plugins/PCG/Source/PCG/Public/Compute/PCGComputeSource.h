@@ -8,12 +8,24 @@
 
 #include "PCGComputeSource.generated.h"
 
+#if WITH_EDITOR
+class UPCGComputeSource;
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnPCGComputeSourceModified, const UPCGComputeSource*);
+#endif // WITH_EDITOR
+
 UCLASS()
 class PCG_API UPCGComputeSource : public UComputeSource, public IPCGNodeSourceTextProvider
 {
 	GENERATED_BODY()
 
 public:
+#if WITH_EDITOR
+	//~Begin UObject interface
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditUndo() override;
+	//~Begin UObject interface
+#endif
+
 	//~ Begin UComputeSource Interface.
 	FString GetSource() const override;
 	FString GetVirtualPath() const override;
@@ -25,10 +37,11 @@ public:
 	FString GetDeclarationsText() const override { return {}; }
 	FString GetShaderFunctionsText() const override { return {}; }
 	void SetShaderFunctionsText(const FString& NewFunctionsText) override {}
-	void SetShaderText(const FString& NewText) override { SetSource(NewText); }
+	void SetShaderText(const FString& NewText) override;
 	bool IsShaderTextReadOnly() const override { return false; }
 	//~End IPCGNodeSourceTextProvider interface
-	void SetSource(const FString& InSource);
+
+	static FOnPCGComputeSourceModified OnModifiedDelegate;
 #endif
 
 #if WITH_EDITORONLY_DATA
