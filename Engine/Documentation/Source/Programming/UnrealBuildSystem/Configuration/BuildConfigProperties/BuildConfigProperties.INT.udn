@@ -59,6 +59,8 @@ $ UndefinedIdentifierWarningLevel : Indicates what warning/error level to treat 
 
 $ SwitchUnhandledEnumeratorWarningLevel : Indicates what warning/error level to treat unhandled enumerators in switches on enumeration-typed values. MSVC - 4061 - https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-4-c4061 44061 - Note: The extra 4 is not a typo, /wLXXXX sets warning XXXX to level L Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wswitch-enum
 
+$ DeprecationWarningLevel : Indicates what warning/error level to treat usages of functions, methods, or variables, that are marked as deprecated. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-declarations
+
 $ PCHPerformanceIssueWarningLevel : Indicates what warning/error level to treat potential PCH performance issues.
 
 $ ModuleUnsupportedWarningLevel : How to treat module unsupported validation messages
@@ -72,8 +74,6 @@ $ ModuleIncludePrivateWarningLevel : How to treat private module include path va
 $ ModuleIncludeSubdirectoryWarningLevel : How to treat unnecessary module sub-directory include path validation messages
 
 $ DefaultWarningLevel : Default treatment of uncategorized warnings
-
-$ DeprecationWarningLevel : Level to report deprecation warnings as errors
 
 $ bShowIncludes : Print out files that are included by each source file
 
@@ -431,6 +431,20 @@ $ bCompileChaosVisualDebuggerSupport : Whether to compile in Chaos Visual Debugg
 
 $ bStoreObjFilesCompressed : Store object (.obj) compressed on disk. Requires uba to do link step where it will decompress obj files again
 
+$ Cache : Address of the uba cache service. Will automatically use cache if connected
+
+$ WriteCache : Set cache to write, expects one of [True, False, BuildMachineOnly]
+
+$ RequireVFS : Set cache to require VFS to be enabled
+
+$ Providers : List of provider names for remote connections.
+
+$ BuildMachineProviders : List of provider names for remote connections
+
+$ CacheProviders : List of provider names for remote cache.
+
+$ BuildMachineCacheProviders : List of provider names for remote cache
+
 $ bDisableRemote : When set to true, UBA will not use any remote help
 
 $ bForceBuildAllRemote : When set to true, UBA will force all actions that can be built remotely to be built remotely. This will hang if there are no remote agents available
@@ -491,13 +505,11 @@ $ ActionsOutputFile : Write yaml file with all actions that are queued for build
 
 $ bDetailedLog : Set to true to see more info about what is happening inside uba and also log output from agents
 
-$ Cache : Address of the uba cache service. Will automatically use cache if connected
-
-$ WriteCache : Set cache to write instead of fetch
-
 $ AllowDetour : Disable all detouring making all actions run outside uba
 
 $ CacheMaxWorkers : Max number of cache download tasks that can execute in parallel
+
+$ CacheShuffle : Shuffle the list of cache servers before each read attempt
 
 $ ReportCacheMissReason : Report reason a cache miss happened. Useful when searching for determinism/portability issues
 
@@ -596,10 +608,6 @@ $ ConnectionMode : Connection mode for agent/compute communication for valid mod
 $ Encryption : Encryption to use for agent/compute communication. Note that UBA agent uses its own encryption. for valid modes.
 
 $ UBASentryUrl : Sentry URL to send box data to. Optional.
-
-### Horde2
-
-$ Server : Uri of the Horde server
 
 ### XGE
 
@@ -1012,6 +1020,8 @@ $ ExcludedIncludePaths : Semi-colon separated list of paths that should not be a
 $ ExcludedFilePaths : Semi-colon separated list of paths that should not be added to the projects. Useful for omitting third-party files (e.g ThirdParty/WebRTC) from intellisense suggestions and reducing memory footprints.
 
 $ bBuildUBTInDebug : Forces UBT to be built in debug configuration, regardless of the solution configuration
+
+$ bHeadersAsClCompile : Whether to treat headers as ClCompile. May cause intellisense issues but allows the VS Compile command to build headers.
 
 $ bBuildLiveCodingConsole : Whether to include a dependency on LiveCodingConsole when building targets that support live coding.
 
